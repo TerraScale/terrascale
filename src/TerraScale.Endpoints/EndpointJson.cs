@@ -29,11 +29,6 @@ internal static class EndpointJson
     internal static void EnsureResolvers(JsonSerializerOptions options)
     {
         var chain = options.TypeInfoResolverChain;
-        if (!chain.Contains(ProblemJsonContext.Default))
-        {
-            chain.Add(ProblemJsonContext.Default);
-        }
-
         if (!chain.Any(static resolver => resolver is DefaultJsonTypeInfoResolver))
         {
             chain.Add(CreateReflectionResolver());
@@ -170,8 +165,3 @@ internal static class EndpointJson
         return context.Response.WriteAsync(text);
     }
 }
-
-[JsonSerializable(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails))]
-[JsonSerializable(typeof(HttpValidationProblemDetails))]
-[JsonSerializable(typeof(ApiErrorBody))]
-internal sealed partial class ProblemJsonContext : JsonSerializerContext;

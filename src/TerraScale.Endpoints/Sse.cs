@@ -12,13 +12,14 @@ public static class Sse
     }
 }
 
-public sealed class SseClient
+public sealed class SseClient : IDisposable
 {
     internal static readonly TimeSpan DefaultRetry = TimeSpan.FromSeconds(1);
 
     private readonly PipeWriter writer;
     private readonly StringBuilder buffer = new();
     private readonly Encoder encoder = Encoding.UTF8.GetEncoder();
+    private readonly SemaphoreSlim gate = new(1, 1);
 
     internal SseClient(HttpResponse response) => writer = response.BodyWriter;
 
@@ -41,6 +42,59 @@ public sealed class SseClient
             throw new ArgumentException("The SSE event id must be a single line.", nameof(eventId));
         }
 
+        return SendEventCoreAsync(eventType, dataLines, eventId, retry, cancellationToken);
+    }
+
+    public Task CommentAsync(string text, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        if (ContainsLineBreak(text))
+        {
+            throw new ArgumentException("The SSE comment must be a single line.", nameof(text));
+        }
+
+        return CommentCoreAsync(text, cancellationToken);
+    }
+
+    public void Dispose() => gate.Dispose();
+
+    private async Task SendEventCoreAsync(
+        string eventType,
+        IEnumerable<string> dataLines,
+        string? eventId,
+        TimeSpan? retry,
+        CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            WriteEvent(eventType, dataLines, eventId, retry);
+            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task CommentCoreAsync(string text, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            writer.Write(": "u8);
+            Encoding.UTF8.GetBytes(text, writer);
+            writer.Write("\n\n"u8);
+            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private void WriteEvent(string eventType, IEnumerable<string> dataLines, string? eventId, TimeSpan? retry)
+    {
         var local = buffer;
         local.Clear();
         local.Append("event: ").Append(eventType).Append('\n');
@@ -72,25 +126,7 @@ public sealed class SseClient
         }
 
         encoder.Convert([], writer, flush: true, out _, out _);
-        return FlushAsync(cancellationToken);
     }
-
-    public Task CommentAsync(string text, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        if (ContainsLineBreak(text))
-        {
-            throw new ArgumentException("The SSE comment must be a single line.", nameof(text));
-        }
-
-        writer.Write(": "u8);
-        Encoding.UTF8.GetBytes(text, writer);
-        writer.Write("\n\n"u8);
-        return FlushAsync(cancellationToken);
-    }
-
-    private async Task FlushAsync(CancellationToken cancellationToken) =>
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
 
     private static bool ContainsLineBreak(string value) => value.Contains('\n') || value.Contains('\r');
 }
@@ -111,7 +147,7 @@ internal sealed class SseResult(Func<SseClient, CancellationToken, Task> handler
         }
 
         await response.StartAsync(cancellationToken).ConfigureAwait(false);
-        var client = new SseClient(response);
+        using var client = new SseClient(response);
         await handler(client, cancellationToken).ConfigureAwait(false);
     }
 }

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -356,13 +355,25 @@ internal static class RequestValues
             return true;
         }
 
-        if (!BigInteger.TryParse(raw, NumberStyles.Integer, culture, out var integer))
+        if (ulong.TryParse(raw, NumberStyles.Integer, culture, out var unsigned))
         {
-            return false;
+            writer.WriteNumberValue(unsigned);
+            return true;
         }
 
-        writer.WriteRawValue(integer.ToString(culture), skipInputValidation: true);
-        return true;
+        if (Int128.TryParse(raw, NumberStyles.Integer, culture, out var wide))
+        {
+            writer.WriteRawValue(wide.ToString(culture), skipInputValidation: true);
+            return true;
+        }
+
+        if (UInt128.TryParse(raw, NumberStyles.Integer, culture, out var wideUnsigned))
+        {
+            writer.WriteRawValue(wideUnsigned.ToString(culture), skipInputValidation: true);
+            return true;
+        }
+
+        return false;
     }
 
     private static bool WriteReal(Utf8JsonWriter writer, string raw)

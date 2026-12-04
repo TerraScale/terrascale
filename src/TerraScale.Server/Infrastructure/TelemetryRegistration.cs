@@ -47,13 +47,13 @@ public static class TelemetryRegistration
             ArgumentNullException.ThrowIfNull(config);
             var telemetry = TelemetryConfig.FromEnvironment();
             var accessor = new HttpContextAccessor();
+            var trustedProxies = TrustedProxies.FromEnvironment();
             builder.Services.AddSingleton(telemetry);
             builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
             builder.Services.Configure<ForwardedHeadersOptions>(options =>
             {
                 options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-                options.KnownIPNetworks.Clear();
-                options.KnownProxies.Clear();
+                trustedProxies.Apply(options);
             });
             ConfigureLogging(builder);
             if (telemetry.IsEnabled)
@@ -74,6 +74,7 @@ public static class TelemetryRegistration
                     options.SetBeforeSend(scrubber.BeforeSend);
                     options.SetBeforeSendTransaction(scrubber.BeforeSendTransaction);
                     options.SetBeforeBreadcrumb(scrubber.BeforeBreadcrumb);
+                    options.SetBeforeSendLog(SentryEventScrubber.BeforeSendLog);
                 });
             }
 

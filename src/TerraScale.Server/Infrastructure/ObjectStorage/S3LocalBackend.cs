@@ -15,11 +15,6 @@ public sealed class S3LocalBackend
     private const int BufferBytes = 81920;
     private const string StagingDirectoryName = ".staging";
 
-    private static readonly JsonSerializerOptions SidecarJson = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = false,
-    };
-
     private readonly string _root;
     private readonly string _bucketRoot;
     private readonly string _stagingRoot;
@@ -88,7 +83,7 @@ public sealed class S3LocalBackend
                 metadata is null ? [] : new Dictionary<string, string>(metadata, StringComparer.Ordinal));
             await using (var sidecarStream = new FileStream(sidecarStaging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
             {
-                await JsonSerializer.SerializeAsync(sidecarStream, sidecar, SidecarJson, cancellationToken);
+                await JsonSerializer.SerializeAsync(sidecarStream, sidecar, ServerJson.Options, cancellationToken);
             }
 
             File.Move(stagingPath, path, overwrite: true);
@@ -142,6 +137,10 @@ public sealed class S3LocalBackend
             File.Move(tempPath, destination, overwrite: true);
             return new S3ObjectDownloaded(objectKey, destination, result.SizeBytes, QuoteETag(result.Sha256), result.Sha256);
         }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new S3NotFound(objectKey);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return S3Error.Io(ex.Message);
@@ -181,6 +180,10 @@ public sealed class S3LocalBackend
                 sidecar?.ContentType ?? S3Streams.DefaultContentType,
                 QuoteETag(sidecar?.Sha256 ?? SigV4Signer.HexSha256(bytes)));
         }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new S3NotFound(objectKey);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return S3Error.Io(ex.Message);
@@ -211,6 +214,10 @@ public sealed class S3LocalBackend
                 sidecar?.LastModified ?? new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero),
                 sidecar?.Metadata ?? new Dictionary<string, string>(StringComparer.Ordinal));
         }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new S3NotFound(objectKey);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return S3Error.Io(ex.Message);
@@ -228,6 +235,10 @@ public sealed class S3LocalBackend
         {
             File.Delete(path);
             File.Delete(SidecarPath(path));
+            return new S3Deleted(objectKey);
+        }
+        catch (DirectoryNotFoundException)
+        {
             return new S3Deleted(objectKey);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -318,9 +329,9 @@ public sealed class S3LocalBackend
         try
         {
             await using var stream = new FileStream(sidecarPath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-            return await JsonSerializer.DeserializeAsync<S3LocalSidecar>(stream, SidecarJson, cancellationToken);
+            return await JsonSerializer.DeserializeAsync<S3LocalSidecar>(stream, ServerJson.Options, cancellationToken);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }

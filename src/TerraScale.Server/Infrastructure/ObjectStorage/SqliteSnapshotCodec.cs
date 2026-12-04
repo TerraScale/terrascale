@@ -132,7 +132,7 @@ public sealed class SqliteSnapshotCodec
                 int read;
                 while ((read = await decompressor.ReadAsync(rented.AsMemory(0, BufferBytes), cancellationToken)) > 0)
                 {
-                    if (rawBytes + read > maxRawBytes)
+                    if (read > maxRawBytes - rawBytes)
                     {
                         return new SnapshotCorrupt($"Decompressed snapshot exceeds the {maxRawBytes}-byte limit.");
                     }

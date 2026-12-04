@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
@@ -7,6 +8,7 @@ using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.ObjectStorage;
 
 var config = ServerConfig.FromEnvironment();
 
@@ -17,6 +19,7 @@ builder.WebHost.UseUrls($"http://0.0.0.0:{config.Port}");
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
+    options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
 });
 
 builder.Services.AddSingleton(config);
@@ -34,6 +37,8 @@ builder.Services.AddSingleton<BillingStore>();
 builder.Services.AddSingleton<StripeAdapter>();
 
 builder.Services.AddHttpClient();
+builder.Services.AddTerraScaleObjectStorage();
+builder.Services.AddTerraScalePlatformEvents();
 builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleEndpoints(options =>
 {

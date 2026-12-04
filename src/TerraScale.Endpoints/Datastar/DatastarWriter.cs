@@ -59,9 +59,9 @@ public sealed class DatastarWriter
         ArgumentNullException.ThrowIfNull(html);
         List<string> lines = [];
         AddTarget(lines, selector, mode);
-        foreach (var line in html.Split('\n'))
+        foreach (var line in html.ReplaceLineEndings("\n").Split('\n'))
         {
-            lines.Add("elements " + line.TrimEnd('\r'));
+            lines.Add("elements " + line);
         }
 
         return new(Sse.SendEventAsync(PatchElementsEvent, lines, cancellationToken: cancellationToken));
@@ -85,9 +85,9 @@ public sealed class DatastarWriter
             lines.Add("onlyIfMissing true");
         }
 
-        foreach (var line in payload.Split('\n'))
+        foreach (var line in payload.ReplaceLineEndings("\n").Split('\n'))
         {
-            lines.Add("signals " + line.TrimEnd('\r'));
+            lines.Add("signals " + line);
         }
 
         return new(Sse.SendEventAsync(PatchSignalsEvent, lines, cancellationToken: cancellationToken));
@@ -102,6 +102,11 @@ public sealed class DatastarWriter
     public ValueTask ExecuteScriptAsync(string script, bool autoRemove = true, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
+        if (script.Contains("</script", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The Datastar script must not contain a closing </script tag.", nameof(script));
+        }
+
         var open = autoRemove ? "<script data-effect=\"el.remove()\">" : "<script>";
         return PatchElementsAsync(open + script + "</script>", "body", DatastarPatchMode.Append, cancellationToken);
     }
@@ -117,6 +122,16 @@ public sealed class DatastarWriter
     private static void AddTarget(List<string> lines, string? selector, DatastarPatchMode mode)
     {
         var name = ModeName(mode);
+        if (string.IsNullOrWhiteSpace(selector) && mode is not (DatastarPatchMode.Outer or DatastarPatchMode.Replace))
+        {
+            throw new ArgumentException($"A non-empty selector is required for Datastar patch mode '{name}'.", nameof(selector));
+        }
+
+        if (ContainsLineBreak(selector))
+        {
+            throw new ArgumentException("The Datastar selector must be a single line.", nameof(selector));
+        }
+
         if (selector is { Length: > 0 })
         {
             lines.Add("selector " + selector);
@@ -127,4 +142,6 @@ public sealed class DatastarWriter
             lines.Add("mode " + name);
         }
     }
+
+    private static bool ContainsLineBreak(string? value) => value is not null && value.AsSpan().IndexOfAny('\r', '\n') >= 0;
 }

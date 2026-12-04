@@ -10,6 +10,7 @@ public sealed class S3ObjectClient : IDisposable
     public const long SignedPayloadMaxBytes = 32L * 1024 * 1024;
 
     public const int MaxKeysPerPage = 1000;
+    private const int MaxEmptyListPages = 16;
 
     private const int MaxErrorBodyBytes = 64 * 1024;
     private const string MetadataHeaderPrefix = "x-amz-meta-";
@@ -437,6 +438,8 @@ public sealed class S3ObjectClient : IDisposable
             var collected = new List<S3ObjectSummary>();
             string? continuation = null;
             var truncated = false;
+            var seenTokens = new HashSet<string>(StringComparer.Ordinal);
+            var emptyPages = 0;
             while (collected.Count < maxKeys)
             {
                 var pageSize = Math.Min(MaxKeysPerPage, maxKeys - collected.Count);
@@ -455,6 +458,12 @@ public sealed class S3ObjectClient : IDisposable
                 if (!page.IsTruncated || page.NextContinuationToken is null)
                 {
                     break;
+                }
+
+                emptyPages = page.Objects.Count == 0 ? emptyPages + 1 : 0;
+                if (!seenTokens.Add(page.NextContinuationToken) || emptyPages > MaxEmptyListPages)
+                {
+                    return new S3Error(0, S3Error.MalformedResponseCode, "The S3 list pagination did not make progress.");
                 }
 
                 continuation = page.NextContinuationToken;
@@ -486,12 +495,12 @@ public sealed class S3ObjectClient : IDisposable
         string path;
         if (_config.ForcePathStyle)
         {
-            authority = $"{endpoint.IdnHost}{port}";
+            authority = $"{SigV4Signer.HostName(endpoint)}{port}";
             path = objectKey is null ? $"{basePath}/{_config.Bucket}" : $"{basePath}/{_config.Bucket}/{encodedKey}";
         }
         else
         {
-            authority = $"{_config.Bucket}.{endpoint.IdnHost}{port}";
+            authority = $"{_config.Bucket}.{SigV4Signer.HostName(endpoint)}{port}";
             path = $"{basePath}/{encodedKey}";
         }
 

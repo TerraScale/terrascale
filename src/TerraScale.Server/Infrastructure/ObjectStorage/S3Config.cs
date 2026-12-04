@@ -53,6 +53,10 @@ public sealed record S3Config(
         var accessKey = Read("TS_S3_ACCESS_KEY");
         var secretKey = Read("TS_S3_SECRET_KEY");
         var prefix = NormalizePrefix(Read("TS_S3_PREFIX"));
+        if (S3KeyRules.ValidatePrefix(prefix) is { } prefixError)
+        {
+            throw new InvalidOperationException($"TS_S3_PREFIX is invalid: {prefixError}");
+        }
         var forcePathStyle = ParseBool(Read("TS_S3_FORCE_PATH_STYLE"), true);
         var localDir = Read("TS_S3_LOCAL_DIR");
         var requestTimeout = ParseSeconds(Read("TS_S3_REQUEST_TIMEOUT_SECONDS"), DefaultRequestTimeout);

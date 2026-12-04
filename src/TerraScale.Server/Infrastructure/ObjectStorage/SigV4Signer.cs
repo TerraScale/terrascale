@@ -168,7 +168,14 @@ public sealed class SigV4Signer
     public static string HostHeader(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        return uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port.ToString(CultureInfo.InvariantCulture)}";
+        var host = HostName(uri);
+        return uri.IsDefaultPort ? host : $"{host}:{uri.Port.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    public static string HostName(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.IdnHost}]" : uri.IdnHost;
     }
 
     private static SortedDictionary<string, string> CollectHeaders(HttpRequestMessage request)

@@ -27,11 +27,12 @@ public static class S3Streams
             int read;
             while ((read = await input.ReadAsync(rented.AsMemory(0, BufferBytes), cancellationToken)) > 0)
             {
-                total += read;
-                if (total > maxBytes)
+                if (read > maxBytes - total)
                 {
                     return null;
                 }
+
+                total += read;
 
                 hash.AppendData(rented, 0, read);
                 await output.WriteAsync(rented.AsMemory(0, read), cancellationToken);
@@ -53,11 +54,11 @@ public static class S3Streams
         var rented = ArrayPool<byte>.Shared.Rent(BufferBytes);
         try
         {
-            var buffer = new ArrayBufferWriter<byte>(BufferBytes);
+            var buffer = new ArrayBufferWriter<byte>(Math.Min(BufferBytes, (int)Math.Max(256, limit)));
             int read;
             while ((read = await input.ReadAsync(rented.AsMemory(0, BufferBytes), cancellationToken)) > 0)
             {
-                if ((long)buffer.WrittenCount + read > limit)
+                if (read > limit - buffer.WrittenCount)
                 {
                     return null;
                 }

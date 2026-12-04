@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>TerraScale.Endpoints</RootNamespace>
-    <IsAotCompatible>true</IsAotCompatible>
     <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);NU5104;ASP0029</NoWarn>
   </PropertyGroup>

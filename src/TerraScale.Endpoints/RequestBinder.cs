@@ -257,9 +257,9 @@ internal sealed class RequestBinder<TRequest>
         }
         catch (JsonException exception)
         {
-            var detail = string.IsNullOrEmpty(exception.Path) || exception.Path == "$"
-                ? "The request is invalid."
-                : $"The value of '{exception.Path[2..]}' is invalid.";
+            var detail = exception.Path is { Length: > 2 } path && path.StartsWith("$.", StringComparison.Ordinal)
+                ? $"The value of '{path[2..]}' is invalid."
+                : "The request is invalid.";
             return new Validation(detail);
         }
         catch (Exception exception) when (EndpointJson.IsConverterFailure(exception))
