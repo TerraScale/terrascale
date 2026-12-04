@@ -159,7 +159,7 @@ public sealed partial class SystemStore(
         return result switch
         {
             QueryResponse resp when resp.Items.Count == 1 => await ThrottleAndVerifyAsync(resp.Items[0], email, password, limiter, cancellationToken),
-            QueryResponse => await RejectWithDummyVerifyAsync(password, cancellationToken),
+            QueryResponse => await ThrottleAndRejectAsync(email, password, limiter, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -202,10 +202,24 @@ public sealed partial class SystemStore(
         LocalRateLimiter limiter,
         CancellationToken cancellationToken)
     {
-        var decision = limiter.Acquire($"login-email:{email}");
+        var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
         return decision switch
         {
             RateLimitAllowed => await VerifyAndIssueLoginAsync(userDoc, password, cancellationToken),
+            RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
+        };
+    }
+
+    private async ValueTask<AccountLoginOutcome> ThrottleAndRejectAsync(
+        string email,
+        string password,
+        LocalRateLimiter limiter,
+        CancellationToken cancellationToken)
+    {
+        var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
+        return decision switch
+        {
+            RateLimitAllowed => await RejectWithDummyVerifyAsync(password, cancellationToken),
             RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
         };
     }
