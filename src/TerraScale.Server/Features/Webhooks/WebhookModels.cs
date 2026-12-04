@@ -1,0 +1,257 @@
+using System.Net;
+using System.Text.Json;
+
+namespace TerraScale.Server.Features.Webhooks;
+
+public static class WebhookEventTypes
+{
+    public const string DocumentCreated = "document.created";
+
+    public const string DocumentUpdated = "document.updated";
+
+    public const string DocumentDeleted = "document.deleted";
+
+    public const string FileUploaded = "file.uploaded";
+
+    public const string FileDeleted = "file.deleted";
+
+    public const string BackupCompleted = "backup.completed";
+
+    public const string BillingUpdated = "billing.updated";
+
+    public const string Ping = "webhook.ping";
+
+    public static IReadOnlyList<string> Subscribable { get; } =
+    [
+        DocumentCreated,
+        DocumentUpdated,
+        DocumentDeleted,
+        FileUploaded,
+        FileDeleted,
+        BackupCompleted,
+        BillingUpdated,
+    ];
+
+    public static IReadOnlyList<string> Document { get; } = [DocumentCreated, DocumentUpdated, DocumentDeleted];
+
+    public static bool IsSubscribable(string eventType) => Subscribable.Contains(eventType, StringComparer.Ordinal);
+}
+
+public static class WebhookDeliveryStatus
+{
+    public const string Pending = "pending";
+
+    public const string Retrying = "retrying";
+
+    public const string Delivered = "delivered";
+
+    public const string Failed = "failed";
+
+    public static bool IsOpen(string status) => status is Pending or Retrying;
+}
+
+public sealed record CreateWebhookRequest(string Url, IReadOnlyList<string> Events, string? Description = null, bool Enabled = true);
+
+public sealed record UpdateWebhookRequest(
+    string? Url = null,
+    IReadOnlyList<string>? Events = null,
+    bool? Enabled = null,
+    string? Description = null);
+
+public sealed record WebhookInfo(
+    string Id,
+    string ProjectId,
+    string Url,
+    string SecretPrefix,
+    IReadOnlyList<string> Events,
+    bool Enabled,
+    string? Description,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record CreatedWebhookResponse(
+    string Id,
+    string ProjectId,
+    string Url,
+    string Secret,
+    string SecretPrefix,
+    IReadOnlyList<string> Events,
+    bool Enabled,
+    string? Description,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record WebhookListResponse(IReadOnlyList<WebhookInfo> Webhooks);
+
+public sealed record WebhookDeliveryInfo(
+    string Id,
+    string WebhookId,
+    string ProjectId,
+    string EventId,
+    string EventType,
+    string Status,
+    int AttemptCount,
+    int MaxAttempts,
+    int? LastStatusCode,
+    string? LastError,
+    long? LastDurationMs,
+    DateTimeOffset? NextAttemptAt,
+    DateTimeOffset? DeliveredAt,
+    DateTimeOffset CreatedAt);
+
+public sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries);
+
+public sealed record WebhookEventEnvelope<TData>(string Id, string Type, string ProjectId, DateTimeOffset CreatedAt, TData Data);
+
+public sealed record DocumentEventData(
+    string Database,
+    string Collection,
+    string DocumentId,
+    IReadOnlyDictionary<string, JsonElement>? Document,
+    bool Truncated);
+
+public sealed record FileEventData(string Bucket, string Key, long? SizeBytes);
+
+public sealed record BackupEventData(string DatabaseId, string ObjectKey, long RawBytes, long CompressedBytes, string RawSha256);
+
+public sealed record BillingEventData(string UserId, string PlanSlug, string Status);
+
+public sealed record PingEventData(string WebhookId, string Message);
+
+public sealed record WebhookRecord(
+    string Id,
+    string ProjectId,
+    string Url,
+    string SecretEnc,
+    string SecretPrefix,
+    IReadOnlyList<string> Events,
+    bool Enabled,
+    string? Description,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt)
+{
+    public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
+
+    public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);
+}
+
+public sealed record WebhookDeliveryRecord(
+    string Id,
+    string WebhookId,
+    string ProjectId,
+    string OriginNode,
+    string EventId,
+    string EventType,
+    string Payload,
+    string Status,
+    int AttemptCount,
+    int MaxAttempts,
+    int? LastStatusCode,
+    string? LastError,
+    long? LastDurationMs,
+    DateTimeOffset? NextAttemptAt,
+    DateTimeOffset? DeliveredAt,
+    DateTimeOffset CreatedAt)
+{
+    public WebhookDeliveryInfo ToInfo() => new(
+        Id,
+        WebhookId,
+        ProjectId,
+        EventId,
+        EventType,
+        Status,
+        AttemptCount,
+        MaxAttempts,
+        LastStatusCode,
+        LastError,
+        LastDurationMs,
+        WebhookDeliveryStatus.IsOpen(Status) ? NextAttemptAt : null,
+        DeliveredAt,
+        CreatedAt);
+}
+
+public sealed record NewWebhookDelivery(
+    string Id,
+    string WebhookId,
+    string ProjectId,
+    string OriginNode,
+    string EventId,
+    string EventType,
+    string Payload,
+    int MaxAttempts,
+    DateTimeOffset NextAttemptAt);
+
+public sealed record WebhookAttemptUpdate(
+    string Status,
+    int AttemptCount,
+    int? LastStatusCode,
+    string? LastError,
+    long DurationMs,
+    DateTimeOffset? NextAttemptAt,
+    DateTimeOffset? DeliveredAt);
+
+public readonly record struct WebhookInvalid(string Message);
+
+public readonly record struct WebhookNotFound(string Message);
+
+public readonly record struct WebhookLimitExceeded(string Message);
+
+public readonly record struct WebhookStorageFailure(string Message);
+
+public readonly record struct WebhookStoreReady(int Collections);
+
+public readonly record struct SsrfAllowed(Uri Uri);
+
+public readonly record struct SsrfBlocked(string Reason);
+
+public readonly record struct SsrfResolved(IReadOnlyList<IPAddress> Addresses);
+
+public readonly record struct WebhookAttemptDelivered(int StatusCode, long DurationMs);
+
+public readonly record struct WebhookAttemptRejected(int StatusCode, string Body, long DurationMs);
+
+public readonly record struct WebhookAttemptErrored(string Error, long DurationMs);
+
+public readonly union SsrfCheckOutcome(SsrfAllowed, SsrfBlocked);
+
+public readonly union SsrfResolveOutcome(SsrfResolved, SsrfBlocked);
+
+public readonly union WebhookCreateOutcome(CreatedWebhookResponse, WebhookInvalid, WebhookLimitExceeded, WebhookStorageFailure);
+
+public readonly union WebhookLookupOutcome(WebhookInfo, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookUpdateOutcome(WebhookInfo, WebhookInvalid, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookListOutcome(WebhookListResponse, WebhookStorageFailure);
+
+public readonly union WebhookDeleteOutcome(DeletedResponse, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookDeliveryListOutcome(WebhookDeliveryListResponse, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookTestOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookStoreInitOutcome(WebhookStoreReady, WebhookStorageFailure);
+
+public readonly union WebhookRecordOutcome(WebhookRecord, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookRecordsOutcome(IReadOnlyList<WebhookRecord>, WebhookStorageFailure);
+
+public readonly union WebhookCountOutcome(long, WebhookStorageFailure);
+
+public readonly union WebhookDeliveryOutcome(WebhookDeliveryRecord, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookDeliveriesOutcome(IReadOnlyList<WebhookDeliveryRecord>, WebhookStorageFailure);
+
+public readonly union WebhookAttemptOutcome(WebhookAttemptDelivered, WebhookAttemptRejected, WebhookAttemptErrored);
+
+public static class WebhookPayloads
+{
+    public static string NewEventId() => $"evt_{Ulid.NewUlid()}";
+
+    public static string NewDeliveryId() => Ulid.NewUlid().ToString();
+
+    public static string Serialize<TData>(string eventId, string eventType, string projectId, DateTimeOffset createdAt, TData data) =>
+        JsonSerializer.Serialize(
+            new WebhookEventEnvelope<TData>(eventId, eventType, projectId, createdAt, data),
+            TerraScale.Server.Infrastructure.ServerJson.Options);
+}

@@ -1,0 +1,63 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Webhooks;
+
+public readonly union UpdateWebhookResult(
+    WebhookInfo,
+    ApiBadRequest,
+    ApiUnauthorized,
+    ApiForbidden,
+    ApiNotFound,
+    ApiServiceUnavailable,
+    ApiInternalError);
+
+public sealed class UpdateWebhookEndpoint(RequestAuth auth, WebhookService? webhooks = null)
+    : Endpoint<UpdateWebhookRequest, UpdateWebhookResult>
+{
+    public override void Configure()
+    {
+        Patch("/projects/{projectId}/webhooks/{webhookId}");
+        AuthenticateInHandler();
+        Tags(WebhookEndpointSupport.Tag);
+    }
+
+    public override async ValueTask<UpdateWebhookResult> HandleAsync(UpdateWebhookRequest request, CancellationToken cancellationToken)
+    {
+        if (webhooks is null)
+        {
+            return WebhookEndpointSupport.Unavailable();
+        }
+
+        var projectId = WebhookEndpointSupport.RouteValue(HttpContext, "projectId");
+        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => WebhookEndpointSupport.From(denied) switch
+            {
+                ApiUnauthorized unauthorized => unauthorized,
+                ApiForbidden forbidden => forbidden,
+                ApiNotFound notFound => notFound,
+                ApiInternalError error => error,
+            },
+            AuthorizedProjectAccess project => await UpdateAsync(webhooks, project.Project.Id, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<UpdateWebhookResult> UpdateAsync(
+        WebhookService webhooks,
+        string projectId,
+        UpdateWebhookRequest request,
+        CancellationToken cancellationToken)
+    {
+        var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
+        var updated = await webhooks.UpdateAsync(projectId, webhookId, request, cancellationToken);
+        return updated switch
+        {
+            WebhookInfo info => info,
+            WebhookInvalid invalid => WebhookEndpointSupport.Invalid(invalid),
+            WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
+            WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
+        };
+    }
+}

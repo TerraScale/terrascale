@@ -1,0 +1,364 @@
+using System.Globalization;
+using System.Text.Json;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Webhooks;
+
+public sealed partial class WebhookStore(DocumentEngine engine)
+{
+    public const string WebhooksCollection = "webhooks";
+
+    public const string DeliveriesCollection = "webhook_deliveries";
+
+    public const int MaxUrlLength = WebhookSsrfGuard.MaxUrlLength;
+
+    public const int MaxDescriptionLength = 512;
+
+    public const int MaxListed = 200;
+
+    public const int CacheCapacity = BoundedLruCache<WebhookRecord[]>.DefaultCapacity;
+
+    private readonly Lock _cacheGate = new();
+    private readonly BoundedLruCache<WebhookRecord[]> _cache = new(CacheCapacity);
+    private long _cacheVersion;
+
+    public int CachedProjectCount => _cache.Count;
+
+    public async ValueTask<WebhookStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
+    {
+        var webhooks = await EnsureAsync(WebhooksDefinition(), cancellationToken);
+        if (webhooks is { } webhooksFailure)
+        {
+            return webhooksFailure;
+        }
+
+        var deliveries = await EnsureAsync(DeliveriesDefinition(), cancellationToken);
+        if (deliveries is { } deliveriesFailure)
+        {
+            return deliveriesFailure;
+        }
+
+        InvalidateAll();
+        return new WebhookStoreReady(2);
+    }
+
+    public bool TryGetCached(string projectId, out WebhookRecord[] records) => _cache.TryGet(projectId, out records);
+
+    public void Invalidate(string projectId)
+    {
+        lock (_cacheGate)
+        {
+            _cacheVersion++;
+            _cache.Remove(projectId);
+        }
+    }
+
+    public void InvalidateAll()
+    {
+        lock (_cacheGate)
+        {
+            _cacheVersion++;
+            _cache.Clear();
+        }
+    }
+
+    public async ValueTask<WebhookRecordsOutcome> GetProjectWebhooksAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (_cache.TryGet(projectId, out var cached))
+        {
+            return cached;
+        }
+
+        long version;
+        lock (_cacheGate)
+        {
+            version = _cacheVersion;
+        }
+
+        var listed = await ListWebhookRecordsAsync(projectId, cancellationToken);
+        return listed switch
+        {
+            IReadOnlyList<WebhookRecord> records => CacheProject(projectId, version, records),
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookRecordOutcome> InsertWebhookAsync(
+        string projectId,
+        string url,
+        WebhookSecret secret,
+        IReadOnlyList<string> events,
+        bool enabled,
+        string? description,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(secret);
+        var values = new Dictionary<string, object?>
+        {
+            ["project_id"] = projectId,
+            ["url"] = url,
+            ["secret_enc"] = secret.Encrypted,
+            ["secret_prefix"] = secret.Prefix,
+            ["events"] = events,
+            ["enabled"] = enabled,
+        };
+        if (!string.IsNullOrEmpty(description))
+        {
+            values["description"] = description;
+        }
+
+        var inserted = await engine.InsertDocumentAsync(
+            SystemStore.SystemDb,
+            WebhooksCollection,
+            SystemDocuments.BuildJson(values),
+            cancellationToken: cancellationToken);
+        Invalidate(projectId);
+        return inserted switch
+        {
+            StoredDocument document => ToWebhook(document),
+            CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
+            DocumentNotFound dnf => new WebhookStorageFailure($"Webhook '{dnf.Id}' vanished during insert."),
+            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
+            UniqueConstraintFailure u => new WebhookStorageFailure(u.Detail),
+            ForeignKeyFailure => new WebhookNotFound($"Project '{projectId}' not found."),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    public async ValueTask<WebhookRecordOutcome> GetWebhookAsync(string webhookId, CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDocumentId(webhookId))
+        {
+            return new WebhookNotFound($"Webhook '{webhookId}' not found.");
+        }
+
+        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument document => ToWebhook(document),
+            DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            EngineValidationFailure => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    public async ValueTask<WebhookRecordsOutcome> ListWebhookRecordsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var listed = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            WebhooksCollection,
+            new QueryRequest(Where: Eq("project_id", projectId), Limit: MaxListed),
+            cancellationToken);
+        return listed switch
+        {
+            QueryResponse response => response.Items.Select(ToWebhook).ToArray(),
+            CollectionNotFound => Array.Empty<WebhookRecord>(),
+            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    public async ValueTask<WebhookCountOutcome> CountWebhooksAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var listed = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            WebhooksCollection,
+            new QueryRequest(Where: Eq("project_id", projectId), Limit: 1),
+            cancellationToken);
+        return listed switch
+        {
+            QueryResponse response => response.Total,
+            CollectionNotFound => 0L,
+            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    public async ValueTask<WebhookRecordOutcome> UpdateWebhookAsync(
+        string projectId,
+        string webhookId,
+        Dictionary<string, object?> changes,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        var updated = await engine.UpdateDocumentAsync(
+            SystemStore.SystemDb,
+            WebhooksCollection,
+            webhookId,
+            SystemDocuments.BuildJson(changes),
+            partial: true,
+            cancellationToken: cancellationToken);
+        Invalidate(projectId);
+        return updated switch
+        {
+            StoredDocument document => ToWebhook(document),
+            DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
+            UniqueConstraintFailure u => new WebhookStorageFailure(u.Detail),
+            ForeignKeyFailure fk => new WebhookStorageFailure(fk.Detail),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    public async ValueTask<WebhookDeleteOutcome> DeleteWebhookAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken);
+        Invalidate(projectId);
+        return deleted switch
+        {
+            DocumentDeleted => new DeletedResponse(webhookId),
+            DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            ForeignKeyFailure fk => new WebhookStorageFailure(fk.Detail),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    private WebhookRecordsOutcome CacheProject(string projectId, long version, IReadOnlyList<WebhookRecord> records)
+    {
+        WebhookRecord[] snapshot = [.. records];
+        lock (_cacheGate)
+        {
+            if (version == _cacheVersion)
+            {
+                _cache.Set(projectId, snapshot);
+            }
+        }
+
+        return snapshot;
+    }
+
+    private async ValueTask<WebhookStorageFailure?> EnsureAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
+    {
+        var created = await engine.CreateCollectionAsync(SystemStore.SystemDb, request, cancellationToken);
+        return created switch
+        {
+            CollectionDefinition => null,
+            CollectionAlreadyExists => null,
+            EngineValidationFailure v => new WebhookStorageFailure($"Invalid {request.Name} schema: {v.Message}"),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    private static CreateCollectionRequest WebhooksDefinition() => new(
+        WebhooksCollection,
+        CollectionMode.Schema,
+        [
+            new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: "projects", OnDelete: OnDeleteAction.Cascade),
+            new FieldDefinition("url", FieldType.Text, Required: true, MaxLength: MaxUrlLength),
+            new FieldDefinition("secret_enc", FieldType.Text, Required: true),
+            new FieldDefinition("secret_prefix", FieldType.Text, Required: true),
+            new FieldDefinition("events", FieldType.Json, Required: true),
+            new FieldDefinition("enabled", FieldType.Bool, Required: true),
+            new FieldDefinition("description", FieldType.Text, MaxLength: MaxDescriptionLength),
+        ],
+        [
+            new IndexDefinition("webhooks_project", ["project_id"]),
+        ]);
+
+    private static CreateCollectionRequest DeliveriesDefinition() => new(
+        DeliveriesCollection,
+        CollectionMode.Schema,
+        [
+            new FieldDefinition("webhook_id", FieldType.Ref, Required: true, RefCollection: WebhooksCollection, OnDelete: OnDeleteAction.Cascade),
+            new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: "projects", OnDelete: OnDeleteAction.Cascade),
+            new FieldDefinition("origin_node", FieldType.Text, Required: true),
+            new FieldDefinition("event_id", FieldType.Text, Required: true),
+            new FieldDefinition("event_type", FieldType.Text, Required: true),
+            new FieldDefinition("payload", FieldType.Text, Required: true),
+            new FieldDefinition(
+                "status",
+                FieldType.Text,
+                Required: true,
+                AllowedValues:
+                [
+                    WebhookDeliveryStatus.Pending,
+                    WebhookDeliveryStatus.Retrying,
+                    WebhookDeliveryStatus.Delivered,
+                    WebhookDeliveryStatus.Failed,
+                ]),
+            new FieldDefinition("attempt_count", FieldType.Whole),
+            new FieldDefinition("max_attempts", FieldType.Whole),
+            new FieldDefinition("next_attempt_at", FieldType.DateTime),
+            new FieldDefinition("last_status_code", FieldType.Whole),
+            new FieldDefinition("last_error", FieldType.Text),
+            new FieldDefinition("last_duration_ms", FieldType.Whole),
+            new FieldDefinition("delivered_at", FieldType.DateTime),
+        ],
+        [
+            new IndexDefinition("webhook_deliveries_webhook", ["webhook_id"]),
+            new IndexDefinition("webhook_deliveries_due", ["origin_node", "status", "next_attempt_at"]),
+        ]);
+
+    public static string FormatTimestamp(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);
+
+    private static FilterNode Eq(string field, string value) =>
+        new(FilterOperator.Eq, field, SystemDocuments.ToElement(value));
+
+    private static WebhookRecord ToWebhook(StoredDocument document) => new(
+        document.Id,
+        SystemDocuments.ReadRequiredString(document, "project_id"),
+        SystemDocuments.ReadRequiredString(document, "url"),
+        SystemDocuments.ReadRequiredString(document, "secret_enc"),
+        SystemDocuments.ReadRequiredString(document, "secret_prefix"),
+        ReadEvents(document),
+        ReadBool(document, "enabled"),
+        SystemDocuments.ReadString(document, "description"),
+        document.CreatedAt,
+        document.UpdatedAt);
+
+    private static string[] ReadEvents(StoredDocument document)
+    {
+        if (!document.Data.TryGetValue("events", out var element))
+        {
+            return [];
+        }
+
+        if (element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } raw)
+        {
+            using var parsed = JsonDocument.Parse(raw);
+            return ReadStringArray(parsed.RootElement);
+        }
+
+        return ReadStringArray(element);
+    }
+
+    private static string[] ReadStringArray(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var items = new List<string>(element.GetArrayLength());
+        foreach (var item in element.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } value)
+            {
+                items.Add(value);
+            }
+        }
+
+        return [.. items];
+    }
+
+    private static bool ReadBool(StoredDocument document, string field) =>
+        document.Data.TryGetValue(field, out var element)
+        && (element.ValueKind == JsonValueKind.True
+            || (element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var number) && number != 0));
+
+    private static long? ReadNullableLong(StoredDocument document, string field) =>
+        document.Data.TryGetValue(field, out var element)
+        && element.ValueKind == JsonValueKind.Number
+        && element.TryGetInt64(out var value)
+            ? value
+            : null;
+}
