@@ -62,6 +62,7 @@ builder.Services.AddTerraScaleSecurity();
 builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleAnalytics();
 builder.Services.AddTerraScaleRealtime();
+builder.Services.AddTerraScaleAuthCleanup();
 builder.Services.AddTerraScaleEndpoints(options =>
 {
     options.Title = "TerraScale";
@@ -106,6 +107,7 @@ app.WireTerraScaleEngineTiering();
 app.UseTerraScaleTelemetry(config);
 app.UseTerraScaleAnalytics();
 app.UseTerraScaleSecurity();
+app.UseTerraScaleRequestQuota();
 app.UseTerraScaleReplication();
 app.UseTerraScaleRealtime();
 app.MapStaticAssets();

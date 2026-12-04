@@ -3,7 +3,11 @@ using Microsoft.Net.Http.Headers;
 
 namespace TerraScale.Endpoints;
 
-public sealed record ApiErrorBody(string Code, string Message);
+public sealed record ApiErrorBody(
+    string Code,
+    string Message,
+    string? RequestId = null,
+    IReadOnlyDictionary<string, string[]>? Errors = null);
 
 public sealed record ApiCreated<T>(string Location, T Value) : IEndpointResponse<ApiCreated<T>>
 {
@@ -198,7 +202,7 @@ internal static class ApiErrors
         ArgumentNullException.ThrowIfNull(httpContext);
         httpContext.Response.StatusCode = statusCode;
         return httpContext.Response.WriteAsJsonAsync(
-            new ApiErrorBody(code, message),
+            new ApiErrorBody(code, message, httpContext.TraceIdentifier),
             EndpointJson.GetTypeInfo<ApiErrorBody>(httpContext.RequestServices),
             contentType: null);
     }

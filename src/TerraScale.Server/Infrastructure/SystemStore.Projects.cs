@@ -65,7 +65,18 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<DeleteRecordOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
+    public async ValueTask<ProjectDeleteOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var deleted = await DeleteProjectCoreAsync(projectId, cancellationToken);
+        return deleted switch
+        {
+            bool done => done,
+            SystemNotFound nf => nf,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<DeleteRecordOutcome> DeleteProjectCoreAsync(string projectId, CancellationToken cancellationToken)
     {
         var buckets = await ListBucketsAsync(projectId, cancellationToken);
         if (buckets is SystemStorageError bucketFailure)

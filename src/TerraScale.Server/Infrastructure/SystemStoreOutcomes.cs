@@ -8,6 +8,8 @@ public readonly record struct SystemValidation(string Message);
 
 public readonly record struct SystemStorageError(string Message);
 
+public readonly record struct SystemBusy(string Message);
+
 public readonly union RegisterOutcome(AuthResponse, SystemConflict, SystemValidation, SystemStorageError);
 
 public readonly union LoginOutcome(AuthResponse, SystemValidation, SystemStorageError);
@@ -39,3 +41,5 @@ public readonly union ObjectRecordOutcome(ObjectInfo, SystemStorageError);
 public readonly union ObjectListOutcome(IReadOnlyList<ObjectInfo>, SystemStorageError);
 
 public readonly union DeleteRecordOutcome(bool, SystemNotFound, SystemStorageError);
+
+public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemBusy, SystemStorageError);

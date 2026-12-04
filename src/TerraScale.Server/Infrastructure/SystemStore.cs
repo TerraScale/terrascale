@@ -218,7 +218,8 @@ public sealed partial class SystemStore(
                 QueryResponse resp when resp.Items.Count == 1 => new AuthenticatedApiKey(
                     resp.Items[0].Id,
                     GetString(resp.Items[0], "project_id"),
-                    GetString(resp.Items[0], "name")),
+                    GetString(resp.Items[0], "name"),
+                    ApiKeyScopes.All),
                 QueryResponse => new UnauthorizedCaller("Invalid API key."),
                 CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
                 EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),

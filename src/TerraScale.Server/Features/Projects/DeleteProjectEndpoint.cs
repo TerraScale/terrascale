@@ -34,6 +34,7 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         {
             bool => Results.Json(new DeletedResponse(projectId), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
+            SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
