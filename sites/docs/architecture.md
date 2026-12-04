@@ -113,7 +113,7 @@ Every database write responds with `X-TerraScale-Bookmark: {originNode}:{seq}:{h
 | --- | --- |
 | `/` | Landing page |
 | `/login`, `/register` | Email and password, or Google and GitHub when configured |
-| `/app` | Console: projects, API keys, OAuth clients, databases, collections, documents, files and billing |
+| `/app` | Console: projects, API keys, OAuth clients, databases, collections, documents, files, billing, analytics, webhooks and cluster health |
 | `/oauth/consent` | Consent screen for third-party OAuth clients |
 | `/api/docs` | Interactive Scalar reference for every endpoint |
 | `/openapi/terrascale.json` | The OpenAPI document behind `/api/docs` |

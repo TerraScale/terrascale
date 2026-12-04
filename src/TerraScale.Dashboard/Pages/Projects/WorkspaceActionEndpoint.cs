@@ -82,7 +82,7 @@ public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, Dashboa
             HttpContext,
             TabKey,
             scope => ValueTask.FromResult(live.Stream(
-                scope.ProjectId,
+                scope,
                 (writer, trigger, ct) => RenderAsync(writer, scope, view, trigger, ct),
                 change => Accepts(change, view))),
             cancellationToken);

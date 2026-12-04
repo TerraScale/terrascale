@@ -1,6 +1,6 @@
 namespace TerraScale.Dashboard.Runtime;
 
-public sealed record DashboardLiveEvent(string Kind, string? ProjectId, string? Database, string? Collection);
+public sealed record DashboardLiveEvent(string Kind, string? ProjectId, string? Database, string? Collection, string? OwnerId = null);
 
 public static class DashboardLiveKinds
 {
@@ -19,5 +19,5 @@ public static class DashboardLiveKinds
 
 public interface IDashboardLiveSource
 {
-    IDisposable Subscribe(string? projectId, Action<DashboardLiveEvent> onEvent);
+    IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent);
 }

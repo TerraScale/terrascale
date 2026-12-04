@@ -33,7 +33,7 @@
     public RenderFragment? ChildContent { get; set; }
 
     private string StreamExpression =>
-        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retryInterval: 1500, retryScaler: 2, retryMaxWaitMs: 30000, retryMaxCount: 1000}})";
+        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 1000}})";
 
     private Dictionary<string, object>? PollAttributes
     {

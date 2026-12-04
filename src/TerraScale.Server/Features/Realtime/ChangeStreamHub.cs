@@ -18,6 +18,7 @@ public sealed partial class ChangeStreamHub : IDisposable
     private readonly ILogger<ChangeStreamHub> _logger;
     private readonly ConcurrentDictionary<string, RealtimeSubscription[]> _topics = new(StringComparer.Ordinal);
     private readonly Lock _topicLock = new();
+    private readonly SystemChangeScopes _systemScopes = new();
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
     private int _activeSubscribers;
@@ -237,6 +238,11 @@ public sealed partial class ChangeStreamHub : IDisposable
             if (ToPayload(databaseKey, entry, includeDocument: !isSystem) is not { } payload)
             {
                 continue;
+            }
+
+            if (isSystem)
+            {
+                payload = payload with { SystemScope = _systemScopes.Resolve(payload.Collection, payload.DocumentId, payload.EventType, entry.Payload) };
             }
 
             Publish(collectionSubscribers, payload);

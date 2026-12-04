@@ -13,9 +13,13 @@ public static class DashboardUrls
             && raw[0] == '/'
             && (raw.Length == 1 || (raw[1] != '/' && raw[1] != '\\'))
             && !raw.Contains('\\', StringComparison.Ordinal)
-            && raw.AsSpan().IndexOfAny('\r', '\n') < 0
+            && !raw.Any(char.IsControl)
+            && !PathOf(raw).Contains("//", StringComparison.Ordinal)
             ? raw
             : fallback;
+
+    private static ReadOnlySpan<char> PathOf(string raw) =>
+        raw.AsSpan(0, raw.AsSpan().IndexOfAny('?', '#') is var end and >= 0 ? end : raw.Length);
 
     public static string WithNext(string path, string next) =>
         string.Equals(next, AppHome, StringComparison.Ordinal) ? path : $"{path}?next={Uri.EscapeDataString(next)}";

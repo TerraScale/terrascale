@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
@@ -30,7 +31,7 @@ public static class SecurityRegistration
     {
         public IServiceCollection AddTerraScaleSecurity()
         {
-            services.AddSingleton(SecurityConfig.FromEnvironment());
+            services.TryAddSingleton(SecurityConfig.FromEnvironment());
             services.AddSingleton<LocalRateLimiter>();
             services.AddSingleton<CookieCsrfMiddleware>();
             services.AddSingleton<OAuthConsentTokens>();

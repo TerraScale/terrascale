@@ -77,7 +77,7 @@
                     <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)">Reset</a>
                 </div>
             </form>
-            <form action="#" method="post" class="card stack-sm" id="explorer-insert" data-ignore-morph data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
+            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="explorer-insert" data-ignore-morph data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
                 <strong>Insert document</strong>
                 <ExplorerStateFields State="@Model.State" />
                 <label class="field">

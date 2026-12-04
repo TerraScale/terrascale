@@ -11,10 +11,11 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
 
     public static readonly TimeSpan Heartbeat = TimeSpan.FromSeconds(15);
 
-    public DatastarResponse Stream(string? projectId, DashboardLiveRender render, Func<DashboardLiveEvent, bool>? filter = null)
+    public DatastarResponse Stream(DashboardTabScope scope, DashboardLiveRender render, Func<DashboardLiveEvent, bool>? filter = null)
     {
+        ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, projectId, render, filter, cancellationToken));
+        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, cancellationToken));
     }
 
     public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render)
@@ -27,6 +28,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
     private async ValueTask RunAsync(
         DatastarWriter writer,
         string? projectId,
+        string userId,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
         CancellationToken cancellationToken)
@@ -37,7 +39,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
             SingleReader = true,
             SingleWriter = false,
         });
-        using var subscription = source.Subscribe(projectId, live =>
+        using var subscription = source.Subscribe(projectId, userId, live =>
         {
             if (filter is null || filter(live))
             {
@@ -49,8 +51,8 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
             await render(writer, null, cancellationToken);
             while (!cancellationToken.IsCancellationRequested)
             {
-                using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                wait.CancelAfter(Heartbeat);
+                using var heartbeat = new CancellationTokenSource(Heartbeat, timeProvider);
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, heartbeat.Token);
                 var signalled = await WaitAsync(pending.Reader, wait.Token, cancellationToken);
                 if (!signalled)
                 {

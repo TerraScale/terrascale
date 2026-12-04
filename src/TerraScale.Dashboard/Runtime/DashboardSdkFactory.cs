@@ -3,6 +3,7 @@ namespace TerraScale.Dashboard.Runtime;
 public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, DashboardOptions options)
 {
     public const string HttpClientName = "TerraScale.Dashboard";
+    public const string UploadHttpClientName = "TerraScale.Dashboard.Upload";
     public const string BookmarkQuery = "bookmark";
 
     private const string ForwardedForHeader = "X-Forwarded-For";
@@ -23,6 +24,12 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
 
     public TerraScaleClient ForSession(HttpContext context) =>
         SessionToken(context) is { } token ? Resolve(context, token) : Resolve(context, AnonymousKey);
+
+    public TerraScaleClient ForUpload(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return Create(context, SessionToken(context), UploadHttpClientName);
+    }
 
     public static string? SessionToken(HttpContext context) => DashboardCookies.Read(context, DashboardCookies.Session);
 
@@ -45,7 +52,7 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
             return client;
         }
 
-        client = Create(context, token.Length == 0 ? null : token);
+        client = Create(context, token.Length == 0 ? null : token, HttpClientName);
         clients[token] = client;
         return client;
     }
@@ -57,9 +64,10 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
         return clients;
     }
 
-    private TerraScaleClient Create(HttpContext context, string? token)
+    private TerraScaleClient Create(HttpContext context, string? token, string httpClientName)
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        headers[DashboardOptions.ConsoleHeader] = options.ConsoleSecret;
         if (context.Connection.RemoteIpAddress is { } address)
         {
             headers[ForwardedForHeader] = address.ToString();
@@ -69,7 +77,7 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
         var client = new TerraScaleClient(new TerraScaleClientOptions
         {
             BaseUrl = options.ApiBaseUri,
-            HttpClient = httpClientFactory.CreateClient(HttpClientName),
+            HttpClient = httpClientFactory.CreateClient(httpClientName),
             Token = token,
             Bookmark = bookmark,
             DefaultHeaders = headers,

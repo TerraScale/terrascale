@@ -5,7 +5,7 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Explorer;
 
-public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes) : EndpointWithoutRequest<DatastarResponse>
+public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
 {
     private const int MaxFeedItems = 40;
     private const string StatusSignal = "explorerFeedStatus";
@@ -27,7 +27,7 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes) : EndpointWi
         return scopes.RespondAsync(HttpContext, ExplorerView.Key, scope => ValueTask.FromResult(Open(scope, state)), cancellationToken);
     }
 
-    private static DatastarResponse Open(DashboardTabScope scope, ExplorerState state)
+    private DatastarResponse Open(DashboardTabScope scope, ExplorerState state)
     {
         if (scope.ProjectId is not { Length: > 0 } projectId || state.Database.Length == 0 || state.Collection.Length == 0)
         {
@@ -46,15 +46,17 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes) : EndpointWi
         });
     }
 
-    private static async ValueTask PumpAsync(DatastarWriter writer, CollectionSubscription subscription, CancellationToken cancellationToken)
+    private async ValueTask PumpAsync(DatastarWriter writer, CollectionSubscription subscription, CancellationToken cancellationToken)
     {
         await using (subscription)
         {
             await StatusAsync(writer, $"Live · {subscription.Database}.{subscription.Collection}", cancellationToken);
             try
             {
-                await foreach (var change in subscription.ReadAllAsync(cancellationToken))
+                await using var changes = subscription.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
+                while (await NextAsync(writer, changes, cancellationToken))
                 {
+                    var change = changes.Current;
                     await writer.RemoveElementsAsync("#explorer-live-empty", cancellationToken);
                     await writer.PatchComponentAsync<LiveFeedItem>(
                         DashboardResponses.Parameters((nameof(LiveFeedItem.Change), change)),
@@ -72,6 +74,27 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes) : EndpointWi
 
             var reason = subscription.End is { } end ? Reason(end) : "stream ended";
             await StatusAsync(writer, $"Feed closed: {reason}", cancellationToken);
+        }
+    }
+
+    private async ValueTask<bool> NextAsync(
+        DatastarWriter writer,
+        IAsyncEnumerator<CollectionChangeEvent> changes,
+        CancellationToken cancellationToken)
+    {
+        var next = changes.MoveNextAsync().AsTask();
+        while (true)
+        {
+            using var beat = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var delay = Task.Delay(DashboardLiveFeed.Heartbeat, timeProvider, beat.Token);
+            var finished = await Task.WhenAny(next, delay);
+            if (finished == next || cancellationToken.IsCancellationRequested)
+            {
+                await beat.CancelAsync();
+                return await next;
+            }
+
+            await writer.HeartbeatAsync(cancellationToken);
         }
     }
 

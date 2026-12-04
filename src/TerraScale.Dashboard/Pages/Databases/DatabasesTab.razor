@@ -11,7 +11,7 @@
         <div class="split-sidebar stack">
             <section class="card stack" id="databases-create">
                 <h3 class="card-title">Create database</h3>
-                <form action="#" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+                <form action="@Model.ActionUrl("create")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
                     <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
                     <button type="submit" class="btn btn-primary btn-sm">Create</button>
                 </form>
@@ -29,7 +29,7 @@
                             <div class="muted">@DashboardFormat.Date(database.CreatedAt)</div>
                         </td>
                         <td>
-                            <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete database {database.Name} and every collection in it?")">
+                            <form action="@Model.ActionUrl("delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete database {database.Name} and every collection in it?")">
                                 <input type="hidden" name="db" value="@database.Name" />
                                 <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                             </form>

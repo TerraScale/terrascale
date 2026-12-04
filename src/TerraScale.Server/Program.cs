@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http.Features;
 using System.Text.Json.Serialization.Metadata;
 using TerraScale.Dashboard;
 using TerraScale.Dashboard.Runtime;
@@ -16,6 +17,7 @@ using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
 var config = ServerConfig.FromEnvironment();
+var security = SecurityConfig.FromEnvironment();
 
 var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
 {
@@ -26,6 +28,9 @@ builder.WebHost.UseStaticWebAssets();
 builder.AddTerraScaleTelemetry(config);
 builder.WebHost.UseUrls($"http://0.0.0.0:{config.Port}");
 
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = DashboardOptions.RequestBodyLimit(security.MaxObjectBytes));
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = DashboardOptions.MultipartBodyLimit(security.MaxObjectBytes));
+
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
@@ -33,6 +38,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 });
 
 builder.Services.AddSingleton(config);
+builder.Services.AddSingleton(security);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node));
 builder.Services.AddSingleton<CryptoService>();
@@ -69,7 +75,8 @@ builder.Services.AddTerraScaleDashboard(DashboardOptions.ForLoopback(
     config.Node,
     config.Google.IsConfigured,
     config.GitHub.IsConfigured,
-    config.Stripe.IsConfigured));
+    config.Stripe.IsConfigured,
+    security.MaxObjectBytes));
 builder.Services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();
 builder.Services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
 

@@ -23,7 +23,7 @@ public sealed record DatabasesModel(
 {
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(DatabasesView.Key, action, ProjectId);
 
-    public string SelectUrl(string database) => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(DatabasesView.Key, ProjectId), ("db", database));
+    public string SelectUrl(string database) => DatabasesView.SelectUrl(ProjectId, database);
 
     public string ExplorerUrl(string database, string? collection) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl("explorer", ProjectId), ("db", database), ("col", collection));
@@ -36,6 +36,9 @@ public static class DatabasesView
 {
     public const string Key = "databases";
     public const string DatabaseField = "db";
+
+    public static string SelectUrl(string projectId, string database) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,

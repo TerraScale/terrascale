@@ -11,14 +11,14 @@
     {
         @foreach (var document in page.Items)
         {
-            <article class="card stack-sm" data-document-id="@document.Id">
+            <article class="card stack-sm" id="@($"doc-{document.Id}")" data-document-id="@document.Id">
                 <div class="row-between">
                     <div class="row">
                         <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@($"id {document.Id}")" />
                         <Badge Tone="@DashboardTones.Muted" Mono="true" Title="createdAt" Text="@($"createdAt {DashboardFormat.Date(document.CreatedAt)}")" />
                         <Badge Tone="@DashboardTones.Info" Mono="true" Title="updatedAt" Text="@($"updatedAt {DashboardFormat.Date(document.UpdatedAt)}")" />
                     </div>
-                    <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete document {document.Id}?")">
+                    <form action="@Model.ActionUrl("delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete document {document.Id}?")">
                         <ExplorerStateFields State="@Model.State" />
                         <input type="hidden" name="id" value="@document.Id" />
                         <button type="submit" class="btn btn-danger btn-sm">Delete</button>
@@ -35,9 +35,9 @@
                         <pre class="code-block"><code>@json</code></pre>
                     </div>
                 }
-                <details>
+                <details id="@($"doc-edit-{document.Id}")" data-preserve-attr="open">
                     <summary class="muted">Edit with PATCH</summary>
-                    <form action="#" method="post" class="stack-sm" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("update"))">
+                    <form action="@Model.ActionUrl("update")" method="post" class="stack-sm" id="@($"doc-edit-form-{document.Id}")" data-ignore-morph data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("update"))">
                         <ExplorerStateFields State="@Model.State" />
                         <input type="hidden" name="id" value="@document.Id" />
                         <textarea class="textarea mono" name="json" rows="6" required>@ExplorerSamples.Editable(document, Model.State.Include)</textarea>

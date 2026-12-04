@@ -139,7 +139,7 @@ internal sealed class SseResult(Func<SseClient, CancellationToken, Task> handler
         var response = httpContext.Response;
         var cancellationToken = httpContext.RequestAborted;
         response.ContentType = "text/event-stream";
-        response.Headers.CacheControl = "no-cache";
+        response.Headers.CacheControl = "no-cache, no-store";
         response.Headers["X-Accel-Buffering"] = "no";
         if (httpContext.Request.Protocol == HttpProtocol.Http11)
         {

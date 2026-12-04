@@ -9,7 +9,7 @@ public sealed class ProjectsTabEndpoint(DashboardTabScopes scopes, TimeProvider 
     protected override string TabKey => ProjectsView.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        ProjectsView.RenderAsync(writer, scope, timeProvider.GetUtcNow(), null, null, null, cancellationToken);
+        ProjectsView.RenderAsync(writer, scope, timeProvider.GetUtcNow(), null, null, cancellationToken);
 }
 
 public sealed class ProjectsStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TimeProvider timeProvider)
@@ -18,7 +18,8 @@ public sealed class ProjectsStreamEndpoint(DashboardTabScopes scopes, DashboardL
     protected override string TabKey => ProjectsView.Key;
 
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) =>
-        live.Kind is DashboardLiveKinds.SystemChange or DashboardLiveKinds.ProjectDeleted or DashboardLiveKinds.DatabaseDeleted;
+        live.Kind is DashboardLiveKinds.ProjectDeleted
+            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "projects");
 
     protected override ValueTask RenderAsync(
         DatastarWriter writer,
@@ -26,7 +27,7 @@ public sealed class ProjectsStreamEndpoint(DashboardTabScopes scopes, DashboardL
         WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken) =>
-        ProjectsView.RenderAsync(writer, scope, timeProvider.GetUtcNow(), trigger, null, null, cancellationToken);
+        ProjectsView.RenderAsync(writer, scope, timeProvider.GetUtcNow(), trigger, null, cancellationToken);
 }
 
 public sealed class ProjectsCreateEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
@@ -146,13 +147,23 @@ public sealed class ProjectsSeedStarterEndpoint(DashboardTabScopes scopes, TimeP
         var targetScope = scope with { ProjectId = target };
         return seeded switch
         {
-            StarterSeedReport report => WorkspaceResponses.Success(
-                "Starter demo seeded",
-                $"{report.Customers} customers, {report.Orders} orders and {report.Events} events in '{report.Database}'.",
-                ProjectsView.For(targetScope, timeProvider, report)),
+            StarterSeedReport report => Seeded(targetScope, target, report),
             StarterSeedFailed failed => WorkspaceResponses.Failure(
                 DashboardErrorMapper.Map(failed.Failure) with { Title = $"Seeding stopped at {failed.Step}" },
                 ProjectsView.For(targetScope, timeProvider)),
         };
     }
+
+    private DatastarResponse Seeded(DashboardTabScope targetScope, string target, StarterSeedReport report) =>
+        DatastarResults.Stream(async (writer, ct) =>
+        {
+            await ProjectsView.For(targetScope, timeProvider)(writer, null, ct);
+            await ProjectsView.PatchSeedReportAsync(writer, report, target, ct);
+            await DashboardResponses.PatchToastAsync(
+                writer,
+                DashboardTones.Ok,
+                $"{report.Customers} customers, {report.Orders} orders and {report.Events} events in '{report.Database}'.",
+                "Starter demo seeded",
+                ct);
+        });
 }

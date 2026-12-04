@@ -21,7 +21,8 @@ public sealed class ExplorerStreamEndpoint(DashboardTabScopes scopes, DashboardL
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(live);
-        if (live.Kind is DashboardLiveKinds.SystemChange or DashboardLiveKinds.DatabaseDeleted or DashboardLiveKinds.ProjectDeleted)
+        if (live.Kind is DashboardLiveKinds.DatabaseDeleted or DashboardLiveKinds.ProjectDeleted
+            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases"))
         {
             return true;
         }
@@ -70,21 +71,11 @@ public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, TimeProvide
             return WorkspaceResponses.Failure(error, (writer, banner, ct) => PatchAsync(writer, model with { Error = banner }, ct));
         }
 
-        return DatastarResults.Stream(async (writer, ct) =>
-        {
-            await PatchAsync(writer, model, ct);
-            await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, Summary(model), "Query complete", ct);
-            await writer.RedirectAsync(pageUrl, ct);
-        });
+        return DatastarResults.Redirect(pageUrl);
     }
 
     private static ValueTask PatchAsync(DatastarWriter writer, ExplorerModel model, CancellationToken cancellationToken) =>
         DashboardResponses.PatchTabAsync<ExplorerTab>(writer, DashboardResponses.Parameters((nameof(ExplorerTab.Model), model)), cancellationToken);
-
-    private static string Summary(ExplorerModel model) =>
-        model.Page is { } page
-            ? $"{page.Items.Count} of {DashboardFormat.Count(page.Total)} documents from {model.State.Collection}{(model.State.Include.Count > 0 ? $" including {model.State.IncludeText}" : string.Empty)}."
-            : "No collection selected.";
 }
 
 public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)

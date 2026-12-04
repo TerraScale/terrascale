@@ -17,7 +17,6 @@ public sealed partial class ServerDashboardLiveSource(
         "api_keys",
         "databases",
         "buckets",
-        "objects",
         "oauth_clients",
         "subscriptions",
         "plans",
@@ -25,35 +24,32 @@ public sealed partial class ServerDashboardLiveSource(
         "webhook_deliveries",
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    public IDisposable Subscribe(string? projectId, Action<DashboardLiveEvent> onEvent)
+    public IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent)
     {
         ArgumentNullException.ThrowIfNull(onEvent);
-        var scope = projectId is { Length: > 0 } ? projectId : null;
+        var audience = new LiveAudience(projectId is { Length: > 0 } ? projectId : null, userId is { Length: > 0 } ? userId : null);
         var subscription = new LiveSubscription();
         subscription.Add(bus.Subscribe(platformEvent =>
         {
-            if (ToLive(platformEvent) is { } live && Matches(live, scope))
+            if (ToLive(platformEvent) is { } live && audience.Accepts(live))
             {
                 onEvent(live);
             }
         }));
         subscription.Add(metrics.SubscribeProjectMetrics(flushed =>
         {
-            if (scope is null || string.Equals(flushed, scope, StringComparison.Ordinal))
+            if (audience.ProjectId is { } scope && string.Equals(flushed, scope, StringComparison.Ordinal))
             {
                 onEvent(new DashboardLiveEvent(DashboardLiveKinds.MetricsFlushed, flushed, null, null));
             }
         }));
-        if (scope is not null)
+        if (audience.ProjectId is { } project)
         {
-            _ = Attach(subscription, hub.SubscribeProject(scope), payload =>
-                new DashboardLiveEvent(DocumentKind(payload.EventType), scope, payload.Database, payload.Collection));
+            _ = Attach(subscription, hub.SubscribeProject(project), payload =>
+                new DashboardLiveEvent(DocumentKind(payload.EventType), project, payload.Database, payload.Collection));
         }
 
-        _ = Attach(subscription, hub.SubscribeSystem(), payload =>
-            DashboardSystemCollections.Contains(payload.Collection)
-                ? new DashboardLiveEvent(DashboardLiveKinds.SystemChange, scope, null, payload.Collection)
-                : null);
+        _ = Attach(subscription, hub.SubscribeSystem(), payload => SystemLive(payload, audience));
         return subscription;
 
         bool Attach(LiveSubscription owner, SubscribeOutcome outcome, Func<RealtimeChangePayload, DashboardLiveEvent?> map) => outcome switch
@@ -61,6 +57,18 @@ public sealed partial class ServerDashboardLiveSource(
             RealtimeSubscription realtime => owner.Start(realtime, token => PumpAsync(realtime, map, onEvent, token)),
             RealtimeCapacityExceeded exceeded => SkipTopic(exceeded),
         };
+    }
+
+    public static DashboardLiveEvent? SystemLive(RealtimeChangePayload payload, LiveAudience audience)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        if (!DashboardSystemCollections.Contains(payload.Collection) || payload.SystemScope is not { } scope)
+        {
+            return null;
+        }
+
+        var live = new DashboardLiveEvent(DashboardLiveKinds.SystemChange, scope.ProjectId, null, payload.Collection, scope.OwnerId);
+        return scope.Global || audience.Accepts(live) ? live : null;
     }
 
     private bool SkipTopic(RealtimeCapacityExceeded exceeded)
@@ -105,13 +113,10 @@ public sealed partial class ServerDashboardLiveSource(
         FileUploadedEvent uploaded => new DashboardLiveEvent(DashboardLiveKinds.FileUploaded, uploaded.ProjectId, null, uploaded.Bucket),
         FileDeletedEvent deleted => new DashboardLiveEvent(DashboardLiveKinds.FileDeleted, deleted.ProjectId, null, deleted.Bucket),
         BackupCompletedEvent backup => new DashboardLiveEvent(DashboardLiveKinds.BackupCompleted, backup.ProjectId, backup.DatabaseId, null),
-        BillingUpdatedEvent => new DashboardLiveEvent(DashboardLiveKinds.BillingUpdated, null, null, null),
+        BillingUpdatedEvent billing => new DashboardLiveEvent(DashboardLiveKinds.BillingUpdated, null, null, null, billing.UserId),
         DatabaseDeletedEvent database => new DashboardLiveEvent(DashboardLiveKinds.DatabaseDeleted, database.ProjectId, database.DatabaseId, null),
         ProjectDeletedEvent project => new DashboardLiveEvent(DashboardLiveKinds.ProjectDeleted, project.ProjectId, null, null),
     };
-
-    private static bool Matches(DashboardLiveEvent live, string? scope) =>
-        scope is null || live.ProjectId is null || string.Equals(live.ProjectId, scope, StringComparison.Ordinal);
 
     [LoggerMessage(EventId = 7301, Level = LogLevel.Warning, Message = "Dashboard live feed skipped a realtime topic because {MaxSubscribers} subscribers are active")]
     private static partial void LogCapacity(ILogger logger, int maxSubscribers);
@@ -119,14 +124,23 @@ public sealed partial class ServerDashboardLiveSource(
     [LoggerMessage(EventId = 7302, Level = LogLevel.Warning, Message = "Dashboard live feed pump stopped")]
     private static partial void LogPumpFailed(ILogger logger, Exception exception);
 
+    public sealed record LiveAudience(string? ProjectId, string? UserId)
+    {
+        public bool Accepts(DashboardLiveEvent live)
+        {
+            ArgumentNullException.ThrowIfNull(live);
+            var projectMatch = live.ProjectId is { } project && ProjectId is { } scope && string.Equals(project, scope, StringComparison.Ordinal);
+            var ownerMatch = live.OwnerId is { } owner && UserId is { } user && string.Equals(owner, user, StringComparison.Ordinal);
+            return projectMatch || ownerMatch;
+        }
+    }
+
     private sealed class LiveSubscription : IDisposable
     {
         private readonly Lock _gate = new();
         private readonly CancellationTokenSource _cancellation = new();
         private readonly List<IDisposable> _resources = [];
         private bool _disposed;
-
-        private readonly List<Task> _pumps = [];
 
         public void Add(IDisposable resource)
         {
@@ -152,7 +166,7 @@ public sealed partial class ServerDashboardLiveSource(
                     return false;
                 }
 
-                _pumps.Add(pump(_cancellation.Token));
+                _ = pump(_cancellation.Token);
                 return true;
             }
         }
@@ -170,7 +184,6 @@ public sealed partial class ServerDashboardLiveSource(
                 _disposed = true;
                 resources = [.. _resources];
                 _resources.Clear();
-                _pumps.Clear();
             }
 
             _cancellation.Cancel();

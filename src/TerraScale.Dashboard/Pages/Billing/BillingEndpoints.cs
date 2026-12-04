@@ -32,7 +32,7 @@ public sealed class BillingStreamEndpoint(DashboardTabScopes scopes, DashboardLi
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
         scopes.RespondAsync(HttpContext, BillingView.Key, scope => ValueTask.FromResult(live.Stream(
-            scope.ProjectId,
+            scope,
             (writer, trigger, ct) => BillingView.RenderAsync(writer, scope, options, trigger, timeProvider.GetUtcNow(), ct),
             BillingView.Relevant)), cancellationToken);
 }
@@ -66,7 +66,7 @@ public sealed class BillingCheckoutActionEndpoint(DashboardTabScopes scopes, Das
             cancellationToken);
         return outcome switch
         {
-            CheckoutSession session => DatastarResults.Redirect(session.Url),
+            CheckoutSession session => BillingRedirects.To(session.Url, "Stripe checkout"),
             ApiFailure failure => Failed(failure),
         };
     }
@@ -98,7 +98,7 @@ public sealed class BillingPortalActionEndpoint(DashboardTabScopes scopes, Dashb
         var outcome = await scope.Client.Billing.CreatePortalSessionAsync(BillingView.BillingPageUri(options, scope.ProjectId, null), cancellationToken);
         return outcome switch
         {
-            BillingPortalSession portal => DatastarResults.Redirect(portal.Url),
+            BillingPortalSession portal => BillingRedirects.To(portal.Url, "Stripe billing portal"),
             ApiFailure failure => Failed(failure),
         };
     }
@@ -110,4 +110,17 @@ public sealed class BillingPortalActionEndpoint(DashboardTabScopes scopes, Dashb
             ? DashboardResponses.Toast(DashboardTones.Info, $"The Stripe billing portal is not available yet. {error.Message}", "Billing portal unavailable")
             : DashboardResponses.Toast(error.Tone, error.Message, error.Title);
     }
+}
+
+public static class BillingRedirects
+{
+    public static bool IsSafe(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && string.IsNullOrEmpty(uri.UserInfo)
+        && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
+
+    public static DatastarResponse To(string? url, string destination) =>
+        IsSafe(url)
+            ? DatastarResults.Redirect(url!)
+            : DashboardResponses.Toast(DashboardTones.Danger, $"{destination} returned an unsafe redirect URL.", "Redirect blocked");
 }

@@ -20,6 +20,9 @@ public sealed record RealtimeChangePayload(
     [JsonIgnore]
     public string EventId => FormatEventId(Seq, Hlc);
 
+    [JsonIgnore]
+    public SystemChangeScope? SystemScope { get; init; }
+
     public static string FormatEventId(long seq, long hlc) =>
         string.Create(CultureInfo.InvariantCulture, $"{seq}:{hlc}");
 }

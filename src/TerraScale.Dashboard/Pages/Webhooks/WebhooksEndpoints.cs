@@ -40,7 +40,7 @@ public sealed class WebhooksStreamEndpoint(DashboardTabScopes scopes, DashboardL
         {
             WebhooksView.Remember(HttpContext, scope);
             return ValueTask.FromResult(live.Stream(
-                scope.ProjectId,
+                scope,
                 (writer, trigger, ct) => WebhooksView.RenderAsync(writer, scope, trigger, timeProvider.GetUtcNow(), ct),
                 WebhooksView.Relevant));
         }, cancellationToken);

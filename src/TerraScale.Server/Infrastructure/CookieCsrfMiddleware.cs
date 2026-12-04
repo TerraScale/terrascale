@@ -1,3 +1,5 @@
+using TerraScale.Dashboard.Runtime;
+
 namespace TerraScale.Server.Infrastructure;
 
 public readonly record struct CsrfTrusted(string Source);
@@ -15,7 +17,7 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
         var request = context.Request;
-        if (!IsUnsafeMethod(request.Method) || HasBearer(request) || !HasSessionCookie(request))
+        if (!IsUnsafeMethod(request.Method) || HasBearer(request) || (!HasSessionCookie(request) && !IsBrowserAuthForm(request)))
         {
             return next(context);
         }
@@ -92,6 +94,15 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
     {
         var header = request.Headers.Authorization.ToString();
         return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && header["Bearer ".Length..].Trim().Length > 0;
+    }
+
+    public static bool IsBrowserAuthForm(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return HttpMethods.IsPost(request.Method)
+            && (request.Path.Equals(DashboardUrls.Login, StringComparison.OrdinalIgnoreCase)
+                || request.Path.Equals(DashboardUrls.Register, StringComparison.OrdinalIgnoreCase)
+                || request.Path.Equals(DashboardUrls.Logout, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool HasSessionCookie(HttpRequest request) =>

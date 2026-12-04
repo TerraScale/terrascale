@@ -19,7 +19,7 @@ public sealed record FilesModel(
 {
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(FilesView.Key, action, ProjectId);
 
-    public string SelectUrl(string bucket) => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(FilesView.Key, ProjectId), (FilesView.BucketField, bucket));
+    public string SelectUrl(string bucket) => FilesView.SelectUrl(ProjectId, bucket);
 
     public string DownloadUrl(string bucket, string key) =>
         $"/projects/{Uri.EscapeDataString(ProjectId)}/buckets/{Uri.EscapeDataString(bucket)}/objects/{WorkspaceExpressions.PathSegments(key)}";
@@ -29,6 +29,9 @@ public static class FilesView
 {
     public const string Key = "files";
     public const string BucketField = "bucket";
+
+    public static string SelectUrl(string projectId, string bucket) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (BucketField, bucket));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,

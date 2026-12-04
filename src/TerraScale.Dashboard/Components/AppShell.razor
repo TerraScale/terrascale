@@ -70,7 +70,7 @@
                 }
                 else
                 {
-                    <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId)">
+                    <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(StreamUrl ?? DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId))">
                         <div class="tab-loading" aria-busy="true">
                             <div class="skeleton skeleton-title"></div>
                             <div class="grid-3">
@@ -109,6 +109,9 @@
 
     [Parameter]
     public DashboardError? ProjectsError { get; set; }
+
+    [Parameter]
+    public string? StreamUrl { get; set; }
 
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 

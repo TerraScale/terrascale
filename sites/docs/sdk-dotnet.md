@@ -234,17 +234,14 @@ var page = await posts.Query()
     .Limit(20)
     .RunAsync();
 
-switch (page)
+var lines = page switch
 {
-    case TypedQueryPage<Post> result:
-        foreach (var item in result.Items)
-        {
-            Console.WriteLine($"{item.Data.Title} {item.Data.Views} {item.RawData["author"]}");
-        }
-        break;
-    case ApiFailure failure:
-        Console.WriteLine(failure.Message);
-        break;
+    TypedQueryPage<Post> result => result.Items.Select(item => $"{item.Data.Title} {item.Data.Views} {item.RawData["author"]}").ToList(),
+    ApiFailure failure => [failure.Message],
+};
+foreach (var line in lines)
+{
+    Console.WriteLine(line);
 }
 ```
 

@@ -50,7 +50,8 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.Tab), tab),
             (nameof(AppShell.Projects), projects),
             (nameof(AppShell.ActiveProjectId), active?.Id),
-            (nameof(AppShell.ProjectsError), error)));
+            (nameof(AppShell.ProjectsError), error),
+            (nameof(AppShell.StreamUrl), DashboardTabs.StreamUrl(tab.Key, active?.Id, HttpContext.Request.Query))));
     }
 
     private static (IReadOnlyList<ProjectInfo> Projects, DashboardError? Error) ProjectsOf(ListProjectsOutcome outcome) => outcome switch

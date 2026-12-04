@@ -18,8 +18,8 @@ public sealed class DatabasesStreamEndpoint(DashboardTabScopes scopes, Dashboard
     protected override string TabKey => DatabasesView.Key;
 
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) =>
-        live.Kind is DashboardLiveKinds.SystemChange
-            or DashboardLiveKinds.BackupCompleted
+        (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases")
+            || live.Kind is DashboardLiveKinds.BackupCompleted
             or DashboardLiveKinds.DatabaseDeleted
             or DashboardLiveKinds.ProjectDeleted;
 
@@ -58,7 +58,7 @@ public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, TimeProvi
         var created = await scope.Client.Projects.CreateDatabaseAsync(projectId, name, cancellationToken);
         return created switch
         {
-            DatabaseInfo database => WorkspaceResponses.Success("Database created", $"{database.Name} is ready.", DatabasesView.For(scope, database.Name, timeProvider)),
+            DatabaseInfo database => DatastarResults.Redirect(DatabasesView.SelectUrl(projectId, database.Name)),
             ApiFailure failure => WorkspaceResponses.Failure(failure, DatabasesView.For(scope, view[DatabasesView.DatabaseField], timeProvider)),
         };
     }

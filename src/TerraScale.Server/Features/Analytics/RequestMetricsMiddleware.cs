@@ -1,16 +1,21 @@
 using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Dashboard.Runtime;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public sealed class RequestMetricsMiddleware(RequestDelegate next, MetricsAggregator aggregator, TimeProvider timeProvider)
+public sealed class RequestMetricsMiddleware(
+    RequestDelegate next,
+    MetricsAggregator aggregator,
+    TimeProvider timeProvider,
+    DashboardOptions? dashboard = null)
 {
     public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!MetricsRoute.TryParse(context.Request.Path, out var route))
+        if (!MetricsRoute.TryParse(context.Request.Path, out var route) || IsConsoleRead(context))
         {
             await next(context);
             return;
@@ -72,6 +77,11 @@ public sealed class RequestMetricsMiddleware(RequestDelegate next, MetricsAggreg
             }
         }
     }
+
+    private bool IsConsoleRead(HttpContext context) =>
+        dashboard is not null
+        && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+        && dashboard.IsConsoleInternal(context);
 
     public static bool IsStreaming(HttpRequest request, MetricsRoute route)
     {
@@ -187,6 +197,9 @@ public static class EndpointGroups
         Documents, Queries, Search, Aggregate, Transactions, Collections, Databases, Files,
         Realtime, Backups, Webhooks, Analytics, Billing, Keys, Storage, Other,
     ];
+
+    public static bool IsBillable(string group) =>
+        !string.Equals(group, Analytics, StringComparison.Ordinal) && !string.Equals(group, Billing, StringComparison.Ordinal);
 
     public static string Classify(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {

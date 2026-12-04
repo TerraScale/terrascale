@@ -4,7 +4,7 @@
             <h3 class="card-title">Tiered S3 storage · <span class="mono">@Detail.Name</span></h3>
             <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate on the next read.</p>
         </div>
-        <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("evict"), $"Evict {Detail.Name} to S3 cold storage?")">
+        <form action="@Model.ActionUrl("evict")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("evict"), $"Evict {Detail.Name} to S3 cold storage?")">
             <input type="hidden" name="db" value="@Detail.Name" />
             <button type="submit" class="btn btn-secondary btn-sm">Evict to S3</button>
         </form>
@@ -53,7 +53,7 @@
                 </div>
                 <div class="row">
                     <a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)">Explore</a>
-                    <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("collections/drop"), $"Drop collection {collection.Name} and its documents?")">
+                    <form action="@Model.ActionUrl("collections/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("collections/drop"), $"Drop collection {collection.Name} and its documents?")">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <input type="hidden" name="collection" value="@collection.Name" />
                         <button type="submit" class="btn btn-danger btn-sm">Drop</button>
@@ -88,7 +88,7 @@
                         <Badge Tone="@(index.Unique ? DashboardTones.Warn : DashboardTones.Info)" Text="@(index.Unique ? "unique index" : "index")" />
                         <span class="mono">@index.Name (@string.Join(", ", index.Fields))</span>
                     </span>
-                    <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("indexes/drop"), $"Drop index {index.Name}?")">
+                    <form action="@Model.ActionUrl("indexes/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("indexes/drop"), $"Drop index {index.Name}?")">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <input type="hidden" name="collection" value="@collection.Name" />
                         <input type="hidden" name="index" value="@index.Name" />

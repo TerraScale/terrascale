@@ -5,7 +5,7 @@
             <p class="card-sub">Every change runs through the SDK <span class="mono">CollectionSchemaBuilder</span> and <span class="mono">FieldBuilder</span>.</p>
         </div>
     </div>
-    <form action="#" method="post" class="stack-sm" id="schema-create-collection" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("collections/create"))">
+    <form action="@Model.ActionUrl("collections/create")" method="post" class="stack-sm" id="schema-create-collection" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("collections/create"))">
         <strong>Create collection</strong>
         <input type="hidden" name="db" value="@Detail.Name" />
         <div class="form-grid-3">
@@ -31,7 +31,7 @@
     @if (Detail.Collections.Count > 0)
     {
         <div class="divider"></div>
-        <form action="#" method="post" class="stack-sm" id="schema-add-field" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("fields/add"))">
+        <form action="@Model.ActionUrl("fields/add")" method="post" class="stack-sm" id="schema-add-field" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("fields/add"))">
             <strong>Add field</strong>
             <input type="hidden" name="db" value="@Detail.Name" />
             <div class="form-grid-3">
@@ -72,7 +72,7 @@
         </form>
         <div class="divider"></div>
         <div class="grid-2">
-            <form action="#" method="post" class="stack-sm" id="schema-add-relation" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("relations/add"))">
+            <form action="@Model.ActionUrl("relations/add")" method="post" class="stack-sm" id="schema-add-relation" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("relations/add"))">
                 <strong>Add relation</strong>
                 <input type="hidden" name="db" value="@Detail.Name" />
                 <CollectionSelect Collections="@Detail.Collections" />
@@ -83,7 +83,7 @@
                 <label class="checkbox-row"><input type="checkbox" name="many" value="true" /> One-to-many</label>
                 <div><button type="submit" class="btn btn-secondary btn-sm">Add relation</button></div>
             </form>
-            <form action="#" method="post" class="stack-sm" id="schema-create-index" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("indexes/create"))">
+            <form action="@Model.ActionUrl("indexes/create")" method="post" class="stack-sm" id="schema-create-index" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("indexes/create"))">
                 <strong>Create index</strong>
                 <input type="hidden" name="db" value="@Detail.Name" />
                 <CollectionSelect Collections="@Detail.Collections" />

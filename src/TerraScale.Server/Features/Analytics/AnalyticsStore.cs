@@ -230,7 +230,10 @@ public sealed partial class AnalyticsStore(
         {
             var delta = deltas[i];
             requests += delta.Totals.Requests;
-            perProject[delta.Key.ProjectId] = perProject.GetValueOrDefault(delta.Key.ProjectId) + delta.Totals.Requests;
+            if (EndpointGroups.IsBillable(delta.Key.EndpointGroup))
+            {
+                perProject[delta.Key.ProjectId] = perProject.GetValueOrDefault(delta.Key.ProjectId) + delta.Totals.Requests;
+            }
         }
 
         return new AnalyticsFlushed(deltas.Count, requests, perProject);

@@ -8,6 +8,8 @@ public static class DashboardRegistration
 {
     public static readonly TimeSpan ApiTimeout = TimeSpan.FromSeconds(30);
 
+    public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(5);
+
     extension(IServiceCollection services)
     {
         public IServiceCollection AddTerraScaleDashboard(DashboardOptions options)
@@ -16,6 +18,7 @@ public static class DashboardRegistration
             services.AddSingleton(options);
             services.TryAddSingleton(TimeProvider.System);
             services.AddHttpClient(DashboardSdkFactory.HttpClientName, client => client.Timeout = ApiTimeout);
+            services.AddHttpClient(DashboardSdkFactory.UploadHttpClientName, client => client.Timeout = UploadTimeout);
             services.AddSingleton<DashboardSdkFactory>();
             services.AddSingleton<DashboardSession>();
             services.AddSingleton<DashboardLiveFeed>();

@@ -8,8 +8,7 @@ public sealed record ProjectsModel(
     string? ActiveProjectId,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
-    DashboardLiveEvent? LastEvent,
-    StarterSeedReport? Seed)
+    DashboardLiveEvent? LastEvent)
 {
     public ProjectInfo? Active => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 
@@ -26,15 +25,14 @@ public static class ProjectsView
         DateTimeOffset now,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
-        StarterSeedReport? seed,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
         var listed = await scope.Client.Projects.ListAsync(cancellationToken);
         var model = listed switch
         {
-            IReadOnlyList<ProjectInfo> projects => new ProjectsModel(projects, ActiveOf(projects, scope.ProjectId), actionError, now, trigger, seed),
-            ApiFailure failure => new ProjectsModel([], scope.ProjectId, DashboardErrorMapper.Map(failure), now, trigger, seed),
+            IReadOnlyList<ProjectInfo> projects => new ProjectsModel(projects, ActiveOf(projects, scope.ProjectId), actionError, now, trigger),
+            ApiFailure failure => new ProjectsModel([], scope.ProjectId, DashboardErrorMapper.Map(failure), now, trigger),
         };
         await DashboardResponses.PatchTabAsync<ProjectsTab>(
             writer,
@@ -42,8 +40,18 @@ public static class ProjectsView
             cancellationToken);
     }
 
-    public static WorkspaceRender For(DashboardTabScope scope, TimeProvider timeProvider, StarterSeedReport? seed = null) =>
-        (writer, error, cancellationToken) => RenderAsync(writer, scope, timeProvider.GetUtcNow(), null, error, seed, cancellationToken);
+    public static WorkspaceRender For(DashboardTabScope scope, TimeProvider timeProvider) =>
+        (writer, error, cancellationToken) => RenderAsync(writer, scope, timeProvider.GetUtcNow(), null, error, cancellationToken);
+
+    public static ValueTask PatchSeedReportAsync(DatastarWriter writer, StarterSeedReport report, string projectId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return writer.PatchComponentAsync<SeedReportModal>(
+            DashboardResponses.Parameters((nameof(SeedReportModal.Report), report), (nameof(SeedReportModal.ProjectId), projectId)),
+            DashboardTabs.ModalSelector,
+            DatastarPatchMode.Inner,
+            cancellationToken);
+    }
 
     private static string? ActiveOf(IReadOnlyList<ProjectInfo> projects, string? requested) =>
         projects.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))?.Id

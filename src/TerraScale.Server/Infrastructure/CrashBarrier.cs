@@ -18,6 +18,18 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
         {
             LogClientDisconnected(logger, context.Request.Method, context.Request.Path.Value ?? "/");
         }
+        catch (BadHttpRequestException rejected) when (!context.Response.HasStarted)
+        {
+            LogRejected(logger, context.Request.Method, context.Request.Path.Value ?? "/", rejected.StatusCode, rejected.Message);
+            context.Response.Clear();
+            context.Response.StatusCode = rejected.StatusCode;
+            context.Response.Headers.CacheControl = "no-store";
+            await context.Response.WriteAsJsonAsync(
+                new ApiError(RejectedCode(rejected.StatusCode), rejected.Message, context.TraceIdentifier),
+                ServerJson.Options,
+                contentType: "application/json; charset=utf-8",
+                cancellationToken: CancellationToken.None);
+        }
         catch (Exception exception) when (!context.Response.HasStarted)
         {
             var eventId = Capture(exception, context);
@@ -32,6 +44,15 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
         }
     }
 
+    public static string RejectedCode(int statusCode) => statusCode switch
+    {
+        StatusCodes.Status413PayloadTooLarge => "payload_too_large",
+        StatusCodes.Status408RequestTimeout => "request_timeout",
+        StatusCodes.Status431RequestHeaderFieldsTooLarge => "headers_too_large",
+        StatusCodes.Status415UnsupportedMediaType => "unsupported_media_type",
+        int other => other is >= 400 and < 500 ? "bad_request" : ErrorCode,
+    };
+
     private static string Capture(Exception exception, HttpContext context)
     {
         exception.Data[nameof(CrashBarrier)] = context.TraceIdentifier;
@@ -40,6 +61,9 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
 
     [LoggerMessage(EventId = 9000, Level = LogLevel.Error, Message = "Unhandled exception for {Method} {Path} (request {RequestId}, event {EventId})")]
     private static partial void LogUnhandled(ILogger logger, Exception exception, string method, string path, string requestId, string eventId);
+
+    [LoggerMessage(EventId = 9002, Level = LogLevel.Information, Message = "Rejected {Method} {Path} with {StatusCode}: {Reason}")]
+    private static partial void LogRejected(ILogger logger, string method, string path, int statusCode, string reason);
 
     [LoggerMessage(EventId = 9001, Level = LogLevel.Debug, Message = "Client disconnected during {Method} {Path}")]
     private static partial void LogClientDisconnected(ILogger logger, string method, string path);

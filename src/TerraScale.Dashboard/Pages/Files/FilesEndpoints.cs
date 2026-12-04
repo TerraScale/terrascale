@@ -20,7 +20,8 @@ public sealed class FilesStreamEndpoint(DashboardTabScopes scopes, DashboardLive
     protected override string TabKey => FilesView.Key;
 
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) =>
-        live.Kind is DashboardLiveKinds.FileUploaded or DashboardLiveKinds.FileDeleted or DashboardLiveKinds.SystemChange or DashboardLiveKinds.ProjectDeleted;
+        live.Kind is DashboardLiveKinds.FileUploaded or DashboardLiveKinds.FileDeleted or DashboardLiveKinds.ProjectDeleted
+            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "buckets");
 
     protected override ValueTask RenderAsync(
         DatastarWriter writer,
@@ -52,8 +53,10 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, TimeProvide
             return ValueTask.FromResult(WorkspaceResponses.Invalid("Bucket names start with a lowercase letter and use a-z, 0-9 or _."));
         }
 
-        return ChangeAsync(scope.Client.Files(projectId), bucket, form, FilesView.For(scope, bucket, timeProvider), cancellationToken);
+        return ChangeAsync(FilesFor(scope, projectId), bucket, form, FilesView.For(scope, bucket, timeProvider), cancellationToken);
     }
+
+    protected virtual FilesClient FilesFor(DashboardTabScope scope, string projectId) => scope.Client.Files(projectId);
 
     protected abstract ValueTask<DatastarResponse> ChangeAsync(
         FilesClient files,
@@ -77,7 +80,7 @@ public sealed class BucketCreateEndpoint(DashboardTabScopes scopes, TimeProvider
         var created = await files.CreateBucketAsync(bucket, cancellationToken);
         return created switch
         {
-            BucketInfo info => WorkspaceResponses.Success("Bucket created", $"{info.Name} is ready for uploads.", render),
+            BucketInfo info => DatastarResults.Redirect(FilesView.SelectUrl(DashboardTabScopes.ProjectIdOf(HttpContext) ?? string.Empty, info.Name)),
             ApiFailure failure => WorkspaceResponses.Failure(failure, render),
         };
     }
@@ -103,12 +106,15 @@ public sealed class BucketDeleteEndpoint(DashboardTabScopes scopes, TimeProvider
     }
 }
 
-public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : FilesActionEndpoint(scopes, timeProvider)
+public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdkFactory sdk, TimeProvider timeProvider)
+    : FilesActionEndpoint(scopes, timeProvider)
 {
     private const string DefaultContentType = "application/octet-stream";
     private const int MaxKeyLength = 512;
 
     protected override string ActionPath => "objects/upload";
+
+    protected override FilesClient FilesFor(DashboardTabScope scope, string projectId) => sdk.ForUpload(HttpContext).Files(projectId);
 
     protected override async ValueTask<DatastarResponse> ChangeAsync(
         FilesClient files,
@@ -125,10 +131,15 @@ public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, TimeProvider
             return WorkspaceResponses.Invalid("Choose a file to upload.");
         }
 
-        var key = KeyOf(form["key"], upload.FileName);
-        if (key.Length is 0 or > MaxKeyLength || key.StartsWith('/') || key.Contains("..", StringComparison.Ordinal))
+        var maxBytes = sdk.Options.MaxUploadBytes;
+        if (upload.Length > maxBytes)
         {
-            return WorkspaceResponses.Invalid("Object keys are 1 to 512 characters, must not start with / and must not contain '..'.");
+            return WorkspaceResponses.Invalid($"Files are limited to {DashboardFormat.Bytes(maxBytes)}; {upload.FileName} is {DashboardFormat.Bytes(upload.Length)}.");
+        }
+
+        if (KeyOf(form.Raw("key"), upload.FileName) is not { } key)
+        {
+            return WorkspaceResponses.Invalid("Object keys are 1 to 512 characters of path segments without control characters, '\\', '//', '.' or '..'.");
         }
 
         await using var content = upload.OpenReadStream();
@@ -140,8 +151,26 @@ public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, TimeProvider
         };
     }
 
-    private static string KeyOf(string requested, string fileName) =>
-        requested.Length > 0 ? requested : Path.GetFileName(fileName.Replace('\\', '/')).Trim();
+    public static string? KeyOf(string requested, string fileName)
+    {
+        var candidate = requested.Trim().Length > 0 ? requested.Trim() : fileName.Trim();
+        if (requested.Trim().Length == 0)
+        {
+            var slash = candidate.LastIndexOfAny(['/', '\\']);
+            candidate = slash >= 0 ? candidate[(slash + 1)..].Trim() : candidate;
+        }
+
+        return IsSafeKey(candidate) ? candidate : null;
+    }
+
+    private static bool IsSafeKey(string key) =>
+        key.Length is > 0 and <= MaxKeyLength
+        && !key.Any(char.IsControl)
+        && !key.Contains('\\', StringComparison.Ordinal)
+        && !key.StartsWith('/')
+        && !key.EndsWith('/')
+        && !key.Contains("//", StringComparison.Ordinal)
+        && key.Split('/').All(static segment => segment is not ("." or ".."));
 
     private static string ContentTypeOf(string? declared) =>
         declared is { Length: > 0 } && MediaTypeHeaderValue.TryParse(declared, out var parsed) && parsed.MediaType is { Length: > 0 } media

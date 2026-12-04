@@ -54,6 +54,28 @@ public static class DashboardTabs
 
     public static string StreamUrl(string tab, string? projectId) => WithProject($"/app/_/stream/{Uri.EscapeDataString(tab)}", projectId);
 
+    public static IReadOnlyList<string> PageQueryKeys { get; } =
+        ["db", "col", "bucket", "q", "include", "sort", "limit", "offset", "field", "op", "value", "range", "webhookId"];
+
+    public const int MaxPageQueryValueLength = 512;
+
+    public static string StreamUrl(string tab, string? projectId, IQueryCollection query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var builder = new System.Text.StringBuilder(StreamUrl(tab, projectId));
+        var separator = projectId is { Length: > 0 } ? '&' : '?';
+        foreach (var key in PageQueryKeys)
+        {
+            if (query.TryGetValue(key, out var values) && values.Count > 0 && values[0] is { Length: > 0 and <= MaxPageQueryValueLength } value)
+            {
+                builder.Append(separator).Append(key).Append('=').Append(Uri.EscapeDataString(value));
+                separator = '&';
+            }
+        }
+
+        return builder.ToString();
+    }
+
     public static string ActionUrl(string tab, string action, string? projectId) =>
         WithProject($"/app/_/{Uri.EscapeDataString(tab)}/{Uri.EscapeDataString(action)}", projectId);
 

@@ -38,7 +38,7 @@ public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, Dashboard
         {
             AnalyticsView.Remember(HttpContext, scope);
             return ValueTask.FromResult(live.Stream(
-                scope.ProjectId,
+                scope,
                 (writer, trigger, ct) => AnalyticsView.RenderAsync(writer, scope, trigger, timeProvider.GetUtcNow(), ct),
                 AnalyticsView.Relevant));
         }, cancellationToken);
