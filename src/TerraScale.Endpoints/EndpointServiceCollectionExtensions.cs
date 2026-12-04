@@ -5,7 +5,9 @@ using System.Reflection;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.AspNetCore.Routing.Patterns;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.OpenApi;
+using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Endpoints;
 
@@ -40,106 +42,116 @@ public sealed class EndpointOptions
         Responses.Map(map, statusCode, bodyType, contentType);
         return this;
     }
+
+    public EndpointOptions MapResponse<TCase>()
+        where TCase : IEndpointResponse<TCase>
+    {
+        Responses.Map<TCase>();
+        return this;
+    }
+
+    public EndpointOptions RegisterTerraScaleStandardResponses()
+    {
+        Responses.RegisterTerraScaleStandardResponses();
+        return this;
+    }
 }
 
 public static class EndpointServiceCollectionExtensions
 {
-    public static IServiceCollection AddTerraScaleEndpoints(
-        this IServiceCollection services,
-        IEnumerable<EndpointRegistration> endpoints,
-        Action<EndpointOptions>? configure = null)
+    extension(IServiceCollection services)
     {
-        ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(endpoints);
+        public IServiceCollection AddTerraScaleEndpoints(IEnumerable<EndpointRegistration> endpoints, Action<EndpointOptions>? configure = null)
+        {
+            ArgumentNullException.ThrowIfNull(services);
+            ArgumentNullException.ThrowIfNull(endpoints);
 
-        if (FindSingleton<EndpointCatalog>(services) is { } catalog && FindSingleton<EndpointOptions>(services) is { } options)
-        {
-            var documentName = options.Version;
-            configure?.Invoke(options);
-            Validate(options);
-            if (!string.Equals(documentName, options.Version, StringComparison.Ordinal))
+            if (FindSingleton<EndpointCatalog>(services) is { } catalog && FindSingleton<EndpointOptions>(services) is { } options)
             {
-                throw new InvalidOperationException("The OpenAPI document version cannot change after the first AddTerraScaleEndpoints call.");
-            }
-        }
-        else
-        {
-            options = new EndpointOptions();
-            configure?.Invoke(options);
-            Validate(options);
-            catalog = new EndpointCatalog();
-            services.AddSingleton(options);
-            services.AddSingleton(catalog);
-            services.PostConfigure<Microsoft.AspNetCore.Http.Json.JsonOptions>(json =>
-            {
-                if (!json.SerializerOptions.TypeInfoResolverChain.Contains(ProblemJsonContext.Default))
+                var documentName = options.Version;
+                configure?.Invoke(options);
+                Validate(options);
+                if (!string.Equals(documentName, options.Version, StringComparison.Ordinal))
                 {
-                    json.SerializerOptions.TypeInfoResolverChain.Add(ProblemJsonContext.Default);
+                    throw new InvalidOperationException("The OpenAPI document version cannot change after the first AddTerraScaleEndpoints call.");
                 }
-            });
-            AddOpenApi(services, options);
+            }
+            else
+            {
+                options = new EndpointOptions();
+                options.RegisterTerraScaleStandardResponses();
+                configure?.Invoke(options);
+                Validate(options);
+                catalog = new EndpointCatalog();
+                services.AddSingleton(options);
+                services.AddSingleton(catalog);
+                services.PostConfigure<Microsoft.AspNetCore.Http.Json.JsonOptions>(static json => EndpointJson.EnsureResolvers(json.SerializerOptions));
+                AddRazor(services);
+                AddOpenApi(services, options);
+            }
+
+            catalog.Add(services, endpoints);
+            return services;
         }
 
-        catalog.Add(services, endpoints);
-        return services;
-    }
-
-    [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
-    public static IServiceCollection AddTerraScaleEndpoints(
-        this IServiceCollection services,
-        IEnumerable<Type> endpointTypes,
-        Action<EndpointOptions>? configure = null)
-    {
-        ArgumentNullException.ThrowIfNull(endpointTypes);
-        return services.AddTerraScaleEndpoints(endpointTypes.Select(EndpointRegistration.FromType).ToArray(), configure);
-    }
-
-    [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
-    public static IServiceCollection AddTerraScaleEndpoints(
-        this IServiceCollection services,
-        IEnumerable<Assembly> assemblies,
-        Action<EndpointOptions>? configure = null)
-    {
-        ArgumentNullException.ThrowIfNull(assemblies);
-        return services.AddTerraScaleEndpoints(assemblies.Distinct().SelectMany(EndpointDiscovery.Discover), configure);
-    }
-
-    [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
-    public static IServiceCollection AddTerraScaleEndpoints(
-        this IServiceCollection services,
-        Assembly assembly,
-        Action<EndpointOptions>? configure = null)
-    {
-        ArgumentNullException.ThrowIfNull(assembly);
-        return services.AddTerraScaleEndpoints([assembly], configure);
-    }
-
-    public static IEndpointRouteBuilder MapTerraScaleEndpoints(this IEndpointRouteBuilder routes)
-    {
-        ArgumentNullException.ThrowIfNull(routes);
-        var catalog = routes.ServiceProvider.GetService<EndpointCatalog>()
-            ?? throw new InvalidOperationException("Call AddTerraScaleEndpoints() before MapTerraScaleEndpoints().");
-        catalog.Map(routes, routes.ServiceProvider);
-        return routes;
-    }
-
-    public static IEndpointConventionBuilder MapTerraScaleOpenApi(this IEndpointRouteBuilder routes)
-    {
-        ArgumentNullException.ThrowIfNull(routes);
-        var options = routes.ServiceProvider.GetRequiredService<EndpointOptions>();
-        var docs = routes.MapGroup(string.Empty);
-        docs.MapOpenApi(options.OpenApiRoute);
-        docs.MapScalarApiReference(options.ScalarRoute, scalar =>
+        [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
+        public IServiceCollection AddTerraScaleEndpoints(IEnumerable<Type> endpointTypes, Action<EndpointOptions>? configure = null)
         {
-            scalar
-                .WithTitle(options.Title)
-                .DisableDefaultFonts()
-                .DisableTelemetry()
-                .DisableAgent()
-                .WithOpenApiRoutePattern(options.OpenApiRoute)
-                .AddDocument(options.Version, options.Title, options.OpenApiRoute, isDefault: true);
-        });
-        return docs;
+            ArgumentNullException.ThrowIfNull(endpointTypes);
+            return services.AddTerraScaleEndpoints(endpointTypes.Select(EndpointRegistration.FromType).ToArray(), configure);
+        }
+
+        [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
+        public IServiceCollection AddTerraScaleEndpoints(IEnumerable<Assembly> assemblies, Action<EndpointOptions>? configure = null)
+        {
+            ArgumentNullException.ThrowIfNull(assemblies);
+            return services.AddTerraScaleEndpoints(assemblies.Distinct().SelectMany(EndpointDiscovery.Discover), configure);
+        }
+
+        [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
+        public IServiceCollection AddTerraScaleEndpoints(Assembly assembly, Action<EndpointOptions>? configure = null)
+        {
+            ArgumentNullException.ThrowIfNull(assembly);
+            return services.AddTerraScaleEndpoints([assembly], configure);
+        }
+    }
+
+    extension(IEndpointRouteBuilder routes)
+    {
+        public IEndpointRouteBuilder MapTerraScaleEndpoints()
+        {
+            ArgumentNullException.ThrowIfNull(routes);
+            var catalog = routes.ServiceProvider.GetService<EndpointCatalog>()
+                ?? throw new InvalidOperationException("Call AddTerraScaleEndpoints() before MapTerraScaleEndpoints().");
+            catalog.Map(routes, routes.ServiceProvider);
+            return routes;
+        }
+
+        public IEndpointConventionBuilder MapTerraScaleOpenApi()
+        {
+            ArgumentNullException.ThrowIfNull(routes);
+            var options = routes.ServiceProvider.GetRequiredService<EndpointOptions>();
+            var docs = routes.MapGroup(string.Empty);
+            docs.MapOpenApi(options.OpenApiRoute);
+            docs.MapScalarApiReference(options.ScalarRoute, scalar =>
+            {
+                scalar
+                    .WithTitle(options.Title)
+                    .DisableDefaultFonts()
+                    .DisableTelemetry()
+                    .DisableAgent()
+                    .WithOpenApiRoutePattern(options.OpenApiRoute)
+                    .AddDocument(options.Version, options.Title, options.OpenApiRoute, isDefault: true);
+            });
+            return docs;
+        }
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "TerraScale hosts run Razor component SSR on the JIT runtime; trimmed hosts must not render Razor results.")]
+    private static void AddRazor(IServiceCollection services)
+    {
+        services.TryAddScoped<RazorFragmentRenderer>();
+        services.AddRazorComponents();
     }
 
     private static T? FindSingleton<T>(IServiceCollection services)

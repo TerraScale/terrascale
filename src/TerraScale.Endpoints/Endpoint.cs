@@ -7,6 +7,7 @@ using TerraScale.Endpoints.Binding;
 namespace TerraScale.Endpoints;
 
 public abstract class Endpoint<TRequest, TResponse> : EndpointBase
+    where TRequest : notnull
 {
     private static readonly MethodInfo Signature = ((Func<TRequest, CancellationToken, Task<TResponse>>)Describe).Method;
 
@@ -21,7 +22,7 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
     protected virtual IAsyncEnumerable<ValidationResult> ValidateAsync(TRequest request, CancellationToken cancellationToken) =>
         NoValidation;
 
-    private protected sealed override RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, Type endpointType)
+    private protected sealed override RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, EndpointActivator activator)
     {
         var binder = new RequestBinder<TRequest>(routes.ServiceProvider);
         var (responseJson, unionWriter, unionProduces) = EndpointJson.ResolveResponse<TResponse>(routes.ServiceProvider);
@@ -29,7 +30,7 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
             routes,
             context =>
             {
-                var endpoint = Activate<Endpoint<TRequest, TResponse>>(context, endpointType);
+                var endpoint = activator.Activate<Endpoint<TRequest, TResponse>>(context);
                 endpoint.binder = binder;
                 var cancellationToken = context.RequestAborted;
                 var binding = endpoint.BindAsync(cancellationToken);
@@ -44,7 +45,6 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
                 {
                     Validation invalid => Reject(context, invalid),
                     UnsupportedMediaType unsupported => Reject(context, unsupported),
-                    null => throw new UnreachableException(),
                     TRequest request => Respond(context, endpoint, binder, request, responseJson, unionWriter, cancellationToken),
                 };
             },
@@ -86,7 +86,6 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
         {
             Validation invalid => Reject(context, invalid),
             UnsupportedMediaType unsupported => Reject(context, unsupported),
-            null => throw new UnreachableException(),
             TRequest parsed => ValidateAndHandleAsync(context, endpoint, binder, parsed, rules, responseJson, unionWriter, cancellationToken),
         }).ConfigureAwait(false);
     }
@@ -120,14 +119,14 @@ public abstract class EndpointWithoutRequest<TResponse> : EndpointBase
 
     public abstract ValueTask<TResponse> HandleAsync(CancellationToken cancellationToken);
 
-    private protected sealed override RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, Type endpointType)
+    private protected sealed override RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, EndpointActivator activator)
     {
         var (responseJson, unionWriter, unionProduces) = EndpointJson.ResolveResponse<TResponse>(routes.ServiceProvider);
         return definition.Map(
             routes,
             context =>
             {
-                var endpoint = Activate<EndpointWithoutRequest<TResponse>>(context, endpointType);
+                var endpoint = activator.Activate<EndpointWithoutRequest<TResponse>>(context);
                 return EndpointJson.RespondAsync(context, endpoint.HandleAsync(context.RequestAborted), responseJson, unionWriter);
             },
             Signature,

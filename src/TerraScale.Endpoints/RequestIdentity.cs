@@ -14,43 +14,46 @@ public static class RequestIdentity
     public static string Sign(string id, string secret) => Convert.ToHexString(HMACSHA256.HashData(
         Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes("terrascale.request-id.v1\n" + id)));
 
-    public static WebApplication UseTerraScaleRequestIdentity(this WebApplication app, Func<string> newId, string? secret)
+    extension(WebApplication app)
     {
-        ArgumentNullException.ThrowIfNull(app);
-        ArgumentNullException.ThrowIfNull(newId);
-        secret = ProofKey(secret);
-        app.Use(async (context, next) =>
+        public WebApplication UseTerraScaleRequestIdentity(Func<string> newId, string? secret)
         {
-            var ids = context.Request.Headers[Header];
-            var proofs = context.Request.Headers[ProofHeader];
-            var candidate = ids.Count == 1 ? ids[0] : null;
-            var proof = proofs.Count == 1 ? proofs[0] : null;
-            var id = candidate is not null && IsValid(candidate) && secret is { Length: > 0 } && proof is { Length: 64 }
-                && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Sign(candidate, secret)), Encoding.ASCII.GetBytes(proof))
-                ? candidate
-                : newId();
-            context.Request.Headers.Remove(ProofHeader);
-            context.Request.Headers[Header] = id;
-            context.TraceIdentifier = id;
-            context.Response.OnStarting(() =>
+            ArgumentNullException.ThrowIfNull(app);
+            ArgumentNullException.ThrowIfNull(newId);
+            secret = ProofKey(secret);
+            app.Use(async (context, next) =>
             {
-                context.Response.Headers[Header] = id;
-                context.Response.Headers.Remove(ProofHeader);
-                return Task.CompletedTask;
+                var ids = context.Request.Headers[Header];
+                var proofs = context.Request.Headers[ProofHeader];
+                var candidate = ids.Count == 1 ? ids[0] : null;
+                var proof = proofs.Count == 1 ? proofs[0] : null;
+                var id = candidate is not null && IsValid(candidate) && secret is { Length: > 0 } && proof is { Length: 64 }
+                    && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Sign(candidate, secret)), Encoding.ASCII.GetBytes(proof))
+                    ? candidate
+                    : newId();
+                context.Request.Headers.Remove(ProofHeader);
+                context.Request.Headers[Header] = id;
+                context.TraceIdentifier = id;
+                context.Response.OnStarting(() =>
+                {
+                    context.Response.Headers[Header] = id;
+                    context.Response.Headers.Remove(ProofHeader);
+                    return Task.CompletedTask;
+                });
+                var previous = Current.Value;
+                Current.Value = id;
+                using var scope = app.Logger.BeginScope(new Dictionary<string, object> { ["request_id"] = id });
+                try
+                {
+                    await next(context).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Current.Value = previous;
+                }
             });
-            var previous = Current.Value;
-            Current.Value = id;
-            using var scope = app.Logger.BeginScope(new Dictionary<string, object> { ["request_id"] = id });
-            try
-            {
-                await next(context).ConfigureAwait(false);
-            }
-            finally
-            {
-                Current.Value = previous;
-            }
-        });
-        return app;
+            return app;
+        }
     }
 
     public static HttpMessageHandler Wrap(HttpMessageHandler inner, string? secret) => new Propagation(ProofKey(secret)) { InnerHandler = inner };

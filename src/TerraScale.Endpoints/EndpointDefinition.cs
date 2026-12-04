@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -298,12 +297,12 @@ public sealed class EndpointDefinition
                 response.ContentType is null ? null : [response.ContentType]));
         }
 
-        var authorized = authorization switch
+        var posture = authorization ?? throw new InvalidOperationException("An endpoint must declare an authorization posture.");
+        var authorized = posture switch
         {
             AnonymousAccess => builder.AllowAnonymous(),
             PolicyAuthorization required => builder.RequireAuthorization(required.Policies),
             HandlerAuthentication => builder,
-            null => throw new UnreachableException(),
         };
 
         foreach (var item in metadata)
