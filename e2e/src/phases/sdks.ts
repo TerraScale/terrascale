@@ -176,8 +176,13 @@ export async function sdksPhase(ctx: Context, step: Step): Promise<void> {
       const next = iterator.next();
       await delay(300);
       must(await db().collection("activity").insert({ id: "act_live", kind: "live" }), "insert live");
-      const timeout = delay(10_000).then(() => fail("subscribe() did not deliver the insert within 10s"));
-      const result = await Promise.race([next, timeout]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("subscribe() did not deliver the insert within 10s")), 10_000);
+      });
+      const result = await Promise.race([next, timeout]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
       ok(result.done !== true, `subscription ended early: ${JSON.stringify(subscription.error)}`);
       const event: CollectionChangeEvent = result.value;
       equal([event.eventType, event.documentId], ["insert", "act_live"], "live event");
