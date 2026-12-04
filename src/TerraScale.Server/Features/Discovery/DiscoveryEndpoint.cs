@@ -20,8 +20,13 @@ public sealed class DiscoveryEndpoint(ServerConfig config) : EndpointWithoutRequ
             config.Regions,
             new DiscoveryEndpoints(
                 $"{config.PublicUrl}/auth",
+                $"{config.PublicUrl}/oauth",
+                $"{config.PublicUrl}/.well-known/openid-configuration",
+                $"{config.PublicUrl}/.well-known/jwks.json",
                 $"{config.PublicUrl}/projects",
+                $"{config.PublicUrl}/billing",
                 $"{config.PublicUrl}/discovery",
-                $"{config.PublicUrl}/docs",
-                config.PublicUrl)));
+                $"{config.PublicUrl}/regions",
+                $"{config.PublicUrl}/api/docs",
+                $"{config.PublicUrl}/openapi/terrascale.json")));
 }

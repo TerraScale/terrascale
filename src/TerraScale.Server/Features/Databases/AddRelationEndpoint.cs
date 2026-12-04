@@ -1,0 +1,42 @@
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Engine.Schema;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<AddRelationRequest, IResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/databases/{database}/collections/{collection}/relations");
+        AuthenticateInHandler();
+        Tags("Collections");
+        Produces<CollectionDefinition>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(AddRelationRequest request, CancellationToken cancellationToken)
+    {
+        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await AddAsync(db.EngineKey, collection, request.Relation, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> AddAsync(string dbKey, string collection, RelationDefinition relation, CancellationToken cancellationToken)
+    {
+        var res = await engine.AddRelationAsync(dbKey, collection, relation, cancellationToken);
+        return res switch
+        {
+            CollectionDefinition def => Results.Json(def, ServerJsonContext.Default.CollectionDefinition),
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+    }
+}

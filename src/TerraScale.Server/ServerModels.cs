@@ -18,10 +18,15 @@ public sealed record DiscoveryResponse(
 
 public sealed record DiscoveryEndpoints(
     string Auth,
+    string OAuth,
+    string OidcConfiguration,
+    string Jwks,
     string Projects,
+    string Billing,
     string Discovery,
+    string Regions,
     string Docs,
-    string Dashboard);
+    string OpenApi);
 
 public sealed record RegisterRequest(string Email, string Password, string Name);
 

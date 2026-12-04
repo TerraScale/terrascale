@@ -35,7 +35,6 @@ public sealed class RequestAuth(SystemStore systemStore)
                 new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.")),
             AuthenticatedApiKey => await LookupProjectForAccessAsync(projectId, ownerId: null, cancellationToken),
             AuthenticatedUser user => await LookupProjectForAccessAsync(projectId, user.UserId, cancellationToken),
-            null => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", "Missing authentication credentials.")),
         };
     }
 

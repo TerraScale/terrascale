@@ -9,6 +9,22 @@ public sealed record RegionPeer(
     string Url,
     string Status);
 
+public sealed record OidcConfig(
+    string Issuer,
+    TimeSpan AccessTokenLifetime,
+    TimeSpan RefreshTokenLifetime,
+    TimeSpan AuthCodeLifetime);
+
+public sealed record SocialProviderConfig(string ClientId, string ClientSecret)
+{
+    public bool IsConfigured => ClientId.Length > 0 && ClientSecret.Length > 0;
+}
+
+public sealed record StripeConfig(string SecretKey, string WebhookSecret, string ProPriceId, string ScalePriceId)
+{
+    public bool IsConfigured => SecretKey.Length > 0;
+}
+
 public sealed record ServerConfig(
     string DataDirectory,
     int Port,
@@ -16,7 +32,11 @@ public sealed record ServerConfig(
     string Node,
     string PublicUrl,
     byte[] MasterKey,
-    IReadOnlyList<RegionPeer> Regions)
+    IReadOnlyList<RegionPeer> Regions,
+    OidcConfig Oidc,
+    SocialProviderConfig Google,
+    SocialProviderConfig GitHub,
+    StripeConfig Stripe)
 {
     public static ServerConfig FromEnvironment()
     {
@@ -36,8 +56,23 @@ public sealed record ServerConfig(
 
         var masterKey = LoadOrCreateMasterKey(dataDir);
         var regions = ParseRegions(region, publicUrl);
-        return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions);
+        var oidc = new OidcConfig(
+            Environment.GetEnvironmentVariable("TS_OIDC_ISSUER") is { Length: > 0 } issuer ? issuer.TrimEnd('/') : publicUrl,
+            TimeSpan.FromHours(1),
+            TimeSpan.FromDays(30),
+            TimeSpan.FromMinutes(10));
+        var google = new SocialProviderConfig(ReadOptional("TS_GOOGLE_CLIENT_ID"), ReadOptional("TS_GOOGLE_CLIENT_SECRET"));
+        var gitHub = new SocialProviderConfig(ReadOptional("TS_GITHUB_CLIENT_ID"), ReadOptional("TS_GITHUB_CLIENT_SECRET"));
+        var stripe = new StripeConfig(
+            ReadOptional("TS_STRIPE_SECRET_KEY"),
+            ReadOptional("TS_STRIPE_WEBHOOK_SECRET"),
+            ReadOptional("TS_STRIPE_PRICE_PRO"),
+            ReadOptional("TS_STRIPE_PRICE_SCALE"));
+        return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe);
     }
+
+    private static string ReadOptional(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value.Trim() : string.Empty;
 
     private static byte[] LoadOrCreateMasterKey(string dataDir)
     {

@@ -15,6 +15,9 @@
     <PackageReference Include="Geralt" />
     <PackageReference Include="libsodium" />
     <PackageReference Include="Ulid" />
+    <PackageReference Include="Microsoft.IdentityModel.Tokens" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+    <PackageReference Include="Stripe.net" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../assets/logos/logo-icon-blue.svg" LogicalName="TerraScale.Server.Assets.logo-icon-blue.svg" />

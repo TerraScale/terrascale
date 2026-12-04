@@ -33,6 +33,7 @@ namespace TerraScale.Server.Infrastructure;
 [JsonSerializable(typeof(CollectionListResponse))]
 [JsonSerializable(typeof(CreateCollectionRequest))]
 [JsonSerializable(typeof(AddFieldRequest))]
+[JsonSerializable(typeof(AddRelationRequest))]
 [JsonSerializable(typeof(CreateIndexRequest))]
 [JsonSerializable(typeof(FieldDefinition))]
 [JsonSerializable(typeof(IndexDefinition))]

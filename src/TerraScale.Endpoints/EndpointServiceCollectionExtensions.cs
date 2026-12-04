@@ -13,11 +13,11 @@ public sealed class EndpointOptions
 {
     public string Title { get; set; } = "TerraScale API";
 
-    public string Version { get; set; } = "v1";
+    public string Version { get; set; } = "terrascale";
 
     public string OpenApiRoute { get; set; } = "/openapi/{documentName}.json";
 
-    public string ScalarRoute { get; set; } = "/scalar";
+    public string ScalarRoute { get; set; } = "/api/docs";
 
     internal EndpointResponseRegistry Responses { get; } = new();
 
