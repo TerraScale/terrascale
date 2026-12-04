@@ -36,34 +36,46 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
                     && union.Modifiers.Any(SyntaxKind.ReadOnlyKeyword),
                 static (syntax, cancellationToken) => Inspect(syntax, cancellationToken))
             .Where(static union => union is not null)
-            .Select(static (union, _) => union!);
+            .Select(static (union, _) => union!)
+            .Collect()
+            .Select(static (found, _) => EquatableArray.From(Deduplicate(found)));
 
         context.RegisterSourceOutput(unions.Combine(referencesLibrary), static (output, input) =>
         {
-            var (union, enabled) = input;
+            var (found, enabled) = input;
             if (!enabled)
             {
                 return;
             }
 
-            if (union.Problem is { } problem)
+            foreach (var union in found)
             {
-                output.ReportDiagnostic(Diagnostic.Create(UnsupportedUnion, problem.ToLocation(), union.DisplayName));
-                return;
-            }
+                if (union.Problem is { } problem)
+                {
+                    output.ReportDiagnostic(Diagnostic.Create(UnsupportedUnion, problem.ToLocation(), union.DisplayName));
+                    continue;
+                }
 
-            output.AddSource(union.HintName, SourceText.From(Emit(union), Encoding.UTF8));
+                output.AddSource(union.HintName, SourceText.From(Emit(union), Encoding.UTF8));
+            }
         });
+    }
+
+    private static IEnumerable<UnionModel> Deduplicate(ImmutableArray<UnionModel> found)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var union in found.OrderBy(static item => item.FullyQualifiedName, StringComparer.Ordinal).ThenBy(static item => item.Problem?.FilePath, StringComparer.Ordinal))
+        {
+            if (seen.Add(union.FullyQualifiedName))
+            {
+                yield return union;
+            }
+        }
     }
 
     private static UnionModel? Inspect(GeneratorSyntaxContext syntax, CancellationToken cancellationToken)
     {
         if (syntax.SemanticModel.GetDeclaredSymbol(syntax.Node, cancellationToken) is not INamedTypeSymbol type || !UnionSymbols.IsUnion(type))
-        {
-            return null;
-        }
-
-        if (type.DeclaringSyntaxReferences.Length > 1 && type.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken) != syntax.Node)
         {
             return null;
         }
@@ -83,7 +95,7 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
             type.Name,
             name,
             type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal",
-            cases,
+            new EquatableArray<string>(cases),
             type.ToDisplayString(),
             supported ? null : LocationInfo.From(syntax.Node.GetLocation()),
             typeParameters,
@@ -151,7 +163,7 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         return source.ToString();
     }
 
-    private static void AppendMembers(StringBuilder source, ImmutableArray<string> cases, string receiver)
+    private static void AppendMembers(StringBuilder source, EquatableArray<string> cases, string receiver)
     {
         source.Append("\n        public TDest Forward<TDest>()\n");
         AppendConstraints(source, cases, -1);
@@ -176,7 +188,7 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         }
     }
 
-    private static void AppendConstraints(StringBuilder source, ImmutableArray<string> cases, int skipped)
+    private static void AppendConstraints(StringBuilder source, EquatableArray<string> cases, int skipped)
     {
         var first = true;
         for (var c = 0; c < cases.Length; c++)
@@ -193,7 +205,7 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         source.Append('\n');
     }
 
-    private static void AppendMapBody(StringBuilder source, ImmutableArray<string> cases, int mapped, bool async, string receiver)
+    private static void AppendMapBody(StringBuilder source, EquatableArray<string> cases, int mapped, bool async, string receiver)
     {
         source.Append("        {\n            global::System.ArgumentNullException.ThrowIfNull(map);\n            return ").Append(receiver).Append(" switch\n            {\n");
         for (var c = 0; c < cases.Length; c++)
@@ -228,27 +240,13 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         string Name,
         string FullyQualifiedName,
         string Accessibility,
-        ImmutableArray<string> Cases,
+        EquatableArray<string> Cases,
         string DisplayName,
         LocationInfo? Problem,
         string TypeParameters,
         string MetadataName)
     {
         public string HintName => (Namespace is null ? string.Empty : Namespace + ".") + MetadataName + ".UnionForward.g.cs";
-
-        public bool Equals(UnionModel? other) =>
-            other is not null
-            && string.Equals(Namespace, other.Namespace, StringComparison.Ordinal)
-            && string.Equals(Name, other.Name, StringComparison.Ordinal)
-            && string.Equals(FullyQualifiedName, other.FullyQualifiedName, StringComparison.Ordinal)
-            && string.Equals(Accessibility, other.Accessibility, StringComparison.Ordinal)
-            && string.Equals(DisplayName, other.DisplayName, StringComparison.Ordinal)
-            && Cases.SequenceEqual(other.Cases, StringComparer.Ordinal)
-            && Equals(Problem, other.Problem)
-            && string.Equals(TypeParameters, other.TypeParameters, StringComparison.Ordinal)
-            && string.Equals(MetadataName, other.MetadataName, StringComparison.Ordinal);
-
-        public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(FullyQualifiedName);
     }
 }
 
