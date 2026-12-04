@@ -30,6 +30,7 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, SystemStore syst
 
     private async ValueTask<IResult> CreateAsync(string projectId, CreateOAuthClientRequest request, CancellationToken cancellationToken)
     {
+        AuthHttp.NoStore(HttpContext);
         var created = await authStore.CreateOAuthClientAsync(projectId, request, cancellationToken);
         return created switch
         {

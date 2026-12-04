@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social) : EndpointWithoutRequest<IResult>
+public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social, SystemStore systemStore) : EndpointWithoutRequest<IResult>
 {
     private const string DefaultReturnUrl = "/app";
 
@@ -21,6 +21,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
+        AuthHttp.NoStore(HttpContext);
         var provider = AuthHttp.RouteValue(HttpContext, "provider");
         var stateCookieMatches = AuthHttp.QueryValue(HttpContext, "state") is { } stateParam
             && AuthHttp.SocialStateCookieMatches(HttpContext, stateParam);
@@ -87,7 +88,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
             cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => Complete(auth, returnUrl),
+            AuthResponse auth => await CompleteAsync(auth, returnUrl, cancellationToken),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
@@ -97,12 +98,14 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
                 "social_email_conflict",
                 $"An account for {conflict.Email} already exists with a password and an unverified email address. Sign in with your password, then link {conflict.Provider} from your account settings."),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
+            SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_profile_invalid", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private IResult Complete(AuthResponse auth, string? returnUrl)
+    private async ValueTask<IResult> CompleteAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)
     {
+        await AuthHttp.RevokePriorSessionAsync(HttpContext, systemStore, auth.Token, cancellationToken);
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
         return Results.Redirect(returnUrl is { } target && AuthHttp.IsSafeReturnUrl(target) ? target : DefaultReturnUrl);
     }

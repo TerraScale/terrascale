@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class LoginEndpoint(SystemStore systemStore) : Endpoint<LoginRequest, IResult>
+public sealed class LoginEndpoint(SystemStore systemStore, LocalRateLimiter limiter) : Endpoint<LoginRequest, IResult>
 {
     public override void Configure()
     {
@@ -12,21 +12,27 @@ public sealed class LoginEndpoint(SystemStore systemStore) : Endpoint<LoginReque
         Tags("Auth");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
     public override async ValueTask<IResult> HandleAsync(LoginRequest request, CancellationToken cancellationToken)
     {
-        var outcome = await systemStore.LoginAsync(request, cancellationToken);
+        AuthHttp.NoStore(HttpContext);
+        var outcome = await systemStore.LoginAsync(request, limiter, cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => SignedIn(auth),
+            AuthResponse auth => await SignedInAsync(auth, cancellationToken),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_credentials", v.Message),
+            AuthThrottled throttled => AuthHttp.Throttled(HttpContext, throttled.RetryAfter),
+            AuthBusy busy => AuthHttp.Busy(HttpContext, busy.RetryAfter),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private IResult SignedIn(AuthResponse auth)
+    private async ValueTask<IResult> SignedInAsync(AuthResponse auth, CancellationToken cancellationToken)
     {
+        await AuthHttp.RevokePriorSessionAsync(HttpContext, systemStore, auth.Token, cancellationToken);
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
         return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }

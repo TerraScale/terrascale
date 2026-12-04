@@ -30,7 +30,16 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
             return Invalid("invalid_request", "The consent decision must be submitted as a form.");
         }
 
-        var form = await HttpContext.Request.ReadFormAsync(cancellationToken);
+        IFormCollection form;
+        try
+        {
+            form = await HttpContext.Request.ReadFormAsync(cancellationToken);
+        }
+        catch (InvalidDataException)
+        {
+            return Invalid("invalid_request", "The consent form body is malformed or too large.");
+        }
+
         var submitted = new ConsentForm(FormValue(form, "request"), FormValue(form, "csrf_token"), FormValue(form, "decision"));
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
@@ -49,17 +58,26 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
         ConsentForm submitted,
         CancellationToken cancellationToken)
     {
-        var verified = consentTokens.Verify(submitted.RequestToken, user.UserId, sessionToken);
+        var verified = await consentTokens.VerifyAsync(submitted.RequestToken, user.UserId, sessionToken, cancellationToken);
         return verified switch
         {
             OAuthConsentPayload when !consentTokens.VerifyCsrf(submitted.RequestToken, sessionToken, submitted.CsrfToken) =>
                 RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "csrf_invalid", "The consent form CSRF token is missing or invalid."),
             OAuthConsentPayload when submitted.Decision is not (ApproveDecision or DenyDecision) =>
                 Invalid("invalid_request", "decision must be 'approve' or 'deny'."),
-            OAuthConsentPayload payload when !consentTokens.TryConsume(payload) =>
-                Invalid("invalid_request", "The consent request was already used. Start the sign-in again from the application."),
-            OAuthConsentPayload payload => await ApplyDecisionAsync(payload, submitted.Decision, cancellationToken),
+            OAuthConsentPayload payload => await ConsumeAndApplyAsync(payload, submitted.Decision, cancellationToken),
             OAuthConsentInvalid invalid => Invalid("invalid_request", invalid.Reason),
+        };
+    }
+
+    private async ValueTask<IResult> ConsumeAndApplyAsync(OAuthConsentPayload payload, string decision, CancellationToken cancellationToken)
+    {
+        var consumed = await consentTokens.TryConsumeAsync(payload, cancellationToken);
+        return consumed switch
+        {
+            bool fresh when fresh => await ApplyDecisionAsync(payload, decision, cancellationToken),
+            bool => Invalid("invalid_request", "The consent request was already used. Start the sign-in again from the application."),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
