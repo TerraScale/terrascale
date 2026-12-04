@@ -241,7 +241,7 @@ export async function tieringDiscoverySteps(http: HttpClient, step: Step): Promi
       ok(events.includes(event), `webhooks.events must include ${event}`);
     }
     equal(field(caps, "limits.maxObjectBytes", "caps"), serverLimits.maxObjectBytes, "limits.maxObjectBytes");
-    ok(num(field(caps, "limits.maxRequestBodyBytes", "caps"), "limits.maxRequestBodyBytes") > 0, "limits.maxRequestBodyBytes must be advertised");
+    equal(field(caps, "limits.maxRequestBodyBytes", "caps"), 2 * 1024 * 1024, "limits.maxRequestBodyBytes must match 2 MiB JSON cap");
     equal(field(caps, "limits.authRateLimitPerMinute", "caps"), serverLimits.authRateLimitPerMinute, "limits.authRateLimitPerMinute");
     equal(field(caps, "analytics.flushIntervalSeconds", "caps"), serverFeatures.metricsFlushIntervalSeconds, "analytics.flushIntervalSeconds");
     ok(arr(body["regions"], "regions").every((r) => isObject(r) && !("peerUrl" in r)), "regions must not expose peer URLs");

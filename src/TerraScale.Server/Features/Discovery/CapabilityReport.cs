@@ -1,4 +1,3 @@
-using TerraScale.Dashboard.Runtime;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Realtime;
@@ -30,13 +29,11 @@ public static class CapabilityReport
     {
         var tiering = services.GetService<TieredStorageService>();
         var mode = services.GetService<S3Config>()?.Mode ?? S3BackendMode.Disabled;
-        var coldStore = mode switch
-        {
-            S3BackendMode.Disabled => "none",
-            S3BackendMode.LocalDisk => "local",
-            S3BackendMode.RemoteS3 => "s3",
-            _ => "none",
-        };
+        var coldStore = mode == S3BackendMode.RemoteS3
+            ? "s3"
+            : mode == S3BackendMode.LocalDisk
+                ? "local"
+                : "none";
         return new TieringCapability(tiering?.IsEnabled ?? false, coldStore);
     }
 
@@ -97,6 +94,6 @@ public static class CapabilityReport
     {
         var security = services.GetService<SecurityConfig>();
         var maxObject = security?.MaxObjectBytes ?? 0;
-        return new DiscoveryLimits(maxObject, DashboardOptions.RequestBodyLimit(maxObject), security?.AuthRateLimitPerMinute ?? 0);
+        return new DiscoveryLimits(maxObject, RequestBodyLimits.GlobalBytes, security?.AuthRateLimitPerMinute ?? 0);
     }
 }

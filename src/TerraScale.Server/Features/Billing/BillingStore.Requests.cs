@@ -29,6 +29,7 @@ public sealed partial class BillingStore
     private readonly SemaphoreSlim _requestsGate = new(1, 1);
     private readonly Lock _quotaCacheLock = new();
     private readonly Dictionary<string, CachedQuota> _requestQuotaCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CachedQuota> _storageQuotaCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CachedOwner> _projectOwnerCache = new(StringComparer.Ordinal);
 
     private readonly record struct CachedQuota(QuotaCheckOutcome Outcome, DateTimeOffset ExpiresAt);
@@ -105,6 +106,38 @@ public sealed partial class BillingStore
             {
                 TrimCache(_requestQuotaCache);
                 _requestQuotaCache[cacheKey] = new CachedQuota(outcome, now + RequestQuotaCacheTtl);
+            }
+        }
+
+        return outcome;
+    }
+
+    public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(
+        string ownerId,
+        CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        lock (_quotaCacheLock)
+        {
+            if (_storageQuotaCache.TryGetValue(ownerId, out var cached) && cached.ExpiresAt > now)
+            {
+                return cached.Outcome;
+            }
+        }
+
+        var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
+        var cacheable = outcome switch
+        {
+            QuotaAvailable => true,
+            PlanLimitExceeded => true,
+            BillingStorageError => false,
+        };
+        if (cacheable)
+        {
+            lock (_quotaCacheLock)
+            {
+                TrimCache(_storageQuotaCache);
+                _storageQuotaCache[ownerId] = new CachedQuota(outcome, now + RequestQuotaCacheTtl);
             }
         }
 

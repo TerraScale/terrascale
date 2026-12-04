@@ -52,6 +52,17 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
             PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
             BillingStorageError failure => LogQuotaFailure(projectId, failure),
         };
+        if (rejection is null && IsStorageWriteRequest(context.Request))
+        {
+            var storageQuota = await store.CheckStorageQuotaCachedAsync(ownerId, context.RequestAborted);
+            rejection = storageQuota switch
+            {
+                QuotaAvailable => null,
+                PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+                BillingStorageError failure => LogQuotaFailure(projectId, failure),
+            };
+        }
+
         if (rejection is null)
         {
             await next(context);
@@ -84,7 +95,10 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
         }
 
         var resource = rest[(slash + 1)..];
-        if (resource.IsEmpty || resource.StartsWith("usage", StringComparison.Ordinal) && (resource.Length == 5 || resource[5] == '/'))
+        if (resource.IsEmpty
+            || IsNonBillableSegment(resource, "usage")
+            || IsNonBillableSegment(resource, "analytics")
+            || IsNonBillableSegment(resource, "metrics"))
         {
             return null;
         }
@@ -99,6 +113,30 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
         }
 
         return projectId.ToString();
+    }
+
+    private static bool IsNonBillableSegment(ReadOnlySpan<char> resource, string segment) =>
+        resource.StartsWith(segment, StringComparison.Ordinal)
+        && (resource.Length == segment.Length || resource[segment.Length] == '/');
+
+    private static bool IsStorageWriteRequest(HttpRequest request)
+    {
+        if (!HttpMethods.IsPost(request.Method) && !HttpMethods.IsPut(request.Method) && !HttpMethods.IsPatch(request.Method))
+        {
+            return false;
+        }
+
+        var path = request.Path.Value ?? string.Empty;
+        if (!path.Contains("/databases/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return !path.EndsWith("/query", StringComparison.Ordinal)
+            && !path.EndsWith("/search", StringComparison.Ordinal)
+            && !path.EndsWith("/aggregate", StringComparison.Ordinal)
+            && !path.EndsWith("/evict", StringComparison.Ordinal)
+            && !path.EndsWith("/hydrate", StringComparison.Ordinal);
     }
 
     private static bool HasCredentials(HttpRequest request) =>
