@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Sentry;
 
@@ -7,6 +9,10 @@ namespace TerraScale.Server.Infrastructure;
 public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
 {
     public const string Filtered = "[Filtered]";
+
+    private static readonly PropertyInfo? LogMessageProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Message));
+    private static readonly PropertyInfo? LogTemplateProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Template));
+    private static readonly PropertyInfo? LogParametersProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Parameters));
 
     private static readonly HashSet<string> SecretHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -18,6 +24,8 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
         "X-TerraScale-Request-Proof",
         "X-Api-Key",
         "Stripe-Signature",
+        "X-TerraScale-Console-Internal",
+        "X-TerraScale-Bookmark",
     };
 
     private static readonly HashSet<string> SecretQueryKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -33,6 +41,12 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
         "password",
         "verifier",
         "code_verifier",
+        "request",
+        "nonce",
+        "code_challenge",
+        "X-Amz-Signature",
+        "X-Amz-Credential",
+        "X-Amz-Security-Token",
     };
 
     private static readonly string[] SecretFragments =
@@ -49,14 +63,37 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
         }
 
         ScrubRequest(sentryEvent.Request);
-        foreach (var key in sentryEvent.Extra.Keys.Where(IsSecretKey).ToList())
+        ScrubMessage(sentryEvent.Message);
+        if (sentryEvent.SentryExceptions is { } exceptions)
         {
-            sentryEvent.SetExtra(key, Filtered);
+            foreach (var exception in exceptions)
+            {
+                exception.Value = ScrubText(exception.Value);
+            }
         }
 
-        foreach (var key in sentryEvent.Tags.Keys.Where(IsSecretKey).ToList())
+        foreach (var (key, value) in sentryEvent.Extra.ToList())
         {
-            sentryEvent.SetTag(key, Filtered);
+            if (ScrubObject(key, value) is { } clean)
+            {
+                sentryEvent.SetExtra(key, clean);
+            }
+        }
+
+        foreach (var (key, value) in sentryEvent.Tags.ToList())
+        {
+            if (ScrubValue(key, value) is { } clean)
+            {
+                sentryEvent.SetTag(key, clean);
+            }
+        }
+
+        foreach (var (key, value) in sentryEvent.Contexts.ToList())
+        {
+            if (ScrubObject(key, value) is { } clean)
+            {
+                sentryEvent.Contexts[key] = clean;
+            }
         }
 
         return sentryEvent;
@@ -116,17 +153,53 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
     public static SentryLog? BeforeSendLog(SentryLog log)
     {
         ArgumentNullException.ThrowIfNull(log);
-        if (!string.Equals(ScrubText(log.Message), log.Message, StringComparison.Ordinal))
+        var message = ScrubText(log.Message);
+        if (!string.Equals(message, log.Message, StringComparison.Ordinal) && !TrySetInitOnly(LogMessageProperty, log, message))
+        {
+            return null;
+        }
+
+        var template = ScrubText(log.Template);
+        if (!string.Equals(template, log.Template, StringComparison.Ordinal) && !TrySetInitOnly(LogTemplateProperty, log, template))
         {
             return null;
         }
 
         if (!log.Parameters.IsDefaultOrEmpty && log.Parameters.Any(static parameter => ScrubValue(parameter.Key, parameter.Value) is not null))
         {
-            return null;
+            ImmutableArray<KeyValuePair<string, object>> clean = [.. log.Parameters.Select(static parameter =>
+                ScrubValue(parameter.Key, parameter.Value) is { } scrubbed
+                    ? new KeyValuePair<string, object>(parameter.Key, scrubbed)
+                    : parameter)];
+            if (!TrySetInitOnly(LogParametersProperty, log, clean))
+            {
+                return null;
+            }
         }
 
         return log;
+    }
+
+    private static bool TrySetInitOnly(PropertyInfo? property, SentryLog log, object? value)
+    {
+        if (property?.SetMethod is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            property.SetValue(log, value);
+            return true;
+        }
+        catch (TargetInvocationException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     public static string ScrubQuery(string? query)
@@ -165,7 +238,12 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
 
         var withoutUrls = UrlPattern().Replace(text, static match => ScrubUrl(match.Value));
         var withoutBearer = BearerPattern().Replace(withoutUrls, static match => match.Groups["scheme"].Value + " " + Filtered);
-        return KeyValuePattern().Replace(withoutBearer, static match =>
+        var withoutPrefixed = PrefixedSecretPattern().Replace(withoutBearer, static match => match.Groups["prefix"].Value + Filtered);
+        var withoutJson = JsonKeyValuePattern().Replace(withoutPrefixed, static match =>
+            IsSecretParameter(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
+                ? match.Groups["head"].Value + Filtered + "\""
+                : match.Value);
+        return KeyValuePattern().Replace(withoutJson, static match =>
             IsSecretKey(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
                 ? match.Groups["key"].Value + match.Groups["sep"].Value + Filtered
                 : match.Value);
@@ -223,6 +301,68 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
                 ? clean
                 : null;
 
+    private static object? ScrubObject(string key, object? value)
+    {
+        if (IsSecretKey(key) || SecretQueryKeys.Contains(key))
+        {
+            return Filtered;
+        }
+
+        return value switch
+        {
+            string text when ScrubText(text) is var clean && !string.Equals(clean, text, StringComparison.Ordinal) => clean,
+            IDictionary<string, object?> nested => ScrubDictionary(nested),
+            IDictionary<string, string> flat => ScrubFlatDictionary(flat),
+            object => null,
+            null => null,
+        };
+    }
+
+    private static object? ScrubDictionary(IDictionary<string, object?> nested)
+    {
+        var changed = false;
+        foreach (var (innerKey, innerValue) in nested.ToList())
+        {
+            if (ScrubObject(innerKey, innerValue) is { } clean)
+            {
+                nested[innerKey] = clean;
+                changed = true;
+            }
+        }
+
+        return changed ? nested : null;
+    }
+
+    private static object? ScrubFlatDictionary(IDictionary<string, string> flat)
+    {
+        var changed = false;
+        foreach (var (innerKey, innerValue) in flat.ToList())
+        {
+            if (ScrubValue(innerKey, innerValue) is { } clean)
+            {
+                flat[innerKey] = clean;
+                changed = true;
+            }
+        }
+
+        return changed ? flat : null;
+    }
+
+    private static void ScrubMessage(SentryMessage? message)
+    {
+        if (message is null)
+        {
+            return;
+        }
+
+        message.Message = ScrubText(message.Message);
+        message.Formatted = ScrubText(message.Formatted);
+        if (message.Params is { } parameters)
+        {
+            message.Params = [.. parameters.Select(static parameter => parameter is string text ? ScrubText(text) : parameter)];
+        }
+    }
+
     private static void ScrubSpan(SentrySpan span)
     {
         span.Description = ScrubText(span.Description);
@@ -279,4 +419,10 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
 
     [GeneratedRegex(@"(?<key>[A-Za-z0-9_.\-]+)(?<sep>\s*[=:]\s*)(?<value>[^\s&;,""']+)", RegexOptions.CultureInvariant)]
     private static partial Regex KeyValuePattern();
+
+    [GeneratedRegex(@"(?<head>""(?<key>[A-Za-z0-9_.\-]{1,64})""\s*:\s*"")(?<value>(?:[^""\\]|\\.)*)""", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonKeyValuePattern();
+
+    [GeneratedRegex(@"\b(?<prefix>ts_sess_|ts_key_|ts_rt_|ts_cs_|ts_at_|sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_\-]+", RegexOptions.CultureInvariant)]
+    private static partial Regex PrefixedSecretPattern();
 }

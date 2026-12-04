@@ -49,6 +49,7 @@ public static class TelemetryRegistration
             var accessor = new HttpContextAccessor();
             var trustedProxies = TrustedProxies.FromEnvironment();
             builder.Services.AddSingleton(telemetry);
+            builder.Services.AddSingleton(trustedProxies);
             builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
             builder.Services.Configure<ForwardedHeadersOptions>(options =>
             {
