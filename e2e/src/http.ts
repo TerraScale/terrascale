@@ -14,6 +14,7 @@ export type RequestOptions = {
   readonly body?: string | Uint8Array;
   readonly contentType?: string;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly redirect?: "follow" | "manual";
 };
 
 const parseBody = (text: string, contentType: string | null): unknown => {
@@ -51,6 +52,7 @@ export class HttpClient {
       method,
       headers,
       ...(body === undefined ? {} : { body }),
+      redirect: options.redirect ?? "follow",
       signal: AbortSignal.timeout(15_000),
     });
     const text = await response.text();
@@ -68,6 +70,14 @@ export class HttpClient {
 
   post(path: string, json: unknown, options: RequestOptions = {}): Promise<HttpResponse> {
     return this.send("POST", path, { ...options, json });
+  }
+
+  form(path: string, fields: Readonly<Record<string, string>>, options: RequestOptions = {}): Promise<HttpResponse> {
+    return this.send("POST", path, {
+      ...options,
+      body: new URLSearchParams(fields).toString(),
+      contentType: "application/x-www-form-urlencoded",
+    });
   }
 
   delete(path: string, options?: RequestOptions): Promise<HttpResponse> {

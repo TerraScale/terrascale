@@ -1,115 +1,117 @@
-using Microsoft.AspNetCore.WebUtilities;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class OAuthAuthorizeEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
+public sealed class OAuthAuthorizeEndpoint(RequestAuth auth, AuthStore authStore, OAuthConsentTokens consentTokens) : EndpointWithoutRequest<IResult>
 {
     private const int MaxParameterLength = 512;
+
+    private readonly record struct AuthorizeRequestInvalid(string Code, string Message);
+
+    private readonly union AuthorizeParametersOutcome(OAuthConsentRequestParameters, AuthorizeRequestInvalid);
 
     public override void Configure()
     {
         Get("/oauth/authorize");
-        AuthenticateInHandler();
+        AllowAnonymous();
         Tags("OAuth");
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
-        Produces<ApiError>(StatusCodes.Status401Unauthorized);
-        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
-        return caller switch
-        {
-            AuthenticatedUser user => await AuthorizeAsync(user, cancellationToken),
-            AuthenticatedApiKey => RequestAuth.ErrorResult(
-                StatusCodes.Status403Forbidden,
-                "forbidden",
-                "A signed-in user session is required to authorize an OAuth client."),
-            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
-        };
-    }
-
-    private async ValueTask<IResult> AuthorizeAsync(AuthenticatedUser user, CancellationToken cancellationToken)
-    {
-        if (AuthHttp.QueryValue(HttpContext, "client_id") is not { } clientId)
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        if (AuthHttp.QueryValue(HttpContext, "client_id") is not { Length: <= MaxParameterLength } clientId)
         {
             return Invalid("invalid_request", "client_id is required.");
-        }
-        if (AuthHttp.QueryValue(HttpContext, "redirect_uri") is not { } redirectUri)
-        {
-            return Invalid("invalid_request", "redirect_uri is required.");
-        }
-        if (AuthHttp.QueryValue(HttpContext, "response_type") is not "code")
-        {
-            return Invalid("unsupported_response_type", "response_type must be 'code'.");
-        }
-        if (AuthHttp.QueryValue(HttpContext, "code_challenge") is not { Length: >= 43 and <= 128 } codeChallenge)
-        {
-            return Invalid("invalid_request", "code_challenge must be a 43 to 128 character S256 challenge.");
-        }
-        if (AuthHttp.QueryValue(HttpContext, "code_challenge_method") is not AuthStore.PkceMethod)
-        {
-            return Invalid("invalid_request", "code_challenge_method must be 'S256'.");
         }
 
         var lookup = await authStore.GetOAuthClientByClientIdAsync(clientId, cancellationToken);
         return lookup switch
         {
-            OAuthClientRecord client => await IssueCodeAsync(user, client.Info, redirectUri, codeChallenge, cancellationToken),
+            OAuthClientRecord client => await ValidateAndRouteAsync(client.Info, cancellationToken),
             OAuthClientNotFound => Invalid("invalid_client", "Unknown client_id."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> IssueCodeAsync(
-        AuthenticatedUser user,
-        OAuthClientInfo client,
-        string redirectUri,
-        string codeChallenge,
-        CancellationToken cancellationToken)
+    private async ValueTask<IResult> ValidateAndRouteAsync(OAuthClientInfo client, CancellationToken cancellationToken)
     {
+        var parameters = ReadParameters(client);
+        return parameters switch
+        {
+            OAuthConsentRequestParameters valid => await RouteAsync(valid, cancellationToken),
+            AuthorizeRequestInvalid invalid => Invalid(invalid.Code, invalid.Message),
+        };
+    }
+
+    private async ValueTask<IResult> RouteAsync(OAuthConsentRequestParameters parameters, CancellationToken cancellationToken)
+    {
+        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        return caller switch
+        {
+            AuthenticatedUser user when RequestAuth.ExtractToken(HttpContext) is { } sessionToken =>
+                Results.Redirect($"/oauth/consent?request={Uri.EscapeDataString(consentTokens.Issue(parameters, user.UserId, sessionToken))}"),
+            AuthenticatedUser => RedirectToLogin(),
+            AuthenticatedApiKey => RedirectToLogin(),
+            UnauthorizedCaller => RedirectToLogin(),
+        };
+    }
+
+    private IResult RedirectToLogin()
+    {
+        var authorizeUrl = $"{HttpContext.Request.Path}{HttpContext.Request.QueryString}";
+        return Results.Redirect($"/login?next={Uri.EscapeDataString(authorizeUrl)}");
+    }
+
+    private AuthorizeParametersOutcome ReadParameters(OAuthClientInfo client)
+    {
+        if (AuthHttp.QueryValue(HttpContext, "redirect_uri") is not { Length: <= 2048 } redirectUri)
+        {
+            return new AuthorizeRequestInvalid("invalid_request", "redirect_uri is required.");
+        }
         if (!client.RedirectUris.Contains(redirectUri, StringComparer.Ordinal))
         {
-            return Invalid("invalid_request", "redirect_uri is not registered for this client.");
+            return new AuthorizeRequestInvalid("invalid_request", "redirect_uri is not registered for this client.");
+        }
+        if (AuthHttp.QueryValue(HttpContext, "response_type") is not "code")
+        {
+            return new AuthorizeRequestInvalid("unsupported_response_type", "response_type must be 'code'.");
+        }
+        if (AuthHttp.QueryValue(HttpContext, "code_challenge") is not { Length: >= 43 and <= 128 } codeChallenge)
+        {
+            return new AuthorizeRequestInvalid("invalid_request", "code_challenge must be a 43 to 128 character S256 challenge.");
+        }
+        if (AuthHttp.QueryValue(HttpContext, "code_challenge_method") is not AuthStore.PkceMethod)
+        {
+            return new AuthorizeRequestInvalid("invalid_request", "code_challenge_method must be 'S256'.");
         }
 
         var allowed = OAuthScopes.Parse(client.Scopes);
         var requested = AuthHttp.QueryValue(HttpContext, "scope") is { } scope ? OAuthScopes.Parse(scope) : allowed;
-        if (requested.Length == 0 || !OAuthScopes.IsSubset(requested, allowed))
+        if (requested.Length == 0 || !OAuthScopes.AreSupported(requested) || !OAuthScopes.IsSubset(requested, allowed))
         {
-            return Invalid("invalid_scope", "Requested scope is not allowed for this client.");
+            return new AuthorizeRequestInvalid("invalid_scope", "Requested scope is not allowed for this client.");
         }
 
         var state = AuthHttp.QueryValue(HttpContext, "state");
         var nonce = AuthHttp.QueryValue(HttpContext, "nonce");
         if (state is { Length: > MaxParameterLength } || nonce is { Length: > MaxParameterLength })
         {
-            return Invalid("invalid_request", "state and nonce must be at most 512 characters.");
+            return new AuthorizeRequestInvalid("invalid_request", "state and nonce must be at most 512 characters.");
         }
 
-        var issued = await authStore.CreateAuthCodeAsync(
-            new PendingAuthCode(client.ClientId, user.UserId, redirectUri, OAuthScopes.Join(requested), codeChallenge, AuthStore.PkceMethod, nonce),
-            cancellationToken);
-        return issued switch
-        {
-            IssuedAuthCode code => Results.Redirect(RedirectLocation(redirectUri, code.Code, state)),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
-        };
-    }
-
-    private static string RedirectLocation(string redirectUri, string code, string? state)
-    {
-        var parameters = new Dictionary<string, string?>(StringComparer.Ordinal) { ["code"] = code };
-        if (state is not null)
-        {
-            parameters["state"] = state;
-        }
-
-        return QueryHelpers.AddQueryString(redirectUri, parameters);
+        return new OAuthConsentRequestParameters(
+            client.ClientId,
+            redirectUri,
+            OAuthScopes.Join(requested),
+            state,
+            nonce,
+            codeChallenge,
+            AuthStore.PkceMethod);
     }
 
     private static IResult Invalid(string code, string message) =>

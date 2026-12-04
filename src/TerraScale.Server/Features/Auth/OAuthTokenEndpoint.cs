@@ -115,6 +115,8 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         var rotated = await authStore.RotateRefreshTokenAsync(refreshToken, client.ClientId, cancellationToken);
         return rotated switch
         {
+            RotatedRefreshToken token when !OAuthScopes.Includes(token.Scope, OAuthScopes.OfflineAccess) =>
+                AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", "The grant does not include the offline_access scope."),
             RotatedRefreshToken token => await IssueTokensAsync(client.ClientId, token.UserId, token.Scope, nonce: null, token.Token, cancellationToken),
             RefreshTokenInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", invalid.Reason),
             SystemStorageError s => ServerError(s.Message),
@@ -129,24 +131,26 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         string? refreshToken,
         CancellationToken cancellationToken)
     {
-        var lookup = await authStore.GetUserByIdAsync(userId, cancellationToken);
+        var lookup = await authStore.GetUserClaimsAsync(userId, cancellationToken);
         return lookup switch
         {
-            UserInfo user when refreshToken is { } rotated => TokenResult(user, clientId, scope, nonce, rotated),
-            UserInfo user => await IssueWithNewRefreshTokenAsync(user, clientId, scope, nonce, cancellationToken),
+            OidcUserClaims user when refreshToken is { } rotated => TokenResult(user, clientId, scope, nonce, rotated),
+            OidcUserClaims user when OAuthScopes.Includes(scope, OAuthScopes.OfflineAccess) =>
+                await IssueWithNewRefreshTokenAsync(user, clientId, scope, nonce, cancellationToken),
+            OidcUserClaims user => TokenResult(user, clientId, scope, nonce, refreshToken: null),
             UserNotFound => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", "The user for this grant no longer exists."),
             SystemStorageError s => ServerError(s.Message),
         };
     }
 
     private async ValueTask<IResult> IssueWithNewRefreshTokenAsync(
-        UserInfo user,
+        OidcUserClaims user,
         string clientId,
         string scope,
         string? nonce,
         CancellationToken cancellationToken)
     {
-        var issued = await authStore.IssueRefreshTokenAsync(clientId, user.Id, scope, cancellationToken);
+        var issued = await authStore.IssueRefreshTokenAsync(clientId, user.User.Id, scope, cancellationToken);
         return issued switch
         {
             IssuedRefreshToken token => TokenResult(user, clientId, scope, nonce, token.Token),
@@ -154,10 +158,10 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         };
     }
 
-    private IResult TokenResult(UserInfo user, string clientId, string scope, string? nonce, string refreshToken)
+    private IResult TokenResult(OidcUserClaims user, string clientId, string scope, string? nonce, string? refreshToken)
     {
         var accessToken = keys.CreateAccessToken(user, clientId, scope);
-        var idToken = OAuthScopes.Includes(scope, OAuthScopes.OpenId) ? keys.CreateIdToken(user, clientId, nonce) : null;
+        var idToken = OAuthScopes.Includes(scope, OAuthScopes.OpenId) ? keys.CreateIdToken(user, clientId, scope, nonce) : null;
         var response = new OAuthTokenResponse(
             accessToken,
             "Bearer",
@@ -211,15 +215,38 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
 
         var decoded = Encoding.UTF8.GetString(buffer, 0, written);
         var separator = decoded.IndexOf(':', StringComparison.Ordinal);
-        if (separator <= 0)
+        if (separator <= 0
+            || FormUnescape(decoded[..separator]) is not { Length: > 0 } clientId
+            || FormUnescape(decoded[(separator + 1)..]) is not { } clientSecret)
         {
             return null;
         }
 
-        return new ClientCredentials(
-            Uri.UnescapeDataString(decoded[..separator]),
-            Uri.UnescapeDataString(decoded[(separator + 1)..]),
-            FromBasic: true);
+        return new ClientCredentials(clientId, clientSecret, FromBasic: true);
+    }
+
+    private static string? FormUnescape(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (value[i] != '%')
+            {
+                continue;
+            }
+            if (i + 2 >= value.Length || !char.IsAsciiHexDigit(value[i + 1]) || !char.IsAsciiHexDigit(value[i + 2]))
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            return Uri.UnescapeDataString(value.Replace('+', ' '));
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
     }
 
     private static string? FormValue(IFormCollection form, string key) =>

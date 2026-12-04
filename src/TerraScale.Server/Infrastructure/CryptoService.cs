@@ -12,11 +12,19 @@ public readonly union DecryptSecretOutcome(string, SecretDecryptFailed);
 
 public sealed class CryptoService(ServerConfig config)
 {
+    public const string TokenHashContext = "terrascale:token-hash:v1";
+    public const string SecretEncryptionContext = "terrascale:secret-enc:v1";
+    public const string ConsentSigningContext = "terrascale:oauth-consent:v1";
+
     private const int ArgonIterations = 3;
     private const int ArgonMemoryBytes = 64 * 1024 * 1024;
     private const string ArgonPrefix = "$argon2id$";
     private const int NonceSize = 12;
     private const int TagSize = 16;
+
+    private readonly byte[] _tokenHashKey = DeriveSubkey(config.MasterKey, TokenHashContext);
+    private readonly byte[] _secretEncryptionKey = DeriveSubkey(config.MasterKey, SecretEncryptionContext);
+    private readonly byte[] _consentSigningKey = DeriveSubkey(config.MasterKey, ConsentSigningContext);
 
     public string HashPassword(string password)
     {
@@ -44,12 +52,17 @@ public sealed class CryptoService(ServerConfig config)
         return $"{prefix}_{Convert.ToHexStringLower(bytes)}";
     }
 
-    public string HashToken(string token)
-    {
-        var input = Encoding.UTF8.GetBytes(token);
-        var mac = HMACSHA256.HashData(config.MasterKey, input);
-        return Convert.ToHexStringLower(mac);
-    }
+    public string HashToken(string token) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(_tokenHashKey, Encoding.UTF8.GetBytes(token)));
+
+    public string LegacyHashToken(string token) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(config.MasterKey, Encoding.UTF8.GetBytes(token)));
+
+    public byte[] SignConsent(ReadOnlySpan<byte> payload) => HMACSHA256.HashData(_consentSigningKey, payload);
+
+    public bool VerifyConsentSignature(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature) =>
+        signature.Length == HMACSHA256.HashSizeInBytes
+        && CryptographicOperations.FixedTimeEquals(SignConsent(payload), signature);
 
     public string GenerateUrlSafeToken(int byteLength = 32)
     {
@@ -65,7 +78,7 @@ public sealed class CryptoService(ServerConfig config)
         var tag = buffer.AsSpan(NonceSize, TagSize);
         var cipher = buffer.AsSpan(NonceSize + TagSize);
         RandomNumberGenerator.Fill(nonce);
-        using var aes = new AesGcm(config.MasterKey, TagSize);
+        using var aes = new AesGcm(_secretEncryptionKey, TagSize);
         aes.Encrypt(nonce, plainBytes, cipher, tag);
         return Base64UrlEncode(buffer);
     }
@@ -86,12 +99,7 @@ public sealed class CryptoService(ServerConfig config)
         var tag = buffer.AsSpan(NonceSize, TagSize);
         var cipher = buffer.AsSpan(NonceSize + TagSize);
         var plain = new byte[cipher.Length];
-        using var aes = new AesGcm(config.MasterKey, TagSize);
-        try
-        {
-            aes.Decrypt(nonce, cipher, tag, plain);
-        }
-        catch (CryptographicException)
+        if (!TryDecrypt(_secretEncryptionKey, nonce, cipher, tag, plain) && !TryDecrypt(config.MasterKey, nonce, cipher, tag, plain))
         {
             return new SecretDecryptFailed("Encrypted secret failed authentication.");
         }
@@ -100,6 +108,24 @@ public sealed class CryptoService(ServerConfig config)
             ? Encoding.UTF8.GetString(plain)
             : new SecretDecryptFailed("Encrypted secret is not valid UTF-8.");
     }
+
+    private static bool TryDecrypt(byte[] key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> cipher, ReadOnlySpan<byte> tag, Span<byte> plain)
+    {
+        using var aes = new AesGcm(key, TagSize);
+        try
+        {
+            aes.Decrypt(nonce, cipher, tag, plain);
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            plain.Clear();
+            return false;
+        }
+    }
+
+    private static byte[] DeriveSubkey(byte[] masterKey, string context) =>
+        HMACSHA256.HashData(masterKey, Encoding.UTF8.GetBytes(context));
 
     public static string Base64UrlEncode(ReadOnlySpan<byte> data) => Base64Url.EncodeToString(data);
 

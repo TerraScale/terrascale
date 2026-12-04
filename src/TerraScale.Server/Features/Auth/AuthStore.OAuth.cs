@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -54,6 +55,10 @@ public sealed partial class AuthStore
     public const string PkceMethod = "S256";
 
     private const int MaxRedirectUris = 10;
+    private const int MaxFamilyTokensRevoked = 1000;
+
+    private readonly Lock _refreshGate = new();
+    private readonly HashSet<string> _refreshInFlight = new(StringComparer.Ordinal);
 
     public async ValueTask<OAuthClientCreateOutcome> CreateOAuthClientAsync(
         string projectId,
@@ -203,10 +208,63 @@ public sealed partial class AuthStore
         };
     }
 
-    public async ValueTask<RefreshTokenIssueOutcome> IssueRefreshTokenAsync(
+    public ValueTask<RefreshTokenIssueOutcome> IssueRefreshTokenAsync(
         string clientId,
         string userId,
         string scope,
+        CancellationToken cancellationToken) =>
+        IssueRefreshTokenInFamilyAsync(clientId, userId, scope, crypto.GenerateUrlSafeToken(16), cancellationToken);
+
+    public async ValueTask<RefreshTokenRotateOutcome> RotateRefreshTokenAsync(
+        string refreshToken,
+        string clientId,
+        CancellationToken cancellationToken)
+    {
+        var tokenHash = crypto.HashToken(refreshToken);
+        lock (_refreshGate)
+        {
+            if (!_refreshInFlight.Add(tokenHash))
+            {
+                return new RefreshTokenInvalid("Refresh token is already being redeemed.");
+            }
+        }
+
+        try
+        {
+            return await RotateClaimedRefreshTokenAsync(tokenHash, clientId, cancellationToken);
+        }
+        finally
+        {
+            lock (_refreshGate)
+            {
+                _refreshInFlight.Remove(tokenHash);
+            }
+        }
+    }
+
+    private async ValueTask<RefreshTokenRotateOutcome> RotateClaimedRefreshTokenAsync(
+        string tokenHash,
+        string clientId,
+        CancellationToken cancellationToken)
+    {
+        var found = await FindOneAsync(RefreshTokensCol, Eq("token_hash", tokenHash), cancellationToken);
+        return found switch
+        {
+            StoredDocument doc when GetBool(doc, "revoked") => await RevokeFamilyAfterReuseAsync(doc, cancellationToken),
+            StoredDocument doc when IsExpired(doc) => new RefreshTokenInvalid("Refresh token expired."),
+            StoredDocument doc when !string.Equals(GetString(doc, "client_id"), clientId, StringComparison.Ordinal) =>
+                new RefreshTokenInvalid("Refresh token was issued to another client."),
+            StoredDocument doc => await ReplaceRefreshTokenAsync(doc, clientId, cancellationToken),
+            NoMatchingDocument => new RefreshTokenInvalid("Refresh token is invalid."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<RefreshTokenIssueOutcome> IssueRefreshTokenInFamilyAsync(
+        string clientId,
+        string userId,
+        string scope,
+        string familyId,
         CancellationToken cancellationToken)
     {
         var token = crypto.GenerateSecretToken("ts_rt");
@@ -218,6 +276,7 @@ public sealed partial class AuthStore
             writer.WriteString("scope", scope);
             writer.WriteString("expires_at", FormatTimestamp(timeProvider.GetUtcNow().Add(config.Oidc.RefreshTokenLifetime)));
             writer.WriteBoolean("revoked", false);
+            writer.WriteString(FamilyIdField, familyId);
         });
         var inserted = await InsertAsync(RefreshTokensCol, payload, cancellationToken);
         return inserted switch
@@ -228,21 +287,53 @@ public sealed partial class AuthStore
         };
     }
 
-    public async ValueTask<RefreshTokenRotateOutcome> RotateRefreshTokenAsync(
-        string refreshToken,
-        string clientId,
-        CancellationToken cancellationToken)
+    private async ValueTask<RefreshTokenRotateOutcome> RevokeFamilyAfterReuseAsync(StoredDocument doc, CancellationToken cancellationToken)
     {
-        var found = await FindOneAsync(RefreshTokensCol, Eq("token_hash", crypto.HashToken(refreshToken)), cancellationToken);
-        return found switch
+        if (GetOptionalString(doc, FamilyIdField) is not { Length: > 0 } familyId)
         {
-            StoredDocument doc when GetBool(doc, "revoked") => new RefreshTokenInvalid("Refresh token was revoked."),
-            StoredDocument doc when IsExpired(doc) => new RefreshTokenInvalid("Refresh token expired."),
-            StoredDocument doc when !string.Equals(GetString(doc, "client_id"), clientId, StringComparison.Ordinal) =>
-                new RefreshTokenInvalid("Refresh token was issued to another client."),
-            StoredDocument doc => await ReplaceRefreshTokenAsync(doc, clientId, cancellationToken),
-            NoMatchingDocument => new RefreshTokenInvalid("Refresh token is invalid."),
+            return new RefreshTokenInvalid("Refresh token was already used or revoked.");
+        }
+
+        var filter = new FilterNode(FilterOperator.And, Children: [Eq(FamilyIdField, familyId), Eq("revoked", false)]);
+        var family = await FindManyAsync(RefreshTokensCol, new QueryRequest(Where: filter, Limit: MaxFamilyTokensRevoked), cancellationToken);
+        if (family is IReadOnlyList<StoredDocument> active)
+        {
+            foreach (var member in active)
+            {
+                await UpdateAsync(RefreshTokensCol, member.Id, Payload(writer => writer.WriteBoolean("revoked", true)), cancellationToken);
+            }
+        }
+
+        return family switch
+        {
+            IReadOnlyList<StoredDocument> => new RefreshTokenInvalid("Refresh token reuse detected; every token in its family has been revoked."),
             SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<AuthInitializeOutcome> EnsureRefreshFamilyFieldAsync(CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemDb, RefreshTokensCol, cancellationToken);
+        var hasField = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Any(static field => field.Name == FamilyIdField),
+            CollectionNotFound => false,
+            StorageFailure => false,
+        };
+        if (hasField)
+        {
+            return new AuthReady(nameof(AuthStore));
+        }
+
+        var added = await engine.AddFieldAsync(SystemDb, RefreshTokensCol, new FieldDefinition(FamilyIdField, FieldType.Text), cancellationToken);
+        return added switch
+        {
+            CollectionDefinition => new AuthReady(nameof(AuthStore)),
+            CollectionNotFound nf => new AuthInitializeFailed(nameof(AuthStore), $"Collection '{nf.Name}' not found."),
+            EngineValidationFailure v => new AuthInitializeFailed(nameof(AuthStore), v.Message),
+            UniqueConstraintFailure u => new AuthInitializeFailed(nameof(AuthStore), u.Detail),
+            ForeignKeyFailure fk => new AuthInitializeFailed(nameof(AuthStore), fk.Detail),
+            StorageFailure st => new AuthInitializeFailed(nameof(AuthStore), st.Detail),
         };
     }
 
@@ -304,7 +395,12 @@ public sealed partial class AuthStore
         var revoked = await UpdateAsync(RefreshTokensCol, doc.Id, Payload(writer => writer.WriteBoolean("revoked", true)), cancellationToken);
         return revoked switch
         {
-            StoredDocument => await IssueReplacementAsync(clientId, GetString(doc, "user_id"), GetString(doc, "scope"), cancellationToken),
+            StoredDocument => await IssueReplacementAsync(
+                clientId,
+                GetString(doc, "user_id"),
+                GetString(doc, "scope"),
+                GetOptionalString(doc, FamilyIdField) ?? crypto.GenerateUrlSafeToken(16),
+                cancellationToken),
             DocumentNotFound => new RefreshTokenInvalid("Refresh token is invalid."),
             SystemStorageError s => s,
         };
@@ -314,9 +410,10 @@ public sealed partial class AuthStore
         string clientId,
         string userId,
         string scope,
+        string familyId,
         CancellationToken cancellationToken)
     {
-        var issued = await IssueRefreshTokenAsync(clientId, userId, scope, cancellationToken);
+        var issued = await IssueRefreshTokenInFamilyAsync(clientId, userId, scope, familyId, cancellationToken);
         return issued switch
         {
             IssuedRefreshToken token => new RotatedRefreshToken(userId, scope, token.Token),

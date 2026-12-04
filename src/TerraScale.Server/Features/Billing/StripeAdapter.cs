@@ -262,6 +262,7 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
             SubscriptionId = NonEmpty(session.SubscriptionId),
             UserId = Metadata(session.Metadata, UserIdMetadataKey) ?? NonEmpty(session.ClientReferenceId),
             PlanSlug = Metadata(session.Metadata, PlanSlugMetadataKey),
+            PaymentStatus = NonEmpty(session.PaymentStatus),
         };
 
     private static VerifiedStripeEvent FromInvoice(VerifiedStripeEvent bare, Invoice invoice)

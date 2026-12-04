@@ -1,3 +1,4 @@
+using System.Text;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
@@ -6,6 +7,8 @@ namespace TerraScale.Server.Features.Files;
 
 public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore, FileBlobStore blobs) : EndpointWithoutRequest<IResult>
 {
+    private const int MaxFileNameLength = 120;
+
     public override void Configure()
     {
         Get("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
@@ -45,10 +48,38 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         var opened = blobs.OpenRead(projectId, bucket.Name, key);
         return opened switch
         {
-            Stream stream => Results.File(stream, contentType),
+            Stream stream => Download(stream, contentType, key),
             BlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{key}' not found."),
             BlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             BlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
+    }
+
+    private IResult Download(Stream stream, string contentType, string key)
+    {
+        var headers = HttpContext.Response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers.ContentSecurityPolicy = "sandbox";
+        headers.ContentDisposition = $"attachment; filename=\"{SafeFileName(key)}\"";
+        return Results.File(stream, contentType);
+    }
+
+    public static string SafeFileName(string key)
+    {
+        var lastSlash = key.LastIndexOf('/');
+        var name = lastSlash >= 0 ? key[(lastSlash + 1)..] : key;
+        var builder = new StringBuilder(Math.Min(name.Length, MaxFileNameLength));
+        foreach (var ch in name)
+        {
+            if (builder.Length >= MaxFileNameLength)
+            {
+                break;
+            }
+
+            builder.Append(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_' ? ch : '_');
+        }
+
+        var sanitized = builder.ToString().Trim('.');
+        return sanitized.Length > 0 ? sanitized : "download";
     }
 }

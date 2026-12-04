@@ -1,8 +1,9 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Features.Discovery;
 
-public sealed class RegionsEndpoint(ServerConfig config) : EndpointWithoutRequest<IReadOnlyList<RegionPeer>>
+public sealed class RegionsEndpoint(ServerConfig config, PeerDiscovery discovery) : EndpointWithoutRequest<IReadOnlyList<RegionPeer>>
 {
     public override void Configure()
     {
@@ -12,5 +13,5 @@ public sealed class RegionsEndpoint(ServerConfig config) : EndpointWithoutReques
     }
 
     public override ValueTask<IReadOnlyList<RegionPeer>> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(config.Regions);
+        ValueTask.FromResult(LiveRegions.Snapshot(config, discovery));
 }

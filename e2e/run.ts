@@ -5,7 +5,9 @@ import { authPhase } from "./src/phases/auth.ts";
 import { billingPhase } from "./src/phases/billing.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesPhase } from "./src/phases/files.ts";
+import { oauthPhase } from "./src/phases/oauth.ts";
 import { platformPhase } from "./src/phases/platform.ts";
+import { securityPhase } from "./src/phases/security.ts";
 import { webuiPhase } from "./src/phases/webui.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess } from "./src/server.ts";
@@ -17,6 +19,8 @@ const phases = {
   engine: enginePhase,
   files: filesPhase,
   billing: billingPhase,
+  oauth: oauthPhase,
+  security: securityPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;

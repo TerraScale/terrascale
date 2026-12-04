@@ -20,10 +20,15 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
     private const int RsaKeySize = 2048;
 
     private static readonly TimeSpan AllowedClockSkew = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan KeyReloadInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan UnknownKidReloadInterval = TimeSpan.FromSeconds(5);
 
     private readonly Lock _gate = new();
     private readonly JsonWebTokenHandler _handler = new();
     private SigningMaterial[] _keys = [];
+    private DateTimeOffset _loadedAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastUnknownKidReload = DateTimeOffset.MinValue;
+    private int _reloading;
 
     private sealed record SigningMaterial(RsaSecurityKey SecurityKey, JwkKey Jwk);
 
@@ -42,37 +47,34 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
         };
     }
 
-    public JwksResponse GetJwks() => new(CurrentKeys().Select(key => key.Jwk).ToArray());
-
-    public string CreateAccessToken(UserInfo user, string clientId, string scope)
+    public async ValueTask<JwksResponse> GetJwksAsync(CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
-        return Sign(
-            clientId,
-            now,
-            now.Add(config.Oidc.AccessTokenLifetime),
-            AccessTokenType,
-            new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                ["sub"] = user.Id,
-                ["email"] = user.Email,
-                ["name"] = user.Name,
-                ["scope"] = scope,
-                ["client_id"] = clientId,
-                ["jti"] = crypto.GenerateUrlSafeToken(16),
-            });
+        await ReloadIfStaleAsync(cancellationToken);
+        return new JwksResponse(CurrentKeys().Select(key => key.Jwk).ToArray());
     }
 
-    public string CreateIdToken(UserInfo user, string clientId, string? nonce)
+    public string CreateAccessToken(OidcUserClaims user, string clientId, string scope)
     {
         var now = timeProvider.GetUtcNow();
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["sub"] = user.Id,
-            ["email"] = user.Email,
-            ["email_verified"] = true,
-            ["name"] = user.Name,
+            ["sub"] = user.User.Id,
+            ["scope"] = scope,
+            ["client_id"] = clientId,
+            ["jti"] = crypto.GenerateUrlSafeToken(16),
         };
+        AddScopedClaims(claims, user, scope);
+        return Sign(clientId, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
+    }
+
+    public string CreateIdToken(OidcUserClaims user, string clientId, string scope, string? nonce)
+    {
+        var now = timeProvider.GetUtcNow();
+        var claims = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["sub"] = user.User.Id,
+        };
+        AddScopedClaims(claims, user, scope);
         if (nonce is { Length: > 0 })
         {
             claims["nonce"] = nonce;
@@ -83,7 +85,12 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
 
     public async ValueTask<ValidateJwtOutcome> ValidateAccessTokenAsync(string token, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        await ReloadIfStaleAsync(cancellationToken);
+        if (TryReadKeyId(token) is { } kid && !HasKey(kid))
+        {
+            await ReloadForUnknownKidAsync(cancellationToken);
+        }
+
         var parameters = new TokenValidationParameters
         {
             ValidIssuer = config.Oidc.Issuer,
@@ -120,6 +127,129 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
             && result.Claims.TryGetValue("scope", out var scopeClaim) && scopeClaim is string scope
             ? new ValidatedOidcToken(subject, clientId, scope)
             : new InvalidOidcToken("Access token is missing required claims.");
+    }
+
+    public static void AddScopedClaims(Dictionary<string, object> claims, OidcUserClaims user, string scope)
+    {
+        ArgumentNullException.ThrowIfNull(claims);
+        if (OAuthScopes.Includes(scope, OAuthScopes.Email))
+        {
+            claims["email"] = user.User.Email;
+            claims["email_verified"] = user.EmailVerified;
+        }
+        if (OAuthScopes.Includes(scope, OAuthScopes.Profile))
+        {
+            claims["name"] = user.User.Name;
+        }
+    }
+
+    private async ValueTask ReloadIfStaleAsync(CancellationToken cancellationToken)
+    {
+        bool stale;
+        lock (_gate)
+        {
+            stale = timeProvider.GetUtcNow() - _loadedAt >= KeyReloadInterval;
+        }
+
+        if (stale)
+        {
+            await ReloadAsync(cancellationToken);
+        }
+    }
+
+    private async ValueTask ReloadForUnknownKidAsync(CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        lock (_gate)
+        {
+            if (now - _lastUnknownKidReload < UnknownKidReloadInterval)
+            {
+                return;
+            }
+
+            _lastUnknownKidReload = now;
+        }
+
+        await ReloadAsync(cancellationToken);
+    }
+
+    private async ValueTask ReloadAsync(CancellationToken cancellationToken)
+    {
+        if (Interlocked.Exchange(ref _reloading, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            var listed = await authStore.ListActiveSigningKeysAsync(cancellationToken);
+            var merged = listed switch
+            {
+                IReadOnlyList<StoredSigningKey> stored => MergeKeys(stored),
+                SystemStorageError => null,
+            };
+            lock (_gate)
+            {
+                if (merged is { Length: > 0 })
+                {
+                    _keys = merged;
+                }
+
+                _loadedAt = timeProvider.GetUtcNow();
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _reloading, 0);
+        }
+    }
+
+    private SigningMaterial[] MergeKeys(IReadOnlyList<StoredSigningKey> stored)
+    {
+        SigningMaterial[] current;
+        lock (_gate)
+        {
+            current = _keys;
+        }
+
+        var known = current.ToDictionary(static key => key.Jwk.Kid, StringComparer.Ordinal);
+        var merged = new List<SigningMaterial>(stored.Count);
+        foreach (var key in stored)
+        {
+            if (known.TryGetValue(key.Kid, out var existing))
+            {
+                merged.Add(existing);
+                continue;
+            }
+
+            var imported = ImportStoredKey(key);
+            if (imported is SigningMaterial material)
+            {
+                merged.Add(material);
+            }
+        }
+
+        return [.. merged];
+    }
+
+    private bool HasKey(string kid)
+    {
+        lock (_gate)
+        {
+            return _keys.Any(key => string.Equals(key.Jwk.Kid, kid, StringComparison.Ordinal));
+        }
+    }
+
+    private static string? TryReadKeyId(string token)
+    {
+        try
+        {
+            return new JsonWebToken(token).Kid is { Length: > 0 } kid ? kid : null;
+        }
+        catch (Exception exception) when (exception is ArgumentException or SecurityTokenException)
+        {
+            return null;
+        }
     }
 
     private string Sign(
@@ -167,6 +297,7 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
         lock (_gate)
         {
             _keys = keys;
+            _loadedAt = timeProvider.GetUtcNow();
         }
 
         return new AuthReady(nameof(OidcKeyService));

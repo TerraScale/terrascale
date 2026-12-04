@@ -13,9 +13,9 @@ public sealed class JwksEndpoint(OidcKeyService keys) : EndpointWithoutRequest<I
         Produces<JwksResponse>(StatusCodes.Status200OK);
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers.CacheControl = "public, max-age=300";
-        return ValueTask.FromResult(Results.Json(keys.GetJwks(), ServerJson.Options));
+        return Results.Json(await keys.GetJwksAsync(cancellationToken), ServerJson.Options);
     }
 }

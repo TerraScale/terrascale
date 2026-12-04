@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -93,8 +94,8 @@ public sealed partial class BillingStore
 
     private async ValueTask<TransitionOutcome> ApplyTransitionAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
     {
-        if (stripeEvent.Type is not (CheckoutCompletedEvent or SubscriptionCreatedEvent or SubscriptionUpdatedEvent
-            or SubscriptionDeletedEvent or PaymentFailedEvent))
+        if (stripeEvent.Type is not (CheckoutCompletedEvent or CheckoutAsyncPaymentSucceededEvent or SubscriptionCreatedEvent
+            or SubscriptionUpdatedEvent or SubscriptionDeletedEvent or PaymentFailedEvent))
         {
             return new WebhookApplied(stripeEvent.Id, stripeEvent.Type);
         }
@@ -155,7 +156,12 @@ public sealed partial class BillingStore
         VerifiedStripeEvent stripeEvent,
         CancellationToken cancellationToken)
     {
-        var status = stripeEvent.Type == CheckoutCompletedEvent ? ActiveStatus : MapStripeStatus(stripeEvent.Status);
+        var isCheckout = stripeEvent.Type is CheckoutCompletedEvent or CheckoutAsyncPaymentSucceededEvent;
+        if (isCheckout && !string.Equals(stripeEvent.PaymentStatus, PaidPaymentStatus, StringComparison.Ordinal))
+        {
+            return new WebhookApplied(stripeEvent.Id, stripeEvent.Type);
+        }
+        var status = isCheckout ? ActiveStatus : MapStripeStatus(stripeEvent.Status);
         var paymentFailed = stripeEvent.Type == PaymentFailedEvent;
         var downgrade = stripeEvent.Type == SubscriptionDeletedEvent || (!paymentFailed && status == CanceledStatus);
         if ((downgrade || paymentFailed) && IsForeignSubscription(OptionalString(doc.Data, "stripe_subscription_id"), stripeEvent))
@@ -253,7 +259,7 @@ public sealed partial class BillingStore
         var updated = await engine.UpdateDocumentAsync(Db, SubscriptionsCol, subscriptionDocId, payload, partial: true, cancellationToken: cancellationToken);
         return updated switch
         {
-            StoredDocument => new WebhookApplied(stripeEvent.Id, stripeEvent.Type),
+            StoredDocument doc => await PublishBillingUpdatedAsync(doc, stripeEvent, cancellationToken),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound dnf => Failed(dnf),
             EngineValidationFailure v => Failed(v),
@@ -261,6 +267,29 @@ public sealed partial class BillingStore
             ForeignKeyFailure fk => Failed(fk),
             StorageFailure s => Failed(s),
         };
+    }
+
+    private async ValueTask<TransitionOutcome> PublishBillingUpdatedAsync(
+        StoredDocument subscription,
+        VerifiedStripeEvent stripeEvent,
+        CancellationToken cancellationToken)
+    {
+        var planId = RequiredString(subscription.Data, "plan_id");
+        var plan = await engine.GetDocumentAsync(Db, PlansCol, planId, cancellationToken: cancellationToken);
+        var planSlug = plan switch
+        {
+            StoredDocument planDoc => RequiredString(planDoc.Data, "slug"),
+            DocumentNotFound => planId,
+            CollectionNotFound => planId,
+            EngineValidationFailure => planId,
+            StorageFailure => planId,
+        };
+        events.Publish(new BillingUpdatedEvent(
+            RequiredString(subscription.Data, "user_id"),
+            planSlug,
+            RequiredString(subscription.Data, "status"),
+            timeProvider.GetUtcNow()));
+        return new WebhookApplied(stripeEvent.Id, stripeEvent.Type);
     }
 
     private static bool IsForeignSubscription(string? currentSubscriptionId, VerifiedStripeEvent stripeEvent) =>
