@@ -2,14 +2,16 @@ using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Files;
 
 public sealed class PutObjectEndpoint(
     RequestAuth auth,
     SystemStore systemStore,
-    FileBlobStore blobs,
+    TieredBlobStore blobs,
     BillingStore billingStore,
     SecurityConfig security,
     PlatformEventBus events,
@@ -76,14 +78,15 @@ public sealed class PutObjectEndpoint(
         }
 
         var maxBytes = Math.Min(security.MaxObjectBytes, remaining);
-        var contentType = HttpContext.Request.ContentType is { Length: > 0 } ct ? ct : "application/octet-stream";
-        var written = await blobs.WriteLimitedAsync(target.Project.Id, target.Bucket.Name, target.Key, HttpContext.Request.Body, maxBytes, cancellationToken);
+        var contentType = ObjectContentTypes.Normalize(HttpContext.Request.ContentType);
+        await using var body = new LimitedUploadStream(HttpContext.Request.Body, maxBytes);
+        var written = await blobs.WriteAsync(target.Project.Id, target.Bucket.Name, target.Key, body, cancellationToken);
         return written switch
         {
             BlobWritten ok => await RecordMetaAsync(target, ok, contentType, cancellationToken),
-            BlobTooLarge when maxBytes < security.MaxObjectBytes =>
+            BlobIoFailure when body.Exceeded && maxBytes < security.MaxObjectBytes =>
                 PlanQuotaHttp.Exceeded(new PlanLimitExceeded(storage.Resource, storage.PlanSlug, storage.Limit, storage.Limit)),
-            BlobTooLarge tooLarge => TooLarge(tooLarge.MaxBytes),
+            BlobIoFailure when body.Exceeded => TooLarge(body.MaxBytes),
             BlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             BlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
@@ -95,8 +98,19 @@ public sealed class PutObjectEndpoint(
         return recorded switch
         {
             ObjectInfo info => Uploaded(target, info),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => await DiscardOrphanAsync(target, s),
         };
+    }
+
+    private async ValueTask<IResult> DiscardOrphanAsync(UploadTarget target, SystemStorageError failure)
+    {
+        var removed = await blobs.DeleteObjectAsync(target.Project.Id, target.Bucket.Name, target.Key, CancellationToken.None);
+        var detail = removed switch
+        {
+            S3Deleted => failure.Message,
+            S3Error error => $"{failure.Message} Removing the uploaded blob from object storage failed: {error.Code}.",
+        };
+        return RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", detail);
     }
 
     private IResult Uploaded(UploadTarget target, ObjectInfo info)

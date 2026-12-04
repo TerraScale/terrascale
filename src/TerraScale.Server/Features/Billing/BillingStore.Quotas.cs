@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -16,8 +17,7 @@ public sealed partial class BillingStore
     public const string BucketsResource = "buckets";
     public const string StorageResource = "storage_bytes";
 
-    private const int MaxOwnedProjectsScanned = 1000;
-    private const int MaxBucketsScanned = 1000;
+    private const int IdPageSize = 1000;
 
     private readonly union CountOutcome(long, BillingStorageError);
 
@@ -88,15 +88,19 @@ public sealed partial class BillingStore
         var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return found switch
         {
-            StoredDocument doc => IncludedPlan(doc),
+            StoredDocument doc when GrantsPaidPlan(RequiredString(doc.Data, "status")) => IncludedPlan(doc),
+            StoredDocument => await GetPlanBySlugAsync(FreePlanSlug, cancellationToken),
             BillingNotFound => await GetPlanBySlugAsync(FreePlanSlug, cancellationToken),
             BillingStorageError s => s,
         };
     }
 
+    private static bool GrantsPaidPlan(string status) =>
+        status is ActiveStatus or TrialingStatus;
+
     private async ValueTask<CountOutcome> SumOwnerStorageAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var projects = await ListIdsAsync(ProjectsCol, Eq("owner_id", ownerId), MaxOwnedProjectsScanned, cancellationToken);
+        var projects = await ListAllIdsAsync(ProjectsCol, Eq("owner_id", ownerId), [], cancellationToken);
         return projects switch
         {
             string[] { Length: 0 } => 0L,
@@ -107,28 +111,54 @@ public sealed partial class BillingStore
 
     private async ValueTask<CountOutcome> SumProjectsStorageAsync(string[] projectIds, CancellationToken cancellationToken)
     {
-        var buckets = await ListIdsAsync(
-            BucketsCol,
-            new FilterNode(FilterOperator.In, "project_id", StringArray(projectIds)),
-            MaxBucketsScanned,
-            cancellationToken);
+        var buckets = await ListBucketIdsAsync(projectIds.Chunk(QueryLimits.MaxInValues).ToArray(), 0, [], cancellationToken);
         return buckets switch
         {
             string[] { Length: 0 } => 0L,
-            string[] bucketIds => await SumBucketBytesAsync(bucketIds, cancellationToken),
+            string[] bucketIds => await SumBucketBytesAsync(bucketIds.Chunk(QueryLimits.MaxInValues).ToArray(), 0, 0L, cancellationToken),
             BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<CountOutcome> SumBucketBytesAsync(string[] bucketIds, CancellationToken cancellationToken)
+    private async ValueTask<IdListOutcome> ListBucketIdsAsync(
+        string[][] projectChunks,
+        int index,
+        List<string> collected,
+        CancellationToken cancellationToken)
     {
+        if (index >= projectChunks.Length)
+        {
+            return collected.ToArray();
+        }
+        var page = await ListAllIdsAsync(
+            BucketsCol,
+            new FilterNode(FilterOperator.In, "project_id", StringArray(projectChunks[index])),
+            [],
+            cancellationToken);
+        return page switch
+        {
+            string[] ids => await ListBucketIdsAsync(projectChunks, index + 1, [.. collected, .. ids], cancellationToken),
+            BillingStorageError s => s,
+        };
+    }
+
+    private async ValueTask<CountOutcome> SumBucketBytesAsync(
+        string[][] bucketChunks,
+        int index,
+        long total,
+        CancellationToken cancellationToken)
+    {
+        if (index >= bucketChunks.Length)
+        {
+            return total;
+        }
         var request = new AggregateRequest(
-            Where: new FilterNode(FilterOperator.In, "bucket_id", StringArray(bucketIds)),
+            Where: new FilterNode(FilterOperator.In, "bucket_id", StringArray(bucketChunks[index])),
             Metrics: [new AggregateMetric("total_bytes", AggregateFunction.Sum, "size_bytes")]);
         var res = await engine.AggregateAsync(Db, ObjectsCol, request, cancellationToken);
         return res switch
         {
-            AggregateResponse r => AggregateLong(r, "total_bytes"),
+            AggregateResponse r => await SumBucketBytesAsync(bucketChunks, index + 1, total + AggregateLong(r, "total_bytes"), cancellationToken),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
@@ -147,16 +177,39 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<IdListOutcome> ListIdsAsync(string collection, FilterNode filter, int limit, CancellationToken cancellationToken)
+    private async ValueTask<IdListOutcome> ListAllIdsAsync(
+        string collection,
+        FilterNode filter,
+        List<string> collected,
+        CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(Db, collection, new QueryRequest(Where: filter, Limit: limit), cancellationToken);
+        var res = await engine.QueryAsync(
+            Db,
+            collection,
+            new QueryRequest(Where: filter, Limit: IdPageSize, Offset: collected.Count),
+            cancellationToken);
         return res switch
         {
-            QueryResponse r => r.Items.Select(static doc => doc.Id).ToArray(),
+            QueryResponse r => await AppendIdPageAsync(collection, filter, collected, r, cancellationToken),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
         };
+    }
+
+    private async ValueTask<IdListOutcome> AppendIdPageAsync(
+        string collection,
+        FilterNode filter,
+        List<string> collected,
+        QueryResponse page,
+        CancellationToken cancellationToken)
+    {
+        collected.AddRange(page.Items.Select(static doc => doc.Id));
+        if (page.Items.Count < IdPageSize || collected.Count >= page.Total)
+        {
+            return collected.ToArray();
+        }
+        return await ListAllIdsAsync(collection, filter, collected, cancellationToken);
     }
 
     private static QuotaCheckOutcome Evaluate(string resource, PlanInfo plan, long limit, CountOutcome used) =>

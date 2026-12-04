@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -171,26 +172,23 @@ public sealed partial class BillingStore
 
     private async ValueTask<ProjectUsageOutcome> CollectBucketsAsync(UsageDraft draft, CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(Db, BucketsCol, new QueryRequest(Where: Eq("project_id", draft.ProjectId), Limit: 1000), cancellationToken);
+        var res = await ListAllIdsAsync(BucketsCol, Eq("project_id", draft.ProjectId), [], cancellationToken);
         return res switch
         {
-            QueryResponse r => await SumObjectsAsync(
-                draft with { Buckets = r.Total, BucketIds = [.. r.Items.Select(static bucket => bucket.Id)] },
-                cancellationToken),
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
+            string[] ids => await SumObjectsAsync(draft with { Buckets = ids.Length, BucketIds = ids }, 0, cancellationToken),
+            BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<ProjectUsageOutcome> SumObjectsAsync(UsageDraft draft, CancellationToken cancellationToken)
+    private async ValueTask<ProjectUsageOutcome> SumObjectsAsync(UsageDraft draft, int offset, CancellationToken cancellationToken)
     {
-        if (draft.BucketIds.Length == 0)
+        if (offset >= draft.BucketIds.Length)
         {
             return await RecordUsageAsync(draft, cancellationToken);
         }
+        var chunk = draft.BucketIds.AsSpan(offset, Math.Min(QueryLimits.MaxInValues, draft.BucketIds.Length - offset)).ToArray();
         var request = new AggregateRequest(
-            Where: new FilterNode(FilterOperator.In, "bucket_id", StringArray(draft.BucketIds)),
+            Where: new FilterNode(FilterOperator.In, "bucket_id", StringArray(chunk)),
             Metrics:
             [
                 new AggregateMetric("object_count", AggregateFunction.Count),
@@ -199,8 +197,13 @@ public sealed partial class BillingStore
         var res = await engine.AggregateAsync(Db, ObjectsCol, request, cancellationToken);
         return res switch
         {
-            AggregateResponse r => await RecordUsageAsync(
-                draft with { Objects = AggregateLong(r, "object_count"), StorageBytes = AggregateLong(r, "total_bytes") },
+            AggregateResponse r => await SumObjectsAsync(
+                draft with
+                {
+                    Objects = draft.Objects + AggregateLong(r, "object_count"),
+                    StorageBytes = draft.StorageBytes + AggregateLong(r, "total_bytes"),
+                },
+                offset + chunk.Length,
                 cancellationToken),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),

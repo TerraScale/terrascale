@@ -43,6 +43,7 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
     private const string FreePlanSlug = "free";
     private const string PlanIncludeName = "plan";
     private const string ActiveStatus = "active";
+    private const string TrialingStatus = "trialing";
     private const string PastDueStatus = "past_due";
     private const string CanceledStatus = "canceled";
     private const string IncompleteStatus = "incomplete";
@@ -86,7 +87,7 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
                     "status",
                     FieldType.Text,
                     Required: true,
-                    AllowedValues: [ActiveStatus, "trialing", PastDueStatus, CanceledStatus, IncompleteStatus]),
+                    AllowedValues: [ActiveStatus, TrialingStatus, PastDueStatus, CanceledStatus, IncompleteStatus]),
                 new FieldDefinition("stripe_customer_id", FieldType.Text),
                 new FieldDefinition("stripe_subscription_id", FieldType.Text),
                 new FieldDefinition("current_period_end", FieldType.DateTime),

@@ -11,7 +11,7 @@ public sealed partial class BillingStore
     private static readonly FrozenDictionary<string, string> StripeStatusMap = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["active"] = ActiveStatus,
-        ["trialing"] = "trialing",
+        ["trialing"] = TrialingStatus,
         ["past_due"] = PastDueStatus,
         ["unpaid"] = PastDueStatus,
         ["paused"] = PastDueStatus,
@@ -176,13 +176,38 @@ public sealed partial class BillingStore
         {
             return await DowngradeToFreeAsync(doc.Id, stripeEvent, cancellationToken);
         }
-        var plan = await ResolveEventPlanAsync(stripeEvent, cancellationToken);
+        if (!GrantsPaidPlan(status))
+        {
+            return await RecordUnpaidStatusAsync(doc, stripeEvent, status, cancellationToken);
+        }
+        var plan =await ResolveEventPlanAsync(stripeEvent, cancellationToken);
         return plan switch
         {
             PlanInfo resolved => await ActivateAsync(doc.Id, stripeEvent, status, resolved.Id, cancellationToken),
             BillingNotFound => await ActivateAsync(doc.Id, stripeEvent, status, null, cancellationToken),
             BillingStorageError s => s,
         };
+    }
+
+    private async ValueTask<TransitionOutcome> RecordUnpaidStatusAsync(
+        StoredDocument doc,
+        VerifiedStripeEvent stripeEvent,
+        string status,
+        CancellationToken cancellationToken)
+    {
+        var currentStatus = RequiredString(doc.Data, "status");
+        var currentSubscriptionId = OptionalString(doc.Data, "stripe_subscription_id");
+        if (GrantsPaidPlan(currentStatus) && IsForeignSubscription(currentSubscriptionId, stripeEvent))
+        {
+            return new WebhookApplied(stripeEvent.Id, stripeEvent.Type);
+        }
+        if (status == IncompleteStatus)
+        {
+            return stripeEvent.CustomerId is { } customerId
+                ? await WriteSubscriptionAsync(doc.Id, stripeEvent, writer => writer.WriteString("stripe_customer_id", customerId), cancellationToken)
+                : new WebhookApplied(stripeEvent.Id, stripeEvent.Type);
+        }
+        return await ActivateAsync(doc.Id, stripeEvent, status, null, cancellationToken);
     }
 
     private async ValueTask<TransitionOutcome> DowngradeToFreeAsync(

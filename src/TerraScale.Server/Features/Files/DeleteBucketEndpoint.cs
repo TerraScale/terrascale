@@ -1,10 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemStore, FileBlobStore blobs) : EndpointWithoutRequest<IResult>
+public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemStore, TieredBlobStore blobs) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -31,15 +33,22 @@ public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.DeleteBucketAsync(projectId, bucket, cancellationToken);
         return res switch
         {
-            bool => DeleteDiskAndRespond(projectId, bucket),
+            bool => await DeleteBlobsAndRespondAsync(projectId, bucket, cancellationToken),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private IResult DeleteDiskAndRespond(string projectId, string bucket)
+    private async ValueTask<IResult> DeleteBlobsAndRespondAsync(string projectId, string bucket, CancellationToken cancellationToken)
     {
-        blobs.DeleteBucket(projectId, bucket);
-        return Results.Json(new DeletedResponse(bucket), ServerJson.Options);
+        var removed = await blobs.DeleteBucketAsync(projectId, bucket, cancellationToken);
+        return removed switch
+        {
+            S3Deleted => Results.Json(new DeletedResponse(bucket), ServerJson.Options),
+            S3Error error => RequestAuth.ErrorResult(
+                StatusCodes.Status502BadGateway,
+                "object_storage_error",
+                $"Bucket metadata was deleted but removing mirrored blobs failed: {error.Code}."),
+        };
     }
 }

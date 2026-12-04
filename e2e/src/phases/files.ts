@@ -64,6 +64,20 @@ export async function filesPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(await http.delete(`${bucketPath}/objects/${hostileKey}`, { token }), 200, "DELETE hostile key");
   });
 
+  await step("malformed Content-Type on upload is normalized and the download never 500s", async () => {
+    for (const [index, contentType] of ["this is not a media type", 'text/plain; charset="unterminated', "*/*", "text/"].entries()) {
+      const objectKey = `${bucketPath}/objects/malformed/ct-${index}.bin`;
+      const body = Buffer.from(`malformed content type ${index}`, "utf8");
+      const put = expectJson(await http.send("PUT", objectKey, { token, body, contentType }), 200, `PUT malformed content-type ${index}`);
+      equal(put["contentType"], "application/octet-stream", `normalized contentType ${index}`);
+      const res = await http.get(objectKey, { token });
+      expectStatus(res, 200, `GET malformed content-type ${index}`);
+      equal(res.text, body.toString("utf8"), `malformed content-type body ${index}`);
+      equal(res.headers.get("content-type"), "application/octet-stream", `served content-type ${index}`);
+      expectStatus(await http.delete(objectKey, { token }), 200, `DELETE malformed content-type ${index}`);
+    }
+  });
+
   await step(`PUT larger than TS_MAX_OBJECT_BYTES (${serverLimits.maxObjectBytes}) returns 413 and stores nothing`, async () => {
     const big = new Uint8Array(serverLimits.maxObjectBytes + 1);
     const res = await http.send("PUT", `${bucketPath}/objects/too/big.bin`, { token, body: big });

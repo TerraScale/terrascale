@@ -183,7 +183,18 @@ export async function oauthPhase(ctx: Context, step: Step): Promise<void> {
     equal(target.searchParams.get("code"), null, "deny must not carry a code");
   });
 
+  await step("a denied consent request cannot be replayed to approve", async () => {
+    const res = await http.form("/oauth/consent", { request: consent.request, csrf_token: consent.csrf, decision: "approve" }, {
+      headers: { ...cookie(user.token), ...origin },
+      redirect: "manual",
+    });
+    equal(expectJson(res, 400, "POST /oauth/consent replay after deny")["code"], "invalid_request", "replay after deny code");
+  });
+
   await step("approve -> code -> /oauth/token issues access, id and refresh tokens (offline_access)", async () => {
+    const started = await startConsent("openid profile email offline_access", "state-main");
+    consent = started.form;
+    consentPkce = started.pkce;
     const code = await approve(consent, "state-main");
     const body = expectJson(await exchange(code, consentPkce.verifier), 200, "POST /oauth/token authorization_code");
     accessToken = str(body["access_token"], "access_token");
@@ -192,6 +203,19 @@ export async function oauthPhase(ctx: Context, step: Step): Promise<void> {
     equal(body["token_type"], "Bearer", "token_type");
     const replay = await exchange(code, consentPkce.verifier);
     equal(expectJson(replay, 400, "authorization code replay")["error"], "invalid_grant", "code replay error");
+  });
+
+  await step("replaying an already-used /oauth/consent token is rejected and issues no code", async () => {
+    const res = await http.form("/oauth/consent", { request: consent.request, csrf_token: consent.csrf, decision: "approve" }, {
+      headers: { ...cookie(user.token), ...origin },
+      redirect: "manual",
+    });
+    const body = expectJson(res, 400, "POST /oauth/consent replay");
+    equal(body["code"], "invalid_request", "consent replay code");
+    ok(String(body["message"]).includes("already used"), `consent replay message was ${String(body["message"])}`);
+    equal(res.headers.get("location"), null, "consent replay must not redirect");
+    const page = await http.get(`/oauth/consent?request=${encodeURIComponent(consent.request)}`, { headers: cookie(user.token) });
+    expectStatus(page, 400, "GET /oauth/consent for a used request");
   });
 
   await step("GET /oauth/userinfo returns real email_verified=false for a password signup", async () => {
