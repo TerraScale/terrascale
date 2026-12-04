@@ -19,7 +19,7 @@ public static class OwnerSessionAccess
         var caller = await auth.ResolveCallerAsync(context, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await LookupOwnedProjectAsync(systemStore, user, projectId, cancellationToken),
+            AuthenticatedUser user => await LookupOwnedProjectAsync(systemStore, context, user, projectId, cancellationToken),
             AuthenticatedApiKey => new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError("owner_session_required", "This operation requires the project owner's user session; project API keys are not accepted.")),
@@ -32,6 +32,7 @@ public static class OwnerSessionAccess
 
     private static async ValueTask<OwnerSessionOutcome> LookupOwnedProjectAsync(
         SystemStore systemStore,
+        HttpContext context,
         AuthenticatedUser user,
         string projectId,
         CancellationToken cancellationToken)
@@ -40,10 +41,16 @@ public static class OwnerSessionAccess
         var lookup = await systemStore.GetProjectAsync(projectId, cancellationToken);
         return lookup switch
         {
-            ProjectInfo project when project.OwnerId == user.UserId => new OwnerSessionGranted(user, project),
+            ProjectInfo project when project.OwnerId == user.UserId => Grant(context, user, project),
             ProjectInfo => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "You do not own this project.")),
             SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message)),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
         };
+    }
+
+    private static OwnerSessionGranted Grant(HttpContext context, AuthenticatedUser user, ProjectInfo project)
+    {
+        RequestAuth.MarkAuthorizedProject(context, project.Id);
+        return new OwnerSessionGranted(user, project);
     }
 }

@@ -48,6 +48,12 @@ public sealed class RequestAuth(SystemStore systemStore)
         };
     }
 
+    public static void MarkAuthorizedProject(HttpContext context, string projectId)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.Items[AnalyticsProjectItem] = projectId;
+    }
+
     public static void MarkAuthorizedDatabase(HttpContext context, string database)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -56,7 +62,7 @@ public sealed class RequestAuth(SystemStore systemStore)
 
     private static AuthorizedProjectAccess Stamp(HttpContext context, AuthorizedProjectAccess granted)
     {
-        context.Items[AnalyticsProjectItem] = granted.Project.Id;
+        MarkAuthorizedProject(context, granted.Project.Id);
         return granted;
     }
 
