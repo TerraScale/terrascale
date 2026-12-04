@@ -15,6 +15,8 @@ public sealed class CollectionSubscription : IAsyncDisposable
     private SubscriptionEnd? _end;
     private int _reading;
 
+    private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
+
     internal CollectionSubscription(CollectionClient collection, SubscribeOptions options, SseConnection connection)
     {
         _collection = collection;
@@ -61,57 +63,83 @@ public sealed class CollectionSubscription : IAsyncDisposable
         var retryDelay = _options.ReconnectDelay;
         while (CurrentConnection() is { } connection)
         {
-            using var reader = new ServerSentEventReader(connection.Stream);
-            var ended = false;
-            while (!ended)
+            var overflowed = false;
+            using (var reader = new ServerSentEventReader(connection.Stream))
             {
-                var next = await reader.NextAsync(token).ConfigureAwait(false);
-                switch (next)
+                while (!overflowed)
                 {
-                    case ServerSentEvent sse:
-                        retryDelay = sse.RetryMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : retryDelay;
-                        RememberEventId(sse.Id);
-                        if (ServerSentEventReader.ToChangeEvent(sse, LastEventId) is { } change)
-                        {
-                            attempts = 0;
-                            yield return change;
-                        }
+                    var outcome = await reader.NextAsync(token).ConfigureAwait(false);
+                    var next = outcome switch
+                    {
+                        ServerSentEvent sse => (ServerSentEvent?)sse,
+                        SseStreamEnded => null,
+                        TransportFailure => null,
+                    };
+                    if (next is not { } received)
+                    {
                         break;
-                    case SseStreamEnded:
-                        ended = true;
-                        break;
-                    case TransportFailure:
-                        ended = true;
-                        break;
+                    }
+                    retryDelay = received.RetryMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : retryDelay;
+                    RememberEventId(received.Id);
+                    if (ServerSentEventReader.ToChangeEvent(received, LastEventId) is not { } change)
+                    {
+                        continue;
+                    }
+                    if (change.IsOverflow)
+                    {
+                        RememberEventId(change.EventId);
+                        overflowed = true;
+                    }
+                    else
+                    {
+                        attempts = 0;
+                    }
+                    yield return change;
                 }
             }
 
             await ReleaseConnectionAsync(connection).ConfigureAwait(false);
-            if (token.IsCancellationRequested || !_options.Reconnect || attempts >= _options.MaxReconnectAttempts)
+            if (overflowed)
             {
-                Finish(new SubscriptionClosed(token.IsCancellationRequested ? "cancelled" : "stream_ended", LastEventId));
+                Finish(new SubscriptionClosed(ChangeEventTypes.Overflow, LastEventId));
                 yield break;
             }
 
-            attempts++;
-            if (!await DelayAsync(retryDelay, token).ConfigureAwait(false))
+            SseConnection? fresh = null;
+            var delay = retryDelay;
+            while (fresh is null)
             {
-                Finish(new SubscriptionClosed("cancelled", LastEventId));
-                yield break;
-            }
-
-            var reopened = await _collection.OpenEventsAsync(_options, LastEventId, token).ConfigureAwait(false);
-            switch (reopened)
-            {
-                case SseConnection fresh:
-                    lock (_gate)
-                    {
-                        _connection = fresh;
-                    }
-                    break;
-                case ApiFailure failure:
-                    Finish(failure);
+                if (token.IsCancellationRequested || !_options.Reconnect || attempts >= _options.MaxReconnectAttempts)
+                {
+                    Finish(new SubscriptionClosed(token.IsCancellationRequested ? "cancelled" : "stream_ended", LastEventId));
                     yield break;
+                }
+
+                attempts++;
+                if (!await DelayAsync(delay, token).ConfigureAwait(false))
+                {
+                    Finish(new SubscriptionClosed("cancelled", LastEventId));
+                    yield break;
+                }
+
+                var reopened = await _collection.OpenEventsAsync(_options, LastEventId, token).ConfigureAwait(false);
+                var step = reopened switch
+                {
+                    SseConnection opened => new ReconnectStep(opened, null, delay),
+                    ApiFailure failure => Classify(failure, attempts, retryDelay, token),
+                };
+                if (step.Terminal is { } terminal)
+                {
+                    Finish(terminal);
+                    yield break;
+                }
+                fresh = step.Connection;
+                delay = step.NextDelay;
+            }
+
+            lock (_gate)
+            {
+                _connection = fresh;
             }
         }
     }
@@ -176,6 +204,22 @@ public sealed class CollectionSubscription : IAsyncDisposable
         await connection.DisposeAsync().ConfigureAwait(false);
     }
 
+    private ReconnectStep Classify(ApiFailure failure, int attempts, TimeSpan baseDelay, CancellationToken token) =>
+        failure.IsRetryable && !token.IsCancellationRequested && attempts < _options.MaxReconnectAttempts
+            ? new ReconnectStep(null, null, Backoff(failure.RetryAfterSeconds, attempts, baseDelay))
+            : new ReconnectStep(null, failure, baseDelay);
+
+    private static TimeSpan Backoff(int? retryAfterSeconds, int attempts, TimeSpan baseDelay)
+    {
+        if (retryAfterSeconds is { } seconds and > 0)
+        {
+            return TimeSpan.FromSeconds(Math.Min(seconds, MaxBackoff.TotalSeconds));
+        }
+        var factor = Math.Pow(2, Math.Min(attempts, 16));
+        var scaled = baseDelay.TotalMilliseconds * factor;
+        return TimeSpan.FromMilliseconds(Math.Min(scaled, MaxBackoff.TotalMilliseconds));
+    }
+
     private async ValueTask<bool> DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
         try
@@ -189,6 +233,8 @@ public sealed class CollectionSubscription : IAsyncDisposable
         }
     }
 }
+
+internal readonly record struct ReconnectStep(SseConnection? Connection, SubscriptionEnd? Terminal, TimeSpan NextDelay);
 
 public sealed class CollectionSubscription<T> : IAsyncDisposable
 {

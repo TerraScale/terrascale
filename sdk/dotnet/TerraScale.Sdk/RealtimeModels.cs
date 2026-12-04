@@ -37,7 +37,8 @@ public sealed record CollectionChangeEvent(
     string Collection,
     string DocumentId,
     JsonElement? Document,
-    DateTimeOffset Timestamp)
+    DateTimeOffset Timestamp,
+    string? OverflowReason = null)
 {
     public bool IsOverflow => string.Equals(EventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
 }
@@ -49,6 +50,10 @@ public sealed record CollectionChangeEvent<T>(CollectionChangeEvent Raw, T? Docu
     public string DocumentId => Raw.DocumentId;
 
     public long Seq => Raw.Seq;
+
+    public bool IsOverflow => Raw.IsOverflow;
+
+    public string? OverflowReason => Raw.OverflowReason;
 }
 
 public readonly record struct SubscriptionClosed(string Reason, string? LastEventId);
@@ -65,6 +70,8 @@ internal sealed record ChangeEventWire(
     string? Collection = null,
     string? DocumentId = null,
     JsonElement? Document = null,
-    DateTimeOffset? Timestamp = null);
+    DateTimeOffset? Timestamp = null,
+    string? Reason = null,
+    string? LastEventId = null);
 
 internal readonly record struct ServerSentEvent(string? Id, string EventType, string Data, int? RetryMilliseconds);

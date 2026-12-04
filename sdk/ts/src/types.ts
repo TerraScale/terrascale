@@ -618,19 +618,23 @@ export interface CreatedWebhookResponse {
 
 export interface WebhookDeliveryInfo {
   readonly id: string;
-  readonly webhookId?: string;
-  readonly eventType?: string;
-  readonly status?: string;
-  readonly statusCode?: number | null;
-  readonly attempt?: number;
-  readonly durationMs?: number | null;
-  readonly error?: string | null;
-  readonly createdAt?: string;
+  readonly webhookId: string;
+  readonly projectId: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly status: string;
+  readonly attemptCount: number;
+  readonly maxAttempts: number;
+  readonly lastStatusCode?: number | null;
+  readonly lastError?: string | null;
+  readonly lastDurationMs?: number | null;
+  readonly nextAttemptAt?: string | null;
   readonly deliveredAt?: string | null;
-  readonly [key: string]: unknown;
+  readonly createdAt: string;
 }
 
 export interface WebhookDeletedResponse {
+  readonly id: string;
   readonly deleted: boolean;
 }
 
@@ -648,4 +652,5 @@ export interface CollectionChangeEvent<T = Record<string, unknown>> {
   readonly documentId: string;
   readonly document?: T | null;
   readonly timestamp: string;
+  readonly overflowReason?: string;
 }
