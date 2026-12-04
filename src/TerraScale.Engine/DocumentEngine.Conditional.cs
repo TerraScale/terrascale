@@ -1,0 +1,329 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public readonly record struct PreconditionFailed(string Collection, string Id, DateTimeOffset CurrentUpdatedAt);
+
+public readonly union ConditionalWriteOutcome(
+    StoredDocument,
+    CollectionNotFound,
+    DocumentNotFound,
+    PreconditionFailed,
+    EngineValidationFailure,
+    UniqueConstraintFailure,
+    ForeignKeyFailure,
+    StorageFailure);
+
+public readonly union ConditionalDeleteOutcome(
+    DocumentDeleted,
+    CollectionNotFound,
+    DocumentNotFound,
+    PreconditionFailed,
+    EngineValidationFailure,
+    ForeignKeyFailure,
+    StorageFailure);
+
+public sealed record DatabaseStorageInfo(
+    string DatabaseKey,
+    string Tier,
+    bool Hot,
+    long LocalBytes,
+    int CollectionCount,
+    long LastSeq,
+    long MaxHlc,
+    long RestoreEpoch,
+    long TombstoneHlc);
+
+public readonly union DatabaseStorageInfoOutcome(DatabaseStorageInfo, StorageFailure);
+
+public sealed partial class DocumentEngine
+{
+    private readonly union ExpectedVersionOutcome(DateTimeOffset, EngineValidationFailure);
+
+    private readonly union PreconditionCheck(StoredDocument, CollectionNotFound, DocumentNotFound, PreconditionFailed, StorageFailure);
+
+    public async ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalAsync(
+        string databaseKey,
+        string collectionName,
+        string id,
+        JsonElement payload,
+        bool partial,
+        string? expectedUpdatedAt,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidDocumentId(id))
+        {
+            return new EngineValidationFailure("Invalid document id.");
+        }
+
+        var expected = ParseExpectedVersion(expectedUpdatedAt);
+        if (expected is EngineValidationFailure invalid)
+        {
+            return invalid;
+        }
+
+        if (!DatabaseExists(databaseKey))
+        {
+            return new CollectionNotFound(collectionName);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunConditionalUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, expected, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    public async ValueTask<ConditionalDeleteOutcome> DeleteDocumentConditionalAsync(
+        string databaseKey,
+        string collectionName,
+        string id,
+        string? expectedUpdatedAt,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidDocumentId(id))
+        {
+            return new DocumentNotFound(collectionName, id ?? string.Empty);
+        }
+
+        var expected = ParseExpectedVersion(expectedUpdatedAt);
+        if (expected is EngineValidationFailure invalid)
+        {
+            return invalid;
+        }
+
+        if (!DatabaseExists(databaseKey))
+        {
+            return new CollectionNotFound(collectionName);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunConditionalDeleteAsync(conn, databaseKey, collectionName, id, expected, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    public async ValueTask<DatabaseStorageInfoOutcome> GetDatabaseStorageInfoAsync(string databaseKey, CancellationToken cancellationToken = default)
+    {
+        var tombstone = await GetTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var tombstoneHlc = tombstone switch
+        {
+            long hlc => hlc,
+            StorageFailure => 0L,
+        };
+        if (!DatabaseExists(databaseKey))
+        {
+            return new DatabaseStorageInfo(databaseKey, "cold", false, 0, 0, 0, 0, 0, tombstoneHlc);
+        }
+
+        var hot = _hot.IsHot(databaseKey);
+        var bytes = ApproximateDiskBytes(DatabasePath(databaseKey));
+        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await ReadDatabaseStorageInfoAsync(conn, databaseKey, hot, bytes, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<DatabaseStorageInfoOutcome> ReadDatabaseStorageInfoAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        bool hot,
+        long bytes,
+        long tombstoneHlc,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var counted = await SqliteAdapter.QueryAsync(conn, transaction: null, "SELECT COUNT(*) FROM _ts_collections;", [], static reader => reader.GetInt32(0), cancellationToken).ConfigureAwait(false);
+            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            var epoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            return (counted, stats, epoch) switch
+            {
+                (IReadOnlyList<int> count, OpLogStats s, long restoreEpoch) => new DatabaseStorageInfo(
+                    databaseKey,
+                    hot ? "hot" : "local",
+                    hot,
+                    bytes,
+                    count.Count > 0 ? count[0] : 0,
+                    s.LastSeq,
+                    s.MaxHlc,
+                    restoreEpoch,
+                    tombstoneHlc),
+                (SqliteBusy b, _, _) => new StorageFailure(b.Detail),
+                (SqliteStorageFailure f, _, _) => new StorageFailure(f.Detail),
+                (_, StorageFailure f, _) => f,
+                (_, _, StorageFailure f) => f,
+            };
+        }
+    }
+
+    private static ExpectedVersionOutcome? ParseExpectedVersion(string? raw)
+    {
+        if (raw is null)
+        {
+            return null;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("W/", StringComparison.Ordinal))
+        {
+            trimmed = trimmed[2..];
+        }
+
+        trimmed = trimmed.Trim('"');
+        return DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
+            ? parsed
+            : new EngineValidationFailure("expectedUpdatedAt / If-Match must be the document's ISO-8601 updatedAt value.");
+    }
+
+    private async ValueTask<ConditionalWriteOutcome> RunConditionalUpdateAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string collectionName,
+        string id,
+        JsonElement payload,
+        bool partial,
+        ExpectedVersionOutcome? expected,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            if (loaded is StorageFailure loadFailure)
+            {
+                return loadFailure;
+            }
+
+            if (loaded is not Dictionary<string, CollectionDefinition> schemas || !schemas.TryGetValue(collectionName, out var schema))
+            {
+                return new CollectionNotFound(collectionName);
+            }
+
+            await using var tx = conn.BeginTransaction();
+            var check = await CheckPreconditionAsync(conn, tx, schema, id, expected, cancellationToken).ConfigureAwait(false);
+            if (check is not StoredDocument)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return check switch
+                {
+                    CollectionNotFound nf => nf,
+                    DocumentNotFound dnf => dnf,
+                    PreconditionFailed pf => pf,
+                    StorageFailure f => f,
+                    StoredDocument doc => doc,
+                };
+            }
+
+            var written = await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial, cancellationToken).ConfigureAwait(false);
+            var committed = await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
+            return committed switch
+            {
+                StoredDocument doc => doc,
+                CollectionNotFound nf => nf,
+                DocumentNotFound dnf => dnf,
+                EngineValidationFailure v => v,
+                UniqueConstraintFailure u => u,
+                ForeignKeyFailure fk => fk,
+                StorageFailure f => f,
+            };
+        }
+    }
+
+    private async ValueTask<ConditionalDeleteOutcome> RunConditionalDeleteAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string collectionName,
+        string id,
+        ExpectedVersionOutcome? expected,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            if (loaded is StorageFailure loadFailure)
+            {
+                return loadFailure;
+            }
+
+            if (loaded is not Dictionary<string, CollectionDefinition> schemas || !schemas.TryGetValue(collectionName, out var schema))
+            {
+                return new CollectionNotFound(collectionName);
+            }
+
+            await using var tx = conn.BeginTransaction();
+            var check = await CheckPreconditionAsync(conn, tx, schema, id, expected, cancellationToken).ConfigureAwait(false);
+            if (check is not StoredDocument)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return check switch
+                {
+                    CollectionNotFound nf => nf,
+                    DocumentNotFound dnf => dnf,
+                    PreconditionFailed pf => pf,
+                    StorageFailure f => f,
+                    StoredDocument => new StorageFailure("Precondition check ended in an inconsistent state."),
+                };
+            }
+
+            var deleteHlc = Clock.Next();
+            var deleted = await DeleteInTransactionAsync(conn, tx, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
+            if (deleted is not DocumentDeleted done)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return deleted switch
+                {
+                    CollectionNotFound nf => nf,
+                    DocumentNotFound dnf => dnf,
+                    ForeignKeyFailure fk => fk,
+                    StorageFailure f => f,
+                    DocumentDeleted d => d,
+                };
+            }
+
+            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, done.Id, deleteHlc)], cancellationToken).ConfigureAwait(false);
+            return commit switch
+            {
+                int => done,
+                SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+                SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+    }
+
+    private static async ValueTask<PreconditionCheck> CheckPreconditionAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string id,
+        ExpectedVersionOutcome? expected,
+        CancellationToken cancellationToken)
+    {
+        var current = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        return current switch
+        {
+            StoredDocument doc when expected is DateTimeOffset want && doc.UpdatedAt != want => new PreconditionFailed(schema.Name, id, doc.UpdatedAt),
+            StoredDocument doc => doc,
+            DocumentNotFound dnf => dnf,
+            StorageFailure f => f,
+        };
+    }
+}

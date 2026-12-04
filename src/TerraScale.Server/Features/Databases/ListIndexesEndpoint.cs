@@ -1,0 +1,36 @@
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed record IndexListResponse(IReadOnlyList<IndexInfo> Items);
+
+public sealed class ListIndexesEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/projects/{projectId}/databases/{database}/collections/{collection}/indexes");
+        AuthenticateInHandler();
+        Tags("Collections");
+        Produces<IndexListResponse>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => Map(await engine.ListIndexesAsync(db.EngineKey, collection, cancellationToken)),
+        };
+    }
+
+    private static IResult Map(ListIndexesOutcome outcome) => outcome switch
+    {
+        IReadOnlyList<IndexInfo> items => Results.Json(new IndexListResponse(items), ServerJson.Options),
+        CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+        StorageFailure s => RequestAuth.MapEngineError(s),
+    };
+}

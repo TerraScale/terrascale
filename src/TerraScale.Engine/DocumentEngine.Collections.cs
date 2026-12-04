@@ -11,10 +11,11 @@ public sealed partial class DocumentEngine
         string databaseKey,
         CancellationToken cancellationToken = default)
     {
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             SqliteConnection conn => await RunListCollectionsAsync(conn, cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => Array.Empty<CollectionDefinition>(),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -25,10 +26,11 @@ public sealed partial class DocumentEngine
         string collectionName,
         CancellationToken cancellationToken = default)
     {
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             SqliteConnection conn => await RunGetCollectionAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -189,6 +191,11 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
     {
+        if (SchemaCompiler.ValidateShape(request) is { } shapeError)
+        {
+            return new EngineValidationFailure(shapeError.Message);
+        }
+
         if (existing.ContainsKey(request.Name))
         {
             return new CollectionAlreadyExists(request.Name);
@@ -211,7 +218,8 @@ public sealed partial class DocumentEngine
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
 
-        var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, cancellationToken).ConfigureAwait(false);
+        var createHlc = Clock.Next();
+        var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, createHlc, nodeId, cancellationToken).ConfigureAwait(false);
         if (MapCreateCollectionError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -222,7 +230,7 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             databaseKey,
-            [new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, EngineJson.SerializeSchema(schema))],
+            [new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, EngineJson.SerializeSchema(schema), createHlc)],
             cancellationToken).ConfigureAwait(false);
         return commit switch
         {
@@ -261,6 +269,11 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
     {
+        if (SchemaCompiler.ValidateFieldShape(field) is { } shapeError)
+        {
+            return new EngineValidationFailure(shapeError.Message);
+        }
+
         if (!existing.TryGetValue(collectionName, out var schema))
         {
             return new CollectionNotFound(collectionName);
@@ -366,6 +379,11 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
     {
+        if (SchemaCompiler.ValidateRelationShape(relation) is { } shapeError)
+        {
+            return new EngineValidationFailure(shapeError.Message);
+        }
+
         if (!existing.TryGetValue(collectionName, out var schema))
         {
             return new CollectionNotFound(collectionName);
@@ -436,6 +454,11 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
     {
+        if (request is null || SchemaCompiler.ValidateIndexShape(new IndexDefinition(request.Name, request.Fields, request.Unique)) is { } shapeError)
+        {
+            return new EngineValidationFailure("Index requires a name and a non-empty list of field names.");
+        }
+
         if (!existing.TryGetValue(collectionName, out var schema))
         {
             return new CollectionNotFound(collectionName);
@@ -511,7 +534,7 @@ public sealed partial class DocumentEngine
         var remaining = schema.Indexes.Where(i => i.Name != indexName).ToArray();
         if (remaining.Length == schema.Indexes.Count)
         {
-            return new EngineValidationFailure($"Index '{indexName}' does not exist on collection '{collectionName}'.");
+            return new IndexNotFound(collectionName, indexName);
         }
 
         var updated = schema with { Indexes = remaining };

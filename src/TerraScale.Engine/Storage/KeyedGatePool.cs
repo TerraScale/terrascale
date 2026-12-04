@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace TerraScale.Engine.Storage;
 
 public sealed class KeyedGatePool : IDisposable
@@ -53,7 +55,7 @@ public sealed class KeyedGatePool : IDisposable
         return new GateLease(this, key, entry);
     }
 
-    public bool TryAcquire(string key, out GateLease lease)
+    public bool TryAcquire(string key, [NotNullWhen(true)] out GateLease? lease)
     {
         ArgumentNullException.ThrowIfNull(key);
         var entry = Reserve(key);
@@ -64,7 +66,7 @@ public sealed class KeyedGatePool : IDisposable
         }
 
         Return(key, entry, releaseSemaphore: false);
-        lease = default;
+        lease = null;
         return false;
     }
 
@@ -139,11 +141,11 @@ public sealed class KeyedGatePool : IDisposable
     }
 }
 
-public struct GateLease : IDisposable, IAsyncDisposable
+public sealed class GateLease : IDisposable, IAsyncDisposable
 {
-    private KeyedGatePool? _pool;
     private readonly string _key;
-    private readonly KeyedGatePool.GateEntry? _entry;
+    private KeyedGatePool? _pool;
+    private KeyedGatePool.GateEntry? _entry;
 
     internal GateLease(KeyedGatePool pool, string key, KeyedGatePool.GateEntry entry)
     {
@@ -154,9 +156,10 @@ public struct GateLease : IDisposable, IAsyncDisposable
 
     public void Dispose()
     {
-        if (_pool is { } pool && _entry is { } entry)
+        var pool = Interlocked.Exchange(ref _pool, null);
+        var entry = Interlocked.Exchange(ref _entry, null);
+        if (pool is not null && entry is not null)
         {
-            _pool = null;
             pool.Return(_key, entry, releaseSemaphore: true);
         }
     }

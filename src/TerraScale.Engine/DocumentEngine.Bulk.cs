@@ -1,0 +1,265 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public sealed record BulkUpdateRequest(FilterNode? Where, JsonElement? Set);
+
+public sealed record BulkDeleteRequest(FilterNode? Where);
+
+public sealed record BulkWriteResponse(int Matched, int Affected, IReadOnlyList<string> Ids);
+
+public readonly union BulkWriteOutcome(
+    BulkWriteResponse,
+    CollectionNotFound,
+    EngineValidationFailure,
+    UniqueConstraintFailure,
+    ForeignKeyFailure,
+    StorageFailure);
+
+public sealed partial class DocumentEngine
+{
+    public const int MaxBulkDocuments = 1000;
+
+    private readonly union BulkSelectOutcome(IReadOnlyList<string>, BulkWriteOutcome);
+
+    public async ValueTask<BulkWriteOutcome> UpdateManyAsync(
+        string databaseKey,
+        string collectionName,
+        BulkUpdateRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request?.Where is null)
+        {
+            return new EngineValidationFailure("Bulk update requires a 'where' filter.");
+        }
+
+        if (request.Set is not { ValueKind: JsonValueKind.Object } patch)
+        {
+            return new EngineValidationFailure("Bulk update requires a 'set' object.");
+        }
+
+        return await RunBulkAsync(
+            databaseKey,
+            collectionName,
+            request.Where,
+            (conn, tx, schema, ids, ct) => ApplyBulkUpdateAsync(conn, tx, schema, ids, patch, ct),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<BulkWriteOutcome> DeleteManyAsync(
+        string databaseKey,
+        string collectionName,
+        BulkDeleteRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request?.Where is null)
+        {
+            return new EngineValidationFailure("Bulk delete requires a 'where' filter.");
+        }
+
+        return await RunBulkAsync(databaseKey, collectionName, request.Where, ApplyBulkDeleteAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    private readonly record struct BulkApplied(BulkWriteOutcome Outcome, IReadOnlyList<PendingOp> Ops);
+
+    private delegate ValueTask<BulkApplied> BulkApply(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        IReadOnlyList<string> ids,
+        CancellationToken cancellationToken);
+
+    private async ValueTask<BulkWriteOutcome> RunBulkAsync(
+        string databaseKey,
+        string collectionName,
+        FilterNode where,
+        BulkApply apply,
+        CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidName(collectionName) || !DatabaseExists(databaseKey))
+        {
+            return new CollectionNotFound(collectionName ?? string.Empty);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunBulkOnConnectionAsync(conn, databaseKey, collectionName, where, apply, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<BulkWriteOutcome> RunBulkOnConnectionAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string collectionName,
+        FilterNode where,
+        BulkApply apply,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            if (loaded is StorageFailure loadFailure)
+            {
+                return loadFailure;
+            }
+
+            if (loaded is not Dictionary<string, CollectionDefinition> schemas || !schemas.TryGetValue(collectionName, out var schema))
+            {
+                return new CollectionNotFound(collectionName);
+            }
+
+            await using var tx = conn.BeginTransaction();
+            var selected = await SelectBulkIdsAsync(conn, tx, schema, schemas, where, cancellationToken).ConfigureAwait(false);
+            if (selected is BulkWriteOutcome rejected)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return rejected;
+            }
+
+            var ids = selected switch
+            {
+                IReadOnlyList<string> found => found,
+                BulkWriteOutcome => [],
+            };
+            if (ids.Count == 0)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new BulkWriteResponse(0, 0, []);
+            }
+
+            var applied = await apply(conn, tx, schema, ids, cancellationToken).ConfigureAwait(false);
+            if (applied.Outcome is not BulkWriteResponse response)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return applied.Outcome;
+            }
+
+            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, applied.Ops, cancellationToken).ConfigureAwait(false);
+            return commit switch
+            {
+                int => response,
+                SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+                SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+    }
+
+    private static async ValueTask<BulkSelectOutcome> SelectBulkIdsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        Dictionary<string, CollectionDefinition> schemas,
+        FilterNode where,
+        CancellationToken cancellationToken)
+    {
+        var compiled = QueryCompiler.CompileWhere(schema, where, schemas, "t0");
+        if (compiled is not CompiledWhere clause)
+        {
+            return compiled switch
+            {
+                QueryCompileError compileError => (BulkWriteOutcome)new EngineValidationFailure(compileError.Message),
+                CompiledWhere => (BulkWriteOutcome)new StorageFailure("Filter compilation ended in an inconsistent state."),
+            };
+        }
+
+        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        List<(string Name, object? Value)> parameters = [.. clause.Parameters, ("@bulkLimit", MaxBulkDocuments + 1)];
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"SELECT t0.id FROM {table} t0 WHERE {clause.Sql} ORDER BY t0.id ASC LIMIT @bulkLimit;",
+            parameters,
+            static reader => reader.GetString(0),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<string> ids when ids.Count > MaxBulkDocuments =>
+                (BulkWriteOutcome)new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."),
+            IReadOnlyList<string> ids => (BulkSelectOutcome)ids,
+            SqliteBusy b => (BulkWriteOutcome)new StorageFailure(b.Detail),
+            SqliteStorageFailure f => (BulkWriteOutcome)new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<BulkApplied> ApplyBulkUpdateAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        IReadOnlyList<string> ids,
+        JsonElement patch,
+        CancellationToken cancellationToken)
+    {
+        var pending = new List<PendingOp>(ids.Count);
+        var written = new List<string>(ids.Count);
+        for (var i = 0; i < ids.Count; i++)
+        {
+            var outcome = await UpdateInTransactionAsync(conn, tx, schema, ids[i], patch, partial: true, cancellationToken).ConfigureAwait(false);
+            switch (outcome)
+            {
+                case StoredDocument doc:
+                    pending.Add(DocumentWriteOp(OpLogKinds.DocumentUpdate, schema.Name, doc));
+                    written.Add(doc.Id);
+                    break;
+                case DocumentNotFound:
+                    break;
+                case CollectionNotFound nf:
+                    return new BulkApplied(nf, []);
+                case EngineValidationFailure v:
+                    return new BulkApplied(new EngineValidationFailure($"Document '{ids[i]}': {v.Message}"), []);
+                case UniqueConstraintFailure u:
+                    return new BulkApplied(u, []);
+                case ForeignKeyFailure fk:
+                    return new BulkApplied(fk, []);
+                case StorageFailure f:
+                    return new BulkApplied(f, []);
+            }
+        }
+
+        return new BulkApplied(new BulkWriteResponse(ids.Count, written.Count, written), pending);
+    }
+
+    private async ValueTask<BulkApplied> ApplyBulkDeleteAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        IReadOnlyList<string> ids,
+        CancellationToken cancellationToken)
+    {
+        var pending = new List<PendingOp>(ids.Count);
+        var deleted = new List<string>(ids.Count);
+        for (var i = 0; i < ids.Count; i++)
+        {
+            var deleteHlc = Clock.Next();
+            var outcome = await DeleteInTransactionAsync(conn, tx, schema, ids[i], deleteHlc, cancellationToken).ConfigureAwait(false);
+            switch (outcome)
+            {
+                case DocumentDeleted done:
+                    pending.Add(DocumentDeleteOp(schema.Name, done.Id, deleteHlc));
+                    deleted.Add(done.Id);
+                    break;
+                case DocumentNotFound:
+                    break;
+                case CollectionNotFound nf:
+                    return new BulkApplied(nf, []);
+                case ForeignKeyFailure fk:
+                    return new BulkApplied(fk, []);
+                case StorageFailure f:
+                    return new BulkApplied(f, []);
+            }
+        }
+
+        return new BulkApplied(new BulkWriteResponse(ids.Count, deleted.Count, deleted), pending);
+    }
+}

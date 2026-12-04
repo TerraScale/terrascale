@@ -71,12 +71,22 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return rows switch
         {
-            IReadOnlyList<PeerCursor> cursors => new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors)
-            {
-                RestoreEpoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false),
-            },
+            IReadOnlyList<PeerCursor> cursors => await WithRestoreEpochAsync(conn, new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<DatabaseSummaryOutcome> WithRestoreEpochAsync(
+        SqliteConnection conn,
+        DatabaseReplicationSummary summary,
+        CancellationToken cancellationToken)
+    {
+        var epoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        return epoch switch
+        {
+            long value => summary with { RestoreEpoch = value },
+            StorageFailure failure => failure,
         };
     }
 
@@ -133,31 +143,38 @@ public sealed partial class DocumentEngine
             ? watermark.LastSeq >= bookmark.Seq && watermark.MaxHlc >= bookmark.Hlc
             : watermark.MaxHlc >= bookmark.Hlc;
 
-    private static async ValueTask<ExportSnapshotOutcome> RunExportSnapshotAsync(
+    private async ValueTask<ExportSnapshotOutcome> RunExportSnapshotAsync(
         SqliteConnection conn,
         string destinationFilePath,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
-            var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-            return stats switch
+            await using var tx = conn.BeginTransaction(deferred: true);
+            var stats = await ReadOpLogStatsAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            ExportSnapshotOutcome outcome = stats switch
             {
-                OpLogStats s => await BackupSnapshotAsync(conn, destinationFilePath, s, epoch, cancellationToken).ConfigureAwait(false),
+                OpLogStats s => epoch switch
+                {
+                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, cancellationToken).ConfigureAwait(false),
+                    StorageFailure f => f,
+                },
                 StorageFailure f => f,
             };
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return outcome;
         }
     }
 
-    private static async ValueTask<ExportSnapshotOutcome> BackupSnapshotAsync(
+    private async ValueTask<ExportSnapshotOutcome> BackupSnapshotAsync(
         SqliteConnection conn,
         string destinationFilePath,
         OpLogStats stats,
         long restoreEpoch,
         CancellationToken cancellationToken)
     {
-        var backup = await SqliteAdapter.BackupToFileAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false);
+        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, cancellationToken).ConfigureAwait(false);
         return backup switch
         {
             SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc, restoreEpoch),
@@ -227,11 +244,14 @@ public sealed partial class DocumentEngine
         return new SnapshotImported(databaseKey, stats.LastSeq, stats.MaxHlc);
     }
 
-    private static async ValueTask<OpLogStatsOutcome> ReadOpLogStatsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static ValueTask<OpLogStatsOutcome> ReadOpLogStatsAsync(SqliteConnection conn, CancellationToken cancellationToken) =>
+        ReadOpLogStatsAsync(conn, null, cancellationToken);
+
+    private static async ValueTask<OpLogStatsOutcome> ReadOpLogStatsAsync(SqliteConnection conn, SqliteTransaction? tx, CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn,
-            transaction: null,
+            tx,
             ReplicationSchema.StatsSql,
             [],
             static reader => new OpLogStats(reader.GetInt64(0), reader.GetInt64(1)),

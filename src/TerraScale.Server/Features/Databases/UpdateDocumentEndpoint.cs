@@ -30,6 +30,22 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> UpdateAsync(string dbKey, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
     {
+        if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
+        {
+            var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: true, expected, cancellationToken);
+            return conditional switch
+            {
+                StoredDocument doc => Results.Json(doc, ServerJson.Options),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                PreconditionFailed pf => Preconditions.Failed(pf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+                ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+
         var res = await engine.UpdateDocumentAsync(dbKey, collection, id, payload, partial: true, cancellationToken);
         return res switch
         {

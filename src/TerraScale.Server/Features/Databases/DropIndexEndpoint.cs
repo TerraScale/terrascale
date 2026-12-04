@@ -33,6 +33,7 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         {
             IndexDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            IndexNotFound missing => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "index_not_found", $"Index '{missing.Name}' not found on '{missing.Collection}'."),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };

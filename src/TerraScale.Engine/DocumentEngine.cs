@@ -12,10 +12,28 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 {
     public const int MaxTransactionOperations = 250;
 
+    public const string SqliteCacheKbVariable = "TS_SQLITE_CACHE_KB";
+
+    public const string MaxDocumentBytesVariable = "TS_MAX_DOCUMENT_BYTES";
+
+    public const int DefaultMaxDocumentBytes = 2 * 1024 * 1024;
+
+    private static readonly TimeSpan ShutdownCheckpointBudget = TimeSpan.FromSeconds(15);
+
+    private readonly bool _cacheConfigured = ConfigureSqliteCacheFromEnvironment();
+
+    private readonly int _maxDocumentBytes = ReadPositiveIntVariable(MaxDocumentBytesVariable, DefaultMaxDocumentBytes);
+
     private readonly string _dataDirectory = dataDirectory;
     private readonly string _dbsDirectory = Path.Combine(dataDirectory, "dbs");
     private readonly KeyedGatePool _gates = new();
     private readonly HotDatabaseCache _hot = new(maxHotDatabases, timeProvider);
+
+    public DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId, int maxHotDatabases, int sqliteCacheKb)
+        : this(dataDirectory, timeProvider, nodeId, maxHotDatabases)
+    {
+        SqliteAdapter.ConfigureCacheSizeKb(sqliteCacheKb);
+    }
 
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId)
         : this(dataDirectory, timeProvider, nodeId, ReadMaxHotDatabases())
@@ -129,9 +147,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        _gates.Dispose();
         var evicted = new List<DbLeaseSlot>();
         foreach (var hot in _hot.Snapshot())
         {
@@ -142,7 +159,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
 
         ReleaseEvicted(evicted);
-        return ValueTask.CompletedTask;
+        using var budget = new CancellationTokenSource(ShutdownCheckpointBudget, timeProvider);
+        for (var i = 0; i < evicted.Count && !budget.IsCancellationRequested; i++)
+        {
+            await SqliteAdapter.CheckpointTruncateQuietlyAsync(evicted[i].Path, budget.Token).ConfigureAwait(false);
+        }
+
+        _gates.Dispose();
     }
 
     private async ValueTask<WriteDocumentOutcome> RunInsertAsync(
@@ -341,10 +364,11 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var tx = conn.BeginTransaction();
-        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        var deleteHlc = Clock.Next();
+        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
         if (deleteOutcome is DocumentDeleted deleted)
         {
-            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, deleted.Id)], cancellationToken).ConfigureAwait(false);
+            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, deleted.Id, deleteHlc)], cancellationToken).ConfigureAwait(false);
             return commitOutcome switch
             {
                 int => deleted,
@@ -390,6 +414,12 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         for (var i = 0; i < request.Operations.Count; i++)
         {
             var op = request.Operations[i];
+            if (op is null || op.Collection is null || !Enum.IsDefined(op.Op))
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new EngineValidationFailure($"Operation {i} must declare a valid op and collection.");
+            }
+
             TransactionOutcome? stepFailure = schemas.TryGetValue(op.Collection, out var schema)
                 ? await ExecuteTransactionOperationAsync(conn, tx, schema, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false)
                 : new CollectionNotFound(op.Collection);
@@ -435,7 +465,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, schema, upsertId, upsertData, cancellationToken).ConfigureAwait(false))
                 : new EngineValidationFailure($"Operation {index} (Upsert) requires id and data."),
             TransactionOpKind.Delete => op.Id is { } deleteId
-                ? RecordDelete(results, pendingOps, op, await DeleteInTransactionAsync(conn, tx, schema, deleteId, cancellationToken).ConfigureAwait(false))
+                ? await DeleteTransactionStepAsync(conn, tx, schema, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
                 : new EngineValidationFailure($"Operation {index} (Delete) requires id."),
             _ => throw new UnreachableException(),
         };
@@ -457,13 +487,29 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             StorageFailure s => s,
         };
 
+    private async ValueTask<TransactionOutcome?> DeleteTransactionStepAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        TransactionOperation op,
+        string deleteId,
+        List<TransactionResultItem> results,
+        List<PendingOp> pendingOps,
+        CancellationToken cancellationToken)
+    {
+        var deleteHlc = Clock.Next();
+        var outcome = await DeleteInTransactionAsync(conn, tx, schema, deleteId, deleteHlc, cancellationToken).ConfigureAwait(false);
+        return RecordDelete(results, pendingOps, op, outcome, deleteHlc);
+    }
+
     private static TransactionOutcome? RecordDelete(
         List<TransactionResultItem> results,
         List<PendingOp> pendingOps,
         TransactionOperation op,
-        DeleteDocumentOutcome outcome) => outcome switch
+        DeleteDocumentOutcome outcome,
+        long deleteHlc) => outcome switch
         {
-            DocumentDeleted d => AppendTxItem(results, pendingOps, DocumentDeleteOp(op.Collection, d.Id), op.Op, op.Collection, d.Id, doc: null),
+            DocumentDeleted d => AppendTxItem(results, pendingOps, DocumentDeleteOp(op.Collection, d.Id, deleteHlc), op.Op, op.Collection, d.Id, doc: null),
             CollectionNotFound nf => nf,
             DocumentNotFound dnf => dnf,
             ForeignKeyFailure fk => fk,

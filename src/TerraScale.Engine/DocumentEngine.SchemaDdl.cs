@@ -60,6 +60,8 @@ public sealed partial class DocumentEngine
         SqliteTransaction tx,
         CollectionDefinition schema,
         string now,
+        long hlc,
+        string origin,
         CancellationToken cancellationToken)
     {
         var ddl = BuildCollectionDdl(schema);
@@ -72,8 +74,8 @@ public sealed partial class DocumentEngine
                     () => SqliteAdapter.ExecuteAsync(
                         conn,
                         tx,
-                        "INSERT INTO _ts_collections (name, definition, created_at, updated_at) VALUES (@name, @def, @now, @now);",
-                        [("@name", schema.Name), ("@def", EngineJson.SerializeSchema(schema)), ("@now", now)],
+                        "INSERT INTO _ts_collections (name, definition, created_at, updated_at, hlc, origin_node) VALUES (@name, @def, @now, @now, @hlc, @origin);",
+                        [("@name", schema.Name), ("@def", EngineJson.SerializeSchema(schema)), ("@now", now), ("@hlc", hlc), ("@origin", origin)],
                         cancellationToken),
                 ],
                 0).ConfigureAwait(false)),
@@ -128,16 +130,19 @@ public sealed partial class DocumentEngine
         var backfilled = updated.Mode == CollectionMode.Hybrid
             ? await BackfillHybridFieldAsync(conn, tx, updated.Name, field, cancellationToken).ConfigureAwait(false)
             : 0;
+        var reindex = updated.Mode == CollectionMode.Hybrid || field.Searchable;
         return backfilled switch
         {
             int => FromWrite(await RunWriteStepsAsync(
-                field.Unique
-                    ?
-                    [
-                        () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildUniqueFieldIndexSql(updated.Name, field), [], cancellationToken),
-                        () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
-                    ]
-                    : [() => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken)],
+                [
+                    .. field.Unique
+                        ? new Func<ValueTask<SqliteWriteOutcome>>[] { () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildUniqueFieldIndexSql(updated.Name, field), [], cancellationToken) }
+                        : [],
+                    () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
+                    .. reindex
+                        ? new Func<ValueTask<SqliteWriteOutcome>>[] { () => FtsIndex.ReindexAsync(conn, tx, updated, cancellationToken) }
+                        : [],
+                ],
                 0).ConfigureAwait(false)),
             SchemaValidationError err => err,
             SqliteUniqueViolation u => u,
@@ -167,6 +172,8 @@ public sealed partial class DocumentEngine
         {
             SqliteScalarValue sv when ToInt64(sv.Value) > 0 => new SchemaValidationError(
                 $"{ToInt64(sv.Value)} existing document(s) store '{field.Name}' with a value incompatible with type {field.Type}."),
+            SqliteScalarValue when field.Type == FieldType.DateTime
+                && await NormalizeHybridDateTimesAsync(conn, tx, collectionName, field, cancellationToken).ConfigureAwait(false) is { } normalizeFailure => normalizeFailure,
             SqliteScalarValue => FromWrite(await SqliteAdapter.ExecuteAsync(
                 conn,
                 tx,

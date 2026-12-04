@@ -1,0 +1,80 @@
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+internal readonly record struct DatabaseAbsent(string DatabaseKey);
+
+internal readonly union OpenExistingOutcome(SqliteConnection, DatabaseAbsent, SqliteBusy, SqliteStorageFailure);
+
+internal readonly record struct ReadScope(SqliteConnection Conn, SqliteTransaction Tx);
+
+public sealed partial class DocumentEngine
+{
+    private const string QueryTimedOutMessage = "Query timed out after 5 seconds.";
+
+    private async ValueTask<OpenExistingOutcome> OpenExistingAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new DatabaseAbsent(databaseKey);
+        }
+
+        if (!DatabaseExists(databaseKey))
+        {
+            if (Volatile.Read(ref _coldHydrator) is null)
+            {
+                return new DatabaseAbsent(databaseKey);
+            }
+
+            var ensured = await EnsureLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var absent = ensured switch
+            {
+                DbAlreadyLocal => (OpenExistingOutcome?)null,
+                DbHydrated => null,
+                DbNotInColdStore => new DatabaseAbsent(databaseKey),
+                StorageFailure f => new SqliteStorageFailure(f.Detail),
+            };
+            if (absent is { } stop)
+            {
+                return stop;
+            }
+        }
+
+        var opened = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => conn,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private async ValueTask<T> RunReadAsync<T>(
+        SqliteConnection conn,
+        Func<ReadScope, ValueTask<T>> body,
+        Func<string, T> fail,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            SqliteTransaction tx;
+            try
+            {
+                tx = conn.BeginTransaction(deferred: true);
+            }
+            catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
+            {
+                return fail(ex.Message);
+            }
+
+            await using (tx)
+            {
+                using var deadline = SqliteAdapter.StartDeadline(conn, timeProvider);
+                var result = await body(new ReadScope(conn, tx)).ConfigureAwait(false);
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return deadline.Expired ? fail(QueryTimedOutMessage) : result;
+            }
+        }
+    }
+}

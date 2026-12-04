@@ -28,6 +28,21 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> DeleteAsync(string dbKey, string collection, string id, CancellationToken cancellationToken)
     {
+        if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
+        {
+            var conditional = await engine.DeleteDocumentConditionalAsync(dbKey, collection, id, expected, cancellationToken);
+            return conditional switch
+            {
+                DocumentDeleted del => Results.Json(new DeletedResponse(del.Id), ServerJson.Options),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                PreconditionFailed pf => Preconditions.Failed(pf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+
         var res = await engine.DeleteDocumentAsync(dbKey, collection, id, cancellationToken);
         return res switch
         {

@@ -59,6 +59,11 @@ public sealed partial class DocumentEngine
 
     public async ValueTask<EnsureLocalOutcome> EnsureLocalAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var path = DatabasePath(databaseKey);
         if (_hot.IsHot(databaseKey) || File.Exists(path))
@@ -120,7 +125,7 @@ public sealed partial class DocumentEngine
             return slot.RestoreEpoch;
         }
 
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!DatabaseExists(databaseKey))
         {
             return 0L;
         }
@@ -140,6 +145,11 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(upload);
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var path = DatabasePath(databaseKey);
         if (!File.Exists(path))
@@ -180,6 +190,11 @@ public sealed partial class DocumentEngine
         long restoreEpoch,
         CancellationToken cancellationToken = default)
     {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (!exclusive.Acquired)
@@ -245,8 +260,8 @@ public sealed partial class DocumentEngine
             var cleared = await SqliteAdapter.ExecuteAsync(
                 conn,
                 transaction: null,
-                "DELETE FROM _ts_peer_cursors WHERE peer_node = @self;",
-                [("@self", nodeId)],
+                "DELETE FROM _ts_peer_cursors; DELETE FROM _ts_deferred_ops;",
+                [],
                 cancellationToken).ConfigureAwait(false);
             if (MapReplicationWriteFailure(cleared) is { } clearFailure)
             {
@@ -273,7 +288,7 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            return await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            return await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -283,7 +298,7 @@ public sealed partial class DocumentEngine
         Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,
         CancellationToken cancellationToken)
     {
-        var tempPath = Path.Combine(TieringTempDirectory, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid()}.evict");
+        var tempPath = Path.Combine(TieringTempDirectory, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.evict");
         try
         {
             var exported = await ExportForEvictionAsync(databaseKey, path, tempPath, cancellationToken).ConfigureAwait(false);
@@ -336,11 +351,15 @@ public sealed partial class DocumentEngine
                 return failed;
             }
 
-            var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            var epochRead = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
-                OpLogStats s => await BackupForEvictionAsync(conn, databaseKey, tempPath, s, epoch, cancellationToken).ConfigureAwait(false),
+                OpLogStats s => epochRead switch
+                {
+                    long epoch => await BackupForEvictionAsync(conn, databaseKey, tempPath, s, epoch, cancellationToken).ConfigureAwait(false),
+                    StorageFailure f => f,
+                },
                 StorageFailure f => f,
             };
         }
@@ -398,7 +417,7 @@ public sealed partial class DocumentEngine
         Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>> hydrator,
         CancellationToken cancellationToken)
     {
-        var tempPath = Path.Combine(TieringTempDirectory, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid()}.hydrate");
+        var tempPath = Path.Combine(TieringTempDirectory, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.hydrate");
         try
         {
             if (EnsureParentDirectory(tempPath) is { } tempFailure)

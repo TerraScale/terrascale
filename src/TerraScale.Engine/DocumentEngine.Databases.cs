@@ -9,6 +9,11 @@ public sealed partial class DocumentEngine
 {
     public async ValueTask<DeleteDatabaseOutcome> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
         long hlc;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
@@ -116,7 +121,8 @@ public sealed partial class DocumentEngine
                 OpLogKinds.DatabaseDeleteCollection,
                 null,
                 EngineJson.SerializeDatabaseDelete(new DatabaseDeletePayload(databaseKey)),
-                now);
+                now,
+                timeProvider);
             await using var tx = conn.BeginTransaction();
             var tombstone = await SqliteAdapter.ExecuteAsync(
                 conn,
@@ -204,7 +210,7 @@ public sealed partial class DocumentEngine
         var deleted = false;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            var eligible = !File.Exists(DatabasePath(databaseKey))
+            var eligible = !DatabaseExists(databaseKey)
                 || await ReadLocalMaxHlcLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false) switch
                 {
                     long maxHlc => maxHlc <= tombstoneHlc,
@@ -260,6 +266,11 @@ public sealed partial class DocumentEngine
             };
         }
     }
+
+    public ValueTask<PeerCursorOutcome> GetTombstoneHlcAsync(string databaseKey, CancellationToken cancellationToken = default) =>
+        string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+            ? ValueTask.FromResult<PeerCursorOutcome>(0L)
+            : ReadTombstoneHlcAsync(databaseKey, cancellationToken);
 
     private async ValueTask<PeerCursorOutcome> ReadTombstoneHlcAsync(string databaseKey, CancellationToken cancellationToken)
     {

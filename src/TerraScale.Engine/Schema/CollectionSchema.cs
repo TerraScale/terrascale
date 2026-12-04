@@ -1,8 +1,9 @@
 using System.Text.Json.Serialization;
+using TerraScale.Engine.Query;
 
 namespace TerraScale.Engine.Schema;
 
-[JsonConverter(typeof(JsonStringEnumConverter<CollectionMode>))]
+[JsonConverter(typeof(StrictEnumConverter<CollectionMode>))]
 public enum CollectionMode
 {
     Schemaless,
@@ -10,7 +11,7 @@ public enum CollectionMode
     Hybrid,
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter<FieldType>))]
+[JsonConverter(typeof(StrictEnumConverter<FieldType>))]
 public enum FieldType
 {
     Text,
@@ -22,7 +23,7 @@ public enum FieldType
     Ref,
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter<OnDeleteAction>))]
+[JsonConverter(typeof(StrictEnumConverter<OnDeleteAction>))]
 public enum OnDeleteAction
 {
     Restrict,

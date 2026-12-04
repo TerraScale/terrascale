@@ -35,10 +35,99 @@ internal static class SchemaCompiler
         );
         """;
 
+    public static SchemaValidationError? ValidateShape(CreateCollectionRequest? request)
+    {
+        if (request is null)
+        {
+            return new SchemaValidationError("Collection definition is required.");
+        }
+
+        if (!Identifiers.IsValidName(request.Name))
+        {
+            return new SchemaValidationError("Collection name must match ^[a-z][a-z0-9_]{0,62}$.");
+        }
+
+        if (!Enum.IsDefined(request.Mode))
+        {
+            return new SchemaValidationError("Collection mode is invalid.");
+        }
+
+        for (var i = 0; i < (request.Fields?.Count ?? 0); i++)
+        {
+            if (ValidateFieldShape(request.Fields![i]) is { } fieldError)
+            {
+                return fieldError;
+            }
+        }
+
+        for (var i = 0; i < (request.Indexes?.Count ?? 0); i++)
+        {
+            if (ValidateIndexShape(request.Indexes![i]) is { } indexError)
+            {
+                return indexError;
+            }
+        }
+
+        for (var i = 0; i < (request.Relations?.Count ?? 0); i++)
+        {
+            if (ValidateRelationShape(request.Relations![i]) is { } relationError)
+            {
+                return relationError;
+            }
+        }
+
+        return null;
+    }
+
+    public static SchemaValidationError? ValidateFieldShape(FieldDefinition? field)
+    {
+        if (field is null || field.Name is null)
+        {
+            return new SchemaValidationError("Every field requires a name and type.");
+        }
+
+        if (!Enum.IsDefined(field.Type) || !Enum.IsDefined(field.OnDelete))
+        {
+            return new SchemaValidationError($"Field '{field.Name}' has an invalid type or onDelete action.");
+        }
+
+        if (field.AllowedValues is { } allowed && allowed.Any(static v => v is null))
+        {
+            return new SchemaValidationError($"Field '{field.Name}' allowedValues cannot contain null.");
+        }
+
+        return null;
+    }
+
+    public static SchemaValidationError? ValidateIndexShape(IndexDefinition? index)
+    {
+        if (index is null || index.Name is null || index.Fields is null || index.Fields.Count == 0 || index.Fields.Any(static f => f is null))
+        {
+            return new SchemaValidationError("Every index requires a name and a non-empty list of field names.");
+        }
+
+        return null;
+    }
+
+    public static SchemaValidationError? ValidateRelationShape(RelationDefinition? relation)
+    {
+        if (relation is null || relation.Name is null || relation.TargetCollection is null || relation.LocalField is null || relation.TargetField is null)
+        {
+            return new SchemaValidationError("Every relation requires name, targetCollection, localField and targetField.");
+        }
+
+        return null;
+    }
+
     public static ValidateSchemaOutcome Validate(
         CreateCollectionRequest request,
         IReadOnlyDictionary<string, CollectionDefinition> existingCollections)
     {
+        if (ValidateShape(request) is { } shapeError)
+        {
+            return shapeError;
+        }
+
         if (!Identifiers.IsValidName(request.Name))
         {
             return new SchemaValidationError("Collection name must match ^[a-z][a-z0-9_]{0,62}$.");
@@ -193,7 +282,7 @@ internal static class SchemaCompiler
             : existingCollections.GetValueOrDefault(rel.TargetCollection);
         if (target is null)
         {
-            return null;
+            return new SchemaValidationError($"Relation '{rel.Name}' targets collection '{rel.TargetCollection}', which does not exist.");
         }
 
         var targetResolved = ResolveFieldExpression(target, rel.TargetField, string.Empty);

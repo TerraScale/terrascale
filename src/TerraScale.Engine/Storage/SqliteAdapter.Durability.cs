@@ -1,0 +1,233 @@
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
+
+namespace TerraScale.Engine.Storage;
+
+internal sealed class CommandDeadline : IDisposable
+{
+    private readonly CancellationTokenSource _timer;
+    private readonly CancellationTokenRegistration _registration;
+
+    public CommandDeadline(SqliteConnection connection, TimeSpan timeout, TimeProvider timeProvider)
+    {
+        _timer = new CancellationTokenSource(timeout, timeProvider);
+        _registration = _timer.Token.Register(static state => Interrupt(state as SqliteConnection), connection);
+    }
+
+    public bool Expired => _timer.IsCancellationRequested;
+
+    public void Dispose()
+    {
+        _registration.Dispose();
+        _timer.Dispose();
+    }
+
+    private static void Interrupt(SqliteConnection? connection)
+    {
+        if (connection is { State: System.Data.ConnectionState.Open, Handle: { } handle })
+        {
+            raw.sqlite3_interrupt(handle);
+        }
+    }
+}
+
+internal static partial class SqliteAdapter
+{
+    private const int BackupPagesPerStep = 1024;
+
+    private const int BackupBusyRetries = 500;
+
+    private static readonly TimeSpan BackupBusyDelay = TimeSpan.FromMilliseconds(10);
+
+    public static CommandDeadline StartDeadline(SqliteConnection connection, TimeProvider timeProvider) =>
+        new(connection, ReadCommandTimeout, timeProvider);
+
+    public static void FlushToDisk(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        stream.Flush(flushToDisk: true);
+    }
+
+    public static async ValueTask<bool> CheckpointTruncateQuietlyAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite));
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout = 1000; PRAGMA wal_checkpoint(TRUNCATE);";
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static async ValueTask<SqliteRestoreOutcome?> DrainTargetWalAsync(string targetDbPath, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(targetDbPath) || !File.Exists($"{targetDbPath}-wal"))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var connection = new SqliteConnection(BuildDirectConnectionString(targetDbPath, SqliteOpenMode.ReadWrite));
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA wal_checkpoint(TRUNCATE);";
+            using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var blocked = await reader.ReadAsync(cancellationToken).ConfigureAwait(false) && !reader.IsDBNull(0) && reader.GetInt64(0) != 0;
+            return blocked ? new SqliteBusy("The live database WAL could not be checkpointed before restore; it is still in use.") : null;
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            return new SqliteBusy(ex.Message);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static async ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
+        SqliteConnection source,
+        string destinationPath,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var fullPath = Path.GetFullPath(destinationPath);
+        var tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+        var completed = false;
+        try
+        {
+            if (Path.GetDirectoryName(fullPath) is { Length: > 0 } directory)
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            await using (var destination = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate)))
+            {
+                await destination.OpenAsync(cancellationToken).ConfigureAwait(false);
+                var stepped = await StepBackupAsync(source, destination, timeProvider, cancellationToken).ConfigureAwait(false);
+                if (stepped is { } failure)
+                {
+                    return failure;
+                }
+
+                using var pragma = destination.CreateCommand();
+                pragma.CommandText = "PRAGMA journal_mode = DELETE;";
+                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            FlushToDisk(tempPath);
+            File.Move(tempPath, fullPath, overwrite: true);
+            completed = true;
+            return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            return new SqliteBusy(ex.Message);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+        finally
+        {
+            if (!completed)
+            {
+                DeleteQuietly(tempPath);
+                DeleteQuietly($"{tempPath}-journal");
+            }
+        }
+    }
+
+    private static async ValueTask<SqliteBackupOutcome?> StepBackupAsync(
+        SqliteConnection source,
+        SqliteConnection destination,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var backup = raw.sqlite3_backup_init(destination.Handle, "main", source.Handle, "main");
+        if (backup is null || backup.IsInvalid)
+        {
+            return new SqliteStorageFailure($"SQLite backup could not start: {raw.sqlite3_errmsg(destination.Handle).utf8_to_string()}");
+        }
+
+        try
+        {
+            var busyRetries = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var rc = raw.sqlite3_backup_step(backup, BackupPagesPerStep);
+                if (rc == raw.SQLITE_DONE)
+                {
+                    return null;
+                }
+
+                if (rc == raw.SQLITE_OK)
+                {
+                    await Task.Yield();
+                    continue;
+                }
+
+                if ((rc == raw.SQLITE_BUSY || rc == raw.SQLITE_LOCKED) && busyRetries++ < BackupBusyRetries)
+                {
+                    await Task.Delay(BackupBusyDelay, timeProvider, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                var message = raw.sqlite3_errstr(rc).utf8_to_string();
+                return rc == raw.SQLITE_BUSY || rc == raw.SQLITE_LOCKED
+                    ? new SqliteBusy($"SQLite backup step stayed busy: {message}")
+                    : new SqliteStorageFailure($"SQLite backup step failed: {message}");
+            }
+        }
+        finally
+        {
+            raw.sqlite3_backup_finish(backup);
+        }
+    }
+}
+
+internal static partial class SqliteAdapter
+{
+    public static async ValueTask<SqliteQueryOutcome<long>> ReadSnapshotMaxHlcAsync(string path, CancellationToken cancellationToken)
+    {
+        if (ValidateSnapshotFile(path) is { } invalid)
+        {
+            return invalid;
+        }
+
+        try
+        {
+            await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadOnly));
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog;";
+            var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return new[] { value is long hlc ? hlc : 0L };
+        }
+        catch (SqliteException ex) when (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            return new[] { 0L };
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            return new SqliteBusy(ex.Message);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+    }
+}

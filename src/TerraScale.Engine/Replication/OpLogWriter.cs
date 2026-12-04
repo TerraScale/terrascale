@@ -20,8 +20,9 @@ internal static class OpLogWriter
         string collection,
         string? docId,
         string payload,
-        string createdAt) =>
-        new(0, Ulid.NewUlid().ToString(), nodeId, hlc, kind, collection, docId, payload, createdAt);
+        string createdAt,
+        TimeProvider timeProvider) =>
+        new(0, Ulid.NewUlid(timeProvider.GetUtcNow()).ToString(), nodeId, hlc, kind, collection, docId, payload, createdAt);
 
     public static async ValueTask<OpLogAppendOutcome> AppendAsync(
         SqliteConnection conn,

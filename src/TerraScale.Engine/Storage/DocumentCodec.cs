@@ -21,12 +21,23 @@ public readonly union PrepareDocumentOutcome(PreparedDocument, DocumentValidatio
 
 internal static class DocumentCodec
 {
+    public const string UnsetKey = "$unset";
+
     public static PrepareDocumentOutcome PrepareForWrite(
         CollectionDefinition schema,
         string? explicitId,
         JsonElement input,
         bool isPartialUpdate,
-        IReadOnlyDictionary<string, JsonElement>? existingData)
+        IReadOnlyDictionary<string, JsonElement>? existingData) =>
+        PrepareForWrite(schema, explicitId, input, isPartialUpdate, existingData, null);
+
+    public static PrepareDocumentOutcome PrepareForWrite(
+        CollectionDefinition schema,
+        string? explicitId,
+        JsonElement input,
+        bool isPartialUpdate,
+        IReadOnlyDictionary<string, JsonElement>? existingData,
+        TimeProvider? timeProvider)
     {
         if (input.ValueKind != JsonValueKind.Object)
         {
@@ -47,6 +58,7 @@ internal static class DocumentCodec
         }
 
         string? payloadId = null;
+        List<string>? unset = null;
         foreach (var prop in input.EnumerateObject())
         {
             if (prop.Name == "id")
@@ -55,16 +67,36 @@ internal static class DocumentCodec
                 {
                     payloadId = prop.Value.GetString();
                 }
+                else if (prop.Value.ValueKind != JsonValueKind.Null)
+                {
+                    return new DocumentValidationError("Document field 'id' must be a string.");
+                }
                 continue;
             }
             if (prop.Name is "createdAt" or "updatedAt")
             {
                 continue;
             }
+            if (isPartialUpdate && prop.Name == UnsetKey)
+            {
+                var unsetOutcome = ReadUnset(prop.Value);
+                if (unsetOutcome.Error is { } unsetError)
+                {
+                    return unsetError;
+                }
+
+                unset = unsetOutcome.Keys;
+                continue;
+            }
             merged[prop.Name] = prop.Value.Clone();
         }
 
-        var id = explicitId ?? payloadId ?? Ulid.NewUlid().ToString();
+        if (unset is not null && ApplyUnset(schema, merged, unset) is { } unsetFailure)
+        {
+            return unsetFailure;
+        }
+
+        var id = explicitId ?? payloadId ?? (timeProvider is null ? Ulid.NewUlid() : Ulid.NewUlid(timeProvider.GetUtcNow())).ToString();
         if (!Identifiers.IsValidDocumentId(id))
         {
             return new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$.");
@@ -73,20 +105,13 @@ internal static class DocumentCodec
         if (schema.Mode == CollectionMode.Schemaless)
         {
             var fullJson = EngineJson.SerializeObject(merged);
-            var searchText = ExtractSearchText(merged, searchableFields: null);
-            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, searchText);
+            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, ComputeSearchText(schema, merged));
         }
 
         var fieldMap = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
-        var searchable = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < schema.Fields.Count; i++)
         {
-            var f = schema.Fields[i];
-            fieldMap[f.Name] = f;
-            if (f.Searchable || f.Type == FieldType.Text)
-            {
-                searchable.Add(f.Name);
-            }
+            fieldMap[schema.Fields[i].Name] = schema.Fields[i];
         }
 
         var columns = new Dictionary<string, object?>(schema.Fields.Count, StringComparer.Ordinal);
@@ -114,7 +139,6 @@ internal static class DocumentCodec
             else
             {
                 extras[kvp.Key] = kvp.Value;
-                searchable.Add(kvp.Key);
             }
         }
 
@@ -152,8 +176,7 @@ internal static class DocumentCodec
         }
 
         var extraJson = EngineJson.SerializeObject(extras);
-        var searchContent = ExtractSearchText(merged, searchable);
-        return new PreparedDocument(id, columns, extraJson, "{}", searchContent);
+        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, merged));
     }
 
     public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader)
@@ -220,6 +243,15 @@ internal static class DocumentCodec
         }
         return sb.ToString();
     }
+
+    public static int SelectColumnCount(CollectionDefinition schema) =>
+        schema.Mode switch
+        {
+            CollectionMode.Schemaless => 4,
+            CollectionMode.Schema => 3 + schema.Fields.Count,
+            CollectionMode.Hybrid => 4 + schema.Fields.Count,
+            _ => 3 + schema.Fields.Count,
+        };
 
     public static StoredDocument ApplySelect(StoredDocument doc, IReadOnlyList<string>? select)
     {
@@ -364,43 +396,142 @@ internal static class DocumentCodec
         };
     }
 
-    private static string ExtractSearchText(IReadOnlyDictionary<string, JsonElement> data, HashSet<string>? searchableFields)
+    public static string ComputeSearchText(CollectionDefinition schema, IReadOnlyDictionary<string, JsonElement> data)
     {
         var sb = new StringBuilder();
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            foreach (var kvp in data)
+            {
+                AppendSearchValue(sb, kvp.Value, includeScalars: false);
+            }
+
+            return sb.ToString();
+        }
+
+        var declared = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            declared[schema.Fields[i].Name] = schema.Fields[i];
+        }
+
         foreach (var kvp in data)
         {
-            if (searchableFields is not null && !searchableFields.Contains(kvp.Key))
+            if (declared.TryGetValue(kvp.Key, out var field))
             {
-                continue;
+                if (field.Searchable)
+                {
+                    AppendSearchValue(sb, kvp.Value, includeScalars: true);
+                }
             }
-            AppendSearchValue(sb, kvp.Value);
+            else if (schema.Mode == CollectionMode.Hybrid)
+            {
+                AppendSearchValue(sb, kvp.Value, includeScalars: false);
+            }
         }
+
         return sb.ToString();
     }
 
-    private static void AppendSearchValue(StringBuilder sb, JsonElement element)
+    private readonly record struct UnsetRead(List<string>? Keys, DocumentValidationError? Error);
+
+    private static UnsetRead ReadUnset(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            return new UnsetRead(null, new DocumentValidationError($"'{UnsetKey}' must be an array of field names."));
+        }
+
+        var keys = new List<string>(value.GetArrayLength());
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } key)
+            {
+                return new UnsetRead(null, new DocumentValidationError($"'{UnsetKey}' entries must be non-empty field names."));
+            }
+
+            if (key is "id" or "createdAt" or "updatedAt")
+            {
+                return new UnsetRead(null, new DocumentValidationError($"System field '{key}' cannot be unset."));
+            }
+
+            keys.Add(key);
+        }
+
+        return new UnsetRead(keys, null);
+    }
+
+    private static DocumentValidationError? ApplyUnset(CollectionDefinition schema, Dictionary<string, JsonElement> merged, List<string> keys)
+    {
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var key = keys[i];
+            var declared = schema.Fields.FirstOrDefault(f => string.Equals(f.Name, key, StringComparison.Ordinal));
+            if (declared is not null)
+            {
+                if (declared.Required)
+                {
+                    return new DocumentValidationError($"Required field '{key}' cannot be unset.");
+                }
+
+                merged[key] = EngineJson.ToElement(null);
+                continue;
+            }
+
+            if (schema.Mode == CollectionMode.Schema)
+            {
+                return new DocumentValidationError($"Unknown field '{key}' on strict Schema collection '{schema.Name}'.");
+            }
+
+            merged.Remove(key);
+        }
+
+        return null;
+    }
+
+    private static void AppendSearchValue(StringBuilder sb, JsonElement element, bool includeScalars)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.String:
-                if (sb.Length > 0)
-                {
-                    sb.Append(' ');
-                }
-                sb.Append(element.GetString());
+                AppendToken(sb, element.GetString());
+                break;
+            case JsonValueKind.Number when includeScalars:
+                AppendToken(sb, element.GetRawText());
+                break;
+            case JsonValueKind.True when includeScalars:
+                AppendToken(sb, "true");
+                break;
+            case JsonValueKind.False when includeScalars:
+                AppendToken(sb, "false");
                 break;
             case JsonValueKind.Object:
                 foreach (var prop in element.EnumerateObject())
                 {
-                    AppendSearchValue(sb, prop.Value);
+                    AppendSearchValue(sb, prop.Value, includeScalars);
                 }
                 break;
             case JsonValueKind.Array:
                 foreach (var item in element.EnumerateArray())
                 {
-                    AppendSearchValue(sb, item);
+                    AppendSearchValue(sb, item, includeScalars);
                 }
                 break;
         }
+    }
+
+    private static void AppendToken(StringBuilder sb, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        if (sb.Length > 0)
+        {
+            sb.Append(' ');
+        }
+
+        sb.Append(value);
     }
 }

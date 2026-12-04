@@ -54,7 +54,7 @@ public readonly union SqliteRestoreOutcome(
     SqliteBusy,
     SqliteStorageFailure);
 
-internal static class SqliteAdapter
+internal static partial class SqliteAdapter
 {
     private const int SqliteBusyCode = 5;
     private const int SqliteLockedCode = 6;
@@ -62,13 +62,34 @@ internal static class SqliteAdapter
     private const int SqliteConstraintUnique = 2067;
     private const int SqliteConstraintPrimaryKey = 1555;
     private const int SqliteConstraintForeignKey = 787;
+    private const int SqliteInterruptCode = 9;
+
+    public const int DefaultCacheSizeKb = 512;
+
+    public const int CommandTimeoutSeconds = 5;
+
+    public static readonly TimeSpan ReadCommandTimeout = TimeSpan.FromSeconds(CommandTimeoutSeconds);
+
+    private static int _cacheSizeKb = DefaultCacheSizeKb;
+
+    public const string NewDatabasePragma = "PRAGMA auto_vacuum = INCREMENTAL;";
 
     public const string WalPragma = "PRAGMA journal_mode = WAL;";
 
     private static ReadOnlySpan<byte> SqliteHeaderMagic => "SQLite format 3\0"u8;
 
-    public const string ConnectionPragmas =
-        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA wal_autocheckpoint = 1000;";
+    public static int CacheSizeKb => Volatile.Read(ref _cacheSizeKb);
+
+    public static string ConnectionPragmas =>
+        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{CacheSizeKb.ToString(System.Globalization.CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;";
+
+    public static void ConfigureCacheSizeKb(int kilobytes)
+    {
+        if (kilobytes > 0)
+        {
+            Volatile.Write(ref _cacheSizeKb, kilobytes);
+        }
+    }
 
     public static ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken) =>
         OpenWithAsync(PooledConnectionString(path), cancellationToken);
@@ -184,6 +205,10 @@ internal static class SqliteAdapter
         {
             return new SqliteBusy(ex.Message);
         }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode)
+        {
+            return new SqliteStorageFailure($"SQLite query exceeded the {CommandTimeoutSeconds}s command timeout.");
+        }
         catch (SqliteException ex)
         {
             return new SqliteStorageFailure(ex.Message);
@@ -225,16 +250,12 @@ internal static class SqliteAdapter
         CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(destinationPath);
-        var tempPath = $"{fullPath}.tmp";
+        var tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
         try
         {
             if (Path.GetDirectoryName(fullPath) is { Length: > 0 } directory)
             {
                 Directory.CreateDirectory(directory);
-            }
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
             }
 
             await using (var destination = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate)))
@@ -246,6 +267,7 @@ internal static class SqliteAdapter
                 await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            FlushToDisk(tempPath);
             File.Move(tempPath, fullPath, overwrite: true);
             return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);
         }
@@ -296,10 +318,16 @@ internal static class SqliteAdapter
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            FlushToDisk(tempPath);
             ClearPool(targetDbPath);
+            if (await DrainTargetWalAsync(targetDbPath, cancellationToken).ConfigureAwait(false) is { } drainFailure)
+            {
+                return drainFailure;
+            }
+
+            File.Move(tempPath, targetDbPath, overwrite: true);
             DeleteQuietly($"{targetDbPath}-wal");
             DeleteQuietly($"{targetDbPath}-shm");
-            File.Move(tempPath, targetDbPath, overwrite: true);
             ClearPool(targetDbPath);
             return new SqliteRestoreCompleted(targetDbPath);
         }
@@ -380,6 +408,7 @@ internal static class SqliteAdapter
         var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
+        command.CommandTimeout = CommandTimeoutSeconds;
         for (var i = 0; i < parameters.Count; i++)
         {
             var (name, value) = parameters[i];
@@ -393,6 +422,10 @@ internal static class SqliteAdapter
         if (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
             return new SqliteBusy(ex.Message);
+        }
+        if (ex.SqliteErrorCode == SqliteInterruptCode)
+        {
+            return new SqliteStorageFailure($"SQLite statement exceeded the {CommandTimeoutSeconds}s command timeout.");
         }
         if (ex.SqliteExtendedErrorCode is SqliteConstraintUnique or SqliteConstraintPrimaryKey)
         {

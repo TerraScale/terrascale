@@ -58,10 +58,20 @@ public readonly union DropCollectionOutcome(
     ForeignKeyFailure,
     StorageFailure);
 
+public readonly record struct IndexNotFound(string Collection, string Name);
+
 public readonly union DropIndexOutcome(
     IndexDeleted,
     CollectionNotFound,
+    IndexNotFound,
     EngineValidationFailure,
+    StorageFailure);
+
+public sealed record IndexInfo(string Name, IReadOnlyList<string> Fields, bool Unique, bool Implicit);
+
+public readonly union ListIndexesOutcome(
+    IReadOnlyList<IndexInfo>,
+    CollectionNotFound,
     StorageFailure);
 
 public readonly union GetDocumentOutcome(

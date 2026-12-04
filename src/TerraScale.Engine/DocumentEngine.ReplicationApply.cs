@@ -9,6 +9,8 @@ public sealed partial class DocumentEngine
 {
     private const int MaxAcceptedSkips = 4096;
 
+    private const int SkipLookupChunk = 400;
+
     private async ValueTask<ApplyRemoteBatchOutcome> RunApplyRemoteBatchAsync(
         SqliteConnection conn,
         IReadOnlyList<OpLogEntry> entries,
@@ -32,9 +34,28 @@ public sealed partial class DocumentEngine
                 var outcome = tombstoneHlc > 0 && entry.Hlc <= tombstoneHlc
                     ? new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
                     : await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
+                if (outcome is RemoteOpDeferred deferred)
+                {
+                    var parked = await ParkDeferredAsync(conn, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false);
+                    if (parked is int rows && rows > 0)
+                    {
+                        tally.RecordParked(entry);
+                        continue;
+                    }
+                }
+
                 if (tally.Record(entry, outcome) == BatchStep.Stop)
                 {
                     break;
+                }
+            }
+
+            if (tally.Failure is null)
+            {
+                var retried = await RetryParkedOpsAsync(conn, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                if (retried is { } retryFailure)
+                {
+                    tally.Fail(retryFailure);
                 }
             }
 
@@ -151,7 +172,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var limit = Math.Min(skipped.Count, MaxAcceptedSkips);
-        var known = new List<OpLogSkip>(limit);
+        var candidates = new List<OpLogSkip>(limit);
         for (var i = 0; i < limit; i++)
         {
             var skip = skipped[i];
@@ -165,24 +186,46 @@ public sealed partial class DocumentEngine
                 continue;
             }
 
+            candidates.Add(skip);
+        }
+
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        for (var start = 0; start < candidates.Count; start += SkipLookupChunk)
+        {
+            var count = Math.Min(SkipLookupChunk, candidates.Count - start);
+            var parameters = new List<(string Name, object? Value)>(count + 1) { ("@sourcePeer", sourcePeerNode) };
+            var names = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                names[i] = $"@op{i}";
+                parameters.Add((names[i], candidates[start + i].OpId));
+            }
+
             var found = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                "SELECT 1 FROM _ts_oplog WHERE op_id = @op AND origin_node <> @sourcePeer LIMIT 1;",
-                [("@op", skip.OpId), ("@sourcePeer", sourcePeerNode)],
-                static reader => reader.GetInt64(0),
+                $"SELECT op_id FROM _ts_oplog WHERE origin_node <> @sourcePeer AND op_id IN ({string.Join(", ", names)});",
+                parameters,
+                static reader => reader.GetString(0),
                 cancellationToken).ConfigureAwait(false);
             switch (found)
             {
-                case IReadOnlyList<long> rows when rows.Count > 0:
-                    known.Add(skip);
-                    break;
-                case IReadOnlyList<long>:
+                case IReadOnlyList<string> rows:
+                    present.UnionWith(rows);
                     break;
                 case SqliteBusy b:
                     return new StorageFailure(b.Detail);
                 case SqliteStorageFailure f:
                     return new StorageFailure(f.Detail);
+            }
+        }
+
+        var known = new List<OpLogSkip>(present.Count);
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            if (present.Contains(candidates[i].OpId))
+            {
+                known.Add(candidates[i]);
             }
         }
 

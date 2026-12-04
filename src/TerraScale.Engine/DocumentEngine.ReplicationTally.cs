@@ -26,6 +26,8 @@ public sealed partial class DocumentEngine
 
         public int DeferredCount { get; private set; }
 
+        public int ParkedCount { get; private set; }
+
         public long LastProcessedSourceSeq { get; private set; }
 
         public int ProcessedCount { get; private set; }
@@ -50,6 +52,8 @@ public sealed partial class DocumentEngine
             StorageFailure failure => Failed(failure),
         };
 
+        public void Fail(StorageFailure failure) => Failure ??= failure;
+
         public ApplyRemoteBatchResult ToResult() => new(
             AppliedCount,
             DuplicateCount,
@@ -59,7 +63,23 @@ public sealed partial class DocumentEngine
             _appliedEntries)
         {
             LastOutcome = LastOutcome,
+            ParkedCount = ParkedCount,
         };
+
+        public void RecordParked(OpLogEntry entry)
+        {
+            ParkedCount++;
+            ProcessedCount++;
+            LastProcessedSourceSeq = entry.Seq;
+        }
+
+        public bool RecordRetried(OpLogEntry entry, RemoteOpApplied applied)
+        {
+            AppliedCount++;
+            ParkedCount = Math.Max(0, ParkedCount - 1);
+            _appliedEntries.Add(entry with { Seq = applied.LocalSeq });
+            return true;
+        }
 
         private BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
         {

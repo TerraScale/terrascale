@@ -38,7 +38,7 @@ public sealed partial class DocumentEngine
         int limit,
         CancellationToken cancellationToken = default)
     {
-        if (limit <= 0 || !Identifiers.IsValidName(collection) || !File.Exists(DatabasePath(databaseKey)))
+        if (limit <= 0 || !Identifiers.IsValidName(collection) || !DatabaseExists(databaseKey))
         {
             return Array.Empty<OpLogEntry>();
         }
@@ -168,11 +168,11 @@ public sealed partial class DocumentEngine
         return next;
     }
 
-    private static async ValueTask<long> ReadMetaLongAsync(SqliteConnection conn, string key, CancellationToken cancellationToken)
+    private static async ValueTask<PeerCursorOutcome> ReadMetaLongAsync(SqliteConnection conn, SqliteTransaction? tx, string key, CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn,
-            transaction: null,
+            tx,
             "SELECT value FROM _ts_meta WHERE key = @key LIMIT 1;",
             [("@key", key)],
             static reader => reader.GetString(0),
@@ -180,9 +180,10 @@ public sealed partial class DocumentEngine
         return rows switch
         {
             IReadOnlyList<string> found when found.Count > 0 && long.TryParse(found[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
+            IReadOnlyList<string> found when found.Count > 0 => new StorageFailure($"Meta value '{key}' is not an integer."),
             IReadOnlyList<string> => 0L,
-            SqliteBusy => 0L,
-            SqliteStorageFailure => 0L,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 

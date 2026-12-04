@@ -1,5 +1,4 @@
 using System.Text;
-using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -8,31 +7,28 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private static async ValueTask<QueryDocumentsOutcome> RunSearchAsync(
-        SqliteConnection conn,
+    private readonly record struct FtsQuery(string Expression, int Tokens);
+
+    private static async ValueTask<QueryDocumentsOutcome> LoadAndSearchAsync(
+        ReadScope scope,
         string collectionName,
         SearchRequest request,
+        string ftsQuery,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        return loaded switch
         {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return loaded switch
-            {
-                StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas => await ExecuteInReadSnapshotAsync(
-                    conn,
-                    () => ExecuteSearchAsync(conn, collectionName, request, schemas, cancellationToken),
-                    static detail => new StorageFailure(detail),
-                    cancellationToken).ConfigureAwait(false),
-            };
-        }
+            StorageFailure f => f,
+            Dictionary<string, CollectionDefinition> schemas => await ExecuteSearchAsync(scope, collectionName, request, ftsQuery, schemas, cancellationToken).ConfigureAwait(false),
+        };
     }
 
     private static async ValueTask<QueryDocumentsOutcome> ExecuteSearchAsync(
-        SqliteConnection conn,
+        ReadScope scope,
         string collectionName,
         SearchRequest request,
+        string ftsQuery,
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
@@ -41,7 +37,6 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName);
         }
 
-        var ftsQuery = BuildSafeFtsQuery(request.Query);
         if (ftsQuery.Length == 0)
         {
             return new QueryResponse([], 0, request.Limit, request.Offset);
@@ -51,15 +46,15 @@ public sealed partial class DocumentEngine
         var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
 
         var countOutcome = await SqliteAdapter.ScalarAsync(
-            conn,
-            transaction: null,
-            $"SELECT COUNT(*) FROM {fts} f INNER JOIN {table} t0 ON t0.id = f.doc_id WHERE {fts} MATCH @q;",
+            scope.Conn,
+            scope.Tx,
+            $"SELECT COUNT(*) FROM {fts} f INNER JOIN {table} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id WHERE {fts} MATCH @q;",
             [("@q", ftsQuery)],
             cancellationToken).ConfigureAwait(false);
 
         return countOutcome switch
         {
-            SqliteScalarValue sv => await FetchSearchRowsAsync(conn, schema, request, ftsQuery, ToInt64(sv.Value), cancellationToken).ConfigureAwait(false),
+            SqliteScalarValue sv => await FetchSearchRowsAsync(scope, schema, request, ftsQuery, ToInt64(sv.Value), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
@@ -69,7 +64,7 @@ public sealed partial class DocumentEngine
     }
 
     private static async ValueTask<QueryDocumentsOutcome> FetchSearchRowsAsync(
-        SqliteConnection conn,
+        ReadScope scope,
         CollectionDefinition schema,
         SearchRequest request,
         string ftsQuery,
@@ -80,10 +75,16 @@ public sealed partial class DocumentEngine
         var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
         var selectCols = DocumentCodec.BuildSelectColumns(schema, "t0");
 
-        var sql = $"SELECT {selectCols} FROM {fts} f INNER JOIN {table} t0 ON t0.id = f.doc_id WHERE {fts} MATCH @q ORDER BY bm25({fts}) LIMIT @limit OFFSET @offset;";
+        var sql = $"""
+            SELECT {selectCols}
+            FROM {fts} f INNER JOIN {table} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id
+            WHERE {fts} MATCH @q
+            ORDER BY bm25({fts}) ASC, t0.id ASC
+            LIMIT @limit OFFSET @offset;
+            """;
         var rowsOutcome = await SqliteAdapter.QueryAsync(
-            conn,
-            transaction: null,
+            scope.Conn,
+            scope.Tx,
             sql,
             [("@q", ftsQuery), ("@limit", request.Limit), ("@offset", request.Offset)],
             reader => DocumentCodec.ReadRow(schema, reader),
@@ -97,7 +98,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static string BuildSafeFtsQuery(string raw)
+    private static FtsQuery BuildSafeFtsQuery(string raw)
     {
         var tokens = new List<string>();
         var current = new StringBuilder();
@@ -118,6 +119,6 @@ public sealed partial class DocumentEngine
         {
             tokens.Add($"\"{current}\"*");
         }
-        return string.Join(" AND ", tokens);
+        return new FtsQuery(string.Join(" AND ", tokens), tokens.Count);
     }
 }

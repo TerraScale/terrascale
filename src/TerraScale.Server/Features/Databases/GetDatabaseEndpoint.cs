@@ -1,0 +1,58 @@
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed record DatabaseDetailsResponse(
+    string Id,
+    string ProjectId,
+    string Name,
+    DateTimeOffset CreatedAt,
+    int CollectionCount,
+    string Tier,
+    bool Hot,
+    long LocalBytes,
+    long LastSeq,
+    long MaxHlc,
+    long RestoreEpoch);
+
+public sealed class GetDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/projects/{projectId}/databases/{database}");
+        AuthenticateInHandler();
+        Tags("Databases");
+        Produces<DatabaseDetailsResponse>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => Map(db, await engine.GetDatabaseStorageInfoAsync(db.EngineKey, cancellationToken)),
+        };
+    }
+
+    private static IResult Map(AuthorizedDatabase db, DatabaseStorageInfoOutcome outcome) => outcome switch
+    {
+        DatabaseStorageInfo info => Results.Json(
+            new DatabaseDetailsResponse(
+                db.Database.Id,
+                db.Database.ProjectId,
+                db.Database.Name,
+                db.Database.CreatedAt,
+                info.CollectionCount,
+                info.Tier,
+                info.Hot,
+                info.LocalBytes,
+                info.LastSeq,
+                info.MaxHlc,
+                info.RestoreEpoch),
+            ServerJson.Options),
+        StorageFailure s => RequestAuth.MapEngineError(s),
+    };
+}

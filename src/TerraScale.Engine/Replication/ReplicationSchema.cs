@@ -19,6 +19,7 @@ internal static class ReplicationSchema
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_hlc ON _ts_oplog (hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_kind ON _ts_oplog (collection, kind);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_seq ON _ts_oplog (collection, seq);
+        CREATE INDEX IF NOT EXISTS idx_ts_oplog_doc ON _ts_oplog (collection, doc_id, hlc);
         CREATE TABLE IF NOT EXISTS _ts_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -42,6 +43,23 @@ internal static class ReplicationSchema
             deleted INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (collection, doc_id)
         );
+        CREATE TABLE IF NOT EXISTS _ts_deferred_ops (
+            op_id TEXT PRIMARY KEY,
+            source_peer TEXT NOT NULL,
+            source_seq INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            hlc INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            doc_id TEXT,
+            payload TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL,
+            first_deferred_at TEXT NOT NULL,
+            last_attempt_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_hlc ON _ts_deferred_ops (hlc, origin_node);
         CREATE TABLE IF NOT EXISTS _ts_origin_watermarks (
             origin_node TEXT PRIMARY KEY,
             max_seq INTEGER NOT NULL,
@@ -63,6 +81,27 @@ internal static class ReplicationSchema
     public const string AddSupersededColumnSql = "ALTER TABLE _ts_oplog ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;";
 
     public const string MarkSupersededSql = "UPDATE _ts_oplog SET superseded = 1 WHERE seq = @seq;";
+
+    public const string CompactOpLogSql = """
+        DELETE FROM _ts_oplog WHERE seq IN (
+            SELECT o.seq FROM _ts_oplog o
+            WHERE o.seq <= @minSeq
+              AND o.created_at < @cutoff
+              AND o.seq < (SELECT MAX(m.seq) FROM _ts_oplog m)
+              AND o.kind IN (@insert, @update, @upsert, @delete)
+              AND o.doc_id IS NOT NULL
+              AND (o.superseded = 1 OR EXISTS (
+                  SELECT 1 FROM _ts_oplog n
+                  WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND n.superseded = 0
+                    AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))))
+            ORDER BY o.seq ASC
+            LIMIT @batch);
+        """;
+
+    public const string CollectionVersionColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_collections') WHERE name = 'hlc';";
+
+    public const string AddCollectionVersionColumnsSql =
+        "ALTER TABLE _ts_collections ADD COLUMN hlc INTEGER NOT NULL DEFAULT 0; ALTER TABLE _ts_collections ADD COLUMN origin_node TEXT NOT NULL DEFAULT '';";
 
     public const string MaxHlcSql = "SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog;";
 

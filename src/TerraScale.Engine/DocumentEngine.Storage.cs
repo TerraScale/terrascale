@@ -21,13 +21,34 @@ public sealed partial class DocumentEngine
 
     public HotDatabaseCache HotCache => _hot;
 
-    public static int ReadMaxHotDatabases() =>
-        int.TryParse(Environment.GetEnvironmentVariable(MaxHotDatabasesVariable), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+    public static int ReadMaxHotDatabases() => ReadPositiveIntVariable(MaxHotDatabasesVariable, HotDatabaseCache.DefaultCapacity);
+
+    public bool SqliteCacheConfigured => _cacheConfigured;
+
+    public int MaxDocumentBytes => _maxDocumentBytes;
+
+    private static int ReadPositiveIntVariable(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
             ? parsed
-            : HotDatabaseCache.DefaultCapacity;
+            : fallback;
+
+    private static bool ConfigureSqliteCacheFromEnvironment()
+    {
+        var kilobytes = ReadPositiveIntVariable(SqliteCacheKbVariable, 0);
+        if (kilobytes <= 0)
+        {
+            return false;
+        }
+
+        SqliteAdapter.ConfigureCacheSizeKb(kilobytes);
+        return true;
+    }
+
+    private static SqliteStorageFailure InvalidDatabaseKey(string? databaseKey) =>
+        new($"Database key '{databaseKey}' is invalid.");
 
     public bool DatabaseExists(string databaseKey) =>
-        _hot.IsHot(databaseKey) || File.Exists(DatabasePath(databaseKey));
+        Identifiers.IsValidDatabaseKey(databaseKey) && (_hot.IsHot(databaseKey) || File.Exists(DatabasePath(databaseKey)));
 
     public IReadOnlyList<string> ListDatabaseKeys()
     {
@@ -136,6 +157,11 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return InvalidDatabaseKey(databaseKey);
+        }
+
         if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
             return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
@@ -147,6 +173,11 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapLockedAsync(string databaseKey, CancellationToken cancellationToken, bool hydratedHint = false)
     {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return InvalidDatabaseKey(databaseKey);
+        }
+
         if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
             return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
@@ -181,10 +212,11 @@ public sealed partial class DocumentEngine
             return directoryFailure;
         }
 
+        var fresh = !File.Exists(path);
         var openOutcome = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, path, hydrated, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, path, hydrated, fresh, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
@@ -239,9 +271,11 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string path,
         bool hydrated,
+        bool fresh,
         CancellationToken cancellationToken)
     {
-        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, DatabaseBootstrapSql, [], cancellationToken).ConfigureAwait(false);
+        var bootstrapSql = fresh ? $"{SqliteAdapter.NewDatabasePragma}\n{DatabaseBootstrapSql}" : DatabaseBootstrapSql;
+        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, bootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
             int => await BootstrapReplicationAsync(conn, new PendingAdmission(databaseKey, path, hydrated), cancellationToken).ConfigureAwait(false),
@@ -257,11 +291,20 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> AdmitHotAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
+        var epochRead = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        return epochRead switch
+        {
+            long epoch => await AdmitWithEpochAsync(conn, admission, epoch).ConfigureAwait(false),
+            StorageFailure failure => await DisposeAndFailAsync(conn, new SqliteStorageFailure($"Reading the restore epoch of '{admission.DatabaseKey}' failed: {failure.Detail}")).ConfigureAwait(false),
+        };
+    }
+
+    private async ValueTask<SqliteOpenOutcome> AdmitWithEpochAsync(SqliteConnection conn, PendingAdmission admission, long epoch)
+    {
         DbLeaseSlot? admitted = null;
         var tracked = false;
         try
         {
-            var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
             var evicted = new List<DbLeaseSlot>();
             admitted = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
             admitted.Track(conn);
@@ -314,11 +357,17 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static void ReleaseEvicted(List<DbLeaseSlot> evicted)
+    private void ReleaseEvicted(List<DbLeaseSlot> evicted)
     {
         for (var i = 0; i < evicted.Count; i++)
         {
-            SqliteAdapter.ClearPool(evicted[i].Path);
+            var slot = evicted[i];
+            if (_hot.Peek(slot.DatabaseKey) is { } current && !ReferenceEquals(current, slot))
+            {
+                continue;
+            }
+
+            SqliteAdapter.ClearPool(slot.Path);
         }
     }
 

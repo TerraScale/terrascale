@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace TerraScale.Engine.Query;
 
-[JsonConverter(typeof(JsonStringEnumConverter<FilterOperator>))]
+[JsonConverter(typeof(StrictEnumConverter<FilterOperator>))]
 public enum FilterOperator
 {
     Eq,
@@ -21,16 +21,20 @@ public enum FilterOperator
     Or,
     Not,
     Relation,
+    NotIn,
+    IContains,
+    ArrayContains,
+    Exists,
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter<SortDirection>))]
+[JsonConverter(typeof(StrictEnumConverter<SortDirection>))]
 public enum SortDirection
 {
     Asc,
     Desc,
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter<AggregateFunction>))]
+[JsonConverter(typeof(StrictEnumConverter<AggregateFunction>))]
 public enum AggregateFunction
 {
     Count,
@@ -66,7 +70,9 @@ public sealed record QueryRequest(
     IReadOnlyList<IncludeSpec>? Include = null,
     IReadOnlyList<string>? Select = null,
     int Limit = 50,
-    int Offset = 0);
+    int Offset = 0,
+    string? Cursor = null,
+    bool IncludeTotal = true);
 
 public sealed record AggregateMetric(
     string As,
@@ -83,7 +89,7 @@ public sealed record SearchRequest(
     int Limit = 20,
     int Offset = 0);
 
-[JsonConverter(typeof(JsonStringEnumConverter<TransactionOpKind>))]
+[JsonConverter(typeof(StrictEnumConverter<TransactionOpKind>))]
 public enum TransactionOpKind
 {
     Create,
@@ -111,7 +117,8 @@ public sealed record QueryResponse(
     IReadOnlyList<StoredDocument> Items,
     long Total,
     int Limit,
-    int Offset);
+    int Offset,
+    string? NextCursor = null);
 
 public sealed record AggregateResponse(
     IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows);

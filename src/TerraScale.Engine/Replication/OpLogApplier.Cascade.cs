@@ -12,18 +12,23 @@ internal static partial class OpLogApplier
 
     private const string MarkCascadedVersionSql = """
         INSERT INTO _ts_doc_versions (collection, doc_id, hlc, origin_node, deleted)
-        VALUES (@collection, @docId, 0, '', 1)
-        ON CONFLICT(collection, doc_id) DO UPDATE SET deleted = 1;
+        VALUES (@collection, @docId, @hlc, @origin, 1)
+        ON CONFLICT(collection, doc_id) DO UPDATE SET
+            deleted = 1,
+            origin_node = CASE WHEN excluded.hlc > hlc THEN excluded.origin_node ELSE origin_node END,
+            hlc = MAX(hlc, excluded.hlc);
         """;
 
     private readonly record struct CascadeRow(string Collection, string Id);
 
-    private static async ValueTask<SqliteWriteOutcome> CleanCascadedChildrenAsync(
+    internal static async ValueTask<SqliteWriteOutcome> CleanCascadedChildrenAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         string parentCollection,
         string parentId,
+        long deleteHlc,
+        string deleteOrigin,
         CancellationToken cancellationToken)
     {
         var visited = new HashSet<CascadeRow> { new(parentCollection, parentId) };
@@ -49,11 +54,15 @@ internal static partial class OpLogApplier
                 }
 
                 var child = next[i];
-                var fts = Identifiers.Quote(Identifiers.FtsTable(child.Collection));
                 var removed = await DocumentEngine.RunWriteStepsAsync(
                     [
-                        () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {fts} WHERE doc_id = @id;", [("@id", child.Id)], cancellationToken),
-                        () => SqliteAdapter.ExecuteAsync(conn, tx, MarkCascadedVersionSql, [("@collection", child.Collection), ("@docId", child.Id)], cancellationToken),
+                        () => FtsIndex.RemoveAsync(conn, tx, child.Collection, child.Id, cancellationToken),
+                        () => SqliteAdapter.ExecuteAsync(
+                            conn,
+                            tx,
+                            MarkCascadedVersionSql,
+                            [("@collection", child.Collection), ("@docId", child.Id), ("@hlc", deleteHlc), ("@origin", deleteOrigin)],
+                            cancellationToken),
                     ],
                     0).ConfigureAwait(false);
                 var stepFailure = removed switch

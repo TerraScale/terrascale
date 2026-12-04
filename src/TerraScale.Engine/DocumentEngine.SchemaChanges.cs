@@ -1,0 +1,298 @@
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public sealed partial class DocumentEngine
+{
+    public async ValueTask<AlterCollectionOutcome> DropFieldAsync(
+        string databaseKey,
+        string collectionName,
+        string fieldName,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidName(collectionName) || !Identifiers.IsValidName(fieldName))
+        {
+            return new EngineValidationFailure("Invalid collection or field name.");
+        }
+
+        if (!DatabaseExists(databaseKey))
+        {
+            return new CollectionNotFound(collectionName);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName, (schemas, schema) => PlanDropField(schemas, schema, fieldName), cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    public async ValueTask<AlterCollectionOutcome> DropRelationAsync(
+        string databaseKey,
+        string collectionName,
+        string relationName,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidName(collectionName) || !Identifiers.IsValidName(relationName))
+        {
+            return new EngineValidationFailure("Invalid collection or relation name.");
+        }
+
+        if (!DatabaseExists(databaseKey))
+        {
+            return new CollectionNotFound(collectionName);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName, (_, schema) => PlanDropRelation(schema, relationName), cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    public async ValueTask<ListIndexesOutcome> ListIndexesAsync(
+        string databaseKey,
+        string collectionName,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidName(collectionName) || !DatabaseExists(databaseKey))
+        {
+            return new CollectionNotFound(collectionName ?? string.Empty);
+        }
+
+        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunListIndexesAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<ListIndexesOutcome> RunListIndexesAsync(SqliteConnection conn, string collectionName, CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return loaded switch
+            {
+                Dictionary<string, CollectionDefinition> map when map.TryGetValue(collectionName, out var schema) => DescribeIndexes(schema),
+                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+                StorageFailure f => f,
+            };
+        }
+    }
+
+    private static List<IndexInfo> DescribeIndexes(CollectionDefinition schema)
+    {
+        var indexes = new List<IndexInfo>(schema.Indexes.Count + schema.Fields.Count);
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            if (schema.Fields[i].Unique)
+            {
+                indexes.Add(new IndexInfo($"{schema.Fields[i].Name}_unique", [schema.Fields[i].Name], true, true));
+            }
+        }
+
+        for (var i = 0; i < schema.Indexes.Count; i++)
+        {
+            indexes.Add(new IndexInfo(schema.Indexes[i].Name, schema.Indexes[i].Fields, schema.Indexes[i].Unique, false));
+        }
+
+        return indexes;
+    }
+
+    private readonly record struct SchemaChangePlan(CollectionDefinition Updated, string Kind, string Payload, Func<SqliteConnection, SqliteTransaction, string, CancellationToken, ValueTask<SchemaDdlOutcome>> Apply);
+
+    private readonly union SchemaChangePlanOutcome(SchemaChangePlan, AlterCollectionOutcome);
+
+    private async ValueTask<AlterCollectionOutcome> RunSchemaChangeAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string collectionName,
+        Func<Dictionary<string, CollectionDefinition>, CollectionDefinition, SchemaChangePlanOutcome> plan,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var schemas = loaded switch
+            {
+                Dictionary<string, CollectionDefinition> map => map,
+                StorageFailure => null,
+            };
+            if (schemas is null)
+            {
+                return loaded switch
+                {
+                    StorageFailure f => f,
+                    Dictionary<string, CollectionDefinition> => new StorageFailure("Collection catalog could not be loaded."),
+                };
+            }
+
+            if (!schemas.TryGetValue(collectionName, out var schema))
+            {
+                return new CollectionNotFound(collectionName);
+            }
+
+            return plan(schemas, schema) switch
+            {
+                AlterCollectionOutcome rejected => rejected,
+                SchemaChangePlan accepted => await CommitPlannedChangeAsync(conn, databaseKey, accepted, cancellationToken).ConfigureAwait(false),
+            };
+        }
+    }
+
+    private async ValueTask<AlterCollectionOutcome> CommitPlannedChangeAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        SchemaChangePlan plan,
+        CancellationToken cancellationToken)
+    {
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        await using var tx = conn.BeginTransaction();
+        var ddl = await plan.Apply(conn, tx, now, cancellationToken).ConfigureAwait(false);
+        return await CommitSchemaChangeAsync(
+            conn,
+            tx,
+            databaseKey,
+            plan.Updated,
+            ddl,
+            new PendingOp(plan.Kind, plan.Updated.Name, null, plan.Payload),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static SchemaChangePlanOutcome PlanDropField(
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        string fieldName)
+    {
+        var validated = ValidateDropField(schemas, schema, fieldName);
+        return validated switch
+        {
+            SchemaValidationError err => (AlterCollectionOutcome)new EngineValidationFailure(err.Message),
+            CollectionDefinition updated => new SchemaChangePlan(
+                updated,
+                OpLogKinds.CollectionDropField,
+                EngineJson.SerializeCollectionDropField(new CollectionDropFieldPayload(schema.Name, fieldName)),
+                (conn, tx, now, ct) => ApplyDropFieldDdlAsync(conn, tx, schema, updated, fieldName, now, ct)),
+        };
+    }
+
+    private static SchemaChangePlanOutcome PlanDropRelation(CollectionDefinition schema, string relationName)
+    {
+        var validated = ValidateDropRelation(schema, relationName);
+        return validated switch
+        {
+            SchemaValidationError err => (AlterCollectionOutcome)new EngineValidationFailure(err.Message),
+            CollectionDefinition updated => new SchemaChangePlan(
+                updated,
+                OpLogKinds.CollectionDropRelation,
+                EngineJson.SerializeCollectionDropRelation(new CollectionDropRelationPayload(schema.Name, relationName)),
+                (conn, tx, now, ct) => ApplyDropRelationDdlAsync(conn, tx, updated, now, ct)),
+        };
+    }
+
+    internal static ValidateSchemaOutcome ValidateDropField(
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        string fieldName)
+    {
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            return new SchemaValidationError("Schemaless collections have no typed fields to drop.");
+        }
+
+        var field = schema.Fields.FirstOrDefault(f => string.Equals(f.Name, fieldName, StringComparison.Ordinal));
+        if (field is null)
+        {
+            return new SchemaValidationError($"Field '{fieldName}' does not exist on collection '{schema.Name}'.");
+        }
+
+        if (field.Type == FieldType.Ref)
+        {
+            return new SchemaValidationError($"Field '{fieldName}' is a foreign key; Ref fields cannot be dropped.");
+        }
+
+        if (schema.Indexes.FirstOrDefault(i => i.Fields.Contains(fieldName, StringComparer.Ordinal)) is { } index)
+        {
+            return new SchemaValidationError($"Field '{fieldName}' is used by index '{index.Name}'; drop the index first.");
+        }
+
+        if (schema.Relations.FirstOrDefault(r => string.Equals(r.LocalField, fieldName, StringComparison.Ordinal)) is { } relation)
+        {
+            return new SchemaValidationError($"Field '{fieldName}' is the local field of relation '{relation.Name}'; drop the relation first.");
+        }
+
+        foreach (var other in schemas.Values)
+        {
+            if (other.Relations.FirstOrDefault(r =>
+                    string.Equals(r.TargetCollection, schema.Name, StringComparison.Ordinal)
+                    && string.Equals(r.TargetField, fieldName, StringComparison.Ordinal)) is { } inbound)
+            {
+                return new SchemaValidationError($"Field '{fieldName}' is the target of relation '{other.Name}.{inbound.Name}'.");
+            }
+        }
+
+        return schema with { Fields = schema.Fields.Where(f => !string.Equals(f.Name, fieldName, StringComparison.Ordinal)).ToArray() };
+    }
+
+    internal static ValidateSchemaOutcome ValidateDropRelation(CollectionDefinition schema, string relationName)
+    {
+        var remaining = schema.Relations.Where(r => !string.Equals(r.Name, relationName, StringComparison.Ordinal)).ToArray();
+        return remaining.Length == schema.Relations.Count
+            ? new SchemaValidationError($"Relation '{relationName}' does not exist on collection '{schema.Name}'.")
+            : schema with { Relations = remaining };
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyDropFieldDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition previous,
+        CollectionDefinition updated,
+        string fieldName,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(updated.Name));
+        var column = Identifiers.Quote(Identifiers.FieldColumn(fieldName));
+        var uniqueIndex = Identifiers.Quote(Identifiers.UniqueFieldIndexName(updated.Name, fieldName));
+        var searchable = previous.Fields.Any(f => string.Equals(f.Name, fieldName, StringComparison.Ordinal) && f.Searchable);
+        var dropped = await RunWriteStepsAsync(
+            [
+                () => SqliteAdapter.ExecuteAsync(conn, tx, $"DROP INDEX IF EXISTS {uniqueIndex};", [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, $"ALTER TABLE {table} DROP COLUMN {column};", [], cancellationToken),
+                () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
+            ],
+            0).ConfigureAwait(false);
+        if (dropped is SqliteStorageFailure { Detail: { } detail } && detail.Contains("cannot drop", StringComparison.OrdinalIgnoreCase))
+        {
+            return new SchemaValidationError($"Field '{fieldName}' cannot be dropped: {detail}");
+        }
+
+        if (dropped is not int || !searchable)
+        {
+            return FromWrite(dropped);
+        }
+
+        return FromWrite(await FtsIndex.ReindexAsync(conn, tx, updated, cancellationToken).ConfigureAwait(false));
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyDropRelationDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        string now,
+        CancellationToken cancellationToken) =>
+        FromWrite(await UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false));
+}

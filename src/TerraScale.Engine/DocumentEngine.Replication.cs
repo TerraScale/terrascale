@@ -18,7 +18,7 @@ public sealed partial class DocumentEngine
         int limit,
         CancellationToken cancellationToken = default)
     {
-        if (limit <= 0 || !File.Exists(DatabasePath(databaseKey)))
+        if (limit <= 0 || !DatabaseExists(databaseKey))
         {
             return Array.Empty<OpLogEntry>();
         }
@@ -71,7 +71,7 @@ public sealed partial class DocumentEngine
             long hlc => hlc,
             StorageFailure => 0L,
         };
-        if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc) && !File.Exists(DatabasePath(databaseKey)))
+        if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc) && !DatabaseExists(databaseKey))
         {
             return TombstonedResult(entries, tombstoneHlc);
         }
@@ -151,7 +151,7 @@ public sealed partial class DocumentEngine
         int limit,
         CancellationToken cancellationToken = default)
     {
-        if (limit <= 0 || uptoSeq <= afterSeq || !File.Exists(DatabasePath(databaseKey)))
+        if (limit <= 0 || uptoSeq <= afterSeq || !DatabaseExists(databaseKey))
         {
             return Array.Empty<OpLogSkip>();
         }
@@ -170,7 +170,7 @@ public sealed partial class DocumentEngine
         string peerNode,
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!DatabaseExists(databaseKey))
         {
             return 0L;
         }
@@ -188,7 +188,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!DatabaseExists(databaseKey))
         {
             return new DatabaseReplicationSummary(databaseKey, 0, 0, []);
         }
@@ -207,7 +207,7 @@ public sealed partial class DocumentEngine
         string originNode,
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!DatabaseExists(databaseKey))
         {
             return 0L;
         }
@@ -226,7 +226,7 @@ public sealed partial class DocumentEngine
         CausalBookmark bookmark,
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!DatabaseExists(databaseKey))
         {
             return false;
         }
@@ -245,13 +245,17 @@ public sealed partial class DocumentEngine
         string destinationFilePath,
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        if (!DatabaseExists(databaseKey))
         {
             return new SnapshotNotFound(databaseKey);
         }
 
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false),
@@ -266,6 +270,22 @@ public sealed partial class DocumentEngine
         string? sourcePeerNode = null,
         CancellationToken cancellationToken = default)
     {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        var tombstoned = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken).ConfigureAwait(false);
+        var tombstoneVerdict = tombstoned switch
+        {
+            bool predates => predates ? (ImportSnapshotOutcome?)new SnapshotImportRejected(databaseKey, 0) : null,
+            StorageFailure failure => failure,
+        };
+        if (tombstoneVerdict is { } rejected)
+        {
+            return rejected;
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var local = await ReadLocalLastSeqAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return local switch
@@ -278,7 +298,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<PeerCursorOutcome> ReadLocalLastSeqAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        if (!File.Exists(DatabasePath(databaseKey)))
+        if (!DatabaseExists(databaseKey))
         {
             return 0L;
         }
@@ -343,7 +363,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private readonly record struct PendingOp(string Kind, string Collection, string? DocId, string Payload);
+    private readonly record struct PendingOp(string Kind, string Collection, string? DocId, string Payload, long Hlc = 0);
 
     private readonly record struct OpLogStats(long LastSeq, long MaxHlc);
 
@@ -360,8 +380,8 @@ public sealed partial class DocumentEngine
                 QueryCompiler.FormatTimestamp(doc.UpdatedAt),
                 doc.Data)));
 
-    private static PendingOp DocumentDeleteOp(string collection, string id) =>
-        new(OpLogKinds.DocumentDelete, collection, id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(id)));
+    private static PendingOp DocumentDeleteOp(string collection, string id, long hlc) =>
+        new(OpLogKinds.DocumentDelete, collection, id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(id)), hlc);
 
     private async ValueTask<SqliteWriteOutcome> CommitWithOpLogAsync(
         SqliteConnection conn,
@@ -410,7 +430,7 @@ public sealed partial class DocumentEngine
         string now,
         CancellationToken cancellationToken)
     {
-        var entry = OpLogWriter.CreateLocal(nodeId, Clock.Next(), op.Kind, op.Collection, op.DocId, op.Payload, now);
+        var entry = OpLogWriter.CreateLocal(nodeId, op.Hlc > 0 ? op.Hlc : Clock.Next(), op.Kind, op.Collection, op.DocId, op.Payload, now, timeProvider);
         if (op.DocId is not { } docId)
         {
             return await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
@@ -451,31 +471,10 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> MigrateOpLogAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
-        var present = await SqliteAdapter.ScalarAsync(conn, transaction: null, ReplicationSchema.SupersededColumnCountSql, [], cancellationToken).ConfigureAwait(false);
-        return present switch
-        {
-            SqliteScalarValue { Value: long count } when count > 0 => await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false),
-            SqliteScalarValue => await AddSupersededColumnAsync(conn, admission, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
-            SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
-            SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
-            SqliteBusy b => await DisposeAndBusyAsync(conn, b).ConfigureAwait(false),
-            SqliteStorageFailure f => await DisposeAndFailAsync(conn, f).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<SqliteOpenOutcome> AddSupersededColumnAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
-    {
-        var altered = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.AddSupersededColumnSql, [], cancellationToken).ConfigureAwait(false);
-        return altered switch
-        {
-            int => await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
-            SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
-            SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
-            SqliteBusy b => await DisposeAndBusyAsync(conn, b).ConfigureAwait(false),
-            SqliteStorageFailure f => await DisposeAndFailAsync(conn, f).ConfigureAwait(false),
-        };
+        var migrated = await RunMigrationsAsync(conn, cancellationToken).ConfigureAwait(false);
+        return migrated is { } failure
+            ? await DisposeAndFailAsync(conn, new SqliteStorageFailure(failure.Detail)).ConfigureAwait(false)
+            : await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<SqliteOpenOutcome> SeedClockAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)

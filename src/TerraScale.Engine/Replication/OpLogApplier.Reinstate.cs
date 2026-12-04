@@ -147,6 +147,20 @@ internal static partial class OpLogApplier
                     Invalid(candidate, "Snapshot id does not match op document id."),
                 DocumentSnapshotPayload snapshot => await WriteSnapshotAsync(conn, tx, schemas, schema, candidate, snapshot, now, replayDepth, cancellationToken).ConfigureAwait(false),
             };
+            if (outcome is RemoteOpApplied)
+            {
+                var restored = await SqliteAdapter.ExecuteAsync(
+                    conn,
+                    tx,
+                    "UPDATE _ts_oplog SET superseded = 0 WHERE seq = @seq;",
+                    [("@seq", candidate.Seq)],
+                    cancellationToken).ConfigureAwait(false);
+                if (restored is not int)
+                {
+                    return new StorageFailure($"Reinstated op '{candidate.OpId}' could not be un-superseded.");
+                }
+            }
+
             var failure = outcome switch
             {
                 RemoteOpApplied => (StorageFailure?)null,
@@ -193,7 +207,8 @@ internal static partial class OpLogApplier
             for (var f = 0; f < group.Fields.Count; f++)
             {
                 var name = $"@g{g}_{f}";
-                parts.Add($"json_extract(o.payload, '$.data.{group.Fields[f]}') = {name}");
+                var path = group.Fields[f] is "createdAt" or "updatedAt" ? $"$.{group.Fields[f]}" : $"$.data.{group.Fields[f]}";
+                parts.Add($"json_extract(o.payload, '{path}') = {name}");
                 parameters.Add((name, group.Values[f]));
             }
 

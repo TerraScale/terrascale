@@ -1,0 +1,355 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine.Replication;
+
+internal static partial class OpLogApplier
+{
+    private const int MaxRestrictChildren = 1000;
+
+    private readonly record struct OrphanChild(string Id, long Hlc, string OriginNode);
+
+    private static async ValueTask<ApplyRemoteOpOutcome> WriteSettlingOrphansAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        DocumentSnapshotPayload snapshot,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var current = snapshot;
+        for (var attempt = 0; attempt <= schema.Fields.Count; attempt++)
+        {
+            var written = await WriteSnapshotAsync(conn, tx, schemas, schema, entry, current, now, 0, cancellationToken).ConfigureAwait(false);
+            if (written is not RemoteOpDeferred)
+            {
+                return written;
+            }
+
+            var settled = await SettleOrphanAsync(conn, tx, schemas, schema, entry, current, now, cancellationToken).ConfigureAwait(false);
+            switch (settled)
+            {
+                case DocumentSnapshotPayload retry:
+                    current = retry;
+                    continue;
+                case ApplyRemoteOpOutcome outcome when outcome is RemoteOpDeferred:
+                    return written;
+                case ApplyRemoteOpOutcome outcome:
+                    return outcome;
+            }
+        }
+
+        return new RemoteOpDeferred(entry.OpId, "Foreign key references could not be settled.");
+    }
+
+    private readonly union OrphanSettlement(DocumentSnapshotPayload, ApplyRemoteOpOutcome);
+
+    private static async ValueTask<OrphanSettlement> SettleOrphanAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        DocumentSnapshotPayload snapshot,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            var field = schema.Fields[i];
+            if (field is not { Type: FieldType.Ref, RefCollection: { } target }
+                || !schemas.TryGetValue(target, out var parentSchema)
+                || !snapshot.Data.TryGetValue(field.Name, out var value)
+                || value.ValueKind != JsonValueKind.String
+                || value.GetString() is not { } parentId)
+            {
+                continue;
+            }
+
+            var present = await RowExistsAsync(conn, tx, target, parentId, cancellationToken).ConfigureAwait(false);
+            switch (present)
+            {
+                case StorageFailure f:
+                    return (ApplyRemoteOpOutcome)f;
+                case bool exists when exists:
+                    continue;
+                case bool:
+                    break;
+            }
+
+            var version = await ReadDocVersionAsync(conn, tx, target, parentId, cancellationToken).ConfigureAwait(false);
+            switch (version)
+            {
+                case StorageFailure f:
+                    return (ApplyRemoteOpOutcome)f;
+                case DocVersionMissing:
+                    continue;
+                case DocVersionRecord { Deleted: false }:
+                    continue;
+                case DocVersionRecord parent:
+                    return await SettleDeletedParentAsync(conn, tx, schemas, parentSchema, field, entry, snapshot, parentId, parent, now, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return (ApplyRemoteOpOutcome)new RemoteOpDeferred(entry.OpId, "Referenced document does not exist yet.");
+    }
+
+    private static async ValueTask<OrphanSettlement> SettleDeletedParentAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition parentSchema,
+        FieldDefinition field,
+        OpLogEntry entry,
+        DocumentSnapshotPayload snapshot,
+        string parentId,
+        DocVersionRecord parent,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        if (field.OnDelete == OnDeleteAction.SetNull)
+        {
+            return WithNulledField(snapshot, field.Name);
+        }
+
+        if (field.OnDelete == OnDeleteAction.Restrict && IncomingWins(entry, parent))
+        {
+            return await ResurrectParentAsync(conn, tx, schemas, parentSchema, parentId, snapshot, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static DocumentSnapshotPayload WithNulledField(DocumentSnapshotPayload snapshot, string fieldName)
+    {
+        var data = new Dictionary<string, JsonElement>(snapshot.Data, StringComparer.Ordinal)
+        {
+            [fieldName] = EngineJson.ToElement(null),
+        };
+        return snapshot with { Data = data };
+    }
+
+    private static async ValueTask<OrphanSettlement> SupersedeOrphanAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        DocVersionRecord parent,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var parentNewer = parent.Hlc > entry.Hlc;
+        var hlc = parentNewer ? parent.Hlc : entry.Hlc;
+        var origin = parentNewer ? parent.OriginNode : entry.OriginNode;
+        if (entry.DocId is { } docId)
+        {
+            var marked = await SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                MarkCascadedVersionSql,
+                [("@collection", entry.Collection), ("@docId", docId), ("@hlc", hlc), ("@origin", origin)],
+                cancellationToken).ConfigureAwait(false);
+            if (marked is not int)
+            {
+                return (ApplyRemoteOpOutcome)new StorageFailure($"Orphaned op '{entry.OpId}' could not record its tombstone.");
+            }
+        }
+
+        return await RecordSupersededAsync(conn, tx, entry, parent.Hlc, parent.OriginNode, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<OrphanSettlement> ResurrectParentAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition parentSchema,
+        string parentId,
+        DocumentSnapshotPayload childSnapshot,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var latest = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            """
+            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+            FROM _ts_oplog
+            WHERE collection = @collection AND doc_id = @docId AND kind IN (@insert, @update, @upsert)
+            ORDER BY hlc DESC, origin_node DESC LIMIT 1;
+            """,
+            [
+                ("@collection", parentSchema.Name),
+                ("@docId", parentId),
+                ("@insert", OpLogKinds.DocumentInsert),
+                ("@update", OpLogKinds.DocumentUpdate),
+                ("@upsert", OpLogKinds.DocumentUpsert),
+            ],
+            static reader => new OpLogEntry(
+                reader.GetInt64(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetInt64(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6),
+                reader.GetString(7),
+                reader.GetString(8)),
+            cancellationToken).ConfigureAwait(false);
+        var candidate = latest switch
+        {
+            IReadOnlyList<OpLogEntry> found when found.Count > 0 => found[0],
+            IReadOnlyList<OpLogEntry> => null,
+            SqliteBusy => null,
+            SqliteStorageFailure => null,
+        };
+        if (candidate is null || EngineJson.ParseDocumentSnapshot(candidate.Payload) is not DocumentSnapshotPayload parentSnapshot)
+        {
+            return latest switch
+            {
+                SqliteBusy b => (ApplyRemoteOpOutcome)new StorageFailure(b.Detail),
+                SqliteStorageFailure f => (ApplyRemoteOpOutcome)new StorageFailure(f.Detail),
+                IReadOnlyList<OpLogEntry> => (ApplyRemoteOpOutcome)new RemoteOpDeferred(string.Empty, "Deleted parent has no snapshot to restore."),
+            };
+        }
+
+        var restored = await WriteSnapshotAsync(conn, tx, schemas, parentSchema, candidate, parentSnapshot, now, 1, cancellationToken).ConfigureAwait(false);
+        if (restored is not RemoteOpApplied)
+        {
+            return restored;
+        }
+
+        var superseded = await SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            "UPDATE _ts_oplog SET superseded = 1 WHERE collection = @collection AND doc_id = @docId AND kind = @delete;",
+            [("@collection", parentSchema.Name), ("@docId", parentId), ("@delete", OpLogKinds.DocumentDelete)],
+            cancellationToken).ConfigureAwait(false);
+        return superseded is int
+            ? childSnapshot
+            : (ApplyRemoteOpOutcome)new StorageFailure("Restored parent delete op could not be superseded.");
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome?> ArbitrateRestrictAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition parentSchema,
+        OpLogEntry entry,
+        string parentId,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var losers = new List<(string Collection, string Id)>();
+        foreach (var child in schemas.Values)
+        {
+            for (var f = 0; f < child.Fields.Count; f++)
+            {
+                var field = child.Fields[f];
+                if (field is not { Type: FieldType.Ref, OnDelete: OnDeleteAction.Restrict }
+                    || !string.Equals(field.RefCollection, parentSchema.Name, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var children = await ReadRestrictChildrenAsync(conn, tx, child.Name, field.Name, parentId, cancellationToken).ConfigureAwait(false);
+                switch (children)
+                {
+                    case SqliteBusy b:
+                        return new StorageFailure(b.Detail);
+                    case SqliteStorageFailure s:
+                        return new StorageFailure(s.Detail);
+                    case IReadOnlyList<OrphanChild> rows:
+                        for (var i = 0; i < rows.Count; i++)
+                        {
+                            if (IncomingWins(entry, new DocVersionRecord(rows[i].Hlc, rows[i].OriginNode)))
+                            {
+                                losers.Add((child.Name, rows[i].Id));
+                                continue;
+                            }
+
+                            return await RecordSupersededAsync(conn, tx, entry, rows[i].Hlc, rows[i].OriginNode, now, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        break;
+                }
+            }
+        }
+
+        for (var i = 0; i < losers.Count; i++)
+        {
+            var (collection, id) = losers[i];
+            var table = Identifiers.Quote(Identifiers.CollectionTable(collection));
+            var removed = await DocumentEngine.RunWriteStepsAsync(
+                [
+                    () => CleanCascadedChildrenAsync(conn, tx, schemas, collection, id, entry.Hlc, entry.OriginNode, cancellationToken),
+                    () => FtsIndex.RemoveAsync(conn, tx, collection, id, cancellationToken),
+                    () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", id)], cancellationToken),
+                    () => SqliteAdapter.ExecuteAsync(
+                        conn,
+                        tx,
+                        MarkCascadedVersionSql,
+                        [("@collection", collection), ("@docId", id), ("@hlc", entry.Hlc), ("@origin", entry.OriginNode)],
+                        cancellationToken),
+                ],
+                0).ConfigureAwait(false);
+            if (removed is not int)
+            {
+                return await CompleteAsync(entry, removed, () => ValueTask.FromResult<ApplyRemoteOpOutcome>(new RemoteOpDeferred(entry.OpId, "Restrict child removal failed."))).ConfigureAwait(false);
+            }
+        }
+
+        return null;
+    }
+
+    private static async ValueTask<SqliteQueryOutcome<OrphanChild>> ReadRestrictChildrenAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string childCollection,
+        string fieldName,
+        string parentId,
+        CancellationToken cancellationToken)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(childCollection));
+        var column = Identifiers.Quote(Identifiers.FieldColumn(fieldName));
+        return await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"""
+            SELECT c.id, COALESCE(v.hlc, 0), COALESCE(v.origin_node, '')
+            FROM {table} c
+            LEFT JOIN _ts_doc_versions v ON v.collection = @collection AND v.doc_id = c.id
+            WHERE c.{column} = @parent
+            ORDER BY COALESCE(v.hlc, 0) DESC
+            LIMIT @limit;
+            """,
+            [("@collection", childCollection), ("@parent", parentId), ("@limit", MaxRestrictChildren)],
+            static reader => new OrphanChild(reader.GetString(0), reader.GetInt64(1), reader.GetString(2)),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<OpPresenceOutcome> RowExistsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string collection,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(collection));
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"SELECT 1 FROM {table} WHERE id = @id LIMIT 1;",
+            [("@id", id)],
+            static reader => reader.GetInt64(0),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<long> found => found.Count > 0,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+}

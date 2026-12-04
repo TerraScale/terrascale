@@ -26,6 +26,10 @@ internal readonly union ParseIndexDropOutcome(IndexDropPayload, JsonParseFailed)
 
 internal readonly union ParseCollectionDropOutcome(CollectionDropPayload, JsonParseFailed);
 
+internal readonly union ParseCollectionDropFieldOutcome(CollectionDropFieldPayload, JsonParseFailed);
+
+internal readonly union ParseCollectionDropRelationOutcome(CollectionDropRelationPayload, JsonParseFailed);
+
 internal readonly union ParseDocumentDeleteOutcome(DocumentDeletePayload, JsonParseFailed);
 
 internal readonly union ParseDatabaseDeleteOutcome(DatabaseDeletePayload, JsonParseFailed);
@@ -91,6 +95,12 @@ internal static class EngineJson
     public static string SerializeCollectionDrop(CollectionDropPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
 
+    public static string SerializeCollectionDropField(CollectionDropFieldPayload payload) =>
+        JsonSerializer.Serialize(payload, Options);
+
+    public static string SerializeCollectionDropRelation(CollectionDropRelationPayload payload) =>
+        JsonSerializer.Serialize(payload, Options);
+
     public static string SerializeDocumentDelete(DocumentDeletePayload payload) =>
         JsonSerializer.Serialize(payload, Options);
 
@@ -134,6 +144,24 @@ internal static class EngineJson
         TryDeserialize<IndexDropPayload>(
             json,
             static p => p is { Collection: not null, IndexName: not null },
+            out var value,
+            out var error)
+            ? value
+            : new JsonParseFailed(error);
+
+    public static ParseCollectionDropFieldOutcome ParseCollectionDropField(string json) =>
+        TryDeserialize<CollectionDropFieldPayload>(
+            json,
+            static p => p is { Collection: not null, FieldName: not null },
+            out var value,
+            out var error)
+            ? value
+            : new JsonParseFailed(error);
+
+    public static ParseCollectionDropRelationOutcome ParseCollectionDropRelation(string json) =>
+        TryDeserialize<CollectionDropRelationPayload>(
+            json,
+            static p => p is { Collection: not null, RelationName: not null },
             out var value,
             out var error)
             ? value

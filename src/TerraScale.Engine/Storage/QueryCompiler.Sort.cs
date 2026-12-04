@@ -1,0 +1,216 @@
+using System.Buffers.Text;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+
+namespace TerraScale.Engine.Storage;
+
+internal readonly record struct SortKey(string Field, string Sql, bool Descending);
+
+internal readonly union BuildSortKeysOutcome(IReadOnlyList<SortKey>, QueryCompileError);
+
+internal readonly record struct CursorPredicate(string Sql, IReadOnlyList<(string Name, object? Value)> Parameters);
+
+internal readonly union DecodeCursorOutcome(CursorPredicate, QueryCompileError);
+
+internal static partial class QueryCompiler
+{
+    private const string CursorSortProperty = "s";
+
+    private const string CursorValuesProperty = "v";
+
+    public static BuildOrderByOutcome BuildOrderBy(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias)
+    {
+        var keys = BuildSortKeys(schema, sorts, alias);
+        return keys switch
+        {
+            IReadOnlyList<SortKey> list => new CompiledOrderBy(OrderBySql(list)),
+            QueryCompileError err => err,
+        };
+    }
+
+    public static string OrderBySql(IReadOnlyList<SortKey> keys)
+    {
+        var parts = new string[keys.Count];
+        for (var i = 0; i < keys.Count; i++)
+        {
+            parts[i] = $"{keys[i].Sql} {(keys[i].Descending ? "DESC" : "ASC")}";
+        }
+        return string.Join(", ", parts);
+    }
+
+    public static BuildSortKeysOutcome BuildSortKeys(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias)
+    {
+        var count = sorts?.Count ?? 0;
+        if (count > QueryLimits.MaxSortEntries)
+        {
+            return new QueryCompileError($"Sort accepts at most {QueryLimits.MaxSortEntries} entries; got {count}.");
+        }
+
+        var keys = new List<SortKey>(count + 1);
+        var hasId = false;
+        for (var i = 0; i < count; i++)
+        {
+            if (sorts![i] is not { } sort || string.IsNullOrWhiteSpace(sort.Field))
+            {
+                return new QueryCompileError($"Sort entry {i} must name a field.");
+            }
+            if (!Enum.IsDefined(sort.Direction))
+            {
+                return new QueryCompileError($"Sort entry {i} has an unsupported direction.");
+            }
+
+            var resolved = SchemaCompiler.ResolveFieldExpression(schema, sort.Field, alias);
+            var error = resolved switch
+            {
+                FieldExpression expr => AddSortKey(keys, new SortKey(sort.Field, expr.Sql, sort.Direction == SortDirection.Desc)),
+                FieldPathError err => new QueryCompileError($"Sort {err.Message}"),
+            };
+            if (error is { } failed)
+            {
+                return failed;
+            }
+
+            hasId |= string.Equals(sort.Field, "id", StringComparison.Ordinal);
+        }
+
+        if (!hasId)
+        {
+            keys.Add(new SortKey("id", string.IsNullOrEmpty(alias) ? "id" : $"{alias}.id", Descending: false));
+        }
+
+        return keys;
+    }
+
+    private static QueryCompileError? AddSortKey(List<SortKey> keys, SortKey key)
+    {
+        keys.Add(key);
+        return null;
+    }
+
+    public static string EncodeCursor(IReadOnlyList<SortKey> keys, IReadOnlyList<object?> values)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString(CursorSortProperty, SortFingerprint(keys));
+            writer.WriteStartArray(CursorValuesProperty);
+            for (var i = 0; i < values.Count; i++)
+            {
+                WriteCursorValue(writer, values[i]);
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+        return Base64Url.EncodeToString(buffer.ToArray());
+    }
+
+    private static void WriteCursorValue(Utf8JsonWriter writer, object? value)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else if (value is long l)
+        {
+            writer.WriteNumberValue(l);
+        }
+        else if (value is double d && double.IsFinite(d))
+        {
+            writer.WriteNumberValue(d);
+        }
+        else if (value is string s)
+        {
+            writer.WriteStringValue(s);
+        }
+        else if (value is byte[] bytes)
+        {
+            writer.WriteStringValue(Convert.ToBase64String(bytes));
+        }
+        else
+        {
+            writer.WriteStringValue(Convert.ToString(value, CultureInfo.InvariantCulture));
+        }
+    }
+
+    public static DecodeCursorOutcome DecodeCursor(string cursor, IReadOnlyList<SortKey> keys)
+    {
+        if (cursor.Length is 0 or > QueryLimits.MaxCursorLength || !Base64Url.IsValid(cursor))
+        {
+            return new QueryCompileError("Cursor is invalid.");
+        }
+
+        var json = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(cursor));
+        var parsed = EngineJson.ParseElement(json);
+        return parsed switch
+        {
+            JsonParseFailed => new QueryCompileError("Cursor is invalid."),
+            JsonElement root => BuildCursorPredicate(root, keys),
+        };
+    }
+
+    private static DecodeCursorOutcome BuildCursorPredicate(JsonElement root, IReadOnlyList<SortKey> keys)
+    {
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty(CursorSortProperty, out var sort)
+            || sort.ValueKind != JsonValueKind.String
+            || !string.Equals(sort.GetString(), SortFingerprint(keys), StringComparison.Ordinal)
+            || !root.TryGetProperty(CursorValuesProperty, out var values)
+            || values.ValueKind != JsonValueKind.Array
+            || values.GetArrayLength() != keys.Count)
+        {
+            return new QueryCompileError("Cursor does not match this query's sort order.");
+        }
+
+        var parameters = new List<(string Name, object? Value)>(keys.Count);
+        var bound = new object?[keys.Count];
+        var index = 0;
+        foreach (var item in values.EnumerateArray())
+        {
+            if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.True or JsonValueKind.False)
+            {
+                return new QueryCompileError("Cursor is invalid.");
+            }
+            bound[index] = ToSqliteScalar(item);
+            if (bound[index] is { } value)
+            {
+                parameters.Add(($"@_c{index}", value));
+            }
+            index++;
+        }
+
+        var sql = KeysetAfter(keys, bound, keys.Count - 1);
+        for (var i = keys.Count - 2; i >= 0; i--)
+        {
+            sql = $"({KeysetAfter(keys, bound, i)} OR ({KeysetEqual(keys, bound, i)} AND {sql}))";
+        }
+        return new CursorPredicate(sql, parameters);
+    }
+
+    private static string KeysetAfter(IReadOnlyList<SortKey> keys, object?[] bound, int i)
+    {
+        var key = keys[i];
+        var isNull = bound[i] is null;
+        if (key.Descending)
+        {
+            return isNull ? "0" : $"({key.Sql} < @_c{i} OR {key.Sql} IS NULL)";
+        }
+        return isNull ? $"{key.Sql} IS NOT NULL" : $"{key.Sql} > @_c{i}";
+    }
+
+    private static string KeysetEqual(IReadOnlyList<SortKey> keys, object?[] bound, int i) =>
+        bound[i] is null ? $"{keys[i].Sql} IS NULL" : $"{keys[i].Sql} = @_c{i}";
+
+    private static string SortFingerprint(IReadOnlyList<SortKey> keys)
+    {
+        var sb = new StringBuilder();
+        for (var i = 0; i < keys.Count; i++)
+        {
+            sb.Append(keys[i].Field).Append(keys[i].Descending ? ":d;" : ":a;");
+        }
+        return sb.ToString();
+    }
+}

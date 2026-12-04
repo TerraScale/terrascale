@@ -1,0 +1,305 @@
+using System.Text;
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+
+namespace TerraScale.Engine.Storage;
+
+internal static partial class QueryCompiler
+{
+    private const string JsonExtractPrefix = "json_extract(";
+
+    private readonly record struct FilterScalar(object? Value);
+
+    private readonly union FilterScalarOutcome(FilterScalar, QueryCompileError);
+
+    private static CompileFragmentOutcome CompileLeaf(
+        FilterNode node,
+        string expr,
+        string fieldPath,
+        FieldType? type,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        if (node.Op == FilterOperator.IsNull)
+        {
+            var expectNull = node.Value is not { ValueKind: JsonValueKind.False };
+            return new CompiledSql(expectNull ? $"{expr} IS NULL" : $"{expr} IS NOT NULL");
+        }
+
+        if (node.Op == FilterOperator.Exists)
+        {
+            return CompileExists(node, expr);
+        }
+
+        if (node.Op is FilterOperator.In or FilterOperator.NotIn)
+        {
+            return CompileMembership(node, expr, fieldPath, type, parameters, counter);
+        }
+
+        if (node.Value is not { ValueKind: not JsonValueKind.Undefined } val)
+        {
+            return new QueryCompileError($"Operator '{node.Op}' requires a value.");
+        }
+
+        if (node.Op is FilterOperator.Contains or FilterOperator.StartsWith or FilterOperator.EndsWith or FilterOperator.IContains)
+        {
+            return CompileText(node.Op, expr, val, parameters, counter);
+        }
+
+        if (node.Op == FilterOperator.ArrayContains)
+        {
+            return CompileArrayContains(expr, val, parameters, counter);
+        }
+
+        if (node.Op is FilterOperator.Eq or FilterOperator.Neq or FilterOperator.Gt or FilterOperator.Gte or FilterOperator.Lt or FilterOperator.Lte)
+        {
+            return CompileComparison(node.Op, expr, fieldPath, type, val, parameters, counter);
+        }
+
+        return new QueryCompileError($"Operator '{node.Op}' is not supported on a field.");
+    }
+
+    private static CompileFragmentOutcome CompileExists(FilterNode node, string expr)
+    {
+        var present = node.Value switch
+        {
+            null => (bool?)true,
+            { ValueKind: JsonValueKind.True } => true,
+            { ValueKind: JsonValueKind.False } => false,
+            { ValueKind: JsonValueKind.Null } => true,
+            { } => null,
+        };
+        if (present is not { } expectPresent)
+        {
+            return new QueryCompileError("Exists operator requires a boolean value.");
+        }
+
+        var target = expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal)
+            ? $"json_type({expr[JsonExtractPrefix.Length..]}"
+            : expr;
+        return new CompiledSql(expectPresent ? $"{target} IS NOT NULL" : $"{target} IS NULL");
+    }
+
+    private static CompileFragmentOutcome CompileComparison(
+        FilterOperator op,
+        string expr,
+        string fieldPath,
+        FieldType? type,
+        JsonElement val,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        var scalarOutcome = NormalizeScalar(val, fieldPath, type);
+        var scalar = scalarOutcome switch
+        {
+            FilterScalar s => s,
+            QueryCompileError => (FilterScalar?)null,
+        };
+        if (scalar is not { } resolved)
+        {
+            return scalarOutcome switch
+            {
+                QueryCompileError err => err,
+                FilterScalar => new QueryCompileError("Filter value could not be resolved."),
+            };
+        }
+
+        if (resolved.Value is null)
+        {
+            if (op == FilterOperator.Eq)
+            {
+                return new CompiledSql($"{expr} IS NULL");
+            }
+            return op == FilterOperator.Neq
+                ? new CompiledSql($"{expr} IS NOT NULL")
+                : new QueryCompileError($"Operator '{op}' cannot compare null.");
+        }
+
+        if (parameters.Count + 1 > QueryLimits.MaxParameters)
+        {
+            return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
+        }
+
+        var param = counter.NextParam();
+        parameters.Add((param, resolved.Value));
+        var sql = op == FilterOperator.Eq ? $"{expr} = {param}"
+            : op == FilterOperator.Neq ? $"({expr} IS NULL OR {expr} <> {param})"
+            : op == FilterOperator.Gt ? $"{expr} > {param}"
+            : op == FilterOperator.Gte ? $"{expr} >= {param}"
+            : op == FilterOperator.Lt ? $"{expr} < {param}"
+            : $"{expr} <= {param}";
+        return new CompiledSql(sql);
+    }
+
+    private static CompileFragmentOutcome CompileMembership(
+        FilterNode node,
+        string expr,
+        string fieldPath,
+        FieldType? type,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        if (node.Value is not { ValueKind: JsonValueKind.Array } arr)
+        {
+            return new QueryCompileError($"{node.Op} operator requires an array value.");
+        }
+        var count = arr.GetArrayLength();
+        if (count > QueryLimits.MaxInValues)
+        {
+            return new QueryCompileError($"{node.Op} operator accepts at most {QueryLimits.MaxInValues} values; got {count}.");
+        }
+        if (parameters.Count + count > QueryLimits.MaxParameters)
+        {
+            return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
+        }
+
+        var placeholders = new List<string>(count);
+        var hasNull = false;
+        foreach (var item in arr.EnumerateArray())
+        {
+            var scalarOutcome = NormalizeScalar(item, fieldPath, type);
+            switch (scalarOutcome)
+            {
+                case QueryCompileError err:
+                    return err;
+                case FilterScalar { Value: null }:
+                    hasNull = true;
+                    break;
+                case FilterScalar scalar:
+                    var pName = counter.NextParam();
+                    parameters.Add((pName, scalar.Value));
+                    placeholders.Add(pName);
+                    break;
+            }
+        }
+
+        var list = string.Join(", ", placeholders);
+        if (node.Op == FilterOperator.In)
+        {
+            var parts = new List<string>(2);
+            if (placeholders.Count > 0)
+            {
+                parts.Add($"{expr} IN ({list})");
+            }
+            if (hasNull)
+            {
+                parts.Add($"{expr} IS NULL");
+            }
+            return new CompiledSql(parts.Count == 0 ? "1 = 0" : $"({string.Join(" OR ", parts)})");
+        }
+
+        if (hasNull)
+        {
+            return new CompiledSql(placeholders.Count > 0 ? $"({expr} IS NOT NULL AND {expr} NOT IN ({list}))" : $"{expr} IS NOT NULL");
+        }
+        return new CompiledSql(placeholders.Count > 0 ? $"({expr} IS NULL OR {expr} NOT IN ({list}))" : "1 = 1");
+    }
+
+    private static CompileFragmentOutcome CompileText(
+        FilterOperator op,
+        string expr,
+        JsonElement val,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        if (val.ValueKind != JsonValueKind.String || val.GetString() is not { } text)
+        {
+            return new QueryCompileError($"Operator '{op}' requires a string value.");
+        }
+        if (text.Length == 0)
+        {
+            return new CompiledSql($"{expr} IS NOT NULL");
+        }
+
+        var pName = counter.NextParam();
+        if (op == FilterOperator.IContains)
+        {
+            parameters.Add((pName, $"%{EscapeLike(text)}%"));
+            return new CompiledSql($"{expr} LIKE {pName} ESCAPE '\\'");
+        }
+
+        parameters.Add((pName, text));
+        if (op == FilterOperator.Contains)
+        {
+            return new CompiledSql($"instr({expr}, {pName}) > 0");
+        }
+        if (op == FilterOperator.StartsWith)
+        {
+            return new CompiledSql($"substr({expr}, 1, length({pName})) = {pName}");
+        }
+        return new CompiledSql($"(length({expr}) >= length({pName}) AND substr({expr}, length({expr}) - length({pName}) + 1) = {pName})");
+    }
+
+    private static CompileFragmentOutcome CompileArrayContains(
+        string expr,
+        JsonElement val,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        if (val.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.Null)
+        {
+            return new QueryCompileError("ArrayContains operator requires a string, number or boolean value.");
+        }
+        if (!IsFiniteOrNonNumeric(val))
+        {
+            return new QueryCompileError("Numeric filter values must be finite.");
+        }
+
+        var pName = counter.NextParam();
+        parameters.Add((pName, ToSqliteScalar(val)));
+        var safe = $"CASE WHEN json_valid({expr}) AND json_type({expr}) = 'array' THEN {expr} ELSE '[]' END";
+        return new CompiledSql($"EXISTS (SELECT 1 FROM json_each({safe}) je WHERE je.value = {pName})");
+    }
+
+    private static FilterScalarOutcome NormalizeScalar(JsonElement value, string fieldPath, FieldType? type)
+    {
+        if (!IsFiniteOrNonNumeric(value))
+        {
+            return new QueryCompileError("Numeric filter values must be finite.");
+        }
+        if (type == FieldType.DateTime && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+        {
+            return value.ValueKind == JsonValueKind.String && TryNormalizeTimestamp(value.GetString(), out var normalized)
+                ? new FilterScalar(normalized)
+                : new QueryCompileError($"Filter value for '{fieldPath}' must be an ISO-8601 date-time string.");
+        }
+        return new FilterScalar(ToSqliteScalar(value));
+    }
+
+    public static object? ToSqliteScalar(JsonElement element)
+    {
+        if (element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            return element.GetString();
+        }
+        if (element.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return element.ValueKind == JsonValueKind.True ? 1L : 0L;
+        }
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            return element.TryGetInt64(out var l) ? l : element.GetDouble();
+        }
+        return element.GetRawText();
+    }
+
+    private static string EscapeLike(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (ch is '\\' or '%' or '_')
+            {
+                sb.Append('\\');
+            }
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+}

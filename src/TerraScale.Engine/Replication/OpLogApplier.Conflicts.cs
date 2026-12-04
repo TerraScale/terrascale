@@ -58,6 +58,19 @@ internal static partial class OpLogApplier
         var row = BuildSnapshotRow(schema, prepared, createdAt, updatedAt);
         var resolving = false;
         List<DisplacedRow>? displaced = null;
+        var previous = HasUniqueGroups(schema)
+            ? await ReadDisplacedAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false)
+            : new DisplacedRow(prepared.Id, []);
+        if (previous is StorageFailure previousFailure)
+        {
+            return previousFailure;
+        }
+
+        var previousRow = previous switch
+        {
+            DisplacedRow captured => captured,
+            StorageFailure => null,
+        };
         for (var attempt = 0; ; attempt++)
         {
             var written = await SqliteAdapter.ExecuteAsync(conn, tx, row.UpsertSql, row.Parameters, cancellationToken).ConfigureAwait(false);
@@ -131,11 +144,11 @@ internal static partial class OpLogApplier
                     entry,
                     await DocumentEngine.RunWriteStepsAsync(
                         [
-                            () => DocumentEngine.SyncFtsAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, cancellationToken),
+                            () => FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken),
                             () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken),
                         ],
                         0).ConfigureAwait(false),
-                    () => FinishUpsertAsync(conn, tx, schemas, schema, entry, prepared.Id, displaced, replayDepth, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
+                    () => FinishWithReleasedAsync(conn, tx, schemas, schema, entry, prepared.Id, previousRow, displaced, replayDepth, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
         }
     }
 
@@ -299,12 +312,11 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
         return await DocumentEngine.RunWriteStepsAsync(
             [
-                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, loserId, cancellationToken),
+                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, loserId, entry.Hlc, entry.OriginNode, cancellationToken),
+                () => FtsIndex.RemoveAsync(conn, tx, schema.Name, loserId, cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", loserId)], cancellationToken),
-                () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {fts} WHERE doc_id = @id;", [("@id", loserId)], cancellationToken),
                 () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, loserId, loserVersion.Hlc, loserVersion.OriginNode, deleted: true, cancellationToken),
             ],
             0).ConfigureAwait(false);

@@ -12,6 +12,8 @@ public static class OpLogKinds
     public const string IndexCreate = "idx_create";
     public const string IndexDrop = "idx_drop";
     public const string CollectionDrop = "col_drop";
+    public const string CollectionDropField = "col_drop_field";
+    public const string CollectionDropRelation = "col_drop_relation";
     public const string DocumentInsert = "doc_insert";
     public const string DocumentUpdate = "doc_update";
     public const string DocumentUpsert = "doc_upsert";
@@ -64,6 +66,10 @@ public sealed record IndexCreatePayload(string Collection, IndexDefinition Index
 public sealed record IndexDropPayload(string Collection, string IndexName);
 
 public sealed record CollectionDropPayload(string Collection);
+
+public sealed record CollectionDropFieldPayload(string Collection, string FieldName);
+
+public sealed record CollectionDropRelationPayload(string Collection, string RelationName);
 
 public sealed record DocumentDeletePayload(string Id);
 
@@ -147,6 +153,8 @@ public sealed record ApplyRemoteBatchResult(
     IReadOnlyList<OpLogEntry> AppliedEntries)
 {
     public ApplyRemoteOpOutcome? LastOutcome { get; init; }
+
+    public int ParkedCount { get; init; }
 }
 
 public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);
@@ -182,3 +190,31 @@ public readonly record struct SnapshotImportRejected(string DatabaseKey, long Lo
 public readonly union ImportSnapshotOutcome(SnapshotImported, SnapshotImportRejected, StorageFailure);
 
 public readonly union CheckWatermarkOutcome(bool, StorageFailure);
+
+public sealed record OpLogBatch(
+    string DatabaseKey,
+    IReadOnlyList<OpLogEntry> Entries,
+    bool HasMore,
+    long LastSeq,
+    long MaxHlc,
+    long OriginMaxHlc,
+    long RestoreEpoch);
+
+public readonly union PullOpLogBatchOutcome(OpLogBatch, StorageFailure);
+
+public readonly record struct OpLogCompacted(string DatabaseKey, long RemovedOps);
+
+public readonly union CompactOpLogOutcome(OpLogCompacted, StorageFailure);
+
+public sealed record DeferredOpInfo(
+    string OpId,
+    string OriginNode,
+    long Hlc,
+    string Kind,
+    string Collection,
+    string? DocId,
+    int Attempts,
+    string Reason,
+    string FirstDeferredAt);
+
+public readonly union ListDeferredOpsOutcome(IReadOnlyList<DeferredOpInfo>, StorageFailure);

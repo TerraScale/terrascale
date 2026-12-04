@@ -22,6 +22,26 @@ public static partial class Identifiers
     public static bool IsValidDocumentId(string? value) =>
         value is { Length: > 0 } && DocumentIdRegex().IsMatch(value);
 
+    public const int MaxDatabaseKeyLength = 200;
+
+    public static bool IsValidDatabaseKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxDatabaseKeyLength || value.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsControl(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return value[0] != '.';
+    }
+
     public static string CollectionTable(string collectionName) =>
         $"col_{collectionName}";
 
