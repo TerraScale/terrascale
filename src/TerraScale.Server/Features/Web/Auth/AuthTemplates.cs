@@ -1,20 +1,28 @@
+using System.Collections.Frozen;
 using TerraScale.Server.Features.Web.WebShared;
 
 namespace TerraScale.Server.Features.Web.Auth;
 
-public sealed record OAuthConsentRequest(
+public sealed record OAuthConsentView(
+    string ClientName,
     string ClientId,
     string RedirectUri,
-    string Scope,
-    string State,
-    string CodeChallenge,
-    string CodeChallengeMethod,
-    string ResponseType);
+    IReadOnlyList<string> Scopes,
+    string RequestToken,
+    string CsrfToken);
 
 public static class AuthTemplates
 {
     private const string DefaultNext = "/app";
-    private const string DefaultScope = "openid profile email";
+    private const string UnknownScopeDescription = "Access granted for this permission";
+
+    private static readonly FrozenDictionary<string, string> ScopeDescriptions = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["openid"] = "Confirm your TerraScale identity",
+        ["profile"] = "Read your name",
+        ["email"] = "Read your email address and whether it is verified",
+        ["offline_access"] = "Stay signed in when you are not using the app",
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
     public static string LoginPage(string nextUrl)
     {
@@ -91,34 +99,27 @@ public static class AuthTemplates
         return WebHtml.RenderPage("Create account · TerraScale", body, "auth-page");
     }
 
-    public static string ConsentPage(AuthenticatedUser user, OAuthConsentRequest request)
+    public static string ConsentPage(AuthenticatedUser user, OAuthConsentView view)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        var scopes = request.Scope.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var effectiveScopes = scopes.Length == 0 ? DefaultScope.Split(' ') : scopes;
-        var scopeItems = string.Concat(effectiveScopes.Select(scope =>
+        ArgumentNullException.ThrowIfNull(view);
+        var scopeItems = string.Concat(view.Scopes.Select(scope =>
             $"<li class=\"consent-scope-item\"><div><strong>{WebHtml.Enc(scope)}</strong><span>{WebHtml.Enc(DescribeScope(scope))}</span></div></li>"));
         var displayName = user.Name.Length > 0 ? user.Name : user.Email;
         var body = $$"""
             <main class="auth-shell">
               <div class="auth-card">
                 <a class="auth-brand" href="/"><img src="/assets/logo-terrascale-white.svg" alt="TerraScale" /></a>
-                <h1 class="auth-title">Authorize {{WebHtml.Enc(request.ClientId)}}</h1>
+                <h1 class="auth-title">Authorize {{WebHtml.Enc(view.ClientName)}}</h1>
                 <p class="auth-sub">This application is requesting access to your TerraScale account.</p>
                 <div class="consent-meta">
                   <span>Signed in as <strong class="text-secondary">{{WebHtml.Enc(displayName)}}</strong> · {{WebHtml.Enc(user.Email)}}</span>
-                  <span>Application <span class="mono">{{WebHtml.Enc(request.ClientId)}}</span></span>
-                  <span>Redirects to {{RedirectHost(request.RedirectUri)}}</span>
+                  <span>Application <strong>{{WebHtml.Enc(view.ClientName)}}</strong> <span class="mono">{{WebHtml.Enc(view.ClientId)}}</span></span>
+                  <span>Redirects to {{RedirectHost(view.RedirectUri)}}</span>
                 </div>
                 <ul class="consent-scopes">{{scopeItems}}</ul>
                 <form class="stack-sm" method="post" action="/oauth/consent">
-                  {{Hidden("client_id", request.ClientId)}}
-                  {{Hidden("redirect_uri", request.RedirectUri)}}
-                  {{Hidden("scope", string.Join(' ', effectiveScopes))}}
-                  {{Hidden("state", request.State)}}
-                  {{Hidden("code_challenge", request.CodeChallenge)}}
-                  {{Hidden("code_challenge_method", request.CodeChallengeMethod)}}
-                  {{Hidden("response_type", request.ResponseType)}}
+                  {{Hidden("request", view.RequestToken)}}
+                  {{Hidden("csrf_token", view.CsrfToken)}}
                   <button type="submit" class="btn btn-primary btn-block" name="decision" value="approve">Authorize application</button>
                   <button type="submit" class="btn btn-ghost btn-block" name="decision" value="deny">Deny access</button>
                 </form>
@@ -146,13 +147,16 @@ public static class AuthTemplates
     private static string SocialButtons(string nextUrl) =>
         $"""
             <div class="social-grid">
-                  <a class="btn btn-secondary btn-social" href="{WebHtml.Enc(WithNext("/auth/social/google/start", nextUrl))}">Continue with Google</a>
-                  <a class="btn btn-secondary btn-social" href="{WebHtml.Enc(WithNext("/auth/social/github/start", nextUrl))}">Continue with GitHub</a>
+                  <a class="btn btn-secondary btn-social" href="{WebHtml.Enc(SocialStart("google", nextUrl))}">Continue with Google</a>
+                  <a class="btn btn-secondary btn-social" href="{WebHtml.Enc(SocialStart("github", nextUrl))}">Continue with GitHub</a>
                 </div>
             """;
 
     private static string WithNext(string path, string nextUrl) =>
         nextUrl == DefaultNext ? path : $"{path}?next={WebHtml.Url(nextUrl)}";
+
+    private static string SocialStart(string provider, string nextUrl) =>
+        $"/auth/social/{provider}/start?next={WebHtml.Url(nextUrl)}";
 
     private static string Hidden(string name, string value) =>
         $"<input type=\"hidden\" name=\"{name}\" value=\"{WebHtml.Enc(value)}\" />";
@@ -169,12 +173,6 @@ public static class AuthTemplates
             : "<span class=\"text-danger\">an invalid redirect URI</span>";
     }
 
-    private static string DescribeScope(string scope) => scope switch
-    {
-        "openid" => "Confirm your TerraScale identity",
-        "profile" => "Read your name",
-        "email" => "Read your email address",
-        "offline_access" => "Stay signed in when you are not using the app",
-        _ => "Access granted for this permission",
-    };
+    private static string DescribeScope(string scope) =>
+        ScopeDescriptions.TryGetValue(scope, out var description) ? description : UnknownScopeDescription;
 }

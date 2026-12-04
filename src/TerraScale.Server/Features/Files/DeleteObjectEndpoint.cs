@@ -4,7 +4,12 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class DeleteObjectEndpoint(RequestAuth auth, SystemStore systemStore, FileBlobStore blobs) : EndpointWithoutRequest<IResult>
+public sealed class DeleteObjectEndpoint(
+    RequestAuth auth,
+    SystemStore systemStore,
+    FileBlobStore blobs,
+    PlatformEventBus events,
+    TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -52,6 +57,7 @@ public sealed class DeleteObjectEndpoint(RequestAuth auth, SystemStore systemSto
     private IResult RemoveDiskAndRespond(string projectId, string bucketName, string key)
     {
         blobs.DeleteObject(projectId, bucketName, key);
+        events.Publish(new FileDeletedEvent(projectId, bucketName, key, timeProvider.GetUtcNow()));
         return Results.Json(new DeletedResponse(key), ServerJson.Options);
     }
 }

@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
+public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -20,11 +21,11 @@ public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
     {
         var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
         var clientId = AuthHttp.RouteValue(HttpContext, "clientId");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await DeleteAsync(projectId, clientId, cancellationToken),
+            OwnerSessionGranted => await DeleteAsync(projectId, clientId, cancellationToken),
         };
     }
 

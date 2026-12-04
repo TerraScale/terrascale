@@ -19,13 +19,13 @@ public sealed class SocialStartEndpoint(AuthStore authStore, SocialAuthAdapter s
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var provider = AuthHttp.RouteValue(HttpContext, "provider");
-        var returnUrl = AuthHttp.QueryValue(HttpContext, "returnUrl");
+        var returnUrl = AuthHttp.QueryValue(HttpContext, "returnUrl") ?? AuthHttp.QueryValue(HttpContext, "next");
         if (returnUrl is not null && !AuthHttp.IsSafeReturnUrl(returnUrl))
         {
             return RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,
                 "invalid_return_url",
-                "returnUrl must be a relative path starting with a single '/'.");
+                "returnUrl and next must be a relative path starting with a single '/'.");
         }
 
         var resolved = social.ResolveProvider(provider);

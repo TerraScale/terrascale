@@ -40,11 +40,11 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         }
         if (!BillingUrls.IsAbsoluteHttpUrl(request.SuccessUrl))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "successUrl must be an absolute http or https URL.");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "successUrl must be an absolute https URL (http is allowed only for localhost, 127.0.0.1 or [::1]).");
         }
         if (!BillingUrls.IsAbsoluteHttpUrl(request.CancelUrl))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "cancelUrl must be an absolute http or https URL.");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "cancelUrl must be an absolute https URL (http is allowed only for localhost, 127.0.0.1 or [::1]).");
         }
         return await LoadPlanAsync(user, request, cancellationToken);
     }

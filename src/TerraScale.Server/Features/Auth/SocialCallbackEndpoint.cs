@@ -5,12 +5,13 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social) : EndpointWithoutRequest<IResult>
 {
+    private const string DefaultReturnUrl = "/app";
+
     public override void Configure()
     {
         Get("/auth/social/{provider}/callback");
         AllowAnonymous();
         Tags("Auth");
-        Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -91,6 +92,10 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
                 $"The {unverified.Provider} account email address is not verified."),
+            SocialEmailConflict conflict => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "social_email_conflict",
+                $"An account for {conflict.Email} already exists with a password and an unverified email address. Sign in with your password, then link {conflict.Provider} from your account settings."),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -99,8 +104,6 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
     private IResult Complete(AuthResponse auth, string? returnUrl)
     {
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
-        return returnUrl is { } target
-            ? Results.Redirect(target)
-            : Results.Json(auth, ServerJson.Options);
+        return Results.Redirect(returnUrl is { } target && AuthHttp.IsSafeReturnUrl(target) ? target : DefaultReturnUrl);
     }
 }

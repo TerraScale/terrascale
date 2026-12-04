@@ -27,7 +27,7 @@ public readonly union WebhookProcessOutcome(WebhookApplied, WebhookAlreadyProces
 
 public readonly union ProjectUsageOutcome(ProjectUsageResponse, BillingStorageError);
 
-public sealed partial class BillingStore(DocumentEngine engine, ServerConfig config, TimeProvider timeProvider)
+public sealed partial class BillingStore(DocumentEngine engine, ServerConfig config, TimeProvider timeProvider, PlatformEventBus events)
 {
     private const string Db = SystemStore.SystemDb;
     private const string UsersCol = "users";
@@ -47,6 +47,8 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
     private const string CanceledStatus = "canceled";
     private const string IncompleteStatus = "incomplete";
     private const string CheckoutCompletedEvent = "checkout.session.completed";
+    private const string CheckoutAsyncPaymentSucceededEvent = "checkout.session.async_payment_succeeded";
+    private const string PaidPaymentStatus = "paid";
     private const string SubscriptionCreatedEvent = "customer.subscription.created";
     private const string SubscriptionUpdatedEvent = "customer.subscription.updated";
     private const string SubscriptionDeletedEvent = "customer.subscription.deleted";

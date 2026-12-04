@@ -39,7 +39,13 @@ public readonly union SocialStateConsumeOutcome(SocialStateGrant, SocialStateInv
 
 public readonly record struct SocialEmailUnverified(string Provider);
 
-public readonly union SocialLoginOutcome(AuthResponse, SocialEmailUnverified, SystemConflict, SystemStorageError);
+public readonly record struct SocialEmailConflict(string Provider, string Email);
+
+public readonly union SocialLoginOutcome(AuthResponse, SocialEmailUnverified, SocialEmailConflict, SystemConflict, SystemStorageError);
+
+public readonly record struct OidcUserClaims(UserInfo User, bool EmailVerified);
+
+public readonly union AuthUserClaimsOutcome(OidcUserClaims, UserNotFound, SystemStorageError);
 
 public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypto, ServerConfig config, TimeProvider timeProvider)
 {
@@ -55,6 +61,7 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
     private const string RefreshTokensCol = "oauth_refresh_tokens";
     private const string SocialAccountsCol = "social_accounts";
     private const string SocialStatesCol = "social_states";
+    private const string FamilyIdField = "family_id";
 
     private readonly record struct NoMatchingDocument(string Collection);
 
@@ -119,6 +126,7 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
                     new FieldDefinition("scope", FieldType.Text, Required: true),
                     new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
                     new FieldDefinition("revoked", FieldType.Bool, Required: true),
+                    new FieldDefinition(FamilyIdField, FieldType.Text),
                 ]),
             new(
                 SocialAccountsCol,
@@ -161,7 +169,20 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
             }
         }
 
-        return new AuthReady(nameof(AuthStore));
+        return await EnsureRefreshFamilyFieldAsync(cancellationToken);
+    }
+
+    public async ValueTask<AuthUserClaimsOutcome> GetUserClaimsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => new OidcUserClaims(ToUserInfo(doc), GetOptionalBool(doc, "email_verified")),
+            DocumentNotFound => new UserNotFound(userId),
+            EngineValidationFailure => new UserNotFound(userId),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
     }
 
     public async ValueTask<AuthUserLookupOutcome> GetUserByIdAsync(string userId, CancellationToken cancellationToken)
@@ -339,6 +360,7 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
         var existing = await FindOneAsync(UsersCol, Eq("email", email), cancellationToken);
         return existing switch
         {
+            StoredDocument userDoc when !GetOptionalBool(userDoc, "email_verified") => new SocialEmailConflict(provider, email),
             StoredDocument userDoc => await LinkAndSignInAsync(ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
             NoMatchingDocument => await CreateSocialUserAsync(provider, providerUserId, email, name, cancellationToken),
             SystemStorageError s => s,
@@ -358,6 +380,7 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
             writer.WriteString("email", email);
             writer.WriteString("name", displayName);
             writer.WriteString("password_hash", string.Empty);
+            writer.WriteBoolean("email_verified", true);
         });
         var inserted = await InsertAsync(UsersCol, payload, cancellationToken);
         return inserted switch
@@ -508,6 +531,9 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
         doc.Data.TryGetValue(field, out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? el.GetBoolean()
             : throw new UnreachableException($"Missing boolean field '{field}'.");
+
+    private static bool GetOptionalBool(StoredDocument doc, string field) =>
+        doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.True;
 
     private static string[] GetStringArray(StoredDocument doc, string field) =>
         doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.Array

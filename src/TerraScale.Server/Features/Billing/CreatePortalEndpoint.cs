@@ -37,7 +37,7 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
     {
         if (!BillingUrls.IsAbsoluteHttpUrl(request.ReturnUrl))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "returnUrl must be an absolute http or https URL.");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "returnUrl must be an absolute https URL (http is allowed only for localhost, 127.0.0.1 or [::1]).");
         }
         var subscription = await billingStore.GetOrCreateSubscriptionAsync(userId, cancellationToken);
         return subscription switch

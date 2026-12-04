@@ -10,6 +10,8 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Delete("/projects/{projectId}");
         AuthenticateInHandler();
         Tags("Projects");
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status404NotFound);
     }
@@ -17,11 +19,11 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await DeleteAsync(projectId, cancellationToken),
+            OwnerSessionGranted => await DeleteAsync(projectId, cancellationToken),
         };
     }
 

@@ -1,10 +1,10 @@
-using System.Diagnostics;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<CreateProjectRequest, IResult>
+public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateProjectRequest, IResult>
 {
     public override void Configure()
     {
@@ -13,6 +13,7 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Tags("Projects");
         Produces<ProjectInfo>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
@@ -21,9 +22,20 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await CreateForOwnerAsync(user.UserId, request.Name, cancellationToken),
+            AuthenticatedUser user => await CheckQuotaAsync(user.UserId, request.Name, cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required to create projects."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+        };
+    }
+
+    private async ValueTask<IResult> CheckQuotaAsync(string ownerId, string name, CancellationToken cancellationToken)
+    {
+        var quota = await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken);
+        return quota switch
+        {
+            QuotaAvailable => await CreateForOwnerAsync(ownerId, name, cancellationToken),
+            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+            BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
 

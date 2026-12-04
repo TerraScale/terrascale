@@ -39,6 +39,7 @@ builder.Services.AddSingleton<StripeAdapter>();
 builder.Services.AddHttpClient();
 builder.Services.AddTerraScaleObjectStorage();
 builder.Services.AddTerraScalePlatformEvents();
+builder.Services.AddTerraScaleSecurity();
 builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleEndpoints(options =>
 {
@@ -67,6 +68,7 @@ if (InitializeFailure(oidcKeyOutcome) is { } oidcKeyFailure)
 await app.Services.GetRequiredService<BillingStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
 app.UseTerraScaleTelemetry(config);
+app.UseTerraScaleSecurity();
 app.UseTerraScaleReplication();
 app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();

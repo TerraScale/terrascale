@@ -65,4 +65,5 @@ public sealed record VerifiedStripeEvent(
     string? PriceId,
     string? Status,
     DateTimeOffset? CurrentPeriodEnd,
-    bool? CancelAtPeriodEnd);
+    bool? CancelAtPeriodEnd,
+    string? PaymentStatus = null);

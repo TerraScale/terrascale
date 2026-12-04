@@ -10,17 +10,19 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         Post("/projects/{projectId}/keys");
         AuthenticateInHandler();
         Tags("Projects");
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<CreatedApiKeyResponse>(StatusCodes.Status201Created);
     }
 
     public override async ValueTask<IResult> HandleAsync(CreateApiKeyRequest request, CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await CreateAsync(projectId, request.Name, cancellationToken),
+            OwnerSessionGranted => await CreateAsync(projectId, request.Name, cancellationToken),
         };
     }
 

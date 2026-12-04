@@ -5,6 +5,7 @@ import { arr, equal, isObject, ok } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { serverLimits } from "../server.ts";
 
 const payload = "Hello from the TerraScale journey suite!\nSecond line with unicode: café ✓\n";
 
@@ -43,6 +44,35 @@ export async function filesPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(res, 200, "GET docs/hello.txt");
     equal(res.text, payload, "object body");
     ok((res.headers.get("content-type") ?? "").startsWith("text/plain"), "GET object content-type must be text/plain");
+  });
+
+  await step("GET object is served as a sandboxed nosniff attachment", async () => {
+    const res = await http.get(objectPath(), { token });
+    expectStatus(res, 200, "GET docs/hello.txt headers");
+    equal(res.headers.get("x-content-type-options"), "nosniff", "X-Content-Type-Options");
+    equal(res.headers.get("content-security-policy"), "sandbox", "Content-Security-Policy");
+    equal(res.headers.get("content-disposition"), 'attachment; filename="hello.txt"', "Content-Disposition");
+  });
+
+  await step("object filenames in Content-Disposition are strictly sanitized", async () => {
+    const hostileKey = `docs/${encodeURIComponent('evil"; filename=x.html\u00e9.txt')}`;
+    expectJson(await http.send("PUT", `${bucketPath}/objects/${hostileKey}`, { token, body: "x", contentType: "text/plain" }), 200, "PUT hostile key");
+    const res = await http.get(`${bucketPath}/objects/${hostileKey}`, { token });
+    expectStatus(res, 200, "GET hostile key");
+    const disposition = res.headers.get("content-disposition") ?? "";
+    ok(/^attachment; filename="[A-Za-z0-9._-]+"$/.test(disposition), `Content-Disposition must be sanitized, got ${disposition}`);
+    expectStatus(await http.delete(`${bucketPath}/objects/${hostileKey}`, { token }), 200, "DELETE hostile key");
+  });
+
+  await step(`PUT larger than TS_MAX_OBJECT_BYTES (${serverLimits.maxObjectBytes}) returns 413 and stores nothing`, async () => {
+    const big = new Uint8Array(serverLimits.maxObjectBytes + 1);
+    const res = await http.send("PUT", `${bucketPath}/objects/too/big.bin`, { token, body: big });
+    equal(expectJson(res, 413, "PUT oversized object")["code"], "object_too_large", "oversized code");
+    expectStatus(await http.get(`${bucketPath}/objects/too/big.bin`, { token }), 404, "GET oversized object after 413");
+    const leftovers = fs
+      .readdirSync(ctx.dataDir, { recursive: true, encoding: "utf8" })
+      .filter((entry) => path.basename(entry).startsWith("big.bin"));
+    equal(leftovers, [], "oversized upload temp files");
   });
 
   await step("GET objects lists docs/hello.txt", async () => {

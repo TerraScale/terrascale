@@ -1,16 +1,18 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<CreateBucketRequest, IResult>
+public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateBucketRequest, IResult>
 {
     public override void Configure()
     {
         Post("/projects/{projectId}/buckets");
         AuthenticateInHandler();
         Tags("Files");
+        Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<BucketInfo>(StatusCodes.Status201Created);
     }
 
@@ -21,7 +23,18 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await CreateAsync(projectId, request.Name, cancellationToken),
+            AuthorizedProjectAccess granted => await CheckQuotaAsync(granted.Project, request.Name, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> CheckQuotaAsync(ProjectInfo project, string name, CancellationToken cancellationToken)
+    {
+        var quota = await billingStore.CheckBucketQuotaAsync(project.OwnerId, project.Id, cancellationToken);
+        return quota switch
+        {
+            QuotaAvailable => await CreateAsync(project.Id, name, cancellationToken),
+            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+            BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
 

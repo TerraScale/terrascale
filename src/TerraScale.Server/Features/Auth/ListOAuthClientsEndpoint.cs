@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ListOAuthClientsEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
+public sealed class ListOAuthClientsEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -18,11 +19,11 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, AuthStore authSto
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ListAsync(projectId, cancellationToken),
+            OwnerSessionGranted => await ListAsync(projectId, cancellationToken),
         };
     }
 

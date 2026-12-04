@@ -10,6 +10,8 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         Delete("/projects/{projectId}/keys/{keyId}");
         AuthenticateInHandler();
         Tags("Projects");
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<DeletedResponse>(StatusCodes.Status200OK);
     }
 
@@ -17,11 +19,11 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
         var keyId = HttpContext.Request.RouteValues["keyId"]?.ToString() ?? string.Empty;
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await RevokeAsync(projectId, keyId, cancellationToken),
+            OwnerSessionGranted => await RevokeAsync(projectId, keyId, cancellationToken),
         };
     }
 

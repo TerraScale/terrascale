@@ -71,9 +71,9 @@ public sealed record OAuthErrorResponse(
 
 public sealed record OidcUserInfoResponse(
     [property: JsonPropertyName("sub")] string Subject,
-    [property: JsonPropertyName("email")] string Email,
-    [property: JsonPropertyName("email_verified")] bool EmailVerified,
-    [property: JsonPropertyName("name")] string Name);
+    [property: JsonPropertyName("email"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Email,
+    [property: JsonPropertyName("email_verified"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? EmailVerified,
+    [property: JsonPropertyName("name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name);
 
 public sealed record SocialUserProfile(
     string Provider,

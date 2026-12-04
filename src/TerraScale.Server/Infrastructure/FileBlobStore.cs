@@ -12,7 +12,11 @@ public readonly record struct BlobInvalidKey(string Message);
 
 public readonly record struct BlobIoFailure(string Message);
 
+public readonly record struct BlobTooLarge(long MaxBytes);
+
 public readonly union WriteBlobOutcome(BlobWritten, BlobInvalidKey, BlobIoFailure);
+
+public readonly union LimitedWriteBlobOutcome(BlobWritten, BlobTooLarge, BlobInvalidKey, BlobIoFailure);
 
 public readonly union ReadBlobOutcome(Stream, BlobNotFound, BlobInvalidKey, BlobIoFailure);
 
@@ -29,6 +33,33 @@ public sealed class FileBlobStore(ServerConfig config)
         string bucket,
         string key,
         Stream content,
+        CancellationToken cancellationToken)
+    {
+        var written = await WriteCoreAsync(projectId, bucket, key, content, long.MaxValue, cancellationToken);
+        return written switch
+        {
+            BlobWritten ok => ok,
+            BlobTooLarge tooLarge => new BlobIoFailure($"Object exceeds {tooLarge.MaxBytes} bytes."),
+            BlobInvalidKey invalid => invalid,
+            BlobIoFailure io => io,
+        };
+    }
+
+    public ValueTask<LimitedWriteBlobOutcome> WriteLimitedAsync(
+        string projectId,
+        string bucket,
+        string key,
+        Stream content,
+        long maxBytes,
+        CancellationToken cancellationToken) =>
+        WriteCoreAsync(projectId, bucket, key, content, Math.Max(0L, maxBytes), cancellationToken);
+
+    private async ValueTask<LimitedWriteBlobOutcome> WriteCoreAsync(
+        string projectId,
+        string bucket,
+        string key,
+        Stream content,
+        long maxBytes,
         CancellationToken cancellationToken)
     {
         if (!TryResolvePath(projectId, bucket, key, out var path))
@@ -54,9 +85,14 @@ public sealed class FileBlobStore(ServerConfig config)
                 int read;
                 while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
                 {
+                    totalBytes += read;
+                    if (totalBytes > maxBytes)
+                    {
+                        return new BlobTooLarge(maxBytes);
+                    }
+
                     await fs.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     sha.AppendData(buffer, 0, read);
-                    totalBytes += read;
                 }
                 hashHex = Convert.ToHexStringLower(sha.GetCurrentHash());
             }
@@ -149,6 +185,21 @@ public sealed class FileBlobStore(ServerConfig config)
         if (TryResolveBucketDirectory(projectId, bucket, out var bucketRoot) && Directory.Exists(bucketRoot))
         {
             Directory.Delete(bucketRoot, recursive: true);
+        }
+    }
+
+    public void DeleteProject(string projectId)
+    {
+        if (!IsSafeSegment(projectId))
+        {
+            return;
+        }
+
+        var baseRoot = Path.GetFullPath(_root);
+        var projectRoot = Path.GetFullPath(Path.Combine(baseRoot, projectId));
+        if (projectRoot.StartsWith(baseRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal) && Directory.Exists(projectRoot))
+        {
+            Directory.Delete(projectRoot, recursive: true);
         }
     }
 

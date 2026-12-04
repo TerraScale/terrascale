@@ -12,6 +12,12 @@ const binaryName = process.platform === "win32" ? "terrascale.exe" : "terrascale
 
 export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
+export const serverLimits = {
+  authRateLimitPerMinute: 100,
+  maxObjectBytes: 1_048_576,
+  stripeWebhookSecret: "whsec_terrascale_e2e_webhook_secret",
+} as const;
+
 export class LogBuffer {
   readonly #lines: string[] = [];
   readonly #capacity: number;
@@ -165,7 +171,7 @@ export class ServerProcess {
 
   start(): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS"]) {
+    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS", "TS_STRIPE_SECRET_KEY"]) {
       delete env[key];
     }
     Object.assign(env, {
@@ -174,6 +180,9 @@ export class ServerProcess {
       TS_PUBLIC_URL: this.baseUrl,
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
+      TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),
+      TS_MAX_OBJECT_BYTES: String(serverLimits.maxObjectBytes),
+      TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
       DOTNET_NOLOGO: "1",
     });
     if (this.dotnetRoot !== undefined) {
