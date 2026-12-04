@@ -63,22 +63,21 @@ internal static class SqliteAdapter
     private const int SqliteConstraintPrimaryKey = 1555;
     private const int SqliteConstraintForeignKey = 787;
 
+    public const string WalPragma = "PRAGMA journal_mode = WAL;";
+
+    private static ReadOnlySpan<byte> SqliteHeaderMagic => "SQLite format 3\0"u8;
+
+    private const string ConnectionPragmas = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;";
+
     public static async ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken)
     {
         SqliteConnection? connection = null;
         try
         {
-            var builder = new SqliteConnectionStringBuilder
-            {
-                DataSource = path,
-                Mode = SqliteOpenMode.ReadWriteCreate,
-                Cache = SqliteCacheMode.Shared,
-                ForeignKeys = true,
-            };
-            connection = new SqliteConnection(builder.ToString());
+            connection = new SqliteConnection(PooledConnectionString(path));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             using var pragma = connection.CreateCommand();
-            pragma.CommandText = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;";
+            pragma.CommandText = ConnectionPragmas;
             await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             var opened = connection;
             connection = null;
@@ -101,6 +100,21 @@ internal static class SqliteAdapter
             return new SqliteStorageFailure(ex.Message);
         }
     }
+
+    public static void ClearPool(string path)
+    {
+        using var connection = new SqliteConnection(PooledConnectionString(path));
+        SqliteConnection.ClearPool(connection);
+    }
+
+    private static string PooledConnectionString(string path) =>
+        new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Default,
+            ForeignKeys = true,
+        }.ToString();
 
     public static async ValueTask<SqliteWriteOutcome> ExecuteAsync(
         SqliteConnection connection,
@@ -245,25 +259,41 @@ internal static class SqliteAdapter
         string targetDbPath,
         CancellationToken cancellationToken)
     {
-        if (!File.Exists(sourceSnapshotPath))
+        if (ValidateSnapshotFile(sourceSnapshotPath) is { } invalid)
         {
-            return new SqliteStorageFailure($"Snapshot file '{sourceSnapshotPath}' does not exist.");
+            return invalid;
         }
 
+        var tempPath = $"{targetDbPath}.restore-{Guid.NewGuid():N}.tmp";
         try
         {
-            SqliteConnection.ClearAllPools();
             await using (var source = new SqliteConnection(BuildDirectConnectionString(sourceSnapshotPath, SqliteOpenMode.ReadOnly)))
             {
-                await using var target = new SqliteConnection(BuildDirectConnectionString(targetDbPath, SqliteOpenMode.ReadWriteCreate));
+                await using var target = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate));
                 await source.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
-                using var pragma = target.CreateCommand();
-                pragma.CommandText = "PRAGMA busy_timeout = 5000;";
-                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                using (var check = source.CreateCommand())
+                {
+                    check.CommandText = "PRAGMA quick_check;";
+                    if (await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string verdict
+                        || !string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new SqliteStorageFailure("Snapshot failed SQLite integrity check.");
+                    }
+                }
+
                 source.BackupDatabase(target);
+                using var pragma = target.CreateCommand();
+                pragma.CommandText = "PRAGMA journal_mode = DELETE;";
+                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
-            SqliteConnection.ClearAllPools();
+
+            cancellationToken.ThrowIfCancellationRequested();
+            ClearPool(targetDbPath);
+            DeleteQuietly($"{targetDbPath}-wal");
+            DeleteQuietly($"{targetDbPath}-shm");
+            File.Move(tempPath, targetDbPath, overwrite: true);
+            ClearPool(targetDbPath);
             return new SqliteRestoreCompleted(targetDbPath);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
@@ -271,6 +301,42 @@ internal static class SqliteAdapter
             return new SqliteBusy(ex.Message);
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+        finally
+        {
+            DeleteQuietly(tempPath);
+            DeleteQuietly($"{tempPath}-journal");
+        }
+    }
+
+    private static SqliteStorageFailure? ValidateSnapshotFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                return new SqliteStorageFailure($"Snapshot file '{path}' does not exist.");
+            }
+
+            if (info.Length < SqliteHeaderMagic.Length)
+            {
+                return new SqliteStorageFailure("Snapshot file is empty or truncated.");
+            }
+
+            Span<byte> header = stackalloc byte[16];
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                stream.ReadExactly(header);
+            }
+
+            return header.SequenceEqual(SqliteHeaderMagic)
+                ? null
+                : new SqliteStorageFailure("Snapshot file is not a SQLite database.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new SqliteStorageFailure(ex.Message);
         }

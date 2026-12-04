@@ -13,6 +13,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 {
     private readonly string _dbsDirectory = Path.Combine(dataDirectory, "dbs");
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _bootstrapped = new(StringComparer.Ordinal);
 
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider)
         : this(dataDirectory, timeProvider, "local")
@@ -30,7 +31,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunInsertAsync(conn, databaseKey, collectionName, payload, explicitId, cancellationToken).ConfigureAwait(false),
@@ -61,7 +62,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, cancellationToken).ConfigureAwait(false),
@@ -91,7 +92,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunUpsertAsync(conn, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
@@ -115,7 +116,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunDeleteAsync(conn, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
@@ -143,7 +144,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunTransactionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
@@ -157,15 +158,25 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
     }
 
-    public ValueTask<DatabaseDeleted> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
+    public async ValueTask<DatabaseDeleted> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        SqliteConnection.ClearAllPools();
-        var path = DatabasePath(databaseKey);
-        DeleteFileIfExists(path);
-        DeleteFileIfExists($"{path}-wal");
-        DeleteFileIfExists($"{path}-shm");
-        return ValueTask.FromResult(new DatabaseDeleted(databaseKey));
+        var gate = GetGate(databaseKey);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _bootstrapped.TryRemove(databaseKey, out _);
+            var path = DatabasePath(databaseKey);
+            SqliteAdapter.ClearPool(path);
+            DeleteFileIfExists(path);
+            DeleteFileIfExists($"{path}-wal");
+            DeleteFileIfExists($"{path}-shm");
+            _bootstrapped.TryRemove(databaseKey, out _);
+            return new DatabaseDeleted(databaseKey);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     public ValueTask DisposeAsync()
@@ -515,409 +526,5 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         results.Add(new TransactionResultItem(kind, collection, id, doc));
         pendingOps.Add(pendingOp);
         return null;
-    }
-
-    private async ValueTask<WriteDocumentOutcome> InsertInTransactionAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        JsonElement payload,
-        string? explicitId,
-        CancellationToken cancellationToken)
-    {
-        var preparedOutcome = DocumentCodec.PrepareForWrite(schema, explicitId, payload, isPartialUpdate: false, existingData: null);
-        return preparedOutcome switch
-        {
-            DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
-            PreparedDocument prepared => await ExecuteInsertPreparedAsync(conn, tx, schema, prepared, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<WriteDocumentOutcome> ExecuteInsertPreparedAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        PreparedDocument prepared,
-        CancellationToken cancellationToken)
-    {
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var colNames = new List<string> { "id", "_created_at", "_updated_at" };
-        var paramNames = new List<string> { "@id", "@created", "@updated" };
-        var parameters = new List<(string Name, object? Value)>
-        {
-            ("@id", prepared.Id),
-            ("@created", now),
-            ("@updated", now),
-        };
-
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            colNames.Add("_data");
-            paramNames.Add("@data");
-            parameters.Add(("@data", prepared.FullDataJson));
-        }
-        else
-        {
-            for (var i = 0; i < schema.Fields.Count; i++)
-            {
-                var field = schema.Fields[i];
-                var pName = $"@c{i}";
-                colNames.Add(Identifiers.Quote(Identifiers.FieldColumn(field.Name)));
-                paramNames.Add(pName);
-                parameters.Add((pName, prepared.Columns.GetValueOrDefault(field.Name)));
-            }
-            if (schema.Mode == CollectionMode.Hybrid)
-            {
-                colNames.Add("_extra");
-                paramNames.Add("@extra");
-                parameters.Add(("@extra", prepared.ExtraJson));
-            }
-        }
-
-        var sql = $"INSERT INTO {table} ({string.Join(", ", colNames)}) VALUES ({string.Join(", ", paramNames)});";
-        var execOutcome = await SqliteAdapter.ExecuteAsync(conn, tx, sql, parameters, cancellationToken).ConfigureAwait(false);
-        var mappedError = MapWriteFailure(execOutcome);
-        if (mappedError is { } failed)
-        {
-            return failed;
-        }
-
-        var ftsOutcome = await SyncFtsAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, cancellationToken).ConfigureAwait(false);
-        var ftsError = MapWriteFailure(ftsOutcome);
-        if (ftsError is { } ftsFailed)
-        {
-            return ftsFailed;
-        }
-
-        return await FetchWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async ValueTask<WriteDocumentOutcome> UpdateInTransactionAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        string id,
-        JsonElement payload,
-        bool partial,
-        CancellationToken cancellationToken)
-    {
-        var existingOutcome = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-        return existingOutcome switch
-        {
-            DocumentNotFound nf => nf,
-            StorageFailure f => f,
-            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, schema, id, payload, partial, existing, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<WriteDocumentOutcome> ExecuteUpdateWithExistingAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        string id,
-        JsonElement payload,
-        bool partial,
-        StoredDocument existing,
-        CancellationToken cancellationToken)
-    {
-        var preparedOutcome = DocumentCodec.PrepareForWrite(schema, id, payload, partial, existing.Data);
-        return preparedOutcome switch
-        {
-            DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
-            PreparedDocument prepared => await ExecuteUpdatePreparedAsync(conn, tx, schema, prepared, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<WriteDocumentOutcome> ExecuteUpdatePreparedAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        PreparedDocument prepared,
-        CancellationToken cancellationToken)
-    {
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var sets = new List<string> { "_updated_at = @updated" };
-        var parameters = new List<(string Name, object? Value)>
-        {
-            ("@id", prepared.Id),
-            ("@updated", now),
-        };
-
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            sets.Add("_data = @data");
-            parameters.Add(("@data", prepared.FullDataJson));
-        }
-        else
-        {
-            for (var i = 0; i < schema.Fields.Count; i++)
-            {
-                var field = schema.Fields[i];
-                var pName = $"@c{i}";
-                sets.Add($"{Identifiers.Quote(Identifiers.FieldColumn(field.Name))} = {pName}");
-                parameters.Add((pName, prepared.Columns.GetValueOrDefault(field.Name)));
-            }
-            if (schema.Mode == CollectionMode.Hybrid)
-            {
-                sets.Add("_extra = @extra");
-                parameters.Add(("@extra", prepared.ExtraJson));
-            }
-        }
-
-        var sql = $"UPDATE {table} SET {string.Join(", ", sets)} WHERE id = @id;";
-        var execOutcome = await SqliteAdapter.ExecuteAsync(conn, tx, sql, parameters, cancellationToken).ConfigureAwait(false);
-        var mappedError = MapWriteFailure(execOutcome);
-        if (mappedError is { } failed)
-        {
-            return failed;
-        }
-
-        var ftsOutcome = await SyncFtsAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, cancellationToken).ConfigureAwait(false);
-        var ftsError = MapWriteFailure(ftsOutcome);
-        if (ftsError is { } ftsFailed)
-        {
-            return ftsFailed;
-        }
-
-        return await FetchWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async ValueTask<WriteDocumentOutcome> FetchWrittenAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        var fetched = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-        return fetched switch
-        {
-            StoredDocument doc => doc,
-            DocumentNotFound nf => nf,
-            StorageFailure f => f,
-        };
-    }
-
-    private static async ValueTask<DeleteDocumentOutcome> DeleteInTransactionAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var execOutcome = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            $"DELETE FROM {table} WHERE id = @id;",
-            [("@id", id)],
-            cancellationToken).ConfigureAwait(false);
-
-        return execOutcome switch
-        {
-            int rows when rows == 0 => new DocumentNotFound(schema.Name, id),
-            int => await DeleteFtsAndFinishAsync(conn, tx, schema.Name, id, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => new StorageFailure(u.Detail),
-            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-            SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    private static async ValueTask<DeleteDocumentOutcome> DeleteFtsAndFinishAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string collectionName,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        var fts = Identifiers.Quote(Identifiers.FtsTable(collectionName));
-        var ftsDel = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            $"DELETE FROM {fts} WHERE doc_id = @id;",
-            [("@id", id)],
-            cancellationToken).ConfigureAwait(false);
-
-        return ftsDel switch
-        {
-            int => new DocumentDeleted(collectionName, id),
-            SqliteUniqueViolation u => new StorageFailure(u.Detail),
-            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-            SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    internal static async ValueTask<SqliteWriteOutcome> SyncFtsAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string collectionName,
-        string id,
-        string searchText,
-        CancellationToken cancellationToken)
-    {
-        var fts = Identifiers.Quote(Identifiers.FtsTable(collectionName));
-        var del = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            $"DELETE FROM {fts} WHERE doc_id = @id;",
-            [("@id", id)],
-            cancellationToken).ConfigureAwait(false);
-        if (del is not int)
-        {
-            return del;
-        }
-        return await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            $"INSERT INTO {fts} (doc_id, content) VALUES (@id, @content);",
-            [("@id", id), ("@content", searchText)],
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    private static WriteDocumentOutcome? MapWriteFailure(SqliteWriteOutcome outcome) => outcome switch
-    {
-        int => null,
-        SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-        SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-        SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
-        SqliteStorageFailure f => new StorageFailure(f.Detail),
-    };
-
-    private SemaphoreSlim GetGate(string databaseKey) =>
-        _gates.GetOrAdd(databaseKey, static _ => new SemaphoreSlim(1, 1));
-
-    private string DatabasePath(string databaseKey)
-    {
-        Directory.CreateDirectory(_dbsDirectory);
-        var safe = databaseKey.Replace('/', '_').Replace('\\', '_');
-        return Path.Combine(_dbsDirectory, $"{safe}.db");
-    }
-
-    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapAsync(string databaseKey, CancellationToken cancellationToken)
-    {
-        var openOutcome = await SqliteAdapter.OpenAsync(DatabasePath(databaseKey), cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            SqliteConnection conn => await BootstrapConnectionAsync(conn, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => b,
-            SqliteStorageFailure f => f,
-        };
-    }
-
-    private async ValueTask<SqliteOpenOutcome> BootstrapConnectionAsync(SqliteConnection conn, CancellationToken cancellationToken)
-    {
-        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, SchemaCompiler.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
-        return boot switch
-        {
-            int => await BootstrapReplicationAsync(conn, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
-            SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
-            SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
-            SqliteBusy b => await DisposeAndBusyAsync(conn, b).ConfigureAwait(false),
-            SqliteStorageFailure f => await DisposeAndFailAsync(conn, f).ConfigureAwait(false),
-        };
-    }
-
-    private static async ValueTask<SqliteOpenOutcome> DisposeAndFailAsync(SqliteConnection conn, SqliteStorageFailure failure)
-    {
-        await conn.DisposeAsync().ConfigureAwait(false);
-        return failure;
-    }
-
-    private static async ValueTask<SqliteOpenOutcome> DisposeAndBusyAsync(SqliteConnection conn, SqliteBusy busy)
-    {
-        await conn.DisposeAsync().ConfigureAwait(false);
-        return busy;
-    }
-
-    internal readonly union LoadSchemasOutcome(Dictionary<string, CollectionDefinition>, StorageFailure);
-
-    internal static async ValueTask<LoadSchemasOutcome> LoadSchemasAsync(
-        SqliteConnection conn,
-        SqliteTransaction? transaction,
-        CancellationToken cancellationToken)
-    {
-        var query = await SqliteAdapter.QueryAsync(
-            conn,
-            transaction,
-            "SELECT name, definition FROM _ts_collections ORDER BY name ASC;",
-            [],
-            static reader => (Name: reader.GetString(0), Json: reader.GetString(1)),
-            cancellationToken).ConfigureAwait(false);
-
-        return query switch
-        {
-            IReadOnlyList<(string Name, string Json)> rows => ParseSchemaRows(rows),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    private static LoadSchemasOutcome ParseSchemaRows(IReadOnlyList<(string Name, string Json)> rows)
-    {
-        var map = new Dictionary<string, CollectionDefinition>(rows.Count, StringComparer.Ordinal);
-        for (var i = 0; i < rows.Count; i++)
-        {
-            var parsed = EngineJson.ParseSchema(rows[i].Json);
-            var err = parsed switch
-            {
-                CollectionDefinition def => AddSchema(map, def),
-                JsonParseFailed f => (StorageFailure?)new StorageFailure($"Corrupt schema for '{rows[i].Name}': {f.Message}"),
-            };
-            if (err is { } failure)
-            {
-                return failure;
-            }
-        }
-        return map;
-    }
-
-    private static StorageFailure? AddSchema(Dictionary<string, CollectionDefinition> map, CollectionDefinition def)
-    {
-        map[def.Name] = def;
-        return null;
-    }
-
-    private readonly union FetchSingleOutcome(StoredDocument, DocumentNotFound, StorageFailure);
-
-    private static async ValueTask<FetchSingleOutcome> FetchSingleAsync(
-        SqliteConnection conn,
-        SqliteTransaction? tx,
-        CollectionDefinition schema,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var selectCols = DocumentCodec.BuildSelectColumns(schema, "t0");
-        var query = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            $"SELECT {selectCols} FROM {table} t0 WHERE t0.id = @id LIMIT 1;",
-            [("@id", id)],
-            reader => DocumentCodec.ReadRow(schema, reader),
-            cancellationToken).ConfigureAwait(false);
-
-        return query switch
-        {
-            IReadOnlyList<StoredDocument> rows when rows.Count > 0 => rows[0],
-            IReadOnlyList<StoredDocument> => new DocumentNotFound(schema.Name, id),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    private static void DeleteFileIfExists(string path)
-    {
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
     }
 }

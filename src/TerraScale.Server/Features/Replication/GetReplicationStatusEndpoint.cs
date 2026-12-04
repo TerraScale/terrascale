@@ -2,7 +2,10 @@ using TerraScale.Endpoints;
 
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class GetReplicationStatusEndpoint(PeerAuth peerAuth, ReplicationCoordinator coordinator) : EndpointWithoutRequest<IResult>
+public sealed class GetReplicationStatusEndpoint(
+    PeerAuth peerAuth,
+    ReplicationCoordinator coordinator,
+    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -26,6 +29,11 @@ public sealed class GetReplicationStatusEndpoint(PeerAuth peerAuth, ReplicationC
     private async ValueTask<IResult> StatusAsync(CancellationToken cancellationToken)
     {
         var status = await coordinator.GetStatusAsync(cancellationToken);
-        return Results.Json(status, ReplicationJsonContext.Default.ReplicationStatusResponse);
+        return ReplicationPayloadResult.Create(
+            HttpContext,
+            status with { Compression = metrics.Summarize() },
+            ReplicationJsonContext.Default.ReplicationStatusResponse,
+            ReplicationWireKind.Control,
+            metrics);
     }
 }

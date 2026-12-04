@@ -5,7 +5,11 @@ using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class GetReplicationSnapshotEndpoint(PeerAuth peerAuth, DocumentEngine engine, ReplicationConfig config) : EndpointWithoutRequest<IResult>
+public sealed class GetReplicationSnapshotEndpoint(
+    PeerAuth peerAuth,
+    DocumentEngine engine,
+    ReplicationConfig config,
+    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
     public const string SnapshotSeqHeader = "X-TerraScale-Snapshot-Seq";
     public const string SnapshotHlcHeader = "X-TerraScale-Snapshot-Hlc";
@@ -41,26 +45,51 @@ public sealed class GetReplicationSnapshotEndpoint(PeerAuth peerAuth, DocumentEn
         }
 
         var destination = Path.Combine(config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid()}.export");
-        var exported = await engine.ExportSnapshotAsync(databaseKey, destination, cancellationToken);
-        return exported switch
+        try
         {
-            SnapshotExported snapshot => Stream(snapshot),
-            SnapshotNotFound missing => PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", $"Database '{missing.DatabaseKey}' not found."),
-            StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
-        };
+            var exported = await engine.ExportSnapshotAsync(databaseKey, destination, cancellationToken);
+            return exported switch
+            {
+                SnapshotExported snapshot => Stream(snapshot),
+                SnapshotNotFound missing => Discard(destination, PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", $"Database '{missing.DatabaseKey}' not found.")),
+                StorageFailure failure => Discard(destination, PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail)),
+            };
+        }
+        catch
+        {
+            PeerHttpClient.DiscardFile(destination);
+            throw;
+        }
+    }
+
+    private static IResult Discard(string path, IResult result)
+    {
+        PeerHttpClient.DiscardFile(path);
+        return result;
     }
 
     private IResult Stream(SnapshotExported snapshot)
     {
-        var stream = new FileStream(
-            snapshot.FilePath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read | FileShare.Delete,
-            81920,
-            FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(
+                snapshot.FilePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                81920,
+                FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Discard(snapshot.FilePath, PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", ex.Message));
+        }
+
         HttpContext.Response.Headers[SnapshotSeqHeader] = snapshot.LastSeq.ToString(CultureInfo.InvariantCulture);
         HttpContext.Response.Headers[SnapshotHlcHeader] = snapshot.MaxHlc.ToString(CultureInfo.InvariantCulture);
-        return Results.File(stream, "application/octet-stream");
+        var compress = ReplicationCompression.AcceptsZstd(HttpContext.Request.Headers.AcceptEncoding)
+            && ReplicationCompression.ShouldCompress(snapshot.SizeBytes);
+        return new ReplicationStreamResult(stream, snapshot.SizeBytes, compress, ReplicationWireKind.Snapshot, metrics);
     }
 }

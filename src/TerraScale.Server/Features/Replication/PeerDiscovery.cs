@@ -1,11 +1,7 @@
-using System.Text.Json;
-
 namespace TerraScale.Server.Features.Replication;
 
 public sealed class PeerDiscovery : IDisposable
 {
-    private static readonly char[] EntrySeparators = [',', '\n', '\r', ';'];
-
     private readonly ReplicationConfig _config;
     private readonly TimeProvider _timeProvider;
     private readonly Lock _gate = new();
@@ -241,100 +237,33 @@ public sealed class PeerDiscovery : IDisposable
 
     private bool TryParseFile(string content, out IReadOnlyList<PeerDescriptor> peers)
     {
-        var trimmed = content.Trim();
-        if (trimmed.Length == 0)
-        {
-            peers = [];
-            return true;
-        }
-
-        if (trimmed[0] is '[' or '{')
-        {
-            return TryParseJson(trimmed, out peers);
-        }
-
-        peers = Parse(trimmed);
-        return true;
-    }
-
-    private bool TryParseJson(string json, out IReadOnlyList<PeerDescriptor> peers)
-    {
-        try
-        {
-            IReadOnlyList<PeerDescriptor>? raw = json[0] == '['
-                ? JsonSerializer.Deserialize(json, ReplicationJsonContext.Default.ListPeerDescriptor)
-                : JsonSerializer.Deserialize(json, ReplicationJsonContext.Default.PeersFileDocument)?.Peers;
-            peers = raw is null ? [] : Normalize(raw);
-            return true;
-        }
-        catch (JsonException)
+        if (!PeerListParser.TryParsePeers(content, out var parsed))
         {
             peers = [];
             return false;
         }
+
+        peers = ExcludeSelf(parsed);
+        return true;
     }
 
-    private List<PeerDescriptor> Parse(string raw)
-    {
-        var trimmed = raw.Trim();
-        if (trimmed.Length > 0 && trimmed[0] is '[' or '{' && TryParseJson(trimmed, out var jsonPeers))
-        {
-            return [.. jsonPeers];
-        }
+    private List<PeerDescriptor> Parse(string raw) => ExcludeSelf(PeerListParser.ParsePeers(raw));
 
-        var candidates = new List<PeerDescriptor>();
-        var entries = trimmed.Split(EntrySeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        for (var i = 0; i < entries.Length; i++)
-        {
-            if (entries[i].StartsWith('#'))
-            {
-                continue;
-            }
-
-            var parts = entries[i].Split('=', 2, StringSplitOptions.TrimEntries);
-            if (parts.Length == 2)
-            {
-                candidates.Add(new PeerDescriptor(parts[0], string.Empty, parts[1]));
-            }
-        }
-
-        return Normalize(candidates);
-    }
-
-    private List<PeerDescriptor> Normalize(IReadOnlyList<PeerDescriptor> raw)
+    private List<PeerDescriptor> ExcludeSelf(IReadOnlyList<PeerDescriptor> raw)
     {
         var peers = new List<PeerDescriptor>(raw.Count);
         for (var i = 0; i < raw.Count; i++)
         {
-            if (raw[i] is not { } candidate || string.IsNullOrWhiteSpace(candidate.Node) || string.IsNullOrWhiteSpace(candidate.Url))
+            if (string.Equals(raw[i].Node, _config.NodeId, StringComparison.Ordinal)
+                || string.Equals(raw[i].Url, _config.PublicUrl, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            var node = candidate.Node.Trim();
-            var url = candidate.Url.Trim().TrimEnd('/');
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-            {
-                continue;
-            }
-
-            if (string.Equals(node, _config.NodeId, StringComparison.Ordinal)
-                || string.Equals(url, _config.PublicUrl, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var region = string.IsNullOrWhiteSpace(candidate.Region) ? DeriveRegion(node) : candidate.Region.Trim();
-            peers.Add(new PeerDescriptor(node, region, url));
+            peers.Add(raw[i]);
         }
 
         return peers;
-    }
-
-    private static string DeriveRegion(string node)
-    {
-        var dash = node.IndexOf('-', StringComparison.Ordinal);
-        return dash > 0 ? node[..dash] : node;
     }
 
     private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError);

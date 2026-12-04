@@ -8,31 +8,46 @@ public sealed class PushReplicationOpsEndpoint(
     PeerAuth peerAuth,
     ReplicationCoordinator coordinator,
     DocumentEngine engine,
-    ReplicationConfig config) : Endpoint<ReplicationPushRequest, IResult>
+    ReplicationConfig config,
+    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
         Post("/internal/replication/push");
         AuthenticateInHandler();
         Tags("Replication");
+        Accepts<ReplicationPushRequest>("application/json");
         Produces<ReplicationPushResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status413PayloadTooLarge);
+        Produces<ReplicationError>(StatusCodes.Status415UnsupportedMediaType);
     }
 
-    public override async ValueTask<IResult> HandleAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var auth = peerAuth.Verify(HttpContext);
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
-            PeerAuthorized => await ApplyAsync(request, cancellationToken),
+            PeerAuthorized => await ReadAndApplyAsync(cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> ReadAndApplyAsync(CancellationToken cancellationToken)
+    {
+        var body = await ReplicationCompression.ReadPushRequestAsync(HttpContext.Request, metrics, cancellationToken);
+        return body switch
+        {
+            ReplicationPushRequest request => await ApplyAsync(request, cancellationToken),
+            ReplicationBodyInvalid invalid => PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_body", invalid.Reason),
+            ReplicationBodyTooLarge tooLarge => PeerAuth.ErrorResult(StatusCodes.Status413PayloadTooLarge, "body_too_large", $"Decoded push body exceeds {tooLarge.LimitBytes} bytes."),
+            ReplicationEncodingUnsupported unsupported => PeerAuth.ErrorResult(StatusCodes.Status415UnsupportedMediaType, "unsupported_encoding", $"Content-Encoding '{unsupported.Encoding}' is not supported; use identity or zstd."),
         };
     }
 
     private async ValueTask<IResult> ApplyAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.SourceNode) || string.Equals(request.SourceNode, config.NodeId, StringComparison.Ordinal))
         {
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_source", "Push source node must be a different peer.");
@@ -48,10 +63,17 @@ public sealed class PushReplicationOpsEndpoint(
             return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
         }
 
-        var applied = await coordinator.ApplyIncomingBatchAsync(request.DatabaseKey, entries, request.SourceNode, cancellationToken);
+        var applied = await coordinator.ApplyIncomingBatchAsync(
+            request.DatabaseKey,
+            entries,
+            request.SourceNode,
+            PeerCursorAdvance.WhenContiguous,
+            request.Skipped,
+            cancellationToken);
         return applied switch
         {
             ApplyRemoteBatchResult result => await RespondAsync(request.DatabaseKey, result, cancellationToken),
+            ApplyRemoteBatchPartial partial => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", partial.Failure.Detail),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
     }
@@ -61,7 +83,8 @@ public sealed class PushReplicationOpsEndpoint(
         var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
         return summary switch
         {
-            DatabaseReplicationSummary found => Results.Json(
+            DatabaseReplicationSummary found => ReplicationPayloadResult.Create(
+                HttpContext,
                 new ReplicationPushResponse(
                     config.NodeId,
                     databaseKey,
@@ -71,7 +94,9 @@ public sealed class PushReplicationOpsEndpoint(
                     result.DeferredCount,
                     found.LastSeq,
                     found.MaxHlc),
-                ReplicationJsonContext.Default.ReplicationPushResponse),
+                ReplicationJsonContext.Default.ReplicationPushResponse,
+                ReplicationWireKind.Control,
+                metrics),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
     }

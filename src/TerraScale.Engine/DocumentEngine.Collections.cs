@@ -43,7 +43,7 @@ public sealed partial class DocumentEngine
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunCreateCollectionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
@@ -67,7 +67,7 @@ public sealed partial class DocumentEngine
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunAddFieldAsync(conn, databaseKey, collectionName, field, cancellationToken).ConfigureAwait(false),
@@ -91,7 +91,7 @@ public sealed partial class DocumentEngine
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunAddRelationAsync(conn, databaseKey, collectionName, relation, cancellationToken).ConfigureAwait(false),
@@ -115,7 +115,7 @@ public sealed partial class DocumentEngine
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunCreateIndexAsync(conn, databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false),
@@ -144,7 +144,7 @@ public sealed partial class DocumentEngine
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunDropIndexAsync(conn, databaseKey, collectionName, indexName, cancellationToken).ConfigureAwait(false),
@@ -167,7 +167,7 @@ public sealed partial class DocumentEngine
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await RunDropCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),

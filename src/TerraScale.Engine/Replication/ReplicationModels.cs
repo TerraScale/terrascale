@@ -133,7 +133,19 @@ public sealed record ApplyRemoteBatchResult(
     long LastProcessedSourceSeq,
     IReadOnlyList<OpLogEntry> AppliedEntries);
 
-public readonly union ApplyRemoteBatchOutcome(ApplyRemoteBatchResult, StorageFailure);
+public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);
+
+public readonly union ApplyRemoteBatchOutcome(ApplyRemoteBatchResult, ApplyRemoteBatchPartial, StorageFailure);
+
+public sealed record OpLogSkip(long Seq, string OpId);
+
+public readonly union ReadOpLogSkipsOutcome(IReadOnlyList<OpLogSkip>, StorageFailure);
+
+public enum PeerCursorAdvance
+{
+    ToLastProcessed,
+    WhenContiguous,
+}
 
 public readonly union ReadOpLogOutcome(IReadOnlyList<OpLogEntry>, StorageFailure);
 
@@ -149,6 +161,8 @@ public readonly union ExportSnapshotOutcome(SnapshotExported, SnapshotNotFound, 
 
 public readonly record struct SnapshotImported(string DatabaseKey, long LastSeq, long MaxHlc);
 
-public readonly union ImportSnapshotOutcome(SnapshotImported, StorageFailure);
+public readonly record struct SnapshotImportRejected(string DatabaseKey, long LocalLastSeq);
+
+public readonly union ImportSnapshotOutcome(SnapshotImported, SnapshotImportRejected, StorageFailure);
 
 public readonly union CheckWatermarkOutcome(bool, StorageFailure);

@@ -15,6 +15,7 @@
     <PackageReference Include="Geralt" />
     <PackageReference Include="libsodium" />
     <PackageReference Include="Ulid" />
+    <PackageReference Include="ZstdSharp.Port" />
     <PackageReference Include="Microsoft.IdentityModel.Tokens" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="Stripe.net" />

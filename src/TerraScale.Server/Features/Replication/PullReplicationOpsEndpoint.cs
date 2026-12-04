@@ -5,7 +5,11 @@ using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class PullReplicationOpsEndpoint(PeerAuth peerAuth, DocumentEngine engine, ReplicationConfig config) : EndpointWithoutRequest<IResult>
+public sealed class PullReplicationOpsEndpoint(
+    PeerAuth peerAuth,
+    DocumentEngine engine,
+    ReplicationConfig config,
+    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
     private const int MaxLimit = 1000;
 
@@ -54,9 +58,7 @@ public sealed class PullReplicationOpsEndpoint(PeerAuth peerAuth, DocumentEngine
 
         if (!engine.ListDatabaseKeys().Contains(databaseKey, StringComparer.Ordinal))
         {
-            return Results.Json(
-                new ReplicationPullResponse(config.NodeId, databaseKey, 0, 0, false, []),
-                ReplicationJsonContext.Default.ReplicationPullResponse);
+            return Respond(new ReplicationPullResponse(config.NodeId, databaseKey, 0, 0, false, []) { OriginMaxHlc = 0 });
         }
 
         var read = await engine.ReadOpLogSinceAsync(databaseKey, since, limit, cancellationToken);
@@ -70,18 +72,27 @@ public sealed class PullReplicationOpsEndpoint(PeerAuth peerAuth, DocumentEngine
     private async ValueTask<IResult> RespondAsync(string databaseKey, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
     {
         var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+        var ownMax = await engine.GetOriginMaxHlcAsync(databaseKey, config.NodeId, cancellationToken);
         return summary switch
         {
-            DatabaseReplicationSummary found => Results.Json(
-                new ReplicationPullResponse(
+            DatabaseReplicationSummary found => ownMax switch
+            {
+                long originMax => Respond(new ReplicationPullResponse(
                     config.NodeId,
                     databaseKey,
                     found.LastSeq,
                     found.MaxHlc,
                     entries.Count > 0 && entries[^1].Seq < found.LastSeq,
-                    entries),
-                ReplicationJsonContext.Default.ReplicationPullResponse),
+                    entries)
+                {
+                    OriginMaxHlc = originMax,
+                }),
+                StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
+            },
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
     }
+
+    private ReplicationPayloadResult Respond(ReplicationPullResponse response) =>
+        ReplicationPayloadResult.Create(HttpContext, response, ReplicationJsonContext.Default.ReplicationPullResponse, ReplicationWireKind.Pull, metrics);
 }

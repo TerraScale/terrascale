@@ -16,9 +16,18 @@ public sealed record ReplicationConfig(
     TimeSpan BookmarkWaitTimeout,
     int PullBatchSize,
     long SnapshotBootstrapThreshold,
-    string TempDirectory)
+    string TempDirectory,
+    long MaxSnapshotBytes,
+    long MaxBlobBytes,
+    TimeSpan RpcTimeout,
+    TimeSpan TransferTimeout,
+    TimeSpan IdleReadTimeout)
 {
     public const int MinimumIntervalMilliseconds = 200;
+
+    public const long DefaultMaxSnapshotBytes = 2L * 1024 * 1024 * 1024;
+
+    public const long DefaultMaxBlobBytes = 512L * 1024 * 1024;
 
     public static ReplicationConfig Load(ServerConfig config)
     {
@@ -39,6 +48,7 @@ public sealed record ReplicationConfig(
 
         var tempDirectory = Path.Combine(config.DataDirectory, ".replication-tmp");
         Directory.CreateDirectory(tempDirectory);
+        SweepTempDirectory(tempDirectory);
 
         return new ReplicationConfig(
             config.Node,
@@ -52,8 +62,33 @@ public sealed record ReplicationConfig(
             TimeSpan.FromSeconds(3),
             256,
             500,
-            tempDirectory);
+            tempDirectory,
+            ReadPositiveLong("TS_REPLICATION_MAX_SNAPSHOT_BYTES", DefaultMaxSnapshotBytes),
+            ReadPositiveLong("TS_REPLICATION_MAX_BLOB_BYTES", DefaultMaxBlobBytes),
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMinutes(30),
+            TimeSpan.FromSeconds(30));
     }
+
+    private static void SweepTempDirectory(string tempDirectory)
+    {
+        foreach (var stale in Directory.EnumerateFiles(tempDirectory, "*", SearchOption.TopDirectoryOnly))
+        {
+            try
+            {
+                File.Delete(stale);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"replication: could not remove stale temp file '{stale}': {ex.Message}");
+            }
+        }
+    }
+
+    private static long ReadPositiveLong(string name, long fallback) =>
+        long.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : fallback;
 
     private static string LoadSecret(ServerConfig config)
     {

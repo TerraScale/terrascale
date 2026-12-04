@@ -9,6 +9,7 @@ public static class ReplicationRegistration
             var replicationConfig = ReplicationConfig.Load(config);
             services.AddSingleton(replicationConfig);
             services.AddSingleton<PeerAuth>();
+            services.AddSingleton<ReplicationWireMetrics>();
             services.AddSingleton<PeerDiscovery>();
             services.AddSingleton<PeerHttpClient>();
             services.AddSingleton<ReplicatedBlobSync>();

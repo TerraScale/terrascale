@@ -1,0 +1,302 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Extensions.Primitives;
+using ZstdSharp;
+
+namespace TerraScale.Server.Features.Replication;
+
+public readonly record struct ReplicationBodyInvalid(string Reason);
+
+public readonly record struct ReplicationBodyTooLarge(long LimitBytes);
+
+public readonly record struct ReplicationEncodingUnsupported(string Encoding);
+
+public readonly union PushBodyOutcome(ReplicationPushRequest, ReplicationBodyInvalid, ReplicationBodyTooLarge, ReplicationEncodingUnsupported);
+
+public readonly record struct DecodedPayload(ReadOnlyMemory<byte> Body, long WireBytes);
+
+public readonly union DecodePayloadOutcome(DecodedPayload, ReplicationBodyInvalid, ReplicationBodyTooLarge);
+
+public enum WireEncoding
+{
+    Identity,
+    Zstd,
+    Unsupported,
+}
+
+public static class ReplicationCompression
+{
+    public const string Encoding = "zstd";
+    public const string CodecName = "zstd-1";
+    public const int Level = 1;
+    public const int ThresholdBytes = 256;
+
+    public const int SniffLength = 16;
+
+    public const long MaxControlBytes = 32L * 1024 * 1024;
+
+    private const int StreamBufferBytes = 81920;
+    private const string IdentityEncoding = "identity";
+
+    private static readonly int MaxPooledCompressors = Math.Max(2, Environment.ProcessorCount);
+    private static readonly ConcurrentBag<Compressor> CompressorPool = [];
+    private static int _pooledCompressors;
+
+    private static readonly HashSet<string> IncompressibleTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "image/heic",
+        "application/gzip",
+        "application/x-gzip",
+        "application/zstd",
+        "application/zip",
+        "application/x-7z-compressed",
+        "application/x-bzip2",
+        "application/x-xz",
+        "application/x-rar-compressed",
+        "application/vnd.rar",
+    };
+
+    public static bool AcceptsZstd(StringValues acceptEncoding)
+    {
+        foreach (var header in acceptEncoding)
+        {
+            if (header is null)
+            {
+                continue;
+            }
+
+            foreach (var token in header.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var parts = token.Split(';', StringSplitOptions.TrimEntries);
+                if (string.Equals(parts[0], Encoding, StringComparison.OrdinalIgnoreCase) && !HasZeroQuality(parts))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static WireEncoding ParseContentEncoding(IEnumerable<string?> contentEncoding)
+    {
+        string? single = null;
+        var count = 0;
+        foreach (var value in contentEncoding)
+        {
+            if (value is null)
+            {
+                continue;
+            }
+
+            foreach (var token in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                count++;
+                single = token;
+            }
+        }
+
+        return count switch
+        {
+            0 => WireEncoding.Identity,
+            1 when string.Equals(single, IdentityEncoding, StringComparison.OrdinalIgnoreCase) => WireEncoding.Identity,
+            1 when string.Equals(single, Encoding, StringComparison.OrdinalIgnoreCase) => WireEncoding.Zstd,
+            _ => WireEncoding.Unsupported,
+        };
+    }
+
+    public static string DescribeEncoding(IEnumerable<string?> contentEncoding) =>
+        string.Join(", ", contentEncoding.Where(static value => value is not null));
+
+    public static bool ShouldCompress(long length) => length >= ThresholdBytes;
+
+    public static bool IsIncompressibleContentType(string contentType)
+    {
+        var mediaType = contentType.Split(';', 2, StringSplitOptions.TrimEntries)[0];
+        return IncompressibleTypes.Contains(mediaType)
+            || mediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
+            || mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string SniffContentType(ReadOnlySpan<byte> head) => head switch
+    {
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [0x89, 0x50, 0x4E, 0x47, ..] => "image/png",
+        [0x47, 0x49, 0x46, 0x38, ..] => "image/gif",
+        [0x52, 0x49, 0x46, 0x46, _, _, _, _, 0x57, 0x45, 0x42, 0x50, ..] => "image/webp",
+        [0x52, 0x49, 0x46, 0x46, _, _, _, _, 0x57, 0x41, 0x56, 0x45, ..] => "audio/wav",
+        [_, _, _, _, 0x66, 0x74, 0x79, 0x70, ..] => "video/mp4",
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => "video/webm",
+        [0x4F, 0x67, 0x67, 0x53, ..] => "audio/ogg",
+        [0x49, 0x44, 0x33, ..] => "audio/mpeg",
+        [0x66, 0x4C, 0x61, 0x43, ..] => "audio/flac",
+        [0x1F, 0x8B, ..] => "application/gzip",
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => "application/zstd",
+        [0x50, 0x4B, 0x03, 0x04, ..] => "application/zip",
+        [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, ..] => "application/x-7z-compressed",
+        [0x42, 0x5A, 0x68, ..] => "application/x-bzip2",
+        [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, ..] => "application/x-xz",
+        [0x52, 0x61, 0x72, 0x21, ..] => "application/vnd.rar",
+        _ => "application/octet-stream",
+    };
+
+    public static bool TryCompressSmaller(byte[] payload, out byte[] compressed)
+    {
+        compressed = payload;
+        if (!ShouldCompress(payload.Length))
+        {
+            return false;
+        }
+
+        var candidate = Compress(payload);
+        if (candidate.Length >= payload.Length)
+        {
+            return false;
+        }
+
+        compressed = candidate;
+        return true;
+    }
+
+    public static byte[] Compress(ReadOnlySpan<byte> payload)
+    {
+        var compressor = RentCompressor();
+        try
+        {
+            return compressor.Wrap(payload).ToArray();
+        }
+        finally
+        {
+            ReturnCompressor(compressor);
+        }
+    }
+
+    public static Stream CreateCompressionStream(Stream destination) =>
+        new CompressionStream(destination, Level, StreamBufferBytes, leaveOpen: true);
+
+    public static Stream CreateDecompressionStream(Stream source) =>
+        new DecompressionStream(source, StreamBufferBytes, checkEndOfStream: true, leaveOpen: true);
+
+    public static async ValueTask<DecodePayloadOutcome> DecodeAsync(
+        Stream source,
+        bool zstdEncoded,
+        long maxDecodedBytes,
+        CancellationToken cancellationToken)
+    {
+        var rented = ArrayPool<byte>.Shared.Rent(StreamBufferBytes);
+        try
+        {
+            await using var counting = new CountingStream(source);
+            await using var decoder = zstdEncoded ? CreateDecompressionStream(counting) : null;
+            Stream input = decoder ?? counting;
+            var buffer = new ArrayBufferWriter<byte>(StreamBufferBytes);
+            int read;
+            while ((read = await input.ReadAsync(rented.AsMemory(0, StreamBufferBytes), cancellationToken)) > 0)
+            {
+                if ((long)buffer.WrittenCount + read > maxDecodedBytes)
+                {
+                    return new ReplicationBodyTooLarge(maxDecodedBytes);
+                }
+
+                buffer.Write(rented.AsSpan(0, read));
+            }
+
+            return new DecodedPayload(buffer.WrittenMemory, counting.BytesRead);
+        }
+        catch (ZstdException ex)
+        {
+            return new ReplicationBodyInvalid($"Invalid zstd payload: {ex.Message}");
+        }
+        catch (EndOfStreamException ex)
+        {
+            return new ReplicationBodyInvalid($"Truncated zstd payload: {ex.Message}");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    public static async ValueTask<PushBodyOutcome> ReadPushRequestAsync(
+        HttpRequest request,
+        ReplicationWireMetrics metrics,
+        CancellationToken cancellationToken)
+    {
+        var encoding = ParseContentEncoding(request.Headers.ContentEncoding);
+        if (encoding == WireEncoding.Unsupported)
+        {
+            return new ReplicationEncodingUnsupported(DescribeEncoding(request.Headers.ContentEncoding));
+        }
+
+        var decoded = await DecodeAsync(request.Body, encoding == WireEncoding.Zstd, MaxControlBytes, cancellationToken);
+        return decoded switch
+        {
+            DecodedPayload payload => ParsePush(payload, metrics),
+            ReplicationBodyInvalid invalid => invalid,
+            ReplicationBodyTooLarge tooLarge => tooLarge,
+        };
+    }
+
+    private static PushBodyOutcome ParsePush(DecodedPayload payload, ReplicationWireMetrics metrics)
+    {
+        metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
+        try
+        {
+            return JsonSerializer.Deserialize(payload.Body.Span, ReplicationJsonContext.Default.ReplicationPushRequest) is { } parsed
+                ? parsed
+                : new ReplicationBodyInvalid("Push body is empty.");
+        }
+        catch (JsonException ex)
+        {
+            return new ReplicationBodyInvalid($"Invalid push body: {ex.Message}");
+        }
+    }
+
+    private static bool HasZeroQuality(string[] parameters)
+    {
+        for (var i = 1; i < parameters.Length; i++)
+        {
+            var pair = parameters[i].Split('=', 2, StringSplitOptions.TrimEntries);
+            if (pair.Length == 2
+                && string.Equals(pair[0], "q", StringComparison.OrdinalIgnoreCase)
+                && double.TryParse(pair[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var quality)
+                && quality <= 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Compressor RentCompressor()
+    {
+        if (CompressorPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledCompressors);
+            return pooled;
+        }
+
+        return new Compressor(Level);
+    }
+
+    private static void ReturnCompressor(Compressor compressor)
+    {
+        if (Interlocked.Increment(ref _pooledCompressors) <= MaxPooledCompressors)
+        {
+            CompressorPool.Add(compressor);
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledCompressors);
+        compressor.Dispose();
+    }
+}

@@ -34,7 +34,7 @@ files=()
 if ((${#roots[@]} > 0)); then
   mapfile -d '' files < <(
     find "${roots[@]}" \
-      \( -name node_modules -o -name bin -o -name obj -o -name .svelte-kit -o -name .wrangler -o -name .terrascale-data \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name .svelte-kit -o -name .wrangler -o -name .terrascale-data \
          -o -path '*/.vitepress/dist' -o -path '*/.vitepress/cache' \) -prune \
       -o -type f -print0
   )
@@ -115,8 +115,8 @@ npm_install() {
   fi
 }
 
-step "server release build"
-dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -warnaserror
+step "solution release build"
+dotnet build TerraScale.slnx -c Release -warnaserror
 
 if [[ -d sdk/dotnet ]]; then
   mapfile -t sdk_projects < <(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print | sort)

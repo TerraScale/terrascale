@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server;
 
@@ -55,7 +56,7 @@ public sealed record ServerConfig(
             : $"http://127.0.0.1:{port}";
 
         var masterKey = LoadOrCreateMasterKey(dataDir);
-        var regions = ParseRegions(region, publicUrl);
+        var regions = ParseRegions(region, node, publicUrl);
         var oidc = new OidcConfig(
             Environment.GetEnvironmentVariable("TS_OIDC_ISSUER") is { Length: > 0 } issuer ? issuer.TrimEnd('/') : publicUrl,
             TimeSpan.FromHours(1),
@@ -106,25 +107,27 @@ public sealed record ServerConfig(
         return generated;
     }
 
-    private static List<RegionPeer> ParseRegions(string localRegion, string localUrl)
+    private static List<RegionPeer> ParseRegions(string localRegion, string localNode, string localUrl)
     {
-        var raw = Environment.GetEnvironmentVariable("TS_PEERS");
         var list = new List<RegionPeer>
         {
-            new(localRegion, localRegion, localUrl, "healthy"),
+            new(localRegion, localNode, localUrl, "healthy"),
         };
 
-        if (raw is { Length: > 0 })
+        if (Environment.GetEnvironmentVariable("TS_PEERS") is not { Length: > 0 } raw)
         {
-            var entries = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            for (var i = 0; i < entries.Length; i++)
+            return list;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal) { localNode };
+        foreach (var peer in PeerListParser.ParsePeers(raw))
+        {
+            if (string.Equals(peer.Url, localUrl, StringComparison.OrdinalIgnoreCase) || !seen.Add(peer.Node))
             {
-                var parts = entries[i].Split('=', 2, StringSplitOptions.TrimEntries);
-                if (parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0 && parts[0] != localRegion)
-                {
-                    list.Add(new RegionPeer(parts[0], parts[0], parts[1].TrimEnd('/'), "healthy"));
-                }
+                continue;
             }
+
+            list.Add(new RegionPeer(peer.Region, peer.Node, peer.Url, "healthy"));
         }
 
         return list;

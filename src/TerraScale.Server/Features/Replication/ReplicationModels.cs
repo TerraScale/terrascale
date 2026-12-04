@@ -17,7 +17,10 @@ public sealed record ReplicationStatusResponse(
     string Region,
     long CurrentHlc,
     IReadOnlyList<PeerSyncState> Peers,
-    IReadOnlyList<DatabaseReplicationSummary> Databases);
+    IReadOnlyList<DatabaseReplicationSummary> Databases)
+{
+    public ReplicationCompressionSummary? Compression { get; init; }
+}
 
 public sealed record ReplicationPullResponse(
     string Node,
@@ -25,12 +28,18 @@ public sealed record ReplicationPullResponse(
     long HighWaterSeq,
     long MaxHlc,
     bool HasMore,
-    IReadOnlyList<OpLogEntry> Entries);
+    IReadOnlyList<OpLogEntry> Entries)
+{
+    public long? OriginMaxHlc { get; init; }
+}
 
 public sealed record ReplicationPushRequest(
     string SourceNode,
     string DatabaseKey,
-    IReadOnlyList<OpLogEntry> Entries);
+    IReadOnlyList<OpLogEntry> Entries)
+{
+    public IReadOnlyList<OpLogSkip>? Skipped { get; init; }
+}
 
 public sealed record ReplicationPushResponse(
     string Node,

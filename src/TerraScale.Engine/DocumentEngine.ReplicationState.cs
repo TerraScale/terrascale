@@ -1,0 +1,252 @@
+using System.Diagnostics;
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public sealed partial class DocumentEngine
+{
+    private static async ValueTask<PeerCursorOutcome> RunGetPeerCursorAsync(
+        SqliteConnection conn,
+        string peerNode,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            return await ReadPeerCursorAsync(conn, peerNode, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask<PeerCursorOutcome> ReadPeerCursorAsync(
+        SqliteConnection conn,
+        string peerNode,
+        CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            "SELECT last_seq FROM _ts_peer_cursors WHERE peer_node = @peer LIMIT 1;",
+            [("@peer", peerNode)],
+            static reader => reader.GetInt64(0),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<long> found when found.Count > 0 => found[0],
+            IReadOnlyList<long> => 0L,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<DatabaseSummaryOutcome> RunGetSummaryAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            return stats switch
+            {
+                OpLogStats s => await ReadSummaryAsync(conn, databaseKey, s, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
+            };
+        }
+    }
+
+    private static async ValueTask<DatabaseSummaryOutcome> ReadSummaryAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        OpLogStats stats,
+        CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            "SELECT peer_node, last_seq, updated_at FROM _ts_peer_cursors ORDER BY peer_node ASC;",
+            [],
+            static reader => new PeerCursor(reader.GetString(0), reader.GetInt64(1), reader.GetString(2)),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<PeerCursor> cursors => new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<PeerCursorOutcome> RunGetOriginMaxHlcAsync(
+        SqliteConnection conn,
+        string originNode,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                "SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1;",
+                [("@origin", originNode)],
+                static reader => reader.GetInt64(0),
+                cancellationToken).ConfigureAwait(false);
+            return rows switch
+            {
+                IReadOnlyList<long> found when found.Count > 0 => found[0],
+                IReadOnlyList<long> => 0L,
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+    }
+
+    private async ValueTask<CheckWatermarkOutcome> RunHasReachedBookmarkAsync(
+        SqliteConnection conn,
+        CausalBookmark bookmark,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                "SELECT max_seq, max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1;",
+                [("@origin", bookmark.OriginNode)],
+                static reader => new OpLogStats(reader.GetInt64(0), reader.GetInt64(1)),
+                cancellationToken).ConfigureAwait(false);
+            return rows switch
+            {
+                IReadOnlyList<OpLogStats> found when found.Count > 0 => HasReached(bookmark, found[0]),
+                IReadOnlyList<OpLogStats> => false,
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+    }
+
+    private bool HasReached(CausalBookmark bookmark, OpLogStats watermark) =>
+        string.Equals(bookmark.OriginNode, nodeId, StringComparison.Ordinal)
+            ? watermark.LastSeq >= bookmark.Seq && watermark.MaxHlc >= bookmark.Hlc
+            : watermark.MaxHlc >= bookmark.Hlc;
+
+    private static async ValueTask<ExportSnapshotOutcome> RunExportSnapshotAsync(
+        SqliteConnection conn,
+        string destinationFilePath,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            return stats switch
+            {
+                OpLogStats s => await BackupSnapshotAsync(conn, destinationFilePath, s, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
+            };
+        }
+    }
+
+    private static async ValueTask<ExportSnapshotOutcome> BackupSnapshotAsync(
+        SqliteConnection conn,
+        string destinationFilePath,
+        OpLogStats stats,
+        CancellationToken cancellationToken)
+    {
+        var backup = await SqliteAdapter.BackupToFileAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false);
+        return backup switch
+        {
+            SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<ImportSnapshotOutcome> FinishImportAsync(string databaseKey, string? sourcePeerNode, CancellationToken cancellationToken)
+    {
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunFinishImportAsync(conn, databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<ImportSnapshotOutcome> RunFinishImportAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string? sourcePeerNode,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var cleared = await SqliteAdapter.ExecuteAsync(
+                conn,
+                transaction: null,
+                "DELETE FROM _ts_peer_cursors WHERE peer_node = @self;",
+                [("@self", nodeId)],
+                cancellationToken).ConfigureAwait(false);
+            if (MapReplicationWriteFailure(cleared) is { } clearFailure)
+            {
+                return clearFailure;
+            }
+
+            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            return stats switch
+            {
+                OpLogStats s => await PersistImportCursorAsync(conn, databaseKey, sourcePeerNode, s, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
+            };
+        }
+    }
+
+    private async ValueTask<ImportSnapshotOutcome> PersistImportCursorAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string? sourcePeerNode,
+        OpLogStats stats,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(sourcePeerNode) || stats.LastSeq <= 0)
+        {
+            return CompleteImport(databaseKey, stats);
+        }
+
+        var failure = await AdvancePeerCursorAsync(conn, sourcePeerNode, stats.LastSeq, cancellationToken).ConfigureAwait(false);
+        return failure is { } failed ? failed : CompleteImport(databaseKey, stats);
+    }
+
+    private SnapshotImported CompleteImport(string databaseKey, OpLogStats stats)
+    {
+        Clock.SeedFrom(stats.MaxHlc);
+        return new SnapshotImported(databaseKey, stats.LastSeq, stats.MaxHlc);
+    }
+
+    private static async ValueTask<OpLogStatsOutcome> ReadOpLogStatsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            ReplicationSchema.StatsSql,
+            [],
+            static reader => new OpLogStats(reader.GetInt64(0), reader.GetInt64(1)),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<OpLogStats> found when found.Count > 0 => found[0],
+            IReadOnlyList<OpLogStats> => new OpLogStats(0, 0),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static StorageFailure? MapReplicationWriteFailure(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => null,
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
+}

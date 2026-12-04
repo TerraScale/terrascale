@@ -3,7 +3,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class GetReplicationBlobEndpoint(PeerAuth peerAuth, FileBlobStore blobs) : EndpointWithoutRequest<IResult>
+public sealed class GetReplicationBlobEndpoint(
+    PeerAuth peerAuth,
+    FileBlobStore blobs,
+    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -15,29 +18,37 @@ public sealed class GetReplicationBlobEndpoint(PeerAuth peerAuth, FileBlobStore 
         Produces<ReplicationError>(StatusCodes.Status404NotFound);
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var auth = peerAuth.Verify(HttpContext);
-        return ValueTask.FromResult(auth switch
+        return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
-            PeerAuthorized => Read(),
-        });
+            PeerAuthorized => await ReadAsync(cancellationToken),
+        };
     }
 
-    private IResult Read()
+    private async ValueTask<IResult> ReadAsync(CancellationToken cancellationToken)
     {
         var projectId = RouteValue("projectId");
         var bucket = RouteValue("bucket");
         var key = RouteValue("key");
-        var opened = blobs.OpenRead(projectId, bucket, key);
+        var opened = await blobs.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken);
         return opened switch
         {
-            Stream stream => Results.File(stream, "application/octet-stream"),
+            OpenedBlob blob => Stream(blob),
             BlobNotFound => PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{key}' not found."),
             BlobInvalidKey invalid => PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             BlobIoFailure io => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
+    }
+
+    private ReplicationStreamResult Stream(OpenedBlob blob)
+    {
+        var compress = ReplicationCompression.AcceptsZstd(HttpContext.Request.Headers.AcceptEncoding)
+            && ReplicationCompression.ShouldCompress(blob.Length)
+            && !ReplicationCompression.IsIncompressibleContentType(ReplicationCompression.SniffContentType(blob.Head));
+        return new ReplicationStreamResult(blob.Content, blob.Length, compress, ReplicationWireKind.Blob, metrics);
     }
 
     private string RouteValue(string name) =>
