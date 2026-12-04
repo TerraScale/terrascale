@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -10,9 +12,13 @@ public readonly record struct MonthlyRequestsRecorded(string ProjectId, string P
 
 public readonly union RequestsIncrementOutcome(MonthlyRequestsRecorded, BillingStorageError);
 
-public sealed partial class BillingStore
+public sealed partial class BillingStore : IDisposable
 {
-    private const int MaxRequestIncrementAttempts = 4;
+    private const string UsageRequestsCol = "usage_requests";
+
+    private readonly SemaphoreSlim _requestsGate = new(1, 1);
+
+    public void Dispose() => _requestsGate.Dispose();
 
     private sealed record UsageDraft(
         string ProjectId,
@@ -23,7 +29,8 @@ public sealed partial class BillingStore
         long Buckets,
         string[] BucketIds,
         long Objects,
-        long StorageBytes);
+        long StorageBytes,
+        long NodeRequests);
 
     public async ValueTask<ProjectUsageOutcome> GetProjectUsageAsync(
         string projectId,
@@ -50,89 +57,83 @@ public sealed partial class BillingStore
             return new BillingStorageError("Request count delta must not be negative.");
         }
 
-        return await IncrementRequestsAttemptAsync(projectId, period, delta, attempt: 1, cancellationToken);
-    }
-
-    private async ValueTask<RequestsIncrementOutcome> IncrementRequestsAttemptAsync(
-        string projectId,
-        string period,
-        long delta,
-        int attempt,
-        CancellationToken cancellationToken)
-    {
-        var found = await engine.QueryAsync(
-            Db,
-            UsageCol,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("period", period)]),
-                Limit: 1),
-            cancellationToken);
-        return found switch
+        await _requestsGate.WaitAsync(cancellationToken);
+        try
         {
-            QueryResponse r when r.Items.Count == 1 => await WriteRequestsAsync(
-                projectId,
-                period,
-                delta,
-                attempt,
-                await engine.UpdateDocumentAsync(
-                    Db,
-                    UsageCol,
-                    r.Items[0].Id,
-                    BuildObject(writer => writer.WriteNumber("requests_count", RequiredLong(r.Items[0].Data, "requests_count") + delta)),
-                    partial: true,
-                    cancellationToken: cancellationToken),
-                cancellationToken),
-            QueryResponse => await WriteRequestsAsync(
-                projectId,
-                period,
-                delta,
-                attempt,
-                await engine.InsertDocumentAsync(
-                    Db,
-                    UsageCol,
-                    BuildObject(writer =>
-                    {
-                        writer.WriteString("project_id", projectId);
-                        writer.WriteString("period", period);
-                        writer.WriteNumber("requests_count", delta);
-                        writer.WriteNumber("storage_bytes", 0L);
-                    }),
-                    cancellationToken: cancellationToken),
-                cancellationToken),
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
-        };
+            var bucketId = RequestsBucketId(projectId, period, engine.NodeId);
+            var found = await engine.GetDocumentAsync(Db, UsageRequestsCol, bucketId, cancellationToken: cancellationToken);
+            return found switch
+            {
+                StoredDocument bucket => ToRequestsOutcome(
+                    projectId,
+                    period,
+                    await engine.UpdateDocumentAsync(
+                        Db,
+                        UsageRequestsCol,
+                        bucketId,
+                        BuildObject(writer => writer.WriteNumber("requests_count", RequiredLong(bucket.Data, "requests_count") + delta)),
+                        partial: true,
+                        cancellationToken: cancellationToken)),
+                DocumentNotFound => ToRequestsOutcome(
+                    projectId,
+                    period,
+                    await engine.InsertDocumentAsync(
+                        Db,
+                        UsageRequestsCol,
+                        BuildObject(writer =>
+                        {
+                            writer.WriteString("project_id", projectId);
+                            writer.WriteString("period", period);
+                            writer.WriteString("node_id", engine.NodeId);
+                            writer.WriteNumber("requests_count", delta);
+                        }),
+                        bucketId,
+                        cancellationToken)),
+                CollectionNotFound nf => Failed(nf),
+                EngineValidationFailure v => Failed(v),
+                StorageFailure s => Failed(s),
+            };
+        }
+        finally
+        {
+            _requestsGate.Release();
+        }
     }
 
-    private async ValueTask<RequestsIncrementOutcome> WriteRequestsAsync(
-        string projectId,
-        string period,
-        long delta,
-        int attempt,
-        WriteDocumentOutcome write,
-        CancellationToken cancellationToken) =>
+    public static string RequestsBucketId(string projectId, string period, string nodeId)
+    {
+        var node = Identifiers.IsValidDocumentId(nodeId) && nodeId.Length <= 64
+            ? nodeId
+            : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(nodeId)))[..32];
+        return $"{projectId}_{period}_{node}";
+    }
+
+    private static RequestsIncrementOutcome ToRequestsOutcome(string projectId, string period, WriteDocumentOutcome write) =>
         write switch
         {
             StoredDocument doc => new MonthlyRequestsRecorded(projectId, period, RequiredLong(doc.Data, "requests_count")),
-            UniqueConstraintFailure u => await RetryIncrementAsync(projectId, period, delta, attempt, u.Detail, cancellationToken),
-            DocumentNotFound dnf => await RetryIncrementAsync(projectId, period, delta, attempt, Failed(dnf).Message, cancellationToken),
+            UniqueConstraintFailure u => Failed(u),
+            DocumentNotFound dnf => Failed(dnf),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             ForeignKeyFailure fk => Failed(fk),
             StorageFailure s => Failed(s),
         };
 
-    private async ValueTask<RequestsIncrementOutcome> RetryIncrementAsync(
-        string projectId,
-        string period,
-        long delta,
-        int attempt,
-        string detail,
-        CancellationToken cancellationToken) =>
-        attempt < MaxRequestIncrementAttempts
-            ? await IncrementRequestsAttemptAsync(projectId, period, delta, attempt + 1, cancellationToken)
-            : new BillingStorageError($"Concurrent usage write did not settle: {detail}");
+    private async ValueTask<ProjectUsageOutcome> SumNodeRequestsAsync(UsageDraft draft, CancellationToken cancellationToken)
+    {
+        var request = new AggregateRequest(
+            Where: new FilterNode(FilterOperator.And, Children: [Eq("project_id", draft.ProjectId), Eq("period", draft.Period)]),
+            Metrics: [new AggregateMetric("requests", AggregateFunction.Sum, "requests_count")]);
+        var res = await engine.AggregateAsync(Db, UsageRequestsCol, request, cancellationToken);
+        return res switch
+        {
+            AggregateResponse r => await RecordUsageAsync(draft with { NodeRequests = AggregateLong(r, "requests") }, cancellationToken),
+            CollectionNotFound => await RecordUsageAsync(draft, cancellationToken),
+            EngineValidationFailure v => Failed(v),
+            StorageFailure s => Failed(s),
+        };
+    }
 
     private UsageDraft NewUsageDraft(string projectId, SubscriptionInfo subscription) =>
         new(
@@ -144,7 +145,8 @@ public sealed partial class BillingStore
             Buckets: 0,
             BucketIds: [],
             Objects: 0,
-            StorageBytes: 0);
+            StorageBytes: 0,
+            NodeRequests: 0);
 
     private async ValueTask<ProjectUsageOutcome> CountDatabasesAsync(UsageDraft draft, CancellationToken cancellationToken)
     {
@@ -184,7 +186,7 @@ public sealed partial class BillingStore
     {
         if (offset >= draft.BucketIds.Length)
         {
-            return await RecordUsageAsync(draft, cancellationToken);
+            return await SumNodeRequestsAsync(draft, cancellationToken);
         }
         var chunk = draft.BucketIds.AsSpan(offset, Math.Min(QueryLimits.MaxInValues, draft.BucketIds.Length - offset)).ToArray();
         var request = new AggregateRequest(
@@ -301,7 +303,7 @@ public sealed partial class BillingStore
             ToInt(draft.Objects),
             draft.StorageBytes,
             ToInt(draft.ApiKeys),
-            monthlyRequests,
+            monthlyRequests + draft.NodeRequests,
             draft.Subscription.Limits);
 
     private static long AggregateLong(AggregateResponse response, string metric) =>

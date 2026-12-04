@@ -21,6 +21,10 @@ public sealed partial class WebhookStore(DocumentEngine engine)
 
     public const int MaxListed = 200;
 
+    public const string RecentDeliveriesIndex = "webhook_deliveries_recent";
+
+    public const string PruneDeliveriesIndex = "webhook_deliveries_prune";
+
     public const int CacheCapacity = BoundedLruCache<WebhookRecord[]>.DefaultCapacity;
 
     private readonly Lock _cacheGate = new();
@@ -41,6 +45,14 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         if (deliveries is { } deliveriesFailure)
         {
             return deliveriesFailure;
+        }
+
+        foreach (var index in DeliveryIndexes())
+        {
+            if (await EnsureIndexAsync(DeliveriesCollection, index, cancellationToken) is { } indexFailure)
+            {
+                return indexFailure;
+            }
         }
 
         InvalidateAll();
@@ -150,18 +162,37 @@ public sealed partial class WebhookStore(DocumentEngine engine)
 
     public async ValueTask<WebhookRecordsOutcome> ListWebhookRecordsAsync(string projectId, CancellationToken cancellationToken)
     {
-        var listed = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            WebhooksCollection,
-            new QueryRequest(Where: Eq("project_id", projectId), Limit: MaxListed),
-            cancellationToken);
-        return listed switch
+        var records = new List<WebhookRecord>();
+        while (true)
         {
-            QueryResponse response => response.Items.Select(ToWebhook).ToArray(),
-            CollectionNotFound => Array.Empty<WebhookRecord>(),
-            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
-            StorageFailure s => new WebhookStorageFailure(s.Detail),
-        };
+            var listed = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                WebhooksCollection,
+                new QueryRequest(Where: Eq("project_id", projectId), Sort: [new SortSpec("id")], Limit: MaxListed, Offset: records.Count),
+                cancellationToken);
+            var page = listed switch
+            {
+                QueryResponse response => (WebhookRecordsOutcome)response.Items.Select(ToWebhook).ToArray(),
+                CollectionNotFound => Array.Empty<WebhookRecord>(),
+                EngineValidationFailure v => new WebhookStorageFailure(v.Message),
+                StorageFailure s => new WebhookStorageFailure(s.Detail),
+            };
+            var items = page switch
+            {
+                IReadOnlyList<WebhookRecord> found => found,
+                WebhookStorageFailure => null,
+            };
+            if (items is null)
+            {
+                return page;
+            }
+
+            records.AddRange(items);
+            if (items.Count < MaxListed)
+            {
+                return records.ToArray();
+            }
+        }
     }
 
     public async ValueTask<WebhookCountOutcome> CountWebhooksAsync(string projectId, CancellationToken cancellationToken)
@@ -247,6 +278,38 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         };
     }
 
+    private async ValueTask<WebhookStorageFailure?> EnsureIndexAsync(string collection, IndexDefinition index, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, collection, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Indexes.Any(candidate => string.Equals(candidate.Name, index.Name, StringComparison.Ordinal)),
+            CollectionNotFound => false,
+            StorageFailure => false,
+        };
+        if (present)
+        {
+            return null;
+        }
+
+        var created = await engine.CreateIndexAsync(SystemStore.SystemDb, collection, new CreateIndexRequest(index.Name, index.Fields, index.Unique), cancellationToken);
+        return created switch
+        {
+            CollectionDefinition => null,
+            CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing."),
+            EngineValidationFailure v => new WebhookStorageFailure($"Invalid {index.Name} index: {v.Message}"),
+            UniqueConstraintFailure u => new WebhookStorageFailure(u.Detail),
+            ForeignKeyFailure fk => new WebhookStorageFailure(fk.Detail),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    private static IndexDefinition[] DeliveryIndexes() =>
+    [
+        new IndexDefinition(RecentDeliveriesIndex, ["webhook_id", "id"]),
+        new IndexDefinition(PruneDeliveriesIndex, ["status", "updatedAt"]),
+    ];
+
     private static CreateCollectionRequest WebhooksDefinition() => new(
         WebhooksCollection,
         CollectionMode.Schema,
@@ -295,6 +358,7 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         [
             new IndexDefinition("webhook_deliveries_webhook", ["webhook_id"]),
             new IndexDefinition("webhook_deliveries_due", ["origin_node", "status", "next_attempt_at"]),
+            .. DeliveryIndexes(),
         ]);
 
     public static string FormatTimestamp(DateTimeOffset value) =>

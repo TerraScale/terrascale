@@ -12,6 +12,10 @@ public sealed class RequestAuth(SystemStore systemStore)
 {
     public const string SessionCookieName = "ts_session";
 
+    public const string AnalyticsProjectItem = "ts.analytics.project";
+
+    public const string AnalyticsDatabaseItem = "ts.analytics.database";
+
     public async ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
     {
         var token = ExtractToken(context);
@@ -27,8 +31,9 @@ public sealed class RequestAuth(SystemStore systemStore)
         string projectId,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var caller = await ResolveCallerAsync(context, cancellationToken);
-        return caller switch
+        ProjectAccessOutcome access = caller switch
         {
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
             AuthenticatedApiKey key when key.ProjectId != projectId =>
@@ -36,6 +41,23 @@ public sealed class RequestAuth(SystemStore systemStore)
             AuthenticatedApiKey => await LookupProjectForAccessAsync(projectId, ownerId: null, cancellationToken),
             AuthenticatedUser user => await LookupProjectForAccessAsync(projectId, user.UserId, cancellationToken),
         };
+        return access switch
+        {
+            AuthorizedProjectAccess granted => Stamp(context, granted),
+            AccessDenied denied => denied,
+        };
+    }
+
+    public static void MarkAuthorizedDatabase(HttpContext context, string database)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.Items[AnalyticsDatabaseItem] = database;
+    }
+
+    private static AuthorizedProjectAccess Stamp(HttpContext context, AuthorizedProjectAccess granted)
+    {
+        context.Items[AnalyticsProjectItem] = granted.Project.Id;
+        return granted;
     }
 
     public static string? ExtractToken(HttpContext context)

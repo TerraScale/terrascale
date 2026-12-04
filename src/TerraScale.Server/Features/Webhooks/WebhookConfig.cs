@@ -9,7 +9,8 @@ public sealed record WebhookConfig(
     int MaxAttempts,
     TimeSpan BaseRetryDelay,
     TimeSpan PollInterval,
-    int MaxPerProject)
+    int MaxPerProject,
+    int DeliveryRetentionDays = WebhookConfig.DefaultDeliveryRetentionDays)
 {
     public const int DefaultMaxConcurrency = 8;
 
@@ -27,6 +28,12 @@ public sealed record WebhookConfig(
 
     public const int DefaultMaxPerProject = 50;
 
+    public const int DefaultDeliveryRetentionDays = 14;
+
+    public const int MinDeliveryRetentionDays = 1;
+
+    public TimeSpan DeliveryRetention => TimeSpan.FromDays(DeliveryRetentionDays);
+
     public static WebhookConfig Default { get; } = new(
         false,
         DefaultMaxConcurrency,
@@ -34,7 +41,8 @@ public sealed record WebhookConfig(
         DefaultMaxAttempts,
         TimeSpan.FromSeconds(DefaultBaseRetrySeconds),
         TimeSpan.FromMilliseconds(DefaultPollIntervalMs),
-        DefaultMaxPerProject);
+        DefaultMaxPerProject,
+        DefaultDeliveryRetentionDays);
 
     public static WebhookConfig FromEnvironment() => new(
         ReadBool("TS_WEBHOOKS_ALLOW_LOOPBACK"),
@@ -43,7 +51,8 @@ public sealed record WebhookConfig(
         Math.Max(1, ReadInt("TS_WEBHOOKS_MAX_ATTEMPTS", DefaultMaxAttempts)),
         TimeSpan.FromSeconds(Math.Max(MinBaseRetrySeconds, ReadInt("TS_WEBHOOKS_BASE_RETRY_SECONDS", DefaultBaseRetrySeconds))),
         TimeSpan.FromMilliseconds(Math.Max(MinPollIntervalMs, ReadInt("TS_WEBHOOKS_POLL_INTERVAL_MS", DefaultPollIntervalMs))),
-        Math.Max(1, ReadInt("TS_WEBHOOKS_MAX_PER_PROJECT", DefaultMaxPerProject)));
+        Math.Max(1, ReadInt("TS_WEBHOOKS_MAX_PER_PROJECT", DefaultMaxPerProject)),
+        Math.Max(MinDeliveryRetentionDays, ReadInt("TS_WEBHOOKS_DELIVERY_RETENTION_DAYS", DefaultDeliveryRetentionDays)));
 
     private static int ReadInt(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)

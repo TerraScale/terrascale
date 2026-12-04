@@ -38,29 +38,34 @@ public sealed partial class MetricsFlushWorker(
         try
         {
             var outcome = await store.FlushAsync(cancellationToken);
-            switch (outcome)
+            await (outcome switch
             {
-                case AnalyticsFlushed flushed:
-                    Interlocked.Increment(ref _flushes);
-                    await MeterBillingAsync(flushed.ProjectRequests, cancellationToken);
-                    await PruneIfDueAsync(cancellationToken);
-                    if (flushed.ProjectRequests.Count > 0)
-                    {
-                        aggregator.NotifyFlushed(flushed.ProjectRequests.Keys);
-                    }
-
-                    break;
-                case AnalyticsStorageFailure failure:
-                    LogFlushFailed(logger, failure.Message);
-                    break;
-            }
-
+                AnalyticsFlushed flushed => AfterFlushAsync(flushed, cancellationToken),
+                AnalyticsStorageFailure failure => FlushFailed(failure),
+            });
             return outcome;
         }
         finally
         {
             _flushGate.Release();
         }
+    }
+
+    private async ValueTask AfterFlushAsync(AnalyticsFlushed flushed, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _flushes);
+        await MeterBillingAsync(flushed.ProjectRequests, cancellationToken);
+        await PruneIfDueAsync(cancellationToken);
+        if (flushed.ProjectRequests.Count > 0)
+        {
+            aggregator.NotifyFlushed(flushed.ProjectRequests.Keys);
+        }
+    }
+
+    private ValueTask FlushFailed(AnalyticsStorageFailure failure)
+    {
+        LogFlushFailed(logger, failure.Message);
+        return ValueTask.CompletedTask;
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -70,13 +75,14 @@ public sealed partial class MetricsFlushWorker(
         try
         {
             var outcome = await FlushNowAsync(timeout.Token);
-            switch (outcome)
+            AnalyticsFlushed? persisted = outcome switch
             {
-                case AnalyticsFlushed flushed:
-                    LogShutdownFlush(logger, flushed.Requests, flushed.Buckets);
-                    break;
-                case AnalyticsStorageFailure:
-                    break;
+                AnalyticsFlushed flushed => flushed,
+                AnalyticsStorageFailure => null,
+            };
+            if (persisted is { } done)
+            {
+                LogShutdownFlush(logger, done.Requests, done.Buckets);
             }
         }
         catch (OperationCanceledException)
@@ -142,17 +148,20 @@ public sealed partial class MetricsFlushWorker(
         foreach (var (projectId, pending) in _billingBacklog.ToArray())
         {
             var recorded = await billing.IncrementMonthlyRequestsAsync(projectId, period, pending.Requests, cancellationToken);
-            switch (recorded)
+            var failure = recorded switch
             {
-                case MonthlyRequestsRecorded:
-                    _billingBacklog.Remove(projectId);
-                    Interlocked.Add(ref _billedRequests, pending.Requests);
-                    break;
-                case BillingStorageError error:
-                    Interlocked.Increment(ref _billingFailures);
-                    RetainOrDrop(projectId, pending, error.Message);
-                    break;
+                MonthlyRequestsRecorded => null,
+                BillingStorageError error => error.Message,
+            };
+            if (failure is null)
+            {
+                _billingBacklog.Remove(projectId);
+                Interlocked.Add(ref _billedRequests, pending.Requests);
+                continue;
             }
+
+            Interlocked.Increment(ref _billingFailures);
+            RetainOrDrop(projectId, pending, failure);
         }
     }
 
@@ -180,16 +189,18 @@ public sealed partial class MetricsFlushWorker(
 
         _lastPrune = now;
         var pruned = await store.PruneAsync(cancellationToken);
-        switch (pruned)
+        var (removed, failure) = pruned switch
         {
-            case AnalyticsFlushed { Buckets: > 0 } removed:
-                LogPruned(logger, removed.Buckets);
-                break;
-            case AnalyticsFlushed:
-                break;
-            case AnalyticsStorageFailure failure:
-                LogFlushFailed(logger, failure.Message);
-                break;
+            AnalyticsFlushed flushed => (flushed.Buckets, (string?)null),
+            AnalyticsStorageFailure failed => (0, failed.Message),
+        };
+        if (failure is not null)
+        {
+            LogFlushFailed(logger, failure);
+        }
+        else if (removed > 0)
+        {
+            LogPruned(logger, removed);
         }
     }
 

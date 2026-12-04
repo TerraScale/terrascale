@@ -228,7 +228,13 @@ public static class LatencyHistogram
     public static LatencyStats Stats(MetricTotals totals)
     {
         ArgumentNullException.ThrowIfNull(totals);
-        var avg = totals.Requests == 0 ? 0 : Round(totals.LatencySumUs / 1000.0 / totals.Requests);
+        var timed = 0L;
+        for (var i = 0; i < totals.Histogram.Length; i++)
+        {
+            timed += totals.Histogram[i];
+        }
+
+        var avg = timed == 0 ? 0 : Round(totals.LatencySumUs / 1000.0 / timed);
         return new LatencyStats(
             Percentile(totals.Histogram, 0.50),
             Percentile(totals.Histogram, 0.95),

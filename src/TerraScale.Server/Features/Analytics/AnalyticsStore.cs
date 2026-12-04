@@ -76,7 +76,6 @@ public sealed partial class AnalyticsStore(
                         """
                         DELETE FROM metrics_1m WHERE bucket_epoch < @minuteCutoff;
                         DELETE FROM metrics_1h WHERE bucket_epoch < @hourCutoff;
-                        DELETE FROM storage_snapshots WHERE bucket_epoch < @hourCutoff;
                         """;
                     command.Parameters.AddWithValue("@minuteCutoff", minuteCutoff);
                     command.Parameters.AddWithValue("@hourCutoff", hourCutoff);
@@ -319,14 +318,7 @@ public sealed partial class AnalyticsStore(
             PRAGMA busy_timeout = 5000;
             {RollupTableSql(AnalyticsWindow.MinuteTable, histogram.ToString())}
             {RollupTableSql(AnalyticsWindow.HourTable, histogram.ToString())}
-            CREATE TABLE IF NOT EXISTS storage_snapshots (
-                bucket_epoch INTEGER NOT NULL,
-                project_id TEXT NOT NULL,
-                hot_db_bytes INTEGER NOT NULL DEFAULT 0,
-                cold_db_bytes INTEGER NOT NULL DEFAULT 0,
-                blob_bytes INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (bucket_epoch, project_id)
-            ) WITHOUT ROWID;
+            DROP TABLE IF EXISTS storage_snapshots;
             """;
     }
 

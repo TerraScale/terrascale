@@ -13,79 +13,75 @@ public sealed partial class AnalyticsStore
 
     private const int ColdStatePageSize = 1000;
 
+    private const string DatabasesCollection = "databases";
+
+    private const int DatabasePageSize = 200;
+
     public async ValueTask<StorageBreakdownOutcome> ComputeStorageAsync(string projectId, CancellationToken cancellationToken)
     {
-        var databases = await systemStore.ListDatabasesAsync(projectId, cancellationToken);
-        return databases switch
+        var names = new List<string>();
+        while (true)
         {
-            IReadOnlyList<DatabaseInfo> list => await ComputeFromDatabasesAsync(projectId, list, cancellationToken),
-            SystemStorageError error => new AnalyticsStorageFailure(error.Message),
-        };
+            var page = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                DatabasesCollection,
+                new QueryRequest(
+                    Where: new FilterNode(FilterOperator.Eq, "project_id", JsonSerializer.SerializeToElement(projectId, ServerJson.Options)),
+                    Sort: [new SortSpec("id")],
+                    Select: ["name"],
+                    Limit: DatabasePageSize,
+                    Offset: names.Count),
+                cancellationToken);
+            var (batch, failure) = page switch
+            {
+                QueryResponse response => (response.Items.Select(static item => SystemDocuments.ReadRequiredString(item, "name")).ToArray(), (AnalyticsStorageFailure?)null),
+                CollectionNotFound => ([], null),
+                EngineValidationFailure v => ([], new AnalyticsStorageFailure(v.Message)),
+                StorageFailure s => ([], new AnalyticsStorageFailure(s.Detail)),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
+            }
+
+            names.AddRange(batch);
+            if (batch.Length < DatabasePageSize)
+            {
+                return await ComputeFromDatabasesAsync(projectId, names, cancellationToken);
+            }
+        }
     }
 
-    public async ValueTask<AnalyticsFlushOutcome> RecordStorageSnapshotAsync(
-        string projectId,
-        StorageBreakdown storage,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(storage);
-        var bucket = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 3600);
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            return await ExecuteAsync<AnalyticsFlushOutcome>(
-                async (conn, ct) =>
-                {
-                    await using var command = conn.CreateCommand();
-                    command.CommandText =
-                        """
-                        INSERT INTO storage_snapshots (bucket_epoch, project_id, hot_db_bytes, cold_db_bytes, blob_bytes)
-                        VALUES (@bucket, @project, @hot, @cold, @blob)
-                        ON CONFLICT(bucket_epoch, project_id) DO UPDATE SET
-                            hot_db_bytes = excluded.hot_db_bytes,
-                            cold_db_bytes = excluded.cold_db_bytes,
-                            blob_bytes = excluded.blob_bytes;
-                        """;
-                    command.Parameters.AddWithValue("@bucket", bucket);
-                    command.Parameters.AddWithValue("@project", projectId);
-                    command.Parameters.AddWithValue("@hot", storage.HotDbBytes);
-                    command.Parameters.AddWithValue("@cold", storage.ColdDbBytes);
-                    command.Parameters.AddWithValue("@blob", storage.BlobBytes);
-                    var rows = await command.ExecuteNonQueryAsync(ct);
-                    return new AnalyticsFlushed(rows, 0, new Dictionary<string, long>(StringComparer.Ordinal));
-                },
-                static failure => failure,
-                cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+    public static long DatabaseFileBytes(string path) => FileBytes(path) + FileBytes(path + "-wal");
 
     private async ValueTask<StorageBreakdownOutcome> ComputeFromDatabasesAsync(
         string projectId,
-        IReadOnlyList<DatabaseInfo> databases,
+        List<string> databaseNames,
         CancellationToken cancellationToken)
     {
         var projectKeys = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < databases.Count; i++)
+        for (var i = 0; i < databaseNames.Count; i++)
         {
-            projectKeys.Add(SystemStore.ProjectDbKey(projectId, databases[i].Name));
+            projectKeys.Add(SystemStore.ProjectDbKey(projectId, databaseNames[i]));
         }
 
-        long hotBytes = 0;
-        var hotKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (databaseKey, _, diskBytes) in engine.ListHotDatabases())
+        var resident = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (databaseKey, _, _) in engine.ListHotDatabases())
         {
-            if (projectKeys.Contains(databaseKey))
+            resident.Add(databaseKey);
+        }
+
+        var coldStates = await ListColdStatesAsync(projectId, projectKeys, resident, cancellationToken);
+        long hotBytes = 0;
+        foreach (var databaseKey in projectKeys)
+        {
+            if (!coldStates.ContainsKey(databaseKey))
             {
-                hotBytes += Math.Max(0, diskBytes);
-                hotKeys.Add(databaseKey);
+                hotBytes += DatabaseFileBytes(engine.ResolveDatabasePath(databaseKey));
             }
         }
 
-        var coldBytes = await SumColdBytesAsync(projectId, projectKeys, hotKeys, cancellationToken);
+        var coldBytes = coldStates.Values.Sum();
         var blobs = await SumBlobBytesAsync(projectId, cancellationToken);
         return blobs switch
         {
@@ -94,27 +90,41 @@ public sealed partial class AnalyticsStore
         };
     }
 
-    private async ValueTask<long> SumColdBytesAsync(
+    private async ValueTask<Dictionary<string, long>> ListColdStatesAsync(
         string projectId,
         HashSet<string> projectKeys,
-        HashSet<string> hotKeys,
+        HashSet<string> resident,
         CancellationToken cancellationToken)
     {
+        var cold = new Dictionary<string, long>(StringComparer.Ordinal);
         if (tiering is null)
         {
-            return 0;
+            return cold;
         }
 
         var states = await tiering.ListPageByProjectAsync(projectId, ColdStatePageSize, cancellationToken);
-        return states switch
+        var list = states switch
         {
-            IReadOnlyList<DatabaseStorageState> list => list
-                .Where(state => string.Equals(state.Tier, StorageTier.Cold, StringComparison.Ordinal)
-                    && projectKeys.Contains(state.DatabaseKey)
-                    && !hotKeys.Contains(state.DatabaseKey))
-                .Sum(static state => Math.Max(0, state.CompressedBytes)),
-            TierStorageFailure => 0,
+            IReadOnlyList<DatabaseStorageState> found => found,
+            TierStorageFailure => [],
         };
+        foreach (var state in list)
+        {
+            if (string.Equals(state.Tier, StorageTier.Cold, StringComparison.Ordinal)
+                && projectKeys.Contains(state.DatabaseKey)
+                && !resident.Contains(state.DatabaseKey))
+            {
+                cold[state.DatabaseKey] = Math.Max(0, state.CompressedBytes);
+            }
+        }
+
+        return cold;
+    }
+
+    private static long FileBytes(string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists ? info.Length : 0;
     }
 
     private async ValueTask<BlobBytesOutcome> SumBlobBytesAsync(string projectId, CancellationToken cancellationToken)
@@ -144,14 +154,17 @@ public sealed partial class AnalyticsStore
                 EngineValidationFailure v => new AnalyticsStorageFailure(v.Message),
                 StorageFailure s => new AnalyticsStorageFailure(s.Detail),
             };
-            switch (step)
+            var (bytes, failure) = step switch
             {
-                case long bytes:
-                    total += bytes;
-                    break;
-                case AnalyticsStorageFailure failure:
-                    return failure;
+                long sum => (sum, (AnalyticsStorageFailure?)null),
+                AnalyticsStorageFailure failed => (0L, failed),
+            };
+            if (failure is { } stopped)
+            {
+                return stopped;
             }
+
+            total += bytes;
         }
 
         return total;

@@ -12,7 +12,8 @@ internal static class ReplicationSchema
             collection TEXT NOT NULL,
             doc_id TEXT,
             payload TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            superseded INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_origin_hlc ON _ts_oplog (origin_node, hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_hlc ON _ts_oplog (hlc);
@@ -56,6 +57,12 @@ internal static class ReplicationSchema
         WHERE excluded.hlc > _ts_db_tombstones.hlc
            OR (excluded.hlc = _ts_db_tombstones.hlc AND excluded.origin_node > _ts_db_tombstones.origin_node);
         """;
+
+    public const string SupersededColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_oplog') WHERE name = 'superseded';";
+
+    public const string AddSupersededColumnSql = "ALTER TABLE _ts_oplog ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;";
+
+    public const string MarkSupersededSql = "UPDATE _ts_oplog SET superseded = 1 WHERE seq = @seq;";
 
     public const string MaxHlcSql = "SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog;";
 

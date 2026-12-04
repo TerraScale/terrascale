@@ -150,7 +150,7 @@ public sealed class RealtimeStreamSession(
         {
             return;
         }
-        catch (IOException) when (cancellationToken.IsCancellationRequested)
+        catch (IOException)
         {
             return;
         }
@@ -164,42 +164,45 @@ public sealed class RealtimeStreamSession(
     private async ValueTask<bool> CatchUpAsync(SseClient sse, long cursor, CancellationToken cancellationToken)
     {
         var limit = hub.Config.MaxCatchup;
-        var read = await engine.ReadOpLogForCollectionSinceAsync(databaseKey, collection, cursor, limit, cancellationToken);
-        switch (read)
+        var probe = limit < int.MaxValue ? limit + 1 : limit;
+        var read = await engine.ReadOpLogForCollectionSinceAsync(databaseKey, collection, cursor, probe, cancellationToken);
+        return read switch
         {
-            case IReadOnlyList<OpLogEntry> entries:
-                foreach (var entry in entries)
-                {
-                    if (hub.ToPayload(databaseKey, entry, includeDocument: true) is { } payload)
-                    {
-                        await SendAsync(sse, payload, cancellationToken);
-                    }
+            IReadOnlyList<OpLogEntry> entries => await ReplayAsync(sse, entries, limit, cancellationToken),
+            StorageFailure => await OverflowAsync(sse, "catchup_unavailable", cancellationToken),
+        };
+    }
 
-                    _caughtUp.Add(entry.Seq);
-                    _lastEventId = RealtimeChangePayload.FormatEventId(entry.Seq, entry.Hlc);
-                }
+    private async ValueTask<bool> ReplayAsync(SseClient sse, IReadOnlyList<OpLogEntry> entries, int limit, CancellationToken cancellationToken)
+    {
+        var count = Math.Min(entries.Count, limit);
+        for (var i = 0; i < count; i++)
+        {
+            var entry = entries[i];
+            if (hub.ToPayload(databaseKey, entry, includeDocument: true) is { } payload)
+            {
+                await SendAsync(sse, payload, cancellationToken);
+            }
 
-                if (entries.Count >= limit)
-                {
-                    await SendOverflowAsync(sse, "catchup_limit", cancellationToken);
-                    return false;
-                }
-
-                return true;
-            case StorageFailure:
-                await SendOverflowAsync(sse, "catchup_unavailable", cancellationToken);
-                return false;
+            _caughtUp.Add(entry.Seq);
+            _lastEventId = RealtimeChangePayload.FormatEventId(entry.Seq, entry.Hlc);
         }
 
+        return entries.Count <= limit || await OverflowAsync(sse, "catchup_limit", cancellationToken);
+    }
+
+    private async ValueTask<bool> OverflowAsync(SseClient sse, string reason, CancellationToken cancellationToken)
+    {
+        await SendOverflowAsync(sse, reason, cancellationToken);
         return false;
     }
 
     private async ValueTask DrainLiveAsync(SseClient sse, long cursor, CancellationToken cancellationToken)
     {
         var reader = subscription.Reader;
-        while (await reader.WaitToReadAsync(cancellationToken))
+        while (!subscription.Overflowed && await reader.WaitToReadAsync(cancellationToken))
         {
-            while (reader.TryRead(out var payload))
+            while (!subscription.Overflowed && reader.TryRead(out var payload))
             {
                 if (payload.Seq <= cursor || _caughtUp.Contains(payload.Seq))
                 {

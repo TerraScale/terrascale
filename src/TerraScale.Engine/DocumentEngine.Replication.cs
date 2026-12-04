@@ -83,7 +83,6 @@ public sealed partial class DocumentEngine
             ApplyRemoteBatchPartial partial => partial.Applied.AppliedEntries,
             StorageFailure => [],
         };
-        RaiseRemoteApplied(databaseKey, applied);
         if (isSystem && applied.Count > 0)
         {
             await ApplyRemoteDatabaseDeletesAsync(applied, cancellationToken).ConfigureAwait(false);
@@ -103,12 +102,19 @@ public sealed partial class DocumentEngine
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        ApplyRemoteBatchOutcome outcome = openOutcome switch
         {
             SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+        RaiseRemoteApplied(databaseKey, outcome switch
+        {
+            ApplyRemoteBatchResult result => result.AppliedEntries,
+            ApplyRemoteBatchPartial partial => partial.Applied.AppliedEntries,
+            StorageFailure => [],
+        });
+        return outcome;
     }
 
     private static bool AllTombstoned(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc)
@@ -433,6 +439,35 @@ public sealed partial class DocumentEngine
     {
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
+        {
+            int => await MigrateOpLogAsync(conn, admission, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
+            SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
+            SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
+            SqliteBusy b => await DisposeAndBusyAsync(conn, b).ConfigureAwait(false),
+            SqliteStorageFailure f => await DisposeAndFailAsync(conn, f).ConfigureAwait(false),
+        };
+    }
+
+    private async ValueTask<SqliteOpenOutcome> MigrateOpLogAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
+    {
+        var present = await SqliteAdapter.ScalarAsync(conn, transaction: null, ReplicationSchema.SupersededColumnCountSql, [], cancellationToken).ConfigureAwait(false);
+        return present switch
+        {
+            SqliteScalarValue { Value: long count } when count > 0 => await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false),
+            SqliteScalarValue => await AddSupersededColumnAsync(conn, admission, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
+            SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
+            SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
+            SqliteBusy b => await DisposeAndBusyAsync(conn, b).ConfigureAwait(false),
+            SqliteStorageFailure f => await DisposeAndFailAsync(conn, f).ConfigureAwait(false),
+        };
+    }
+
+    private async ValueTask<SqliteOpenOutcome> AddSupersededColumnAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
+    {
+        var altered = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.AddSupersededColumnSql, [], cancellationToken).ConfigureAwait(false);
+        return altered switch
         {
             int => await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),

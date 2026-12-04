@@ -601,10 +601,31 @@ internal static partial class OpLogApplier
         var appended = await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         return appended switch
         {
-            OpLogEntry recorded => new RemoteOpSuperseded(entry.OpId, recorded.Seq, existingHlc, existingOrigin),
+            OpLogEntry recorded => await MarkSupersededAsync(conn, tx, entry.OpId, recorded.Seq, existingHlc, existingOrigin, cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation => new RemoteOpDuplicate(entry.OpId),
             SqliteForeignKeyViolation fk => new RemoteOpDeferred(entry.OpId, fk.Detail),
             SqliteConstraintViolation c => Invalid(entry, c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> MarkSupersededAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string opId,
+        long seq,
+        long existingHlc,
+        string existingOrigin,
+        CancellationToken cancellationToken)
+    {
+        var marked = await SqliteAdapter.ExecuteAsync(conn, tx, ReplicationSchema.MarkSupersededSql, [("@seq", seq)], cancellationToken).ConfigureAwait(false);
+        return marked switch
+        {
+            int => new RemoteOpSuperseded(opId, seq, existingHlc, existingOrigin),
+            SqliteUniqueViolation u => new StorageFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+            SqliteConstraintViolation c => new StorageFailure(c.Detail),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };

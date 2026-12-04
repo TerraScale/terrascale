@@ -92,14 +92,45 @@ public sealed partial class WebhookStore
         };
     }
 
-    public async ValueTask<WebhookDeliveriesOutcome> ListWebhookDeliveriesAsync(string webhookId, CancellationToken cancellationToken)
+    public async ValueTask<WebhookDeliveriesOutcome> ListWebhookDeliveriesAsync(string webhookId, int limit, CancellationToken cancellationToken)
     {
-        var first = await QueryDeliveriesAsync(webhookId, 0, cancellationToken);
-        return first switch
+        var listed = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            DeliveriesCollection,
+            new QueryRequest(
+                Where: Eq("webhook_id", webhookId),
+                Sort: [new SortSpec("id", SortDirection.Desc)],
+                Limit: Math.Clamp(limit, 1, MaxDeliveriesListed)),
+            cancellationToken);
+        return listed switch
         {
-            QueryResponse response when response.Total > response.Items.Count => await ListTailAsync(webhookId, response.Total, cancellationToken),
-            QueryResponse response => Newest(response),
+            QueryResponse response => response.Items.Select(ToDelivery).ToArray(),
             CollectionNotFound => Array.Empty<WebhookDeliveryRecord>(),
+            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
+            StorageFailure s => new WebhookStorageFailure(s.Detail),
+        };
+    }
+
+    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(DateTimeOffset cutoff, int limit, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(
+                    new[] { WebhookDeliveryStatus.Delivered, WebhookDeliveryStatus.Failed },
+                    ServerJson.Options)),
+                new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
+            ]);
+        var listed = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            DeliveriesCollection,
+            new QueryRequest(Where: filter, Select: ["id"], Limit: Math.Max(1, limit)),
+            cancellationToken);
+        return listed switch
+        {
+            QueryResponse response => await DeleteDeliveriesAsync(response.Items, cancellationToken),
+            CollectionNotFound => 0,
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
             StorageFailure s => new WebhookStorageFailure(s.Detail),
         };
@@ -140,28 +171,37 @@ public sealed partial class WebhookStore
         };
     }
 
-    private async ValueTask<WebhookDeliveriesOutcome> ListTailAsync(string webhookId, long total, CancellationToken cancellationToken)
+    private async ValueTask<WebhookPruneOutcome> DeleteDeliveriesAsync(IReadOnlyList<StoredDocument> documents, CancellationToken cancellationToken)
     {
-        var offset = (int)Math.Max(0, Math.Min(int.MaxValue, total - MaxDeliveriesListed));
-        var tail = await QueryDeliveriesAsync(webhookId, offset, cancellationToken);
-        return tail switch
+        var deleted = 0;
+        foreach (var document in documents)
         {
-            QueryResponse response => Newest(response),
-            CollectionNotFound => Array.Empty<WebhookDeliveryRecord>(),
-            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
-            StorageFailure s => new WebhookStorageFailure(s.Detail),
-        };
+            var removed = await engine.DeleteDocumentAsync(SystemStore.SystemDb, DeliveriesCollection, document.Id, cancellationToken);
+            var failure = removed switch
+            {
+                DocumentDeleted => null,
+                DocumentNotFound => null,
+                CollectionNotFound => null,
+                ForeignKeyFailure fk => (WebhookStorageFailure?)new WebhookStorageFailure(fk.Detail),
+                StorageFailure s => new WebhookStorageFailure(s.Detail),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
+            }
+
+            deleted += removed switch
+            {
+                DocumentDeleted => 1,
+                DocumentNotFound => 0,
+                CollectionNotFound => 0,
+                ForeignKeyFailure => 0,
+                StorageFailure => 0,
+            };
+        }
+
+        return deleted;
     }
-
-    private ValueTask<QueryDocumentsOutcome> QueryDeliveriesAsync(string webhookId, int offset, CancellationToken cancellationToken) =>
-        engine.QueryAsync(
-            SystemStore.SystemDb,
-            DeliveriesCollection,
-            new QueryRequest(Where: Eq("webhook_id", webhookId), Limit: MaxDeliveriesListed, Offset: offset),
-            cancellationToken);
-
-    private static WebhookDeliveryRecord[] Newest(QueryResponse response) =>
-        [.. response.Items.Select(ToDelivery).OrderByDescending(static delivery => delivery.CreatedAt).ThenByDescending(static delivery => delivery.Id, StringComparer.Ordinal)];
 
     private static WebhookDeliveryRecord ToDelivery(StoredDocument document) => new(
         document.Id,

@@ -51,11 +51,20 @@ public sealed partial class DocumentEngine
                 """
                 SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
                 FROM _ts_oplog
-                WHERE collection = @collection AND seq > @after
+                WHERE collection = @collection AND seq > @after AND superseded = 0
+                  AND kind IN (@insert, @update, @upsert, @delete)
                 ORDER BY seq ASC
                 LIMIT @limit;
                 """,
-                [("@collection", collection), ("@after", afterSeq), ("@limit", limit)],
+                [
+                    ("@collection", collection),
+                    ("@after", afterSeq),
+                    ("@insert", OpLogKinds.DocumentInsert),
+                    ("@update", OpLogKinds.DocumentUpdate),
+                    ("@upsert", OpLogKinds.DocumentUpsert),
+                    ("@delete", OpLogKinds.DocumentDelete),
+                    ("@limit", limit),
+                ],
                 cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

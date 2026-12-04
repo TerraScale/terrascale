@@ -12,10 +12,19 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     public const int MaxBatch = 256;
 
+    public const int PingMaxAttempts = 1;
+
+    public const int PruneBatch = 500;
+
+    public const int MaxPruneBatchesPerPass = 20;
+
     public static readonly TimeSpan MaxBackoff = TimeSpan.FromDays(1);
+
+    public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
 
     private readonly WebhookStore _store;
     private readonly WebhookSigner _signer;
+    private readonly WebhookSsrfGuard _guard;
     private readonly WebhookConfig _config;
     private readonly DocumentEngine _engine;
     private readonly TimeProvider _time;
@@ -29,6 +38,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
     });
     private readonly Lock _inFlightGate = new();
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
+    private readonly HashSet<Task> _dispatches = [];
+    private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
 
     public WebhookDispatcher(
         WebhookStore store,
@@ -43,6 +54,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
         ArgumentNullException.ThrowIfNull(config);
         _store = store;
         _signer = signer;
+        _guard = guard;
         _config = config;
         _engine = engine;
         _time = time;
@@ -85,10 +97,82 @@ public sealed partial class WebhookDispatcher : BackgroundService
         };
     }
 
+    public int PendingDispatchCount
+    {
+        get
+        {
+            lock (_inFlightGate)
+            {
+                return _dispatches.Count;
+            }
+        }
+    }
+
+    public async ValueTask<WebhookPruneOutcome> PruneExpiredDeliveriesAsync(CancellationToken cancellationToken)
+    {
+        var cutoff = _time.GetUtcNow() - _config.DeliveryRetention;
+        var total = 0;
+        for (var batch = 0; batch < MaxPruneBatchesPerPass; batch++)
+        {
+            var pruned = await _store.PruneDeliveriesAsync(cutoff, PruneBatch, cancellationToken);
+            var removed = pruned switch
+            {
+                int count => count,
+                WebhookStorageFailure => -1,
+            };
+            if (removed < 0)
+            {
+                return pruned;
+            }
+
+            total += removed;
+            if (removed < PruneBatch)
+            {
+                break;
+            }
+        }
+
+        if (total > 0)
+        {
+            LogPruned(_logger, total, _config.DeliveryRetentionDays);
+        }
+
+        return total;
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        Task[] pending;
+        lock (_inFlightGate)
+        {
+            pending = [.. _dispatches];
+        }
+
+        try
+        {
+            await Task.WhenAll(pending).WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            LogStopTimedOut(_logger, PendingDispatchCount);
+        }
+    }
+
     public override void Dispose()
     {
+        bool idle;
+        lock (_inFlightGate)
+        {
+            idle = _dispatches.Count == 0;
+        }
+
         _client.Dispose();
-        _concurrency.Dispose();
+        if (idle)
+        {
+            _concurrency.Dispose();
+        }
+
         base.Dispose();
     }
 
@@ -101,6 +185,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
             try
             {
                 await PumpAsync(stoppingToken);
+                await PruneIfDueAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -152,7 +237,51 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 throw;
             }
 
-            _ = Task.Run(() => RunAsync(delivery.Id, cancellationToken), CancellationToken.None);
+            Track(Task.Run(() => RunAsync(delivery.Id, cancellationToken), CancellationToken.None));
+        }
+    }
+
+    private async Task PruneIfDueAsync(CancellationToken cancellationToken)
+    {
+        var now = _time.GetUtcNow();
+        if (now < _nextPruneAt)
+        {
+            return;
+        }
+
+        var pruned = await PruneExpiredDeliveriesAsync(cancellationToken);
+        var (removed, failure) = pruned switch
+        {
+            int count => (count, (string?)null),
+            WebhookStorageFailure storage => (0, storage.Message),
+        };
+        _nextPruneAt = removed >= PruneBatch * MaxPruneBatchesPerPass ? now : now + PruneInterval;
+        if (failure is not null)
+        {
+            LogStorageFailed(_logger, failure);
+        }
+    }
+
+    private void Track(Task dispatch)
+    {
+        lock (_inFlightGate)
+        {
+            _dispatches.Add(dispatch);
+        }
+
+        _ = dispatch.ContinueWith(
+            static (completed, state) => ((WebhookDispatcher)state!).Untrack(completed),
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private void Untrack(Task dispatch)
+    {
+        lock (_inFlightGate)
+        {
+            _dispatches.Remove(dispatch);
         }
     }
 
@@ -231,7 +360,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
         try
         {
             var inserted = await _store.InsertDeliveryAsync(
-                new NewWebhookDelivery(deliveryId, hook.Id, hook.ProjectId, _engine.NodeId, eventId, WebhookEventTypes.Ping, payload, _config.MaxAttempts, now),
+                new NewWebhookDelivery(deliveryId, hook.Id, hook.ProjectId, _engine.NodeId, eventId, WebhookEventTypes.Ping, payload, PingMaxAttempts, now),
                 cancellationToken);
             var sent = inserted switch
             {
@@ -308,6 +437,20 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     private async ValueTask<WebhookAttemptOutcome> SendAsync(
         string url,
+        WebhookDeliveryRecord delivery,
+        string secret,
+        CancellationToken cancellationToken)
+    {
+        var checkedUrl = _guard.ParseUrl(url);
+        return checkedUrl switch
+        {
+            SsrfBlocked blocked => new WebhookAttemptErrored($"{WebhookSsrfGuard.BlockedPrefix}: {blocked.Reason}", 0),
+            SsrfAllowed allowed => await PostAsync(allowed.Uri, delivery, secret, cancellationToken),
+        };
+    }
+
+    private async ValueTask<WebhookAttemptOutcome> PostAsync(
+        Uri url,
         WebhookDeliveryRecord delivery,
         string secret,
         CancellationToken cancellationToken)
@@ -426,18 +569,24 @@ public sealed partial class WebhookDispatcher : BackgroundService
         }
     }
 
-    [LoggerMessage(EventId = 7600, Level = LogLevel.Information, Message = "Webhook dispatcher started on node {NodeId} with concurrency {Concurrency} (loopback allowed: {AllowLoopback})")]
+    [LoggerMessage(EventId = 7700, Level = LogLevel.Information, Message = "Webhook dispatcher started on node {NodeId} with concurrency {Concurrency} (loopback allowed: {AllowLoopback})")]
     private static partial void LogStarted(ILogger logger, string nodeId, int concurrency, bool allowLoopback);
 
-    [LoggerMessage(EventId = 7601, Level = LogLevel.Error, Message = "Webhook dispatcher poll failed")]
+    [LoggerMessage(EventId = 7701, Level = LogLevel.Error, Message = "Webhook dispatcher poll failed")]
     private static partial void LogPumpFailed(ILogger logger, Exception exception);
 
-    [LoggerMessage(EventId = 7602, Level = LogLevel.Warning, Message = "Webhook delivery storage failure: {Detail}")]
+    [LoggerMessage(EventId = 7702, Level = LogLevel.Warning, Message = "Webhook delivery storage failure: {Detail}")]
     private static partial void LogStorageFailed(ILogger logger, string detail);
 
-    [LoggerMessage(EventId = 7603, Level = LogLevel.Error, Message = "Webhook delivery {DeliveryId} dispatch failed")]
+    [LoggerMessage(EventId = 7703, Level = LogLevel.Error, Message = "Webhook delivery {DeliveryId} dispatch failed")]
     private static partial void LogDispatchFailed(ILogger logger, Exception exception, string deliveryId);
 
-    [LoggerMessage(EventId = 7604, Level = LogLevel.Information, Message = "Webhook delivery {DeliveryId} ({EventType}) attempt {Attempt} -> {Status} (HTTP {StatusCode})")]
+    [LoggerMessage(EventId = 7704, Level = LogLevel.Information, Message = "Webhook delivery {DeliveryId} ({EventType}) attempt {Attempt} -> {Status} (HTTP {StatusCode})")]
     private static partial void LogAttempt(ILogger logger, string deliveryId, string eventType, int attempt, string status, int statusCode);
+
+    [LoggerMessage(EventId = 7705, Level = LogLevel.Information, Message = "Pruned {Count} terminal webhook deliveries older than {RetentionDays} days")]
+    private static partial void LogPruned(ILogger logger, int count, int retentionDays);
+
+    [LoggerMessage(EventId = 7706, Level = LogLevel.Warning, Message = "Webhook dispatcher stopped with {Pending} deliveries still in flight")]
+    private static partial void LogStopTimedOut(ILogger logger, int pending);
 }

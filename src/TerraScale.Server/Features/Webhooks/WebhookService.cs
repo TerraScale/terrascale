@@ -94,12 +94,12 @@ public sealed class WebhookService(
         };
     }
 
-    public async ValueTask<WebhookDeliveryListOutcome> ListDeliveriesAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    public async ValueTask<WebhookDeliveryListOutcome> ListDeliveriesAsync(string projectId, string webhookId, int limit, CancellationToken cancellationToken)
     {
         var found = await FindAsync(projectId, webhookId, cancellationToken);
         return found switch
         {
-            WebhookRecord record => await ListRecordDeliveriesAsync(record, cancellationToken),
+            WebhookRecord record => await ListRecordDeliveriesAsync(record, limit, cancellationToken),
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -287,9 +287,9 @@ public sealed class WebhookService(
         };
     }
 
-    private async ValueTask<WebhookDeliveryListOutcome> ListRecordDeliveriesAsync(WebhookRecord record, CancellationToken cancellationToken)
+    private async ValueTask<WebhookDeliveryListOutcome> ListRecordDeliveriesAsync(WebhookRecord record, int limit, CancellationToken cancellationToken)
     {
-        var listed = await store.ListWebhookDeliveriesAsync(record.Id, cancellationToken);
+        var listed = await store.ListWebhookDeliveriesAsync(record.Id, limit, cancellationToken);
         return listed switch
         {
             IReadOnlyList<WebhookDeliveryRecord> deliveries => new WebhookDeliveryListResponse([.. deliveries.Select(static delivery => delivery.ToInfo())]),

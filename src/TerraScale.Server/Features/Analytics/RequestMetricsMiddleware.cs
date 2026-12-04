@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -53,14 +54,15 @@ public sealed class RequestMetricsMiddleware(RequestDelegate next, MetricsAggreg
             }
 
             var status = completed ? context.Response.StatusCode : StatusCodes.Status500InternalServerError;
-            if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status403Forbidden)
+            if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status403Forbidden
+                && AuthorizedProject(context, route) is { } projectId)
             {
                 var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
                 var bytesOut = responseCounter?.BytesWritten ?? context.Response.ContentLength ?? 0;
                 var elapsed = timeProvider.GetElapsedTime(started);
                 aggregator.Record(
-                    route.ProjectId,
-                    route.Database,
+                    projectId,
+                    AuthorizedDatabase(context, route),
                     route.EndpointGroup,
                     aggregator.Region,
                     status,
@@ -94,6 +96,27 @@ public sealed class RequestMetricsMiddleware(RequestDelegate next, MetricsAggreg
         }
 
         return false;
+    }
+
+    public static string? AuthorizedProject(HttpContext context, MetricsRoute route)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped)
+            && stamped is string projectId
+            && string.Equals(projectId, route.ProjectId, StringComparison.Ordinal)
+                ? projectId
+                : null;
+    }
+
+    public static string? AuthorizedDatabase(HttpContext context, MetricsRoute route)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return route.Database is { } database
+            && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
+            && stamped is string authorized
+            && string.Equals(authorized, database, StringComparison.Ordinal)
+                ? database
+                : null;
     }
 
     private static bool MayHaveBody(string method) =>

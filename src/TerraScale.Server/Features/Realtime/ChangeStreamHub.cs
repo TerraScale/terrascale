@@ -130,17 +130,26 @@ public sealed partial class ChangeStreamHub : IDisposable
 
         _localListener.Dispose();
         _remoteListener.Dispose();
-        foreach (var (_, subscribers) in _topics)
+        lock (_topicLock)
         {
-            foreach (var subscriber in subscribers)
+            foreach (var (_, subscribers) in _topics)
             {
-                subscriber.Close();
+                foreach (var subscriber in subscribers)
+                {
+                    subscriber.Close();
+                }
             }
         }
     }
 
     private SubscribeOutcome Subscribe(string topic)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            Interlocked.Increment(ref _rejected);
+            return new RealtimeCapacityExceeded(_config.MaxSubscribers, CapacityRetryAfter);
+        }
+
         if (Interlocked.Increment(ref _activeSubscribers) > _config.MaxSubscribers)
         {
             Interlocked.Decrement(ref _activeSubscribers);
@@ -152,6 +161,10 @@ public sealed partial class ChangeStreamHub : IDisposable
         lock (_topicLock)
         {
             _topics[topic] = _topics.TryGetValue(topic, out var existing) ? [.. existing, subscription] : [subscription];
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                subscription.Close();
+            }
         }
 
         LogSubscribed(_logger, ActiveSubscribers, _topics.Count);
@@ -260,7 +273,11 @@ public sealed partial class ChangeStreamHub : IDisposable
         try
         {
             using var document = JsonDocument.Parse(payload);
-            return document.RootElement.Clone();
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("data", out var data)
+                && data.ValueKind == JsonValueKind.Object
+                ? data.Clone()
+                : null;
         }
         catch (JsonException)
         {

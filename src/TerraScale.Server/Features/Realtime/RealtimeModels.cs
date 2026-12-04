@@ -90,7 +90,9 @@ public sealed class RealtimeSubscription : IDisposable
 {
     private readonly Channel<RealtimeChangePayload> _channel;
     private readonly Action<RealtimeSubscription> _release;
+    private readonly Lock _publishLock = new();
     private int _overflowed;
+    private bool _closed;
     private int _disposed;
 
     internal RealtimeSubscription(string topic, int capacity, Action<RealtimeSubscription> release)
@@ -100,12 +102,11 @@ public sealed class RealtimeSubscription : IDisposable
         _channel = Channel.CreateBounded<RealtimeChangePayload>(
             new BoundedChannelOptions(capacity)
             {
-                FullMode = BoundedChannelFullMode.DropWrite,
+                FullMode = BoundedChannelFullMode.Wait,
                 SingleReader = true,
                 SingleWriter = false,
                 AllowSynchronousContinuations = false,
-            },
-            dropped => Interlocked.Exchange(ref _overflowed, 1));
+            });
     }
 
     public string Topic { get; }
@@ -120,24 +121,35 @@ public sealed class RealtimeSubscription : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _channel.Writer.TryComplete();
+            Close();
             _release(this);
         }
     }
 
     internal void Publish(RealtimeChangePayload payload)
     {
-        if (Volatile.Read(ref _overflowed) == 1)
+        lock (_publishLock)
         {
-            return;
-        }
+            if (_closed || Volatile.Read(ref _overflowed) == 1)
+            {
+                return;
+            }
 
-        _channel.Writer.TryWrite(payload);
-        if (Volatile.Read(ref _overflowed) == 1)
-        {
-            _channel.Writer.TryComplete();
+            if (!_channel.Writer.TryWrite(payload))
+            {
+                Volatile.Write(ref _overflowed, 1);
+                _closed = true;
+                _channel.Writer.TryComplete();
+            }
         }
     }
 
-    internal void Close() => _channel.Writer.TryComplete();
+    internal void Close()
+    {
+        lock (_publishLock)
+        {
+            _closed = true;
+            _channel.Writer.TryComplete();
+        }
+    }
 }

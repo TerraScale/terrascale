@@ -41,7 +41,8 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             return;
         }
 
-        accumulator.Add(statusCode, Math.Max(0, latencyUs), Math.Max(0, bytesIn), Math.Max(0, bytesOut));
+        var timed = !string.Equals(endpointGroup, EndpointGroups.Realtime, StringComparison.Ordinal);
+        accumulator.Add(statusCode, Math.Max(0, latencyUs), Math.Max(0, bytesIn), Math.Max(0, bytesOut), timed);
         Interlocked.Increment(ref _recordedRequests);
     }
 
@@ -142,18 +143,19 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             return existing;
         }
 
-        if (Interlocked.Read(ref _bucketCount) >= config.MaxInflightBuckets)
+        if (Interlocked.Increment(ref _bucketCount) > config.MaxInflightBuckets)
         {
-            return null;
+            Interlocked.Decrement(ref _bucketCount);
+            return _buckets.TryGetValue(key, out var late) ? late : null;
         }
 
         var created = new MetricAccumulator();
         if (_buckets.TryAdd(key, created))
         {
-            Interlocked.Increment(ref _bucketCount);
             return created;
         }
 
+        Interlocked.Decrement(ref _bucketCount);
         return _buckets.TryGetValue(key, out var raced) ? raced : null;
     }
 
@@ -194,7 +196,7 @@ public sealed class MetricAccumulator
     private long _bytesOut;
     private long _latencySumUs;
 
-    public void Add(int statusCode, long latencyUs, long bytesIn, long bytesOut)
+    public void Add(int statusCode, long latencyUs, long bytesIn, long bytesOut, bool timed = true)
     {
         Interlocked.Increment(ref _requests);
         if (statusCode is >= 200 and < 300)
@@ -220,8 +222,11 @@ public sealed class MetricAccumulator
             Interlocked.Add(ref _bytesOut, bytesOut);
         }
 
-        Interlocked.Add(ref _latencySumUs, latencyUs);
-        Interlocked.Increment(ref _histogram[LatencyHistogram.IndexFor(latencyUs)]);
+        if (timed)
+        {
+            Interlocked.Add(ref _latencySumUs, latencyUs);
+            Interlocked.Increment(ref _histogram[LatencyHistogram.IndexFor(latencyUs)]);
+        }
     }
 
     public void Merge(MetricTotals totals)

@@ -117,6 +117,19 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
                 new IndexDefinition("project_period", ["project_id", "period"], Unique: true),
             ]), cancellationToken);
 
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            UsageRequestsCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("period", FieldType.Text, Required: true),
+                new FieldDefinition("node_id", FieldType.Text, Required: true),
+                new FieldDefinition("requests_count", FieldType.Whole, Required: true, Min: 0),
+            ],
+            [
+                new IndexDefinition("usage_requests_project_period", ["project_id", "period"]),
+            ]), cancellationToken);
+
         var seeds = DefaultPlans();
         for (var i = 0; i < seeds.Length; i++)
         {

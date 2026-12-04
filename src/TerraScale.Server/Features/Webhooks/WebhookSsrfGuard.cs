@@ -224,55 +224,36 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
 
     private static bool IsPublicV6(IPAddress ip, bool allowLoopback)
     {
+        if (ip.ScopeId != 0)
+        {
+            return false;
+        }
+
         if (ip.Equals(IPAddress.IPv6Loopback))
         {
             return allowLoopback;
         }
 
-        if (ip.Equals(IPAddress.IPv6Any))
-        {
-            return false;
-        }
-
         var b = ip.GetAddressBytes();
-        if (b[0] == 0xFF || (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) is 0x80 or 0xC0))
+        if ((b[0] & 0xE0) != 0x20)
         {
             return false;
-        }
-
-        if (IsZero(b, 0, 12))
-        {
-            return false;
-        }
-
-        if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && IsZero(b, 4, 8))
-        {
-            return IsPublicV4([b[12], b[13], b[14], b[15]], allowLoopback: false);
         }
 
         if (b[0] == 0x20 && b[1] == 0x02)
         {
-            return IsPublicV4([b[2], b[3], b[4], b[5]], allowLoopback: false);
-        }
-
-        if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00)
-        {
             return false;
         }
 
-        return !(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8);
-    }
-
-    private static bool IsZero(byte[] bytes, int start, int count)
-    {
-        for (var i = start; i < start + count; i++)
+        if (b[0] != 0x20 || b[1] != 0x01)
         {
-            if (bytes[i] != 0)
-            {
-                return false;
-            }
+            return true;
         }
 
-        return true;
+        return !(b[2] == 0x00 && b[3] == 0x00)
+            && !(b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00)
+            && !(b[2] == 0x00 && (b[3] & 0xF0) == 0x10)
+            && !(b[2] == 0x00 && (b[3] & 0xF0) == 0x20)
+            && !(b[2] == 0x0D && b[3] == 0xB8);
     }
 }

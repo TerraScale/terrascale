@@ -242,6 +242,8 @@ public readonly union WebhookDeliveryOutcome(WebhookDeliveryRecord, WebhookNotFo
 
 public readonly union WebhookDeliveriesOutcome(IReadOnlyList<WebhookDeliveryRecord>, WebhookStorageFailure);
 
+public readonly union WebhookPruneOutcome(int, WebhookStorageFailure);
+
 public readonly union WebhookAttemptOutcome(WebhookAttemptDelivered, WebhookAttemptRejected, WebhookAttemptErrored);
 
 public static class WebhookPayloads

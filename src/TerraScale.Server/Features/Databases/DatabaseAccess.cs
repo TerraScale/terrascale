@@ -13,11 +13,22 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore)
         var projectId = RouteValue(context, "projectId");
         var databaseName = RouteValue(context, "database");
         var projectAccess = await auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
-        return projectAccess switch
+        DatabaseAccessOutcome access = projectAccess switch
         {
             AccessDenied denied => denied,
             AuthorizedProjectAccess ok => await ResolveDatabaseAsync(ok.Project, databaseName, cancellationToken),
         };
+        return access switch
+        {
+            AuthorizedDatabase granted => Stamp(context, granted),
+            AccessDenied denied => denied,
+        };
+    }
+
+    private static AuthorizedDatabase Stamp(HttpContext context, AuthorizedDatabase granted)
+    {
+        RequestAuth.MarkAuthorizedDatabase(context, granted.Database.Name);
+        return granted;
     }
 
     public static string RouteValue(HttpContext context, string key) =>
