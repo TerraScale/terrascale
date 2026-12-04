@@ -28,6 +28,8 @@ internal readonly union ParseCollectionDropOutcome(CollectionDropPayload, JsonPa
 
 internal readonly union ParseDocumentDeleteOutcome(DocumentDeletePayload, JsonParseFailed);
 
+internal readonly union ParseDatabaseDeleteOutcome(DatabaseDeletePayload, JsonParseFailed);
+
 internal static class EngineJson
 {
     public static readonly JsonSerializerOptions Options = new()
@@ -150,6 +152,18 @@ internal static class EngineJson
         TryDeserialize<DocumentDeletePayload>(
             json,
             static p => p is { Id: not null },
+            out var value,
+            out var error)
+            ? value
+            : new JsonParseFailed(error);
+
+    public static string SerializeDatabaseDelete(DatabaseDeletePayload payload) =>
+        JsonSerializer.Serialize(payload, Options);
+
+    public static ParseDatabaseDeleteOutcome ParseDatabaseDelete(string json) =>
+        TryDeserialize<DatabaseDeletePayload>(
+            json,
+            static p => p is { DatabaseKey.Length: > 0 },
             out var value,
             out var error)
             ? value

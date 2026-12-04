@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -39,8 +39,14 @@ public sealed partial class ReplicationCoordinator : IDisposable
         });
     private readonly Lock _gate = new();
     private readonly Dictionary<string, TaskCompletionSource> _pulses = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _pullGates = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _bootstrapGates = new(StringComparer.Ordinal);
+    private readonly KeyedGatePool _pullGates = new();
+    private readonly KeyedGatePool _bootstrapGates = new();
+    private readonly ActiveDatabaseSet _active;
+    private readonly IDisposable[] _subscriptions;
+    private readonly Lock _pushedLock = new();
+    private Func<string, bool>? _coldChecker;
+    private Func<string, long>? _restoreEpochChecker;
+    private int _seeded;
     private int _blobHealRequested = 1;
     private long _droppedOutboundBatches;
 
@@ -60,7 +66,15 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _blobSync = blobSync;
         _timeProvider = timeProvider;
         _logger = logger;
-        engine.SetOnLocalCommit(OnLocalCommit);
+        _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
+        _active.Touch(SystemStore.SystemDb);
+        _subscriptions =
+        [
+            engine.AddLocalCommitListener(OnLocalCommit),
+            engine.AddRemoteApplyListener(OnRemoteApplied),
+            engine.AddDatabaseOpenedListener(OnDatabaseOpened),
+            engine.AddDatabaseDeletedListener(OnDatabaseDeleted),
+        ];
     }
 
     public long DroppedOutboundBatches => Interlocked.Read(ref _droppedOutboundBatches);
@@ -117,27 +131,24 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     public void Dispose()
     {
-        foreach (var gate in _pullGates.Values)
+        for (var i = 0; i < _subscriptions.Length; i++)
         {
-            gate.Dispose();
+            _subscriptions[i].Dispose();
         }
 
-        foreach (var gate in _bootstrapGates.Values)
-        {
-            gate.Dispose();
-        }
-
-        _pullGates.Clear();
-        _bootstrapGates.Clear();
+        _pullGates.Dispose();
+        _bootstrapGates.Dispose();
     }
 
     public async Task AntiEntropyLoopAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
+        SeedActiveFromRecentFiles();
         var tick = 0L;
         do
         {
             await RunAntiEntropyRoundAsync(cancellationToken);
+            await RunCatchUpAsync(cancellationToken);
             var healDue = tick % BlobHealEveryTicks == 0;
             if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)
             {
@@ -240,9 +251,10 @@ public sealed partial class ReplicationCoordinator : IDisposable
     public async ValueTask<ReplicationStatusResponse> GetStatusAsync(CancellationToken cancellationToken)
     {
         var summaries = new List<DatabaseReplicationSummary>();
-        foreach (var databaseKey in _engine.ListDatabaseKeys())
+        _active.Touch(SystemStore.SystemDb);
+        foreach (var databaseKey in _active.Snapshot())
         {
-            if (!IsReplicableDatabaseKey(databaseKey))
+            if (!IsReplicableDatabaseKey(databaseKey) || IsLocallyCold(databaseKey) || !_engine.DatabaseExists(databaseKey))
             {
                 continue;
             }
@@ -283,6 +295,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             }
         }
 
+        _active.Touch(batch.DatabaseKey);
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
         Pulse(batch.DatabaseKey);
         if (!_outbound.Writer.TryWrite(batch))
@@ -305,9 +318,17 @@ public sealed partial class ReplicationCoordinator : IDisposable
             maxSeq = Math.Max(maxSeq, entries[i].Seq);
         }
 
-        var afterSeq = _lastPushedSeq.TryGetValue(databaseKey, out var last) ? Math.Min(last, minSeq - 1) : minSeq - 1;
-        _lastPushedSeq[databaseKey] = Math.Max(last, maxSeq);
-        var request = new ReplicationPushRequest(_config.NodeId, databaseKey, entries);
+        long afterSeq;
+        lock (_pushedLock)
+        {
+            afterSeq = _lastPushedSeq.TryGetValue(databaseKey, out var last) ? Math.Min(last, minSeq - 1) : minSeq - 1;
+            _lastPushedSeq[databaseKey] = Math.Max(last, maxSeq);
+        }
+
+        var request = new ReplicationPushRequest(_config.NodeId, databaseKey, entries)
+        {
+            RestoreEpoch = await LocalRestoreEpochAsync(databaseKey, cancellationToken),
+        };
         if (afterSeq < 0 || maxSeq <= afterSeq)
         {
             return request;
@@ -428,7 +449,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _discovery.Record(peer.Node, null);
         for (var i = 0; i < databases.Count; i++)
         {
-            await PullDatabaseAsync(peer, databases[i].DatabaseKey, databases[i].LastSeq, cancellationToken);
+            await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
         }
     }
 
@@ -497,16 +518,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         long highWaterHint,
         CancellationToken cancellationToken)
     {
-        var gate = _pullGates.GetOrAdd($"{peer.Node}\n{databaseKey}", static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            return await PullDatabaseLockedAsync(peer, databaseKey, highWaterHint, cancellationToken);
-        }
-        finally
-        {
-            gate.Release();
-        }
+        await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{databaseKey}", cancellationToken);
+        return await PullDatabaseLockedAsync(peer, databaseKey, highWaterHint, cancellationToken);
     }
 
     private async ValueTask<PullResult> PullDatabaseLockedAsync(
@@ -570,6 +583,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
         CancellationToken cancellationToken)
     {
         _discovery.Record(peer.Node, null);
+        if (response.RestoreEpoch < await LocalRestoreEpochAsync(databaseKey, cancellationToken))
+        {
+            return new PullStep(since, Continue: false, CaughtUp: false, -1);
+        }
+
         if (response.Entries.Count == 0)
         {
             return new PullStep(since, Continue: false, CaughtUp: !response.HasMore, response.OriginMaxHlc ?? -1);
@@ -599,26 +617,18 @@ public sealed partial class ReplicationCoordinator : IDisposable
         string databaseKey,
         CancellationToken cancellationToken)
     {
-        var gate = _bootstrapGates.GetOrAdd(databaseKey, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        try
+        await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
+        if (!await HasNeverSyncedAsync(databaseKey, cancellationToken))
         {
-            if (!await HasNeverSyncedAsync(databaseKey, cancellationToken))
+            var cursor = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
+            return cursor switch
             {
-                var cursor = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
-                return cursor switch
-                {
-                    long value => value,
-                    StorageFailure => -1L,
-                };
-            }
+                long value => value,
+                StorageFailure => -1L,
+            };
+        }
 
-            return await BootstrapFromSnapshotAsync(peer, databaseKey, cancellationToken);
-        }
-        finally
-        {
-            gate.Release();
-        }
+        return await BootstrapFromSnapshotAsync(peer, databaseKey, cancellationToken);
     }
 
     private async ValueTask<bool> HasNeverSyncedAsync(string databaseKey, CancellationToken cancellationToken)

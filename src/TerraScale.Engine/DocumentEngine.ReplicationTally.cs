@@ -32,7 +32,15 @@ public sealed partial class DocumentEngine
 
         public StorageFailure? Failure { get; private set; }
 
-        public BatchStep Record(OpLogEntry entry, ApplyRemoteOpOutcome outcome) => outcome switch
+        public ApplyRemoteOpOutcome? LastOutcome { get; private set; }
+
+        public BatchStep Record(OpLogEntry entry, ApplyRemoteOpOutcome outcome)
+        {
+            LastOutcome = outcome;
+            return Dispatch(entry, outcome);
+        }
+
+        private BatchStep Dispatch(OpLogEntry entry, ApplyRemoteOpOutcome outcome) => outcome switch
         {
             RemoteOpApplied applied => Applied(entry, applied),
             RemoteOpDuplicate => Duplicate(entry),
@@ -48,7 +56,10 @@ public sealed partial class DocumentEngine
             SupersededCount,
             DeferredCount,
             LastProcessedSourceSeq,
-            _appliedEntries);
+            _appliedEntries)
+        {
+            LastOutcome = LastOutcome,
+        };
 
         private BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
         {

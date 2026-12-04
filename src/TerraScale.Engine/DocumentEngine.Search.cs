@@ -20,7 +20,11 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas => await ExecuteSearchAsync(conn, collectionName, request, schemas, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> schemas => await ExecuteInReadSnapshotAsync(
+                    conn,
+                    () => ExecuteSearchAsync(conn, collectionName, request, schemas, cancellationToken),
+                    static detail => new StorageFailure(detail),
+                    cancellationToken).ConfigureAwait(false),
             };
         }
     }

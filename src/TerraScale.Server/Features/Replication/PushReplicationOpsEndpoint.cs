@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
@@ -17,10 +18,12 @@ public sealed class PushReplicationOpsEndpoint(
         Post("/internal/replication/push");
         AuthenticateInHandler();
         Tags("Replication");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Accepts<ReplicationPushRequest>("application/json");
         Produces<ReplicationPushResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status409Conflict);
         Produces<ReplicationError>(StatusCodes.Status413PayloadTooLarge);
         Produces<ReplicationError>(StatusCodes.Status415UnsupportedMediaType);
     }
@@ -62,6 +65,12 @@ public sealed class PushReplicationOpsEndpoint(
         if (request.Entries is not { Count: > 0 } entries)
         {
             return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
+        }
+
+        var localEpoch = await coordinator.LocalRestoreEpochAsync(request.DatabaseKey, cancellationToken);
+        if (request.RestoreEpoch < localEpoch)
+        {
+            return PeerAuth.ErrorResult(StatusCodes.Status409Conflict, "stale_restore_epoch", $"Push carries restore epoch {request.RestoreEpoch}; local epoch is {localEpoch}.");
         }
 
         var applied = await coordinator.ApplyIncomingBatchAsync(

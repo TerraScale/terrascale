@@ -39,22 +39,14 @@ public sealed partial class DocumentEngine
         CreateCollectionRequest request,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunCreateCollectionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunCreateCollectionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<AlterCollectionOutcome> AddFieldAsync(
@@ -63,22 +55,14 @@ public sealed partial class DocumentEngine
         FieldDefinition field,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunAddFieldAsync(conn, databaseKey, collectionName, field, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunAddFieldAsync(conn, databaseKey, collectionName, field, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<AlterCollectionOutcome> AddRelationAsync(
@@ -87,22 +71,14 @@ public sealed partial class DocumentEngine
         RelationDefinition relation,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunAddRelationAsync(conn, databaseKey, collectionName, relation, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunAddRelationAsync(conn, databaseKey, collectionName, relation, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<AlterCollectionOutcome> CreateIndexAsync(
@@ -111,22 +87,14 @@ public sealed partial class DocumentEngine
         CreateIndexRequest request,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunCreateIndexAsync(conn, databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunCreateIndexAsync(conn, databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<DropIndexOutcome> DropIndexAsync(
@@ -140,22 +108,14 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure("Invalid index name.");
         }
 
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunDropIndexAsync(conn, databaseKey, collectionName, indexName, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunDropIndexAsync(conn, databaseKey, collectionName, indexName, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<DropCollectionOutcome> DropCollectionAsync(
@@ -163,22 +123,14 @@ public sealed partial class DocumentEngine
         string collectionName,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunDropCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunDropCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     private static async ValueTask<ListCollectionsOutcome> RunListCollectionsAsync(

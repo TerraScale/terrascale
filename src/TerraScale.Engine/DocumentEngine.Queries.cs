@@ -169,8 +169,34 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas => await ExecuteQueryAsync(conn, collectionName, request, schemas, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> schemas => await ExecuteInReadSnapshotAsync(
+                    conn,
+                    () => ExecuteQueryAsync(conn, collectionName, request, schemas, cancellationToken),
+                    static detail => new StorageFailure(detail),
+                    cancellationToken).ConfigureAwait(false),
             };
+        }
+    }
+
+    private static async ValueTask<T> ExecuteInReadSnapshotAsync<T>(
+        SqliteConnection conn,
+        Func<ValueTask<T>> body,
+        Func<string, T> fail,
+        CancellationToken cancellationToken)
+    {
+        var begun = await SqliteAdapter.ExecuteAsync(conn, transaction: null, "BEGIN DEFERRED;", [], cancellationToken).ConfigureAwait(false);
+        if (MapReplicationWriteFailure(begun) is { } beginFailure)
+        {
+            return fail(beginFailure.Detail);
+        }
+
+        try
+        {
+            return await body().ConfigureAwait(false);
+        }
+        finally
+        {
+            await SqliteAdapter.ExecuteAsync(conn, transaction: null, "COMMIT;", [], CancellationToken.None).ConfigureAwait(false);
         }
     }
 

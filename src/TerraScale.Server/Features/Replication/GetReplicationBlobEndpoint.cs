@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
 
@@ -13,6 +14,7 @@ public sealed class GetReplicationBlobEndpoint(
         Get("/internal/replication/blobs/{projectId}/{bucket}/{*key}");
         AuthenticateInHandler();
         Tags("Replication");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
         Produces<ReplicationError>(StatusCodes.Status404NotFound);

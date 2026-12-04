@@ -32,6 +32,10 @@ internal static class DocumentCodec
         {
             return new DocumentValidationError("Document payload must be a JSON object.");
         }
+        if (!AllNumbersFinite(input, 0))
+        {
+            return new DocumentValidationError("Document payload contains a non-finite number.");
+        }
 
         var merged = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         if (isPartialUpdate && existingData is not null)
@@ -239,6 +243,42 @@ internal static class DocumentCodec
 
     private readonly union CoerceOutcome(CoercedValue, DocumentValidationError);
 
+    private const int MaxFiniteScanDepth = 64;
+
+    public static bool AllNumbersFinite(JsonElement element, int depth)
+    {
+        if (depth > MaxFiniteScanDepth)
+        {
+            return true;
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Number:
+                return element.TryGetInt64(out _) || element.TryGetDouble(out var real) && double.IsFinite(real);
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (!AllNumbersFinite(property.Value, depth + 1))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (!AllNumbersFinite(item, depth + 1))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+
     private static CoerceOutcome CoerceField(FieldDefinition field, JsonElement value)
     {
         if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
@@ -256,9 +296,9 @@ internal static class DocumentCodec
             FieldType.Whole => value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var i)
                 ? new CoercedValue(i)
                 : new DocumentValidationError($"Field '{field.Name}' must be an integer."),
-            FieldType.Real => value.ValueKind == JsonValueKind.Number
-                ? new CoercedValue(value.GetDouble())
-                : new DocumentValidationError($"Field '{field.Name}' must be a number."),
+            FieldType.Real => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var real) && double.IsFinite(real)
+                ? new CoercedValue(real)
+                : new DocumentValidationError($"Field '{field.Name}' must be a finite number."),
             FieldType.Bool => value.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? new CoercedValue(value.GetBoolean() ? 1L : 0L)
                 : new DocumentValidationError($"Field '{field.Name}' must be a boolean."),

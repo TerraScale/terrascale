@@ -8,33 +8,9 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private Action<CommittedOpBatch>? _onLocalCommit;
-
     public string NodeId => nodeId;
 
     public HybridLogicalClock Clock { get; } = new(timeProvider);
-
-    public void SetOnLocalCommit(Action<CommittedOpBatch>? listener) =>
-        Volatile.Write(ref _onLocalCommit, listener);
-
-    public IReadOnlyList<string> ListDatabaseKeys()
-    {
-        if (!Directory.Exists(_dbsDirectory))
-        {
-            return [];
-        }
-
-        var keys = new List<string>();
-        foreach (var path in Directory.EnumerateFiles(_dbsDirectory, "*.db", SearchOption.TopDirectoryOnly))
-        {
-            if (string.Equals(Path.GetExtension(path), ".db", StringComparison.Ordinal))
-            {
-                keys.Add(Path.GetFileNameWithoutExtension(path));
-            }
-        }
-        keys.Sort(StringComparer.Ordinal);
-        return keys;
-    }
 
     public async ValueTask<ReadOpLogOutcome> ReadOpLogSinceAsync(
         string databaseKey,
@@ -61,22 +37,13 @@ public sealed partial class DocumentEngine
         OpLogEntry entry,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        var batch = await ApplyRemoteBatchAsync(databaseKey, [entry], cancellationToken: cancellationToken).ConfigureAwait(false);
+        return batch switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunApplyRemoteOpAsync(conn, entry, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            ApplyRemoteBatchResult result => result.LastOutcome ?? new RemoteOpDeferred(entry.OpId, "Op was not processed."),
+            ApplyRemoteBatchPartial partial => partial.Failure,
+            StorageFailure failure => failure,
+        };
     }
 
     public async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchAsync(
@@ -87,22 +54,73 @@ public sealed partial class DocumentEngine
         IReadOnlyList<OpLogSkip>? skipped = null,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
+        var tombstoneHlc = isSystem ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc) && !File.Exists(DatabasePath(databaseKey)))
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
+            return TombstonedResult(entries, tombstoneHlc);
+        }
+
+        var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, cancellationToken).ConfigureAwait(false);
+        var applied = outcome switch
+        {
+            ApplyRemoteBatchResult result => result.AppliedEntries,
+            ApplyRemoteBatchPartial partial => partial.Applied.AppliedEntries,
+            StorageFailure => [],
+        };
+        RaiseRemoteApplied(databaseKey, applied);
+        if (isSystem && applied.Count > 0)
+        {
+            await ApplyRemoteDatabaseDeletesAsync(applied, cancellationToken).ConfigureAwait(false);
+        }
+
+        return outcome;
+    }
+
+    private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchGatedAsync(
+        string databaseKey,
+        IReadOnlyList<OpLogEntry> entries,
+        string? sourcePeerNode,
+        PeerCursorAdvance cursorAdvance,
+        IReadOnlyList<OpLogSkip> skipped,
+        long tombstoneHlc,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static bool AllTombstoned(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (entries[i] is { } entry && entry.Hlc > tombstoneHlc)
             {
-                SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, entries, sourcePeerNode, cursorAdvance, skipped ?? [], cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
+                return false;
+            }
         }
-        finally
+
+        return true;
+    }
+
+    private static ApplyRemoteBatchResult TombstonedResult(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc)
+    {
+        var tally = new RemoteBatchTally();
+        for (var i = 0; i < entries.Count; i++)
         {
-            gate.Release();
+            if (entries[i] is { } entry)
+            {
+                tally.Record(entry, new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete));
+            }
         }
+
+        return tally.ToResult();
     }
 
     public async ValueTask<ReadOpLogSkipsOutcome> ReadForeignOpsAsync(
@@ -211,22 +229,14 @@ public sealed partial class DocumentEngine
             return new SnapshotNotFound(databaseKey);
         }
 
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<ImportSnapshotOutcome> ImportSnapshotAsync(
@@ -235,22 +245,14 @@ public sealed partial class DocumentEngine
         string? sourcePeerNode = null,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var local = await ReadLocalLastSeqAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return local switch
         {
-            var local = await ReadLocalLastSeqAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return local switch
-            {
-                0L => await RestoreSnapshotAsync(databaseKey, sourceSnapshotPath, sourcePeerNode, cancellationToken).ConfigureAwait(false),
-                long lastSeq => new SnapshotImportRejected(databaseKey, lastSeq),
-                StorageFailure f => f,
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            0L => await RestoreSnapshotAsync(databaseKey, sourceSnapshotPath, sourcePeerNode, cancellationToken).ConfigureAwait(false),
+            long lastSeq => new SnapshotImportRejected(databaseKey, lastSeq),
+            StorageFailure f => f,
+        };
     }
 
     private async ValueTask<PeerCursorOutcome> ReadLocalLastSeqAsync(string databaseKey, CancellationToken cancellationToken)
@@ -288,9 +290,15 @@ public sealed partial class DocumentEngine
         string? sourcePeerNode,
         CancellationToken cancellationToken)
     {
-        _bootstrapped.TryRemove(databaseKey, out _);
-        var restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, DatabasePath(databaseKey), cancellationToken).ConfigureAwait(false);
-        _bootstrapped.TryRemove(databaseKey, out _);
+        var targetPath = DatabasePath(databaseKey);
+        ForgetHot(databaseKey);
+        if (EnsureParentDirectory(targetPath) is { } directoryFailure)
+        {
+            return new StorageFailure(directoryFailure.Detail);
+        }
+
+        var restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, targetPath, cancellationToken).ConfigureAwait(false);
+        ForgetHot(databaseKey);
         return restored switch
         {
             SqliteRestoreCompleted => await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
@@ -350,7 +358,7 @@ public sealed partial class DocumentEngine
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int rows => NotifyLocalCommit(databaseKey, entries, rows),
+            int rows => RaiseLocalCommit(databaseKey, entries, rows),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,
@@ -391,21 +399,12 @@ public sealed partial class DocumentEngine
         return null;
     }
 
-    private SqliteWriteOutcome NotifyLocalCommit(string databaseKey, List<OpLogEntry> entries, int rows)
-    {
-        if (entries.Count > 0 && Volatile.Read(ref _onLocalCommit) is { } listener)
-        {
-            listener(new CommittedOpBatch(databaseKey, entries));
-        }
-        return rows;
-    }
-
-    private async ValueTask<SqliteOpenOutcome> BootstrapReplicationAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<SqliteOpenOutcome> BootstrapReplicationAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
-            int => await SeedClockAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
+            int => await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
             SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
             SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
@@ -414,12 +413,12 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<SqliteOpenOutcome> SeedClockAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<SqliteOpenOutcome> SeedClockAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
         var maxHlc = await SqliteAdapter.ScalarAsync(conn, transaction: null, ReplicationSchema.MaxHlcSql, [], cancellationToken).ConfigureAwait(false);
         return maxHlc switch
         {
-            SqliteScalarValue { Value: long hlc } => SeedClock(conn, databaseKey, hlc),
+            SqliteScalarValue { Value: long hlc } => await SeedClockAndAdmitAsync(conn, admission, hlc, cancellationToken).ConfigureAwait(false),
             SqliteScalarValue => await DisposeAndFailAsync(conn, new SqliteStorageFailure("Op log HLC watermark is not an integer.")).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
             SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
@@ -429,49 +428,26 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private SqliteOpenOutcome SeedClock(SqliteConnection conn, string databaseKey, long maxHlc)
+    private async ValueTask<SqliteOpenOutcome> SeedClockAndAdmitAsync(SqliteConnection conn, PendingAdmission admission, long maxHlc, CancellationToken cancellationToken)
     {
         Clock.SeedFrom(maxHlc);
-        _bootstrapped.TryAdd(databaseKey, 0);
-        return conn;
+        return await AdmitHotAsync(conn, admission, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<ReadOpLogOutcome> RunReadOpLogAsync(
+    private static ValueTask<ReadOpLogOutcome> RunReadOpLogAsync(
         SqliteConnection conn,
         long afterSeq,
         int limit,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            var rows = await SqliteAdapter.QueryAsync(
-                conn,
-                transaction: null,
-                """
-                SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
-                FROM _ts_oplog
-                WHERE seq > @after
-                ORDER BY seq ASC
-                LIMIT @limit;
-                """,
-                [("@after", afterSeq), ("@limit", limit)],
-                static reader => new OpLogEntry(
-                    reader.GetInt64(0),
-                    reader.GetString(1),
-                    reader.GetString(2),
-                    reader.GetInt64(3),
-                    reader.GetString(4),
-                    reader.GetString(5),
-                    reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.GetString(7),
-                    reader.GetString(8)),
-                cancellationToken).ConfigureAwait(false);
-            return rows switch
-            {
-                IReadOnlyList<OpLogEntry> entries => (ReadOpLogOutcome)entries,
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-    }
+        CancellationToken cancellationToken) =>
+        RunReadOpLogQueryAsync(
+            conn,
+            """
+            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+            FROM _ts_oplog
+            WHERE seq > @after
+            ORDER BY seq ASC
+            LIMIT @limit;
+            """,
+            [("@after", afterSeq), ("@limit", limit)],
+            cancellationToken);
 }

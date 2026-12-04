@@ -1,0 +1,169 @@
+namespace TerraScale.Engine.Storage;
+
+public sealed class KeyedGatePool : IDisposable
+{
+    private const int MaxPooledSemaphores = 256;
+
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, GateEntry> _entries;
+    private readonly Stack<SemaphoreSlim> _spare = new();
+    private bool _disposed;
+
+    public KeyedGatePool(StringComparer? comparer = null)
+    {
+        _entries = new Dictionary<string, GateEntry>(comparer ?? StringComparer.Ordinal);
+    }
+
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    public int PooledCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _spare.Count;
+            }
+        }
+    }
+
+    public async ValueTask<GateLease> AcquireAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var entry = Reserve(key);
+        try
+        {
+            await entry.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            Return(key, entry, releaseSemaphore: false);
+            throw;
+        }
+
+        return new GateLease(this, key, entry);
+    }
+
+    public bool TryAcquire(string key, out GateLease lease)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var entry = Reserve(key);
+        if (entry.Semaphore.Wait(0))
+        {
+            lease = new GateLease(this, key, entry);
+            return true;
+        }
+
+        Return(key, entry, releaseSemaphore: false);
+        lease = default;
+        return false;
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            while (_spare.TryPop(out var spare))
+            {
+                spare.Dispose();
+            }
+        }
+    }
+
+    private GateEntry Reserve(string key)
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_entries.TryGetValue(key, out var entry))
+            {
+                entry = new GateEntry(_spare.TryPop(out var pooled) ? pooled : new SemaphoreSlim(1, 1));
+                _entries[key] = entry;
+            }
+
+            entry.References++;
+            return entry;
+        }
+    }
+
+    internal void Return(string key, GateEntry entry, bool releaseSemaphore)
+    {
+        SemaphoreSlim? retired = null;
+        lock (_lock)
+        {
+            if (releaseSemaphore)
+            {
+                entry.Semaphore.Release();
+            }
+
+            entry.References--;
+            if (entry.References > 0)
+            {
+                return;
+            }
+
+            _entries.Remove(key);
+            if (!_disposed && _spare.Count < MaxPooledSemaphores && entry.Semaphore.CurrentCount == 1)
+            {
+                _spare.Push(entry.Semaphore);
+            }
+            else
+            {
+                retired = entry.Semaphore;
+            }
+        }
+
+        retired?.Dispose();
+    }
+
+    internal sealed class GateEntry(SemaphoreSlim semaphore)
+    {
+        public SemaphoreSlim Semaphore { get; } = semaphore;
+
+        public int References { get; set; }
+    }
+}
+
+public struct GateLease : IDisposable, IAsyncDisposable
+{
+    private KeyedGatePool? _pool;
+    private readonly string _key;
+    private readonly KeyedGatePool.GateEntry? _entry;
+
+    internal GateLease(KeyedGatePool pool, string key, KeyedGatePool.GateEntry entry)
+    {
+        _pool = pool;
+        _key = key;
+        _entry = entry;
+    }
+
+    public void Dispose()
+    {
+        if (_pool is { } pool && _entry is { } entry)
+        {
+            _pool = null;
+            pool.Return(_key, entry, releaseSemaphore: true);
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

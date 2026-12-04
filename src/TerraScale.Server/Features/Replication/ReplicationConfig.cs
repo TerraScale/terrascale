@@ -29,6 +29,10 @@ public sealed record ReplicationConfig(
 
     public const long DefaultMaxBlobBytes = 512L * 1024 * 1024;
 
+    public static readonly TimeSpan DefaultActiveRetention = TimeSpan.FromHours(1);
+
+    public TimeSpan ActiveRetention { get; init; } = DefaultActiveRetention;
+
     public static ReplicationConfig Load(ServerConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -67,8 +71,14 @@ public sealed record ReplicationConfig(
             ReadPositiveLong("TS_REPLICATION_MAX_BLOB_BYTES", DefaultMaxBlobBytes),
             TimeSpan.FromSeconds(15),
             TimeSpan.FromMinutes(30),
-            TimeSpan.FromSeconds(30));
+            TimeSpan.FromSeconds(30))
+        {
+            ActiveRetention = TimeSpan.FromSeconds(ReadPositiveLong("TS_REPLICATION_ACTIVE_RETENTION_SECONDS", (long)DefaultActiveRetention.TotalSeconds)),
+        };
     }
+
+    public static string DerivePeerSecret(byte[] masterKey) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(masterKey, "terrascale:peer-secret:v1"u8));
 
     private static void SweepTempDirectory(string tempDirectory)
     {
@@ -113,6 +123,6 @@ public sealed record ReplicationConfig(
             return content;
         }
 
-        return Convert.ToHexStringLower(config.MasterKey);
+        return DerivePeerSecret(config.MasterKey);
     }
 }

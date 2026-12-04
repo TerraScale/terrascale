@@ -9,6 +9,12 @@ namespace TerraScale.Engine.Storage;
 
 public readonly record struct QueryCompileError(string Message);
 
+public static class QueryLimits
+{
+    public const int MaxInValues = 500;
+    public const int MaxParameters = 1000;
+}
+
 public readonly record struct CompiledWhere(
     string Sql,
     IReadOnlyList<(string Name, object? Value)> Parameters);
@@ -103,6 +109,8 @@ internal static class QueryCompiler
         var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
         return sqlOutcome switch
         {
+            CompiledSql when parameters.Count > QueryLimits.MaxParameters =>
+                new QueryCompileError($"Filter compiles to {parameters.Count} parameters; the maximum is {QueryLimits.MaxParameters}."),
             CompiledSql sql => new CompiledWhere(sql.Sql, parameters),
             QueryCompileError err => err,
         };
@@ -245,10 +253,22 @@ internal static class QueryCompiler
             {
                 return new CompiledSql("1 = 0");
             }
+            if (count > QueryLimits.MaxInValues)
+            {
+                return new QueryCompileError($"In operator accepts at most {QueryLimits.MaxInValues} values; got {count}.");
+            }
+            if (parameters.Count + count > QueryLimits.MaxParameters)
+            {
+                return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
+            }
             var placeholders = new string[count];
             var idx = 0;
             foreach (var item in arr.EnumerateArray())
             {
+                if (!IsFiniteOrNonNumeric(item))
+                {
+                    return new QueryCompileError("Numeric filter values must be finite.");
+                }
                 var pName = counter.NextParam();
                 parameters.Add((pName, ToSqliteScalar(item)));
                 placeholders[idx++] = pName;
@@ -278,6 +298,11 @@ internal static class QueryCompiler
             var pName = counter.NextParam();
             parameters.Add((pName, pattern));
             return new CompiledSql($"{expr} LIKE {pName} ESCAPE '\\'");
+        }
+
+        if (!IsFiniteOrNonNumeric(val))
+        {
+            return new QueryCompileError("Numeric filter values must be finite.");
         }
 
         var scalar = ToSqliteScalar(val);
@@ -353,6 +378,11 @@ internal static class QueryCompiler
             QueryCompileError err => err,
         };
     }
+
+    public static bool IsFiniteOrNonNumeric(JsonElement element) =>
+        element.ValueKind != JsonValueKind.Number
+        || element.TryGetInt64(out _)
+        || element.TryGetDouble(out var real) && double.IsFinite(real);
 
     public static object? ToSqliteScalar(JsonElement element) => element.ValueKind switch
     {

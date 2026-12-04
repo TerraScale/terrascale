@@ -10,23 +10,13 @@ public sealed partial class DocumentEngine
 {
     private const int MaxAcceptedSkips = 4096;
 
-    private async ValueTask<ApplyRemoteOpOutcome> RunApplyRemoteOpAsync(
-        SqliteConnection conn,
-        OpLogEntry entry,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            return await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
     private async ValueTask<ApplyRemoteBatchOutcome> RunApplyRemoteBatchAsync(
         SqliteConnection conn,
         IReadOnlyList<OpLogEntry> entries,
         string? sourcePeerNode,
         PeerCursorAdvance cursorAdvance,
         IReadOnlyList<OpLogSkip> skipped,
+        long tombstoneHlc,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -40,7 +30,9 @@ public sealed partial class DocumentEngine
                     continue;
                 }
 
-                var outcome = await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
+                var outcome = tombstoneHlc > 0 && entry.Hlc <= tombstoneHlc
+                    ? new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
+                    : await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
                 if (tally.Record(entry, outcome) == BatchStep.Stop)
                 {
                     break;

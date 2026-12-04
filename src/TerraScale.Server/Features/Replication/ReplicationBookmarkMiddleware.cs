@@ -1,3 +1,4 @@
+using System.Buffers;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Infrastructure;
@@ -11,6 +12,9 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
 
     private static readonly PathString InternalPrefix = new("/internal/replication");
 
+    private static readonly SearchValues<char> KeySegmentChars =
+        SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+
     public async Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -22,7 +26,9 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
 
         var targetDatabase = ResolveTargetDatabase(context.Request.Path);
         if (context.Request.Headers[BookmarkHeader].ToString() is { Length: > 0 } raw
-            && CausalBookmark.TryParse(raw, out var bookmark))
+            && CausalBookmark.TryParse(raw, out var bookmark)
+            && CarriesCredentials(context.Request)
+            && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
         {
             var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, context.RequestAborted);
             context.Response.Headers[BookmarkStatusHeader] = waited switch
@@ -47,6 +53,13 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
         await next(context);
     }
 
+    public static bool CarriesCredentials(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request.Headers.Authorization.ToString().Length > 0
+            || request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session) && !string.IsNullOrEmpty(session);
+    }
+
     public static string ResolveTargetDatabase(PathString path)
     {
         var value = path.Value;
@@ -59,9 +72,13 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
         return segments.Length > 4
             && segments[0] == "projects"
             && segments[2] == "databases"
-            && segments[1].Length > 0
-            && segments[3].Length > 0
+            && IsKeySegment(segments[1])
+            && IsKeySegment(segments[3])
             ? SystemStore.ProjectDbKey(segments[1], segments[3])
             : SystemStore.SystemDb;
     }
+
+    private static bool IsKeySegment(string segment) =>
+        segment.Length is > 0 and <= 128
+        && segment.AsSpan().IndexOfAnyExcept(KeySegmentChars) < 0;
 }

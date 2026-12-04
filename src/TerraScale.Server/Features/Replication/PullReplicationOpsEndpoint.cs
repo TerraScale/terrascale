@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Routing;
 using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
@@ -19,6 +20,7 @@ public sealed class PullReplicationOpsEndpoint(
         Get("/internal/replication/pull");
         AuthenticateInHandler();
         Tags("Replication");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces<ReplicationPullResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
@@ -57,7 +59,7 @@ public sealed class PullReplicationOpsEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_limit", $"Query parameter 'limit' must be between 1 and {MaxLimit}.");
         }
 
-        if (!engine.ListDatabaseKeys().Contains(databaseKey, StringComparer.Ordinal))
+        if (!engine.DatabaseExists(databaseKey))
         {
             return Respond(new ReplicationPullResponse(config.NodeId, databaseKey, 0, 0, false, []) { OriginMaxHlc = 0 });
         }
@@ -87,6 +89,7 @@ public sealed class PullReplicationOpsEndpoint(
                     entries)
                 {
                     OriginMaxHlc = originMax,
+                    RestoreEpoch = found.RestoreEpoch,
                 }),
                 StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
             },

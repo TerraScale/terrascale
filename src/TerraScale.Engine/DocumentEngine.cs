@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -9,11 +8,19 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public sealed partial class DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId) : IAsyncDisposable
+public sealed partial class DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId, int maxHotDatabases) : IAsyncDisposable
 {
+    public const int MaxTransactionOperations = 250;
+
+    private readonly string _dataDirectory = dataDirectory;
     private readonly string _dbsDirectory = Path.Combine(dataDirectory, "dbs");
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _bootstrapped = new(StringComparer.Ordinal);
+    private readonly KeyedGatePool _gates = new();
+    private readonly HotDatabaseCache _hot = new(maxHotDatabases, timeProvider);
+
+    public DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId)
+        : this(dataDirectory, timeProvider, nodeId, ReadMaxHotDatabases())
+    {
+    }
 
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider)
         : this(dataDirectory, timeProvider, "local")
@@ -27,22 +34,14 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string? explicitId = null,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunInsertAsync(conn, databaseKey, collectionName, payload, explicitId, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunInsertAsync(conn, databaseKey, collectionName, payload, explicitId, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<WriteDocumentOutcome> UpdateDocumentAsync(
@@ -58,22 +57,14 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return new EngineValidationFailure("Invalid document id.");
         }
 
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<WriteDocumentOutcome> UpsertDocumentAsync(
@@ -88,22 +79,14 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return new EngineValidationFailure("Invalid document id.");
         }
 
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunUpsertAsync(conn, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunUpsertAsync(conn, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<DeleteDocumentOutcome> DeleteDocumentAsync(
@@ -112,22 +95,14 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string id,
         CancellationToken cancellationToken = default)
     {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunDeleteAsync(conn, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunDeleteAsync(conn, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public async ValueTask<TransactionOutcome> ExecuteTransactionAsync(
@@ -139,53 +114,34 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             return new EngineValidationFailure("Transaction must contain at least one operation.");
         }
+        if (request.Operations.Count > MaxTransactionOperations)
+        {
+            return new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.");
+        }
 
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
         {
-            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            return openOutcome switch
-            {
-                SqliteConnection conn => await RunTransactionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    public async ValueTask<DatabaseDeleted> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
-    {
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            _bootstrapped.TryRemove(databaseKey, out _);
-            var path = DatabasePath(databaseKey);
-            SqliteAdapter.ClearPool(path);
-            DeleteFileIfExists(path);
-            DeleteFileIfExists($"{path}-wal");
-            DeleteFileIfExists($"{path}-shm");
-            _bootstrapped.TryRemove(databaseKey, out _);
-            return new DatabaseDeleted(databaseKey);
-        }
-        finally
-        {
-            gate.Release();
-        }
+            SqliteConnection conn => await RunTransactionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     public ValueTask DisposeAsync()
     {
-        foreach (var gate in _gates.Values)
+        _gates.Dispose();
+        var evicted = new List<DbLeaseSlot>();
+        foreach (var hot in _hot.Snapshot())
         {
-            gate.Dispose();
+            if (_hot.Remove(hot.DatabaseKey, HotState.Unknown) is { } slot)
+            {
+                evicted.Add(slot);
+            }
         }
-        _gates.Clear();
+
+        ReleaseEvicted(evicted);
         return ValueTask.CompletedTask;
     }
 

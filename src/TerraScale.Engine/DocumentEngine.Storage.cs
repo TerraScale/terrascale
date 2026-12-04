@@ -1,6 +1,6 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Text.Json;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -11,61 +11,274 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private SemaphoreSlim GetGate(string databaseKey) =>
-        _gates.GetOrAdd(databaseKey, static _ => new SemaphoreSlim(1, 1));
+    public const string SystemDatabaseKey = "_system";
 
-    private string DatabasePath(string databaseKey)
-    {
-        Directory.CreateDirectory(_dbsDirectory);
-        var safe = databaseKey.Replace('/', '_').Replace('\\', '_');
-        return Path.Combine(_dbsDirectory, $"{safe}.db");
-    }
+    public const string MaxHotDatabasesVariable = "TS_ENGINE_MAX_HOT_DBS";
 
     private const string DatabaseBootstrapSql = $"{SqliteAdapter.WalPragma}\n{SchemaCompiler.BootstrapSql}";
 
-    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapAsync(string databaseKey, CancellationToken cancellationToken)
+    public KeyedGatePool Gates => _gates;
+
+    public HotDatabaseCache HotCache => _hot;
+
+    public static int ReadMaxHotDatabases() =>
+        int.TryParse(Environment.GetEnvironmentVariable(MaxHotDatabasesVariable), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : HotDatabaseCache.DefaultCapacity;
+
+    public bool DatabaseExists(string databaseKey) =>
+        _hot.IsHot(databaseKey) || File.Exists(DatabasePath(databaseKey));
+
+    public IReadOnlyList<string> ListDatabaseKeys()
     {
-        if (_bootstrapped.ContainsKey(databaseKey))
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in EnumerateDatabaseFiles())
         {
-            return await SqliteAdapter.OpenAsync(DatabasePath(databaseKey), cancellationToken).ConfigureAwait(false);
+            keys.Add(file.DatabaseKey);
         }
 
-        var gate = GetGate(databaseKey);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        var sorted = keys.ToList();
+        sorted.Sort(StringComparer.Ordinal);
+        return sorted;
+    }
+
+    public IEnumerable<(string DatabaseKey, DateTime LastWriteUtc)> EnumerateDatabaseFiles()
+    {
+        if (!Directory.Exists(_dbsDirectory))
         {
-            return await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            yield break;
         }
-        finally
+
+        foreach (var file in EnumerateDatabaseFilesIn(_dbsDirectory))
         {
-            gate.Release();
+            yield return file;
         }
+
+        foreach (var level1 in Directory.EnumerateDirectories(_dbsDirectory))
+        {
+            if (!IsShardDirectory(level1))
+            {
+                continue;
+            }
+
+            foreach (var level2 in Directory.EnumerateDirectories(level1))
+            {
+                if (!IsShardDirectory(level2))
+                {
+                    continue;
+                }
+
+                foreach (var file in EnumerateDatabaseFilesIn(level2))
+                {
+                    yield return file;
+                }
+            }
+        }
+    }
+
+    internal string ShardedDatabasePath(string databaseKey)
+    {
+        var safe = SafeFileName(databaseKey);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(Encoding.UTF8.GetBytes(safe), hash);
+        var hex = Convert.ToHexStringLower(hash[..2]);
+        return Path.Combine(_dbsDirectory, hex[..2], hex[2..4], $"{safe}.db");
+    }
+
+    internal string FlatDatabasePath(string databaseKey) =>
+        Path.Combine(_dbsDirectory, $"{SafeFileName(databaseKey)}.db");
+
+    private string DatabasePath(string databaseKey)
+    {
+        if (_hot.Peek(databaseKey) is { } slot)
+        {
+            return slot.Path;
+        }
+
+        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            return FlatDatabasePath(databaseKey);
+        }
+
+        var sharded = ShardedDatabasePath(databaseKey);
+        if (File.Exists(sharded))
+        {
+            return sharded;
+        }
+
+        var flat = FlatDatabasePath(databaseKey);
+        return File.Exists(flat) ? flat : sharded;
+    }
+
+    private static string SafeFileName(string databaseKey) =>
+        databaseKey.Replace('/', '_').Replace('\\', '_');
+
+    private static bool IsShardDirectory(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name.Length == 2 && char.IsAsciiHexDigitLower(name[0]) && char.IsAsciiHexDigitLower(name[1]);
+    }
+
+    private static IEnumerable<(string DatabaseKey, DateTime LastWriteUtc)> EnumerateDatabaseFilesIn(string directory)
+    {
+        foreach (var path in Directory.EnumerateFiles(directory, "*.db", SearchOption.TopDirectoryOnly))
+        {
+            if (string.Equals(Path.GetExtension(path), ".db", StringComparison.Ordinal))
+            {
+                var walTime = File.GetLastWriteTimeUtc($"{path}-wal");
+                var dbTime = File.GetLastWriteTimeUtc(path);
+                yield return (Path.GetFileNameWithoutExtension(path), walTime > dbTime ? walTime : dbTime);
+            }
+        }
+    }
+
+    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_hot.TryEnterReader(databaseKey) is { } slot)
+        {
+            return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapLockedAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        var openOutcome = await SqliteAdapter.OpenAsync(DatabasePath(databaseKey), cancellationToken).ConfigureAwait(false);
+        if (_hot.TryEnterReader(databaseKey) is { } slot)
+        {
+            return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        }
+
+        var path = DatabasePath(databaseKey);
+        var hydrated = false;
+        if (!File.Exists(path) && Volatile.Read(ref _coldHydrator) is { } hydrator)
+        {
+            var outcome = await HydrateLockedAsync(databaseKey, path, hydrator, cancellationToken).ConfigureAwait(false);
+            var hydrateFailure = outcome switch
+            {
+                DbHydrated => null,
+                DbNotInColdStore => null,
+                StorageFailure failure => (SqliteStorageFailure?)new SqliteStorageFailure($"Cold database '{databaseKey}' could not be hydrated: {failure.Detail}"),
+            };
+            if (hydrateFailure is { } failed)
+            {
+                return failed;
+            }
+
+            hydrated = outcome is DbHydrated;
+        }
+
+        if (EnsureParentDirectory(path) is { } directoryFailure)
+        {
+            return directoryFailure;
+        }
+
+        var openOutcome = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn when _bootstrapped.ContainsKey(databaseKey) => conn,
-            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, path, hydrated, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
     }
 
-    private async ValueTask<SqliteOpenOutcome> BootstrapConnectionAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
+    private static SqliteStorageFailure? EnsureParentDirectory(string path)
+    {
+        try
+        {
+            if (Path.GetDirectoryName(path) is { Length: > 0 } directory)
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+    }
+
+    private static async ValueTask<SqliteOpenOutcome> OpenTrackedAsync(DbLeaseSlot slot, CancellationToken cancellationToken)
+    {
+        SqliteOpenOutcome opened;
+        try
+        {
+            opened = await SqliteAdapter.OpenAsync(slot.Path, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            slot.ExitReader();
+            throw;
+        }
+
+        return opened switch
+        {
+            SqliteConnection conn => slot.Track(conn),
+            SqliteBusy b => ExitReader(slot, b),
+            SqliteStorageFailure f => ExitReader(slot, f),
+        };
+    }
+
+    private static SqliteOpenOutcome ExitReader(DbLeaseSlot slot, SqliteOpenOutcome outcome)
+    {
+        slot.ExitReader();
+        return outcome;
+    }
+
+    private async ValueTask<SqliteOpenOutcome> BootstrapConnectionAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string path,
+        bool hydrated,
+        CancellationToken cancellationToken)
     {
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, DatabaseBootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
-            int => await BootstrapReplicationAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
+            int => await BootstrapReplicationAsync(conn, new PendingAdmission(databaseKey, path, hydrated), cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
             SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
             SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
             SqliteBusy b => await DisposeAndBusyAsync(conn, b).ConfigureAwait(false),
             SqliteStorageFailure f => await DisposeAndFailAsync(conn, f).ConfigureAwait(false),
         };
+    }
+
+    private readonly record struct PendingAdmission(string DatabaseKey, string Path, bool Hydrated);
+
+    private async ValueTask<SqliteOpenOutcome> AdmitHotAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
+    {
+        var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        var evicted = new List<DbLeaseSlot>();
+        var slot = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
+        slot.Track(conn);
+        ReleaseEvicted(evicted);
+        RaiseDatabaseOpened(new DatabaseOpenedEvent(admission.DatabaseKey, admission.Hydrated));
+        return conn;
+    }
+
+    private static void ReleaseEvicted(List<DbLeaseSlot> evicted)
+    {
+        for (var i = 0; i < evicted.Count; i++)
+        {
+            SqliteAdapter.ClearPool(evicted[i].Path);
+        }
+    }
+
+    private static long ApproximateDiskBytes(string path)
+    {
+        try
+        {
+            var main = new FileInfo(path);
+            var wal = new FileInfo($"{path}-wal");
+            return (main.Exists ? main.Length : 0) + (wal.Exists ? wal.Length : 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private static async ValueTask<SqliteOpenOutcome> DisposeAndFailAsync(SqliteConnection conn, SqliteStorageFailure failure)
@@ -154,6 +367,29 @@ public sealed partial class DocumentEngine
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private void RemoveLocalDatabaseFiles(string databaseKey, HotState finalState)
+    {
+        var slot = _hot.Remove(databaseKey, finalState);
+        if (slot is not null)
+        {
+            DeleteDatabaseFileSet(slot.Path);
+        }
+
+        DeleteDatabaseFileSet(FlatDatabasePath(databaseKey));
+        if (!string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            DeleteDatabaseFileSet(ShardedDatabasePath(databaseKey));
+        }
+    }
+
+    private static void DeleteDatabaseFileSet(string path)
+    {
+        SqliteAdapter.ClearPool(path);
+        DeleteFileIfExists(path);
+        DeleteFileIfExists($"{path}-wal");
+        DeleteFileIfExists($"{path}-shm");
     }
 
     private static void DeleteFileIfExists(string path)

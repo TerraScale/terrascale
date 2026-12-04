@@ -20,7 +20,7 @@ internal readonly union CollectionDropLookupOutcome(CollectionDropRecord, Collec
 
 internal readonly union OpPresenceOutcome(bool, StorageFailure);
 
-internal static class OpLogApplier
+internal static partial class OpLogApplier
 {
     public static bool IsKnownKind(string? kind) =>
         kind is OpLogKinds.CollectionCreate
@@ -32,7 +32,8 @@ internal static class OpLogApplier
             or OpLogKinds.DocumentInsert
             or OpLogKinds.DocumentUpdate
             or OpLogKinds.DocumentUpsert
-            or OpLogKinds.DocumentDelete;
+            or OpLogKinds.DocumentDelete
+            or OpLogKinds.DatabaseDelete;
 
     public static RemoteOpInvalid? Validate(OpLogEntry entry)
     {
@@ -155,6 +156,10 @@ internal static class OpLogApplier
                 JsonParseFailed f => Invalid(entry, f.Message),
                 CollectionDropPayload payload => await StageCollectionDropAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
             };
+        }
+        if (entry.Kind == OpLogKinds.DatabaseDelete)
+        {
+            return await StageDatabaseDeleteAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
         if (entry.Kind == OpLogKinds.DocumentDelete)
         {
@@ -495,65 +500,6 @@ internal static class OpLogApplier
             DocumentValidationError err => Invalid(entry, err.Message),
             PreparedDocument doc => await UpsertSnapshotAsync(conn, tx, schema, entry, doc, createdAt, updatedAt, now, cancellationToken).ConfigureAwait(false),
         };
-    }
-
-    private static async ValueTask<ApplyRemoteOpOutcome> UpsertSnapshotAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        OpLogEntry entry,
-        PreparedDocument prepared,
-        string createdAt,
-        string updatedAt,
-        string now,
-        CancellationToken cancellationToken)
-    {
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var columns = new List<string> { "id", "_created_at", "_updated_at" };
-        var values = new List<string> { "@id", "@created", "@updated" };
-        var parameters = new List<(string Name, object? Value)>
-        {
-            ("@id", prepared.Id),
-            ("@created", createdAt),
-            ("@updated", updatedAt),
-        };
-
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            columns.Add("_data");
-            values.Add("@data");
-            parameters.Add(("@data", prepared.FullDataJson));
-        }
-        else
-        {
-            for (var i = 0; i < schema.Fields.Count; i++)
-            {
-                var field = schema.Fields[i];
-                var pName = $"@c{i}";
-                columns.Add(Identifiers.Quote(Identifiers.FieldColumn(field.Name)));
-                values.Add(pName);
-                parameters.Add((pName, prepared.Columns.GetValueOrDefault(field.Name)));
-            }
-            if (schema.Mode == CollectionMode.Hybrid)
-            {
-                columns.Add("_extra");
-                values.Add("@extra");
-                parameters.Add(("@extra", prepared.ExtraJson));
-            }
-        }
-
-        var updates = columns.Skip(1).Select(static c => $"{c} = excluded.{c}");
-        var sql = $"INSERT INTO {table} ({string.Join(", ", columns)}) VALUES ({string.Join(", ", values)}) " +
-                  $"ON CONFLICT(id) DO UPDATE SET {string.Join(", ", updates)};";
-
-        var written = await DocumentEngine.RunWriteStepsAsync(
-            [
-                () => SqliteAdapter.ExecuteAsync(conn, tx, sql, parameters, cancellationToken),
-                () => DocumentEngine.SyncFtsAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, cancellationToken),
-                () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken),
-            ],
-            0).ConfigureAwait(false);
-        return await CompleteAsync(entry, written, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> DeleteDocumentAsync(

@@ -67,14 +67,21 @@ internal static class SqliteAdapter
 
     private static ReadOnlySpan<byte> SqliteHeaderMagic => "SQLite format 3\0"u8;
 
-    private const string ConnectionPragmas = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;";
+    public const string ConnectionPragmas =
+        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA wal_autocheckpoint = 1000;";
 
-    public static async ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken)
+    public static ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken) =>
+        OpenWithAsync(PooledConnectionString(path), cancellationToken);
+
+    public static ValueTask<SqliteOpenOutcome> OpenDirectAsync(string path, CancellationToken cancellationToken) =>
+        OpenWithAsync(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite), cancellationToken);
+
+    private static async ValueTask<SqliteOpenOutcome> OpenWithAsync(string connectionString, CancellationToken cancellationToken)
     {
         SqliteConnection? connection = null;
         try
         {
-            connection = new SqliteConnection(PooledConnectionString(path));
+            connection = new SqliteConnection(connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             using var pragma = connection.CreateCommand();
             pragma.CommandText = ConnectionPragmas;

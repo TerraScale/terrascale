@@ -71,7 +71,10 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return rows switch
         {
-            IReadOnlyList<PeerCursor> cursors => new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors),
+            IReadOnlyList<PeerCursor> cursors => new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors)
+            {
+                RestoreEpoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false),
+            },
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };

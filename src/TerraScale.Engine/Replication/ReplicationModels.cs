@@ -16,6 +16,8 @@ public static class OpLogKinds
     public const string DocumentUpdate = "doc_update";
     public const string DocumentUpsert = "doc_upsert";
     public const string DocumentDelete = "doc_delete";
+    public const string DatabaseDelete = "db_delete";
+    public const string DatabaseDeleteCollection = "ts_databases";
 }
 
 public sealed record OpLogEntry(
@@ -42,7 +44,10 @@ public sealed record DatabaseReplicationSummary(
     string DatabaseKey,
     long LastSeq,
     long MaxHlc,
-    IReadOnlyList<PeerCursor> PeerCursors);
+    IReadOnlyList<PeerCursor> PeerCursors)
+{
+    public long RestoreEpoch { get; init; }
+}
 
 public sealed record DocumentSnapshotPayload(
     string Id,
@@ -61,6 +66,14 @@ public sealed record IndexDropPayload(string Collection, string IndexName);
 public sealed record CollectionDropPayload(string Collection);
 
 public sealed record DocumentDeletePayload(string Id);
+
+public sealed record DatabaseDeletePayload(string DatabaseKey);
+
+public readonly record struct DatabaseTombstone(string DatabaseKey, long Hlc, string OriginNode);
+
+public readonly record struct DatabaseTombstoneMissing(string DatabaseKey);
+
+public readonly union DatabaseTombstoneOutcome(DatabaseTombstone, DatabaseTombstoneMissing, StorageFailure);
 
 public readonly record struct CausalBookmark(string OriginNode, long Seq, long Hlc)
 {
@@ -131,7 +144,10 @@ public sealed record ApplyRemoteBatchResult(
     int SupersededCount,
     int DeferredCount,
     long LastProcessedSourceSeq,
-    IReadOnlyList<OpLogEntry> AppliedEntries);
+    IReadOnlyList<OpLogEntry> AppliedEntries)
+{
+    public ApplyRemoteOpOutcome? LastOutcome { get; init; }
+}
 
 public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);
 

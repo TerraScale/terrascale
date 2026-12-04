@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Routing;
 using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
@@ -19,6 +20,7 @@ public sealed class GetReplicationSnapshotEndpoint(
         Get("/internal/replication/snapshot/{databaseKey}");
         AuthenticateInHandler();
         Tags("Replication");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
         Produces<ReplicationError>(StatusCodes.Status404NotFound);

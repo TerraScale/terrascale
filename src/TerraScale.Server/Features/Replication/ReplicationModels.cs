@@ -31,6 +31,8 @@ public sealed record ReplicationPullResponse(
     IReadOnlyList<OpLogEntry> Entries)
 {
     public long? OriginMaxHlc { get; init; }
+
+    public long RestoreEpoch { get; init; }
 }
 
 public sealed record ReplicationPushRequest(
@@ -39,6 +41,8 @@ public sealed record ReplicationPushRequest(
     IReadOnlyList<OpLogEntry> Entries)
 {
     public IReadOnlyList<OpLogSkip>? Skipped { get; init; }
+
+    public long RestoreEpoch { get; init; }
 }
 
 public sealed record ReplicationPushResponse(

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
 
@@ -13,6 +14,7 @@ public sealed class GetReplicationStatusEndpoint(
         Get("/internal/replication/status");
         AuthenticateInHandler();
         Tags("Replication");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces<ReplicationStatusResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
     }
