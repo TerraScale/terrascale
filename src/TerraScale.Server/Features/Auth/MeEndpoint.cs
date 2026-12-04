@@ -1,10 +1,9 @@
-using System.Diagnostics;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class MeEndpoint(RequestAuth auth) : EndpointWithoutRequest<IResult>
+public sealed class MeEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -13,6 +12,7 @@ public sealed class MeEndpoint(RequestAuth auth) : EndpointWithoutRequest<IResul
         Tags("Auth");
         Produces<UserInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -20,10 +20,20 @@ public sealed class MeEndpoint(RequestAuth auth) : EndpointWithoutRequest<IResul
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => Results.Json(new UserInfo(user.UserId, user.Email, user.Name, DateTimeOffset.MinValue), ServerJsonContext.Default.UserInfo),
+            AuthenticatedUser user => await LoadUserAsync(user.UserId, cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
-            null => throw new UnreachableException(),
+        };
+    }
+
+    private async ValueTask<IResult> LoadUserAsync(string userId, CancellationToken cancellationToken)
+    {
+        var lookup = await authStore.GetUserByIdAsync(userId, cancellationToken);
+        return lookup switch
+        {
+            UserInfo user => Results.Json(user, AuthJsonContext.Default.UserInfo),
+            UserNotFound => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Session user no longer exists."),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 }

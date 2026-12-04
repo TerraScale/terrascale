@@ -1,0 +1,20 @@
+using TerraScale.Endpoints;
+
+namespace TerraScale.Server.Features.Auth;
+
+public sealed class JwksEndpoint(OidcKeyService keys) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/.well-known/jwks.json");
+        AllowAnonymous();
+        Tags("OAuth");
+        Produces<JwksResponse>(StatusCodes.Status200OK);
+    }
+
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "public, max-age=300";
+        return ValueTask.FromResult(Results.Json(keys.GetJwks(), AuthJsonContext.Default.JwksResponse));
+    }
+}

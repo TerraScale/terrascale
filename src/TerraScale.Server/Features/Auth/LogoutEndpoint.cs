@@ -15,12 +15,12 @@ public sealed class LogoutEndpoint(SystemStore systemStore) : EndpointWithoutReq
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        var token = RequestAuth.ExtractToken(HttpContext);
-        if (token is not null)
+        if (RequestAuth.ExtractToken(HttpContext) is { } token)
         {
             await systemStore.RevokeSessionAsync(token, cancellationToken);
         }
-        HttpContext.Response.Cookies.Delete(RequestAuth.SessionCookieName, new CookieOptions { Path = "/" });
-        return Results.Json(new LogoutResponse(true), ServerJsonContext.Default.LogoutResponse);
+
+        AuthHttp.DeleteSessionCookie(HttpContext);
+        return Results.Json(new LogoutResponse(true), AuthJsonContext.Default.LogoutResponse);
     }
 }

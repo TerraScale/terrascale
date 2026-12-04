@@ -1,0 +1,106 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth;
+
+public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/auth/social/{provider}/callback");
+        AllowAnonymous();
+        Tags("Auth");
+        Produces<AuthResponse>(StatusCodes.Status200OK);
+        Produces(StatusCodes.Status302Found);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status502BadGateway);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var provider = AuthHttp.RouteValue(HttpContext, "provider");
+        var stateCookieMatches = AuthHttp.QueryValue(HttpContext, "state") is { } stateParam
+            && AuthHttp.SocialStateCookieMatches(HttpContext, stateParam);
+        AuthHttp.DeleteSocialStateCookie(HttpContext);
+        if (AuthHttp.QueryValue(HttpContext, "error") is { } providerError)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_denied", $"Provider returned error '{providerError}'.");
+        }
+        if (AuthHttp.QueryValue(HttpContext, "code") is not { } code || AuthHttp.QueryValue(HttpContext, "state") is not { } state)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "code and state are required.");
+        }
+        if (!stateCookieMatches)
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "invalid_state",
+                "Sign-in state cookie is missing or does not match the state parameter.");
+        }
+
+        var consumed = await authStore.ConsumeSocialStateAsync(provider, state, cancellationToken);
+        return consumed switch
+        {
+            SocialStateGrant grant => await ExchangeAsync(grant, code, cancellationToken),
+            SocialStateInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_state", invalid.Reason),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> ExchangeAsync(SocialStateGrant grant, string code, CancellationToken cancellationToken)
+    {
+        var profile = await social.ExchangeCodeAndFetchProfileAsync(
+            grant.Provider,
+            code,
+            grant.CodeVerifier,
+            social.CallbackUrl(grant.Provider),
+            cancellationToken);
+        return profile switch
+        {
+            SocialUserProfile user => await SignInAsync(user, grant.ReturnUrl, cancellationToken),
+            SocialProviderUnsupported unsupported => RequestAuth.ErrorResult(
+                StatusCodes.Status404NotFound,
+                "provider_not_supported",
+                $"Social provider '{unsupported.Provider}' is not supported."),
+            SocialProviderNotConfigured notConfigured => RequestAuth.ErrorResult(
+                StatusCodes.Status503ServiceUnavailable,
+                "provider_not_configured",
+                $"Social provider '{notConfigured.Provider}' is not configured on this server."),
+            SocialUpstreamFailure failure => RequestAuth.ErrorResult(
+                StatusCodes.Status502BadGateway,
+                "social_upstream_error",
+                $"{failure.Provider}: {failure.Reason}"),
+        };
+    }
+
+    private async ValueTask<IResult> SignInAsync(SocialUserProfile profile, string? returnUrl, CancellationToken cancellationToken)
+    {
+        var outcome = await authStore.FindOrLinkSocialUserAsync(
+            profile.Provider,
+            profile.ProviderUserId,
+            profile.Email,
+            profile.EmailVerified,
+            profile.Name,
+            cancellationToken);
+        return outcome switch
+        {
+            AuthResponse auth => Complete(auth, returnUrl),
+            SocialEmailUnverified unverified => RequestAuth.ErrorResult(
+                StatusCodes.Status403Forbidden,
+                "email_unverified",
+                $"The {unverified.Provider} account email address is not verified."),
+            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private IResult Complete(AuthResponse auth, string? returnUrl)
+    {
+        AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
+        return returnUrl is { } target
+            ? Results.Redirect(target)
+            : Results.Json(auth, AuthJsonContext.Default.AuthResponse);
+    }
+}

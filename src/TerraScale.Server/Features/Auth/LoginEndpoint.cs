@@ -19,22 +19,15 @@ public sealed class LoginEndpoint(SystemStore systemStore) : Endpoint<LoginReque
         var outcome = await systemStore.LoginAsync(request, cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => WriteSessionCookie(auth),
+            AuthResponse auth => SignedIn(auth),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_credentials", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private IResult WriteSessionCookie(AuthResponse auth)
+    private IResult SignedIn(AuthResponse auth)
     {
-        HttpContext.Response.Cookies.Append(RequestAuth.SessionCookieName, auth.Token, new CookieOptions
-        {
-            HttpOnly = true,
-            SameSite = SameSiteMode.Lax,
-            Secure = HttpContext.Request.IsHttps,
-            Path = "/",
-            MaxAge = TimeSpan.FromDays(30),
-        });
-        return Results.Json(auth, ServerJsonContext.Default.AuthResponse, statusCode: StatusCodes.Status200OK);
+        AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
+        return Results.Json(auth, AuthJsonContext.Default.AuthResponse, statusCode: StatusCodes.Status200OK);
     }
 }

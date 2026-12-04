@@ -20,23 +20,16 @@ public sealed class RegisterEndpoint(SystemStore systemStore) : Endpoint<Registe
         var outcome = await systemStore.RegisterAsync(request, cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => WriteSessionCookie(auth, StatusCodes.Status201Created),
+            AuthResponse auth => SignedIn(auth),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private IResult WriteSessionCookie(AuthResponse auth, int statusCode)
+    private IResult SignedIn(AuthResponse auth)
     {
-        HttpContext.Response.Cookies.Append(RequestAuth.SessionCookieName, auth.Token, new CookieOptions
-        {
-            HttpOnly = true,
-            SameSite = SameSiteMode.Lax,
-            Secure = HttpContext.Request.IsHttps,
-            Path = "/",
-            MaxAge = TimeSpan.FromDays(30),
-        });
-        return Results.Json(auth, ServerJsonContext.Default.AuthResponse, statusCode: statusCode);
+        AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
+        return Results.Json(auth, AuthJsonContext.Default.AuthResponse, statusCode: StatusCodes.Status201Created);
     }
 }
