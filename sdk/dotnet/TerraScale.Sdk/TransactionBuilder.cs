@@ -1,0 +1,66 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
+
+namespace TerraScale.Sdk;
+
+public sealed class TransactionBuilder
+{
+    private readonly DatabaseClient _database;
+    private readonly List<TransactionOperation> _operations = [];
+
+    internal TransactionBuilder(DatabaseClient database) => _database = database;
+
+    public int Count => _operations.Count;
+
+    public TransactionBuilder Create(string collection, JsonElement data) => Add(TransactionOpKind.Create, collection, null, data);
+
+    public TransactionBuilder Create(string collection, JsonObject data) => Create(collection, ToElement(data));
+
+    public TransactionBuilder Create<TDocument>(string collection, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
+        Create(collection, ToElement(data, typeInfo));
+
+    public TransactionBuilder Update(string collection, string id, JsonElement data) => Add(TransactionOpKind.Update, collection, id, data);
+
+    public TransactionBuilder Update(string collection, string id, JsonObject data) => Update(collection, id, ToElement(data));
+
+    public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
+        Update(collection, id, ToElement(data, typeInfo));
+
+    public TransactionBuilder Upsert(string collection, string id, JsonElement data) => Add(TransactionOpKind.Upsert, collection, id, data);
+
+    public TransactionBuilder Upsert(string collection, string id, JsonObject data) => Upsert(collection, id, ToElement(data));
+
+    public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
+        Upsert(collection, id, ToElement(data, typeInfo));
+
+    public TransactionBuilder Delete(string collection, string id) => Add(TransactionOpKind.Delete, collection, id, null);
+
+    public TransactionRequest ToRequest() => new([.. _operations]);
+
+    public Task<CommitTransactionOutcome> CommitAsync(CancellationToken cancellationToken = default) =>
+        _database.CommitTransactionAsync(ToRequest(), cancellationToken);
+
+    private TransactionBuilder Add(TransactionOpKind op, string collection, string? id, JsonElement? data)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(collection);
+        if (id is not null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(id);
+        }
+        _operations.Add(new TransactionOperation(op, collection, id, data));
+        return this;
+    }
+
+    private static JsonElement ToElement(JsonObject data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        return JsonSerializer.SerializeToElement(data, SdkJsonContext.Default.JsonObject);
+    }
+
+    private static JsonElement ToElement<TDocument>(TDocument data, JsonTypeInfo<TDocument> typeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return JsonSerializer.SerializeToElement(data, typeInfo);
+    }
+}
