@@ -173,7 +173,8 @@ internal sealed class RequestBinder<TRequest>
         }
 
         var problem = errors.ToDictionary(static pair => pair.Key, static pair => pair.Value.ToArray(), StringComparer.Ordinal);
-        await TypedResults.ValidationProblem(problem).ExecuteAsync(context).ConfigureAwait(false);
+        var summary = errors.Values.SelectMany(static list => list).FirstOrDefault() ?? "The request is invalid.";
+        await ApiErrors.WriteAsync(context, StatusCodes.Status400BadRequest, ApiErrors.ValidationCode, summary, problem).ConfigureAwait(false);
         return false;
     }
 
@@ -282,11 +283,12 @@ internal sealed class RequestBinder<TRequest>
             }
         }
 
-        if (request.QueryString.HasValue)
+        if (request.QueryString.HasValue && (queryOnly.Length > 0 || RequestBinderMethods.IsBodyless(request.Method)))
         {
+            var bodyless = RequestBinderMethods.IsBodyless(request.Method);
             foreach (var pair in new QueryStringEnumerable(request.QueryString.Value))
             {
-                if (TryFind(pair.DecodeName().Span, out var plan))
+                if (TryFind(pair.DecodeName().Span, out var plan) && (bodyless || plan.QueryOnly))
                 {
                     (collected ??= new ParameterValues(plans.Length)).AddQuery(plan, pair.DecodeValue().ToString());
                 }
@@ -374,6 +376,14 @@ internal sealed class RequestBinder<TRequest>
             catch (JsonException)
             {
                 return new Validation("The JSON request body is invalid.");
+            }
+            catch (DecoderFallbackException)
+            {
+                return new Validation("The request body is not valid for its declared charset.");
+            }
+            catch (ArgumentException) when (transcoded is not null)
+            {
+                return new Validation("The request body is not valid for its declared charset.");
             }
 
             if (document.RootElement.ValueKind == JsonValueKind.Object)

@@ -13,7 +13,13 @@ public static class DatastarResults
         string? selector = null,
         DatastarPatchMode mode = DatastarPatchMode.Outer)
         where TComponent : IComponent =>
-        new((writer, cancellationToken) => writer.PatchComponentAsync<TComponent>(parameters, selector, mode, cancellationToken));
+        new(async (context, cancellationToken) =>
+        {
+            var html = await context.RequestServices.GetRequiredService<RazorFragmentRenderer>()
+                .RenderAsync<TComponent>(parameters, cancellationToken)
+                .ConfigureAwait(false);
+            return (writer, token) => writer.PatchElementsAsync(html, selector, mode, token);
+        });
 
     public static DatastarResponse Elements(string html, string? selector = null, DatastarPatchMode mode = DatastarPatchMode.Outer)
     {
@@ -36,6 +42,11 @@ public static class DatastarResults
     public static DatastarResponse Redirect(string url)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        if (!DatastarWriter.IsSafeRedirect(url))
+        {
+            throw new ArgumentException("Datastar redirects must be a relative path or an absolute http(s) URL.", nameof(url));
+        }
+
         return new((writer, cancellationToken) => writer.RedirectAsync(url, cancellationToken));
     }
 
@@ -48,12 +59,18 @@ public static class DatastarResults
 
 public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
 {
-    private readonly Func<DatastarWriter, CancellationToken, ValueTask> handler;
+    private readonly Func<HttpContext, CancellationToken, ValueTask<Func<DatastarWriter, CancellationToken, ValueTask>>> prepare;
 
     public DatastarResponse(Func<DatastarWriter, CancellationToken, ValueTask> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        this.handler = handler;
+        prepare = (_, _) => ValueTask.FromResult(handler);
+    }
+
+    internal DatastarResponse(Func<HttpContext, CancellationToken, ValueTask<Func<DatastarWriter, CancellationToken, ValueTask>>> prepare)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        this.prepare = prepare;
     }
 
     static void IEndpointResponse<DatastarResponse>.DescribeResponses(Action<Type?, int, string?> addProduces)
@@ -65,21 +82,26 @@ public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
     public DatastarResponse Then(Func<DatastarWriter, CancellationToken, ValueTask> next)
     {
         ArgumentNullException.ThrowIfNull(next);
-        var first = handler;
-        return new(async (writer, cancellationToken) =>
+        var first = prepare;
+        return new(async (context, cancellationToken) =>
         {
-            await first(writer, cancellationToken).ConfigureAwait(false);
-            await next(writer, cancellationToken).ConfigureAwait(false);
+            var head = await first(context, cancellationToken).ConfigureAwait(false);
+            return async (writer, token) =>
+            {
+                await head(writer, token).ConfigureAwait(false);
+                await next(writer, token).ConfigureAwait(false);
+            };
         });
     }
 
-    public Task ExecuteAsync(HttpContext httpContext)
+    public async Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         var services = httpContext.RequestServices;
+        var handler = await prepare(httpContext, httpContext.RequestAborted).ConfigureAwait(false);
         var renderer = services.GetRequiredService<RazorFragmentRenderer>();
         var json = EndpointJson.GetSerializerOptions(services);
-        return new SseResult((client, cancellationToken) =>
-            handler(new DatastarWriter(client, renderer, json), cancellationToken).AsTask()).ExecuteAsync(httpContext);
+        await new SseResult((client, cancellationToken) =>
+            handler(new DatastarWriter(client, renderer, json), cancellationToken).AsTask()).ExecuteAsync(httpContext).ConfigureAwait(false);
     }
 }

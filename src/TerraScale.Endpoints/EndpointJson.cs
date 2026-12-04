@@ -99,16 +99,36 @@ internal static class EndpointJson
         {
             return UnsupportedCharset();
         }
+        catch (DecoderFallbackException)
+        {
+            return new Validation("The request body is not valid for its declared charset.");
+        }
+        catch (ArgumentException) when (GetEncoding(context.Request) is not { CodePage: 65001 })
+        {
+            return new Validation("The request body is not valid for its declared charset.");
+        }
 
         return request is null ? new Validation("A JSON request body is required.") : request;
     }
 
     internal static bool IsConverterFailure(Exception exception) => exception is FormatException or OverflowException;
 
-    internal static Encoding? GetEncoding(HttpRequest request) =>
-        !MediaTypeHeaderValue.TryParse(request.ContentType, out var mediaType) || !mediaType.Charset.HasValue
-            ? Encoding.UTF8
-            : mediaType.Encoding;
+    internal static Encoding? GetEncoding(HttpRequest request)
+    {
+        if (!MediaTypeHeaderValue.TryParse(request.ContentType, out var mediaType) || !mediaType.Charset.HasValue)
+        {
+            return Encoding.UTF8;
+        }
+
+        try
+        {
+            return mediaType.Encoding;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
 
     internal static UnsupportedMediaType UnsupportedCharset() => new("The request charset is not supported.");
 
