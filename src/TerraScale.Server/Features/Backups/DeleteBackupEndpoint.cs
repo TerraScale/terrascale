@@ -1,0 +1,61 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Backups;
+
+public readonly union DeleteBackupResult(
+    BackupDeletedResponse,
+    ApiUnauthorized,
+    ApiForbidden,
+    ApiNotFound,
+    ApiServiceUnavailable,
+    ApiInternalError);
+
+public sealed class DeleteBackupEndpoint(DatabaseAccess access, BackupService? backups = null)
+    : EndpointWithoutRequest<DeleteBackupResult>
+{
+    public override void Configure()
+    {
+        Delete("/projects/{projectId}/databases/{database}/backups/{backupId}");
+        AuthenticateInHandler();
+        Tags("Backups");
+    }
+
+    public override async ValueTask<DeleteBackupResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        if (backups is null)
+        {
+            return DatabaseAccessResults.FeatureUnavailable("Backups");
+        }
+
+        var authorized = await access.AuthorizeAsync(HttpContext, cancellationToken);
+        return authorized switch
+        {
+            AccessDenied denied => DatabaseAccessResults.From(denied) switch
+            {
+                ApiUnauthorized unauthorized => unauthorized,
+                ApiForbidden forbidden => forbidden,
+                ApiNotFound notFound => notFound,
+                ApiInternalError error => error,
+            },
+            AuthorizedDatabase database => await DeleteAsync(backups, database, cancellationToken),
+        };
+    }
+
+    private async ValueTask<DeleteBackupResult> DeleteAsync(
+        BackupService backups,
+        AuthorizedDatabase database,
+        CancellationToken cancellationToken)
+    {
+        var backupId = DatabaseAccess.RouteValue(HttpContext, "backupId");
+        var deleted = await backups.DeleteBackupAsync(database.Project.Id, database.Database.Name, backupId, cancellationToken);
+        return deleted switch
+        {
+            BackupDeletedResponse response => response,
+            BackupNotFound missing => new ApiNotFound(missing.Message, "backup_not_found"),
+            BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
+        };
+    }
+}

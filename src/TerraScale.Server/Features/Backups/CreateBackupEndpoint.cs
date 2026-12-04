@@ -1,0 +1,68 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Backups;
+
+public readonly union CreateBackupResult(
+    ApiCreated<BackupInfo>,
+    ApiBadRequest,
+    ApiConflict,
+    ApiPayloadTooLarge,
+    ApiUnauthorized,
+    ApiForbidden,
+    ApiNotFound,
+    ApiServiceUnavailable,
+    ApiInternalError);
+
+public sealed class CreateBackupEndpoint(DatabaseAccess access, BackupService? backups = null)
+    : Endpoint<CreateBackupRequest, CreateBackupResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/databases/{database}/backups");
+        AuthenticateInHandler();
+        Tags("Backups");
+    }
+
+    public override async ValueTask<CreateBackupResult> HandleAsync(CreateBackupRequest request, CancellationToken cancellationToken)
+    {
+        if (backups is null)
+        {
+            return DatabaseAccessResults.FeatureUnavailable("Backups");
+        }
+
+        var authorized = await access.AuthorizeAsync(HttpContext, cancellationToken);
+        return authorized switch
+        {
+            AccessDenied denied => DatabaseAccessResults.From(denied) switch
+            {
+                ApiUnauthorized unauthorized => unauthorized,
+                ApiForbidden forbidden => forbidden,
+                ApiNotFound notFound => notFound,
+                ApiInternalError error => error,
+            },
+            AuthorizedDatabase database => await CreateAsync(backups, database, request.Label, cancellationToken),
+        };
+    }
+
+    private static async ValueTask<CreateBackupResult> CreateAsync(
+        BackupService backups,
+        AuthorizedDatabase database,
+        string? label,
+        CancellationToken cancellationToken)
+    {
+        var created = await backups.CreateBackupAsync(database.Project.Id, database.Database.Name, label, cancellationToken);
+        return created switch
+        {
+            BackupInfo info => new ApiCreated<BackupInfo>(
+                $"/projects/{info.ProjectId}/databases/{info.DatabaseName}/backups/{info.Id}",
+                info),
+            BackupInvalid invalid => new ApiBadRequest(invalid.Message, "validation_error"),
+            BackupConflict conflict => new ApiConflict(conflict.Message, "backup_conflict"),
+            BackupTooLarge tooLarge => new ApiPayloadTooLarge(tooLarge.Message, "backup_too_large"),
+            BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
+        };
+    }
+}

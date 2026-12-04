@@ -1,0 +1,59 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Backups;
+
+public readonly union ListBackupsResult(
+    BackupListResponse,
+    ApiUnauthorized,
+    ApiForbidden,
+    ApiNotFound,
+    ApiServiceUnavailable,
+    ApiInternalError);
+
+public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? backups = null)
+    : EndpointWithoutRequest<ListBackupsResult>
+{
+    public override void Configure()
+    {
+        Get("/projects/{projectId}/databases/{database}/backups");
+        AuthenticateInHandler();
+        Tags("Backups");
+    }
+
+    public override async ValueTask<ListBackupsResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        if (backups is null)
+        {
+            return DatabaseAccessResults.FeatureUnavailable("Backups");
+        }
+
+        var authorized = await access.AuthorizeAsync(HttpContext, cancellationToken);
+        return authorized switch
+        {
+            AccessDenied denied => DatabaseAccessResults.From(denied) switch
+            {
+                ApiUnauthorized unauthorized => unauthorized,
+                ApiForbidden forbidden => forbidden,
+                ApiNotFound notFound => notFound,
+                ApiInternalError error => error,
+            },
+            AuthorizedDatabase database => await ListAsync(backups, database, cancellationToken),
+        };
+    }
+
+    private static async ValueTask<ListBackupsResult> ListAsync(
+        BackupService backups,
+        AuthorizedDatabase database,
+        CancellationToken cancellationToken)
+    {
+        var listed = await backups.ListBackupsAsync(database.Project.Id, database.Database.Name, cancellationToken);
+        return listed switch
+        {
+            BackupListResponse response => response,
+            BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
+        };
+    }
+}
