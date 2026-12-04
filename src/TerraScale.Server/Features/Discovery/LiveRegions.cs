@@ -20,7 +20,7 @@ public static class LiveRegions
                 continue;
             }
 
-            regions.Add(new RegionPeer(peer.Region, peer.Node, peer.Url, Status(peer)));
+            regions.Add(new RegionPeer(peer.Region, peer.Node, string.Empty, Status(peer)));
         }
 
         return regions;
