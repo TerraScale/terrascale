@@ -3,7 +3,11 @@ using Microsoft.Net.Http.Headers;
 
 namespace TerraScale.Endpoints;
 
-public sealed record ApiErrorBody(string Code, string Message);
+public sealed record ApiErrorBody(
+    string Code,
+    string Message,
+    string? RequestId = null,
+    IReadOnlyDictionary<string, string[]>? Errors = null);
 
 public sealed record ApiCreated<T>(string Location, T Value) : IEndpointResponse<ApiCreated<T>>
 {
@@ -193,12 +197,23 @@ internal static class ApiErrors
         addProduces(typeof(ApiErrorBody), statusCode, "application/json");
     }
 
-    internal static Task WriteAsync(HttpContext httpContext, int statusCode, string code, string message)
+    internal const string ValidationCode = "validation_error";
+    internal const string UnsupportedMediaTypeCode = "unsupported_media_type";
+
+    internal static Task WriteAsync(HttpContext httpContext, int statusCode, string code, string message) =>
+        WriteAsync(httpContext, statusCode, code, message, errors: null);
+
+    internal static Task WriteAsync(
+        HttpContext httpContext,
+        int statusCode,
+        string code,
+        string message,
+        IReadOnlyDictionary<string, string[]>? errors)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         httpContext.Response.StatusCode = statusCode;
         return httpContext.Response.WriteAsJsonAsync(
-            new ApiErrorBody(code, message),
+            new ApiErrorBody(code, message, httpContext.TraceIdentifier, errors),
             EndpointJson.GetTypeInfo<ApiErrorBody>(httpContext.RequestServices),
             contentType: null);
     }

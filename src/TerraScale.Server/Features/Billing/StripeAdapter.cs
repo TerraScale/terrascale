@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Stripe;
 using CheckoutSession = Stripe.Checkout.Session;
@@ -33,9 +36,15 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
 
     private const long SignatureToleranceSeconds = 300;
 
-    private readonly StripeClient? _client = config.Stripe.IsConfigured ? new StripeClient(apiKey: config.Stripe.SecretKey) : null;
+    private const long CheckoutIdempotencyWindowSeconds = 600;
+
+    private readonly StripeClient? _client = config.Stripe is { SecretKey.Length: > 0, WebhookSecret.Length: > 0 }
+        ? new StripeClient(apiKey: config.Stripe.SecretKey)
+        : null;
 
     private readonly string _webhookSecret = config.Stripe.WebhookSecret;
+
+    public bool WebhookConfigured => _webhookSecret.Length > 0;
 
     public async ValueTask<EnsureCustomerOutcome> EnsureCustomerAsync(
         string email,
@@ -62,7 +71,10 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         var service = new CustomerService(client);
         try
         {
-            var customer = await service.CreateAsync(options, cancellationToken: cancellationToken);
+            var customer = await service.CreateAsync(
+                options,
+                new RequestOptions { IdempotencyKey = $"ts-customer-{userId}" },
+                cancellationToken);
             return new StripeCustomerReady(customer.Id);
         }
         catch (StripeException ex)
@@ -107,7 +119,10 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         var service = new CheckoutSessionService(client);
         try
         {
-            var session = await service.CreateAsync(options, cancellationToken: cancellationToken);
+            var session = await service.CreateAsync(
+                options,
+                new RequestOptions { IdempotencyKey = CheckoutIdempotencyKey(customerId, userId, stripePriceId, successUrl, cancelUrl) },
+                cancellationToken);
             return session.Url is { Length: > 0 } url
                 ? new CheckoutSessionResponse(session.Id, url)
                 : new StripeApiFailure("Stripe returned a checkout session without a URL.");
@@ -196,6 +211,20 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         }
     }
 
+    private string CheckoutIdempotencyKey(string customerId, string userId, string priceId, string successUrl, string cancelUrl)
+    {
+        var window = timeProvider.GetUtcNow().ToUnixTimeSeconds() / CheckoutIdempotencyWindowSeconds;
+        var material = string.Join(
+            '\n',
+            customerId,
+            userId,
+            priceId,
+            successUrl,
+            cancelUrl,
+            window.ToString(CultureInfo.InvariantCulture));
+        return $"ts-checkout-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(material)))}";
+    }
+
     private static Dictionary<string, string> BuildMetadata(string userId, string planSlug) =>
         new()
         {
@@ -221,7 +250,8 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
             PriceId: null,
             Status: null,
             CurrentPeriodEnd: null,
-            CancelAtPeriodEnd: null);
+            CancelAtPeriodEnd: null,
+            Created: ToUtcOffset(stripeEvent.Created));
 
         var data = stripeEvent.Data?.Object;
         if (data is Subscription subscription)

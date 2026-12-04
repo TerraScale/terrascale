@@ -16,7 +16,7 @@ public sealed class ServerOAuthConsentBridge(AuthStore authStore, OAuthConsentTo
             return new OAuthConsentRejected("The authorization request is missing. Return to the application and start sign-in again.");
         }
 
-        var verified = consentTokens.Verify(requestToken, userId, sessionToken);
+        var verified = await consentTokens.VerifyAsync(requestToken, userId, sessionToken, cancellationToken);
         return verified switch
         {
             OAuthConsentPayload payload => await ForClientAsync(payload, requestToken, sessionToken, cancellationToken),

@@ -93,9 +93,31 @@ public sealed class DatastarWriter
         return new(Sse.SendEventAsync(PatchSignalsEvent, lines, cancellationToken: cancellationToken));
     }
 
+    public static bool IsSafeRedirect(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.AsSpan().IndexOfAny('\r', '\n') >= 0 || url.Contains('\0', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (url[0] == '/')
+        {
+            return url.Length == 1 || (url[1] != '/' && url[1] != '\\');
+        }
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var absolute)
+            && (absolute.Scheme == Uri.UriSchemeHttps || absolute.Scheme == Uri.UriSchemeHttp)
+            && url.StartsWith(absolute.Scheme + "://", StringComparison.OrdinalIgnoreCase);
+    }
+
     public ValueTask RedirectAsync(string url, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        if (!IsSafeRedirect(url))
+        {
+            throw new ArgumentException("Datastar redirects must be a relative path or an absolute http(s) URL.", nameof(url));
+        }
+
         return ExecuteScriptAsync($"window.location.assign(\"{JsonEncodedText.Encode(url)}\");", autoRemove: true, cancellationToken);
     }
 

@@ -52,7 +52,31 @@ public sealed record ProjectUsageResponse(
     long StorageBytes,
     int ApiKeysCount,
     long MonthlyRequests,
-    PlanLimits Limits);
+    PlanLimits Limits,
+    string SubscriptionStatus,
+    string EffectivePlanSlug,
+    long ObjectBytes,
+    long DatabaseBytes,
+    long BackupBytes);
+
+public sealed record AccountUsageResponse(
+    string UserId,
+    string Period,
+    string PlanSlug,
+    string EffectivePlanSlug,
+    string SubscriptionStatus,
+    int ProjectsCount,
+    int DatabasesCount,
+    int BucketsCount,
+    int ObjectsCount,
+    int ApiKeysCount,
+    long ObjectBytes,
+    long DatabaseBytes,
+    long BackupBytes,
+    long StorageBytes,
+    long MonthlyRequests,
+    PlanLimits Limits,
+    IReadOnlyList<ProjectUsageResponse> Items);
 
 public sealed record VerifiedStripeEvent(
     string Id,
@@ -66,4 +90,5 @@ public sealed record VerifiedStripeEvent(
     string? Status,
     DateTimeOffset? CurrentPeriodEnd,
     bool? CancelAtPeriodEnd,
-    string? PaymentStatus = null);
+    string? PaymentStatus = null,
+    DateTimeOffset? Created = null);

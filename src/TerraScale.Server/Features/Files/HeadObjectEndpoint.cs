@@ -1,0 +1,55 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Files;
+
+public sealed class HeadObjectEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Verbs(HttpMethods.Head);
+        Route("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
+        AuthenticateInHandler();
+        Tags("Files");
+        Produces(StatusCodes.Status200OK);
+        Produces(StatusCodes.Status304NotModified);
+        Produces(StatusCodes.Status404NotFound);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
+        var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
+        var key = DatabaseAccess.RouteValue(HttpContext, "key");
+        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedProjectAccess => await ObjectLookup.ResolveAsync(
+                systemStore,
+                projectId,
+                bucketName,
+                key,
+                (_, meta) => ValueTask.FromResult(Describe(meta)),
+                cancellationToken),
+        };
+    }
+
+    private IResult Describe(ObjectInfo meta)
+    {
+        var response = HttpContext.Response;
+        ObjectHttp.SetValidators(response, meta);
+        if (ObjectHttp.IsNotModified(HttpContext.Request, meta))
+        {
+            return Results.StatusCode(StatusCodes.Status304NotModified);
+        }
+
+        var contentType = ObjectContentTypes.Normalize(meta.ContentType);
+        ObjectHttp.SetSecurityHeaders(response, meta, contentType, HttpContext.Request);
+        response.ContentType = contentType;
+        response.Headers.ContentLength = meta.SizeBytes;
+        response.Headers.AcceptRanges = "bytes";
+        return Results.StatusCode(StatusCodes.Status200OK);
+    }
+}

@@ -23,12 +23,13 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await CheckQuotaAsync(granted.Project, request.Name, cancellationToken),
+            AuthorizedProjectAccess granted => await CheckQuotaAsync(granted.Project, request?.Name ?? string.Empty, cancellationToken),
         };
     }
 
     private async ValueTask<IResult> CheckQuotaAsync(ProjectInfo project, string name, CancellationToken cancellationToken)
     {
+        using var gate = await billingStore.AcquireOwnerQuotaGateAsync(project.OwnerId, cancellationToken);
         var quota = await billingStore.CheckBucketQuotaAsync(project.OwnerId, project.Id, cancellationToken);
         return quota switch
         {

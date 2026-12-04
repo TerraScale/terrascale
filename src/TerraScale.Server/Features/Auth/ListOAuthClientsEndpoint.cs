@@ -12,6 +12,7 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, SystemStore syste
         AuthenticateInHandler();
         Tags("OAuth");
         Produces<OAuthClientListResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
     }
@@ -23,17 +24,22 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, SystemStore syste
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            OwnerSessionGranted => await ListAsync(projectId, cancellationToken),
+            OwnerSessionGranted => CursorPagination.Parse(HttpContext.Request) switch
+            {
+                PageRequest page => await ListAsync(projectId, page, cancellationToken),
+                PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+            },
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string projectId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
     {
-        var listed = await authStore.ListOAuthClientsAsync(projectId, cancellationToken);
+        var listed = await authStore.ListOAuthClientsAsync(projectId, page, cancellationToken);
         return listed switch
         {
-            IReadOnlyList<OAuthClientInfo> items =>
-                Results.Json(new OAuthClientListResponse(items), ServerJson.Options),
+            OAuthClientPage clients => Results.Json(
+                new OAuthClientListResponse(clients.Items, CursorPagination.NextCursor(page, clients.Items.Count, clients.Total)),
+                ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

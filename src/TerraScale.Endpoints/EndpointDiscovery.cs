@@ -33,6 +33,7 @@ public sealed class EndpointCatalog
 {
     private readonly Dictionary<Type, EndpointRegistration> registrations = [];
     private Type[] endpointTypes = [];
+    private Task pendingDisposal = Task.CompletedTask;
 
     internal EndpointCatalog()
     {
@@ -41,6 +42,8 @@ public sealed class EndpointCatalog
     public IReadOnlyList<Type> Types => endpointTypes;
 
     public int Count => endpointTypes.Length;
+
+    public Task MappingScopeDisposal => pendingDisposal;
 
     internal void Add(IServiceCollection services, IEnumerable<EndpointRegistration> endpoints)
     {
@@ -73,7 +76,8 @@ public sealed class EndpointCatalog
         }
         finally
         {
-            scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            var disposal = scope.DisposeAsync();
+            pendingDisposal = disposal.IsCompletedSuccessfully ? Task.CompletedTask : disposal.AsTask();
         }
     }
 }

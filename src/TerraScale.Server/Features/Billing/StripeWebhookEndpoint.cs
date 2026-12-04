@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Text;
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
 
@@ -6,6 +8,14 @@ namespace TerraScale.Server.Features.Billing;
 
 public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapter stripe) : EndpointWithoutRequest<IResult>
 {
+    public const int MaxBodyBytes = 256 * 1024;
+
+    private const string SignatureHeader = "Stripe-Signature";
+
+    private readonly record struct BodyTooLarge;
+
+    private readonly union BodyReadOutcome(string, BodyTooLarge);
+
     public override void Configure()
     {
         Post("/billing/webhook");
@@ -13,15 +23,70 @@ public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapt
         Tags("Billing");
         Produces<WebhookReceiptResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        using var reader = new StreamReader(HttpContext.Request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-        var rawBody = await reader.ReadToEndAsync(cancellationToken);
-        var signature = HttpContext.Request.Headers["Stripe-Signature"].ToString();
+        if (!stripe.WebhookConfigured)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", "Stripe webhook secret is not configured.");
+        }
+
+        var signatures = HttpContext.Request.Headers[SignatureHeader];
+        if (signatures.Count != 1 || signatures[0] is not { Length: > 0 } signature)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_signature", "Exactly one Stripe-Signature header is required.");
+        }
+
+        if (HttpContext.Request.ContentLength is > MaxBodyBytes)
+        {
+            return TooLarge();
+        }
+
+        if (HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeFeature)
+        {
+            sizeFeature.MaxRequestBodySize = MaxBodyBytes + 1;
+        }
+
+        var body = await ReadBoundedAsync(HttpContext.Request.Body, cancellationToken);
+        return body switch
+        {
+            string rawBody => await VerifyAsync(rawBody, signature, cancellationToken),
+            BodyTooLarge => TooLarge(),
+        };
+    }
+
+    private static IResult TooLarge() =>
+        RequestAuth.ErrorResult(
+            StatusCodes.Status413PayloadTooLarge,
+            "payload_too_large",
+            $"Stripe webhook payloads must not exceed {MaxBodyBytes} bytes.");
+
+    private static async ValueTask<BodyReadOutcome> ReadBoundedAsync(Stream body, CancellationToken cancellationToken)
+    {
+        var buffer = new ArrayBufferWriter<byte>(16 * 1024);
+        while (true)
+        {
+            var memory = buffer.GetMemory(8 * 1024);
+            var read = await body.ReadAsync(memory, cancellationToken);
+            if (read == 0)
+            {
+                return Encoding.UTF8.GetString(buffer.WrittenSpan);
+            }
+
+            buffer.Advance(read);
+            if (buffer.WrittenCount > MaxBodyBytes)
+            {
+                return new BodyTooLarge();
+            }
+        }
+    }
+
+    private async ValueTask<IResult> VerifyAsync(string rawBody, string signature, CancellationToken cancellationToken)
+    {
         var verified = stripe.VerifyWebhook(rawBody, signature);
         return verified switch
         {
@@ -42,6 +107,7 @@ public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapt
             WebhookAlreadyProcessed duplicate => Results.Json(
                 new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true),
                 ServerJson.Options),
+            WebhookRetryLater retry => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "webhook_retry", retry.Reason),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

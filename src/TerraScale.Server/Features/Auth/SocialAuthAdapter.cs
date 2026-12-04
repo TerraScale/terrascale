@@ -35,6 +35,9 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
     private const string GitHubEmailsUrl = "https://api.github.com/user/emails";
     private const string GitHubScopes = "read:user user:email";
     private const string UserAgent = "TerraScale";
+    private const int MaxUpstreamBodyBytes = 1024 * 1024;
+
+    private static readonly TimeSpan UpstreamTimeout = TimeSpan.FromSeconds(10);
 
     private readonly record struct UpstreamPayload(byte[] Body);
 
@@ -270,15 +273,22 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         string provider,
         CancellationToken cancellationToken)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(UpstreamTimeout);
         try
         {
-            using var response = await client.SendAsync(request, cancellationToken);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
                 return new SocialUpstreamFailure(provider, $"Provider returned {response.StatusCode} for {request.RequestUri?.AbsolutePath}.");
             }
+            if (response.Content.Headers.ContentLength is > MaxUpstreamBodyBytes)
+            {
+                return new SocialUpstreamFailure(provider, "Provider response exceeded the 1 MiB limit.");
+            }
 
-            return new UpstreamPayload(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            return await ReadBoundedAsync(stream, provider, timeout.Token);
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
@@ -287,6 +297,26 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new SocialUpstreamFailure(provider, "Provider request timed out.");
+        }
+    }
+
+    private static async ValueTask<UpstreamFetchOutcome> ReadBoundedAsync(Stream stream, string provider, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk, cancellationToken);
+            if (read == 0)
+            {
+                return new UpstreamPayload(buffer.ToArray());
+            }
+            if (buffer.Length + read > MaxUpstreamBodyBytes)
+            {
+                return new SocialUpstreamFailure(provider, "Provider response exceeded the 1 MiB limit.");
+            }
+
+            buffer.Write(chunk, 0, read);
         }
     }
 

@@ -42,21 +42,29 @@ public sealed record CreateProjectRequest(string Name);
 
 public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt);
 
-public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items);
+public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items, string? NextCursor = null);
 
-public sealed record CreateApiKeyRequest(string Name);
+public sealed record CreateApiKeyRequest(string Name, IReadOnlyList<string>? Scopes = null, DateTimeOffset? ExpiresAt = null);
 
-public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string Prefix, DateTimeOffset CreatedAt);
+public sealed record ApiKeyInfo(
+    string Id,
+    string ProjectId,
+    string Name,
+    string Prefix,
+    DateTimeOffset CreatedAt,
+    IReadOnlyList<string>? Scopes = null,
+    DateTimeOffset? ExpiresAt = null,
+    DateTimeOffset? LastUsedAt = null);
 
 public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 
-public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items);
+public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items, string? NextCursor = null);
 
 public sealed record CreateDatabaseRequest(string Name);
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
 
-public sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items);
+public sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items, string? NextCursor = null);
 
 public sealed record CollectionListResponse(IReadOnlyList<CollectionDefinition> Items);
 
@@ -64,7 +72,7 @@ public sealed record CreateBucketRequest(string Name);
 
 public sealed record BucketInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
 
-public sealed record BucketListResponse(IReadOnlyList<BucketInfo> Items);
+public sealed record BucketListResponse(IReadOnlyList<BucketInfo> Items, string? NextCursor = null);
 
 public sealed record ObjectInfo(
     string Id,
@@ -75,7 +83,7 @@ public sealed record ObjectInfo(
     string Sha256,
     DateTimeOffset UpdatedAt);
 
-public sealed record ObjectListResponse(IReadOnlyList<ObjectInfo> Items);
+public sealed record ObjectListResponse(IReadOnlyList<ObjectInfo> Items, string? NextCursor = null);
 
 public sealed record DeletedResponse(string Id, bool Deleted = true);
 
@@ -83,7 +91,17 @@ public sealed record DocumentEnvelope(JsonElement Data);
 
 public readonly record struct AuthenticatedUser(string UserId, string Email, string Name);
 
-public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name);
+[Flags]
+public enum ApiKeyScopes
+{
+    None = 0,
+    Read = 1,
+    Write = 2,
+    Admin = 4,
+    All = Read | Write | Admin,
+}
+
+public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name, ApiKeyScopes Scopes);
 
 public readonly record struct UnauthorizedCaller(string Reason);
 

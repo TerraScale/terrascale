@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -25,6 +27,10 @@ public sealed partial class SystemStore(
     private const string EmailVerifiedField = "email_verified";
 
     public const int MaxPasswordLength = 256;
+
+    public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
+
+    private readonly union SessionIssueOutcome(AuthResponse, SystemStorageError);
 
     public async ValueTask InitializeAsync(CancellationToken cancellationToken)
     {
@@ -68,6 +74,7 @@ public sealed partial class SystemStore(
                 new FieldDefinition("prefix", FieldType.Text, Required: true),
                 new FieldDefinition("key_hash", FieldType.Text, Required: true, Unique: true),
             ]), cancellationToken);
+        await EnsureApiKeyLifecycleFieldsAsync(cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             DatabasesCol,
@@ -106,24 +113,61 @@ public sealed partial class SystemStore(
             ]), cancellationToken);
     }
 
-    public async ValueTask<RegisterOutcome> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
+    public async ValueTask<AccountRegisterOutcome> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
-        var email = request.Email.Trim().ToLowerInvariant();
-        if (email.Length < 3 || !email.Contains('@', StringComparison.Ordinal))
+        if (AccountRules.NormalizeEmail(request.Email) is not { } email)
         {
             return new SystemValidation("Valid email address is required.");
         }
-        if (request.Password.Length < 8)
+        if (request.Password is not { Length: >= AccountRules.MinPasswordLength } password)
         {
-            return new SystemValidation("Password must be at least 8 characters.");
+            return new SystemValidation($"Password must be at least {AccountRules.MinPasswordLength} characters.");
         }
-        if (request.Password.Length > MaxPasswordLength)
+        if (password.Length > MaxPasswordLength)
         {
             return new SystemValidation($"Password must be at most {MaxPasswordLength} characters.");
         }
-        var name = string.IsNullOrWhiteSpace(request.Name) ? email.Split('@')[0] : request.Name.Trim();
-        var hash = crypto.HashPassword(request.Password);
+        var name = string.IsNullOrWhiteSpace(request.Name) ? AccountRules.DefaultDisplayName(email) : AccountRules.NormalizeDisplayName(request.Name);
+        if (name is null)
+        {
+            return new SystemValidation(AccountRules.DisplayNameError);
+        }
 
+        var hashed = await crypto.HashPasswordAsync(password, cancellationToken);
+        return hashed switch
+        {
+            string hash => await InsertUserAsync(email, name, hash, cancellationToken),
+            PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
+        };
+    }
+
+    public async ValueTask<AccountLoginOutcome> LoginAsync(LoginRequest request, LocalRateLimiter limiter, CancellationToken cancellationToken)
+    {
+        if (request.Password is not { Length: > 0 and <= MaxPasswordLength } password)
+        {
+            return new SystemValidation("Invalid email or password.");
+        }
+        if (AccountRules.NormalizeEmail(request.Email) is not { } email)
+        {
+            return await RejectWithDummyVerifyAsync(password, cancellationToken);
+        }
+
+        var query = new QueryRequest(
+            Where: new FilterNode(FilterOperator.Eq, "email", ToElement(email)),
+            Limit: 1);
+        var result = await engine.QueryAsync(SystemDb, UsersCol, query, cancellationToken);
+        return result switch
+        {
+            QueryResponse resp when resp.Items.Count == 1 => await ThrottleAndVerifyAsync(resp.Items[0], email, password, limiter, cancellationToken),
+            QueryResponse => await ThrottleAndRejectAsync(email, password, limiter, cancellationToken),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<AccountRegisterOutcome> InsertUserAsync(string email, string name, string hash, CancellationToken cancellationToken)
+    {
         var payload = BuildJson(new Dictionary<string, object?>
         {
             ["email"] = email,
@@ -135,7 +179,7 @@ public sealed partial class SystemStore(
         var inserted = await engine.InsertDocumentAsync(SystemDb, UsersCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => await IssueSessionAsync(ToUserInfo(doc), cancellationToken),
+            StoredDocument doc => FromSession(await IssueSessionAsync(ToUserInfo(doc), cancellationToken)),
             UniqueConstraintFailure => new SystemConflict("An account with this email already exists."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -145,24 +189,48 @@ public sealed partial class SystemStore(
         };
     }
 
-    public async ValueTask<LoginOutcome> LoginAsync(LoginRequest request, CancellationToken cancellationToken)
+    private static AccountRegisterOutcome FromSession(SessionIssueOutcome issued) => issued switch
     {
-        if (request.Password.Length is 0 or > MaxPasswordLength)
+        AuthResponse auth => auth,
+        SystemStorageError s => s,
+    };
+
+    private async ValueTask<AccountLoginOutcome> ThrottleAndVerifyAsync(
+        StoredDocument userDoc,
+        string email,
+        string password,
+        LocalRateLimiter limiter,
+        CancellationToken cancellationToken)
+    {
+        var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
+        return decision switch
         {
-            return new SystemValidation("Invalid email or password.");
-        }
-        var email = request.Email.Trim().ToLowerInvariant();
-        var query = new QueryRequest(
-            Where: new FilterNode(FilterOperator.Eq, "email", ToElement(email)),
-            Limit: 1);
-        var result = await engine.QueryAsync(SystemDb, UsersCol, query, cancellationToken);
-        return result switch
+            RateLimitAllowed => await VerifyAndIssueLoginAsync(userDoc, password, cancellationToken),
+            RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
+        };
+    }
+
+    private async ValueTask<AccountLoginOutcome> ThrottleAndRejectAsync(
+        string email,
+        string password,
+        LocalRateLimiter limiter,
+        CancellationToken cancellationToken)
+    {
+        var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
+        return decision switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => await VerifyAndIssueLoginAsync(resp.Items[0], request.Password, cancellationToken),
-            QueryResponse => new SystemValidation("Invalid email or password."),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
+            RateLimitAllowed => await RejectWithDummyVerifyAsync(password, cancellationToken),
+            RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
+        };
+    }
+
+    private async ValueTask<AccountLoginOutcome> RejectWithDummyVerifyAsync(string password, CancellationToken cancellationToken)
+    {
+        var verified = await crypto.VerifyPasswordAsync(string.Empty, password, cancellationToken);
+        return verified switch
+        {
+            bool => new SystemValidation("Invalid email or password."),
+            PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }
 
@@ -192,6 +260,11 @@ public sealed partial class SystemStore(
 
     public async ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
     {
+        if (!token.StartsWith("ts_key_", StringComparison.Ordinal))
+        {
+            return await AuthenticateSessionTokenAsync(token, cancellationToken);
+        }
+
         var current = await AuthenticateWithHashAsync(token, crypto.HashToken(token), cancellationToken);
         return current switch
         {
@@ -208,41 +281,10 @@ public sealed partial class SystemStore(
     {
         if (token.StartsWith("ts_key_", StringComparison.Ordinal))
         {
-            var keyQuery = await engine.QueryAsync(
-                SystemDb,
-                ApiKeysCol,
-                new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "key_hash", ToElement(tokenHash)), Limit: 1),
-                cancellationToken);
-            return keyQuery switch
-            {
-                QueryResponse resp when resp.Items.Count == 1 => new AuthenticatedApiKey(
-                    resp.Items[0].Id,
-                    GetString(resp.Items[0], "project_id"),
-                    GetString(resp.Items[0], "name")),
-                QueryResponse => new UnauthorizedCaller("Invalid API key."),
-                CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
-                EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
-                StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
-            };
+            return await AuthenticateApiKeyAsync(tokenHash, cancellationToken);
         }
 
-        var sessQuery = await engine.QueryAsync(
-            SystemDb,
-            SessionsCol,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(tokenHash)),
-                Include: [new IncludeSpec("user_id", As: "user")],
-                Limit: 1),
-            cancellationToken);
-
-        return sessQuery switch
-        {
-            QueryResponse resp when resp.Items.Count == 1 => ValidateSessionDoc(resp.Items[0]),
-            QueryResponse => new UnauthorizedCaller("Invalid or expired session."),
-            CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
-            EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
-            StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
-        };
+        return await AuthenticateSessionTokenAsync(token, cancellationToken);
     }
 
     private async ValueTask EnsureUserEmailVerifiedFieldAsync(CancellationToken cancellationToken)
@@ -283,10 +325,10 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<RegisterOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
+    private async ValueTask<SessionIssueOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
     {
         var rawToken = crypto.GenerateSecretToken("ts_sess");
-        var expiresAt = timeProvider.GetUtcNow().AddDays(30).ToString("O");
+        var expiresAt = timeProvider.GetUtcNow().Add(SessionLifetime).ToString("O", CultureInfo.InvariantCulture);
         var payload = BuildJson(new Dictionary<string, object?>
         {
             ["user_id"] = user.Id,
@@ -306,39 +348,23 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<LoginOutcome> VerifyAndIssueLoginAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> VerifyAndIssueLoginAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
     {
-        var hash = GetString(userDoc, "password_hash");
-        if (!crypto.VerifyPassword(hash, password))
+        var hash = GetOptionalString(userDoc, "password_hash") ?? string.Empty;
+        var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
+        return verified switch
         {
-            return new SystemValidation("Invalid email or password.");
-        }
-        var issued = await IssueSessionAsync(ToUserInfo(userDoc), cancellationToken);
-        return issued switch
-        {
-            AuthResponse auth => auth,
-            SystemConflict c => new SystemValidation(c.Message),
-            SystemValidation v => v,
-            SystemStorageError s => s,
+            bool matched when matched => FromSessionLogin(await IssueSessionAsync(ToUserInfo(userDoc), cancellationToken)),
+            bool => new SystemValidation("Invalid email or password."),
+            PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }
 
-    private CallerIdentity ValidateSessionDoc(StoredDocument sessionDoc)
+    private static AccountLoginOutcome FromSessionLogin(SessionIssueOutcome issued) => issued switch
     {
-        var expiresText = GetString(sessionDoc, "expires_at");
-        if (!DateTimeOffset.TryParse(expiresText, out var expiresAt) || expiresAt <= timeProvider.GetUtcNow())
-        {
-            return new UnauthorizedCaller("Session expired.");
-        }
-        if (!sessionDoc.Data.TryGetValue("user", out var userEl) || userEl.ValueKind != JsonValueKind.Object)
-        {
-            return new UnauthorizedCaller("Session user missing.");
-        }
-        var userId = userEl.TryGetProperty("id", out var idEl) && idEl.GetString() is { } uid ? uid : string.Empty;
-        var email = userEl.TryGetProperty("email", out var emEl) && emEl.GetString() is { } em ? em : string.Empty;
-        var name = userEl.TryGetProperty("name", out var nmEl) && nmEl.GetString() is { } nm ? nm : string.Empty;
-        return new AuthenticatedUser(userId, email, name);
-    }
+        AuthResponse auth => auth,
+        SystemStorageError s => s,
+    };
 
     private async ValueTask<bool> DeleteDocQuietlyAsync(string collection, string id, CancellationToken cancellationToken)
     {
@@ -377,6 +403,9 @@ public sealed partial class SystemStore(
             GetLong(doc, "size_bytes"),
             GetString(doc, "sha256"),
             doc.UpdatedAt);
+
+    private static string? GetOptionalString(StoredDocument doc, string field) =>
+        doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
     private static string GetString(StoredDocument doc, string field) =>
         doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.String && el.GetString() is { } s

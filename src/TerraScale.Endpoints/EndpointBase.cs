@@ -77,10 +77,10 @@ public abstract class EndpointBase : IEndpoint
     private protected abstract RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, EndpointActivator activator);
 
     private protected static Task Reject(HttpContext context, Validation invalid) =>
-        TypedResults.Problem(invalid.Message, statusCode: StatusCodes.Status400BadRequest).ExecuteAsync(context);
+        ApiErrors.WriteAsync(context, StatusCodes.Status400BadRequest, ApiErrors.ValidationCode, invalid.Message);
 
     private protected static Task Reject(HttpContext context, UnsupportedMediaType unsupported) =>
-        TypedResults.Problem(unsupported.Message, statusCode: StatusCodes.Status415UnsupportedMediaType).ExecuteAsync(context);
+        ApiErrors.WriteAsync(context, StatusCodes.Status415UnsupportedMediaType, ApiErrors.UnsupportedMediaTypeCode, unsupported.Message);
 
     private protected bool UsesDefaultBinding(Type bindingBase) =>
         GetType().GetMethod("BindAsync", BindingFlags.Instance | BindingFlags.NonPublic, [typeof(CancellationToken)])?.DeclaringType == bindingBase;

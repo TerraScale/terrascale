@@ -11,7 +11,7 @@ public readonly record struct InvalidOidcToken(string Reason);
 
 public readonly union ValidateJwtOutcome(ValidatedOidcToken, InvalidOidcToken);
 
-public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, ServerConfig config, TimeProvider timeProvider)
+public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, ServerConfig config, TimeProvider timeProvider) : IDisposable
 {
     public const string Algorithm = SecurityAlgorithms.RsaSha256;
     public const string AccessTokenType = "at+jwt";
@@ -22,6 +22,7 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
     private static readonly TimeSpan AllowedClockSkew = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan KeyReloadInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan UnknownKidReloadInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RetiredKeyGrace = TimeSpan.FromMinutes(5);
 
     private readonly Lock _gate = new();
     private readonly JsonWebTokenHandler _handler = new();
@@ -29,6 +30,8 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
     private DateTimeOffset _loadedAt = DateTimeOffset.MinValue;
     private DateTimeOffset _lastUnknownKidReload = DateTimeOffset.MinValue;
     private int _reloading;
+    private readonly List<(SigningMaterial Material, DateTimeOffset RetiredAt)> _retired = [];
+    private bool _disposed;
 
     private sealed record SigningMaterial(RsaSecurityKey SecurityKey, JwkKey Jwk);
 
@@ -53,8 +56,9 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
         return new JwksResponse(CurrentKeys().Select(key => key.Jwk).ToArray());
     }
 
-    public string CreateAccessToken(OidcUserClaims user, string clientId, string scope)
+    public async ValueTask<string> CreateAccessTokenAsync(OidcUserClaims user, string clientId, string scope, CancellationToken cancellationToken)
     {
+        await ReloadIfStaleAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
@@ -64,11 +68,12 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
             ["jti"] = crypto.GenerateUrlSafeToken(16),
         };
         AddScopedClaims(claims, user, scope);
-        return Sign(clientId, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
+        return Sign(config.Oidc.Issuer, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
     }
 
-    public string CreateIdToken(OidcUserClaims user, string clientId, string scope, string? nonce)
+    public async ValueTask<string> CreateIdTokenAsync(OidcUserClaims user, string clientId, string scope, string? nonce, CancellationToken cancellationToken)
     {
+        await ReloadIfStaleAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
@@ -95,7 +100,8 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
         {
             ValidIssuer = config.Oidc.Issuer,
             ValidateIssuer = true,
-            ValidateAudience = false,
+            ValidateAudience = true,
+            ValidAudience = config.Oidc.Issuer,
             ValidateLifetime = true,
             RequireExpirationTime = true,
             RequireSignedTokens = true,
@@ -190,12 +196,15 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
             };
             lock (_gate)
             {
+                var now = timeProvider.GetUtcNow();
                 if (merged is { Length: > 0 })
                 {
+                    RetireDroppedKeys(_keys, merged, now);
                     _keys = merged;
                 }
 
-                _loadedAt = timeProvider.GetUtcNow();
+                DisposeExpiredRetiredKeys(now);
+                _loadedAt = now;
             }
         }
         finally
@@ -230,6 +239,54 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
         }
 
         return [.. merged];
+    }
+
+    private void RetireDroppedKeys(SigningMaterial[] previous, SigningMaterial[] next, DateTimeOffset now)
+    {
+        foreach (var key in previous)
+        {
+            if (!next.Any(candidate => ReferenceEquals(candidate, key)))
+            {
+                _retired.Add((key, now));
+            }
+        }
+    }
+
+    private void DisposeExpiredRetiredKeys(DateTimeOffset now)
+    {
+        for (var i = _retired.Count - 1; i >= 0; i--)
+        {
+            if (now - _retired[i].RetiredAt >= RetiredKeyGrace)
+            {
+                _retired[i].Material.SecurityKey.Rsa.Dispose();
+                _retired.RemoveAt(i);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            foreach (var key in _keys)
+            {
+                key.SecurityKey.Rsa.Dispose();
+            }
+
+            foreach (var (material, _) in _retired)
+            {
+                material.SecurityKey.Rsa.Dispose();
+            }
+
+            _retired.Clear();
+            _keys = [];
+        }
     }
 
     private bool HasKey(string kid)

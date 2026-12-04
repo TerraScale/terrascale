@@ -31,7 +31,7 @@ public readonly record struct OAuthConsentInvalid(string Reason);
 
 public readonly union OAuthConsentVerifyOutcome(OAuthConsentPayload, OAuthConsentInvalid);
 
-public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config, TimeProvider timeProvider)
+public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config, TimeProvider timeProvider, AuthStore authStore)
 {
     public const int MaxConsumedTracked = 100_000;
 
@@ -60,7 +60,38 @@ public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config
         return $"{CryptoService.Base64UrlEncode(body)}.{CryptoService.Base64UrlEncode(crypto.SignConsent(body))}";
     }
 
-    public OAuthConsentVerifyOutcome Verify(string token, string userId, string sessionToken)
+    public async ValueTask<OAuthConsentVerifyOutcome> VerifyAsync(string token, string userId, string sessionToken, CancellationToken cancellationToken)
+    {
+        var verified = Verify(token, userId, sessionToken);
+        if (verified is not OAuthConsentPayload payload)
+        {
+            return verified;
+        }
+
+        var consumed = await authStore.IsConsentConsumedAsync(payload.Jti, cancellationToken);
+        return consumed switch
+        {
+            bool used when used => new OAuthConsentInvalid("The consent request was already used. Start the sign-in again from the application."),
+            bool => payload,
+            SystemStorageError => new OAuthConsentInvalid("The consent request could not be verified. Try again in a moment."),
+        };
+    }
+
+    public async ValueTask<ConsentConsumedOutcome> TryConsumeAsync(OAuthConsentPayload payload, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        if (!TryConsume(payload))
+        {
+            return false;
+        }
+
+        return await authStore.TryConsumeConsentAsync(
+            payload.Jti,
+            DateTimeOffset.FromUnixTimeSeconds(payload.ExpiresAt),
+            cancellationToken);
+    }
+
+    private OAuthConsentVerifyOutcome Verify(string token, string userId, string sessionToken)
     {
         if (token.Length is 0 or > MaxTokenLength || token.Split('.') is not [var encodedBody, var encodedSignature])
         {
@@ -104,9 +135,8 @@ public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config
         return payload;
     }
 
-    public bool TryConsume(OAuthConsentPayload payload)
+    private bool TryConsume(OAuthConsentPayload payload)
     {
-        ArgumentNullException.ThrowIfNull(payload);
         var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
         lock (_consumedGate)
         {

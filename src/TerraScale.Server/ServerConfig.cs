@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server;
@@ -19,11 +21,58 @@ public sealed record OidcConfig(
 public sealed record SocialProviderConfig(string ClientId, string ClientSecret)
 {
     public bool IsConfigured => ClientId.Length > 0 && ClientSecret.Length > 0;
+
+    public bool IsPartial => (ClientId.Length > 0) != (ClientSecret.Length > 0);
 }
 
 public sealed record StripeConfig(string SecretKey, string WebhookSecret, string ProPriceId, string ScalePriceId)
 {
-    public bool IsConfigured => SecretKey.Length > 0;
+    public const string PriceIdPrefix = "price_";
+
+    public bool HasSecretKey => SecretKey.Length > 0;
+
+    public bool HasWebhookSecret => WebhookSecret.Length > 0;
+
+    public bool PriceIdsValid => IsValidPriceId(ProPriceId) && IsValidPriceId(ScalePriceId);
+
+    public bool IsConfigured => HasSecretKey && HasWebhookSecret && PriceIdsValid;
+
+    public bool IsPartial =>
+        !IsConfigured && (HasSecretKey || HasWebhookSecret || ProPriceId.Length > 0 || ScalePriceId.Length > 0);
+
+    public IReadOnlyList<string> MissingPieces()
+    {
+        List<string> missing = [];
+        if (!HasSecretKey)
+        {
+            missing.Add("TS_STRIPE_SECRET_KEY (or STRIPE_SECRET_KEY_FILE)");
+        }
+
+        if (!HasWebhookSecret)
+        {
+            missing.Add("TS_STRIPE_WEBHOOK_SECRET (or STRIPE_WEBHOOK_SECRET_FILE)");
+        }
+
+        if (!IsValidPriceId(ProPriceId))
+        {
+            missing.Add("TS_STRIPE_PRICE_PRO (a Stripe price_ id)");
+        }
+
+        if (!IsValidPriceId(ScalePriceId))
+        {
+            missing.Add("TS_STRIPE_PRICE_SCALE (a Stripe price_ id)");
+        }
+
+        return missing;
+    }
+
+    public static bool IsValidPriceId(string priceId) =>
+        priceId.Length is > 6 and <= 255
+        && priceId.StartsWith(PriceIdPrefix, StringComparison.Ordinal)
+        && priceId.AsSpan(PriceIdPrefix.Length).IndexOfAnyExcept(PriceIdCharacters) < 0;
+
+    private static readonly System.Buffers.SearchValues<char> PriceIdCharacters =
+        System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
 }
 
 public sealed record ServerConfig(
@@ -39,56 +88,203 @@ public sealed record ServerConfig(
     SocialProviderConfig GitHub,
     StripeConfig Stripe)
 {
+    public const int DefaultInternalPort = 8081;
+    public const int MinimumMasterKeyLength = 32;
+
+    public bool IsProduction { get; init; }
+
+    public bool MasterKeyExplicit { get; init; }
+
+    public string? InternalBind { get; init; }
+
+    public int? InternalPort { get; init; }
+
+    public string? PeersFile { get; init; }
+
+    public IReadOnlyList<string> AllowedOrigins { get; init; } = [];
+
+    public bool PublicUrlIsHttps => PublicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
     public static ServerConfig FromEnvironment()
     {
         var dataDir = Environment.GetEnvironmentVariable("TS_DATA_DIR") is { Length: > 0 } dir
             ? Path.GetFullPath(dir)
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), ".terrascale-data"));
 
-        var port = int.TryParse(Environment.GetEnvironmentVariable("TS_PORT"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedPort) && parsedPort is > 0 and <= 65535
-            ? parsedPort
-            : 8080;
+        var port = ReadPort("TS_PORT") ?? 8080;
 
         var region = Environment.GetEnvironmentVariable("TS_REGION") is { Length: > 0 } r ? r : "local";
         var node = Environment.GetEnvironmentVariable("TS_NODE") is { Length: > 0 } n ? n : $"{region}-1";
-        var publicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u
-            ? u.TrimEnd('/')
-            : $"http://127.0.0.1:{port}";
+        var explicitPublicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u ? u.Trim().TrimEnd('/') : null;
+        var publicUrl = explicitPublicUrl ?? $"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}";
 
-        var masterKey = LoadOrCreateMasterKey(dataDir);
+        var masterKeySecret = ReadSecret(["TS_MASTER_KEY"], ["TS_MASTER_KEY_FILE"]);
+        var masterKey = LoadOrCreateMasterKey(dataDir, masterKeySecret);
         var regions = ParseRegions(region, node, publicUrl);
         var oidc = new OidcConfig(
             Environment.GetEnvironmentVariable("TS_OIDC_ISSUER") is { Length: > 0 } issuer ? issuer.TrimEnd('/') : publicUrl,
             TimeSpan.FromHours(1),
             TimeSpan.FromDays(30),
             TimeSpan.FromMinutes(10));
-        var google = new SocialProviderConfig(ReadOptional("TS_GOOGLE_CLIENT_ID"), ReadOptional("TS_GOOGLE_CLIENT_SECRET"));
-        var gitHub = new SocialProviderConfig(ReadOptional("TS_GITHUB_CLIENT_ID"), ReadOptional("TS_GITHUB_CLIENT_SECRET"));
+        var google = new SocialProviderConfig(
+            ReadSecret(["TS_GOOGLE_CLIENT_ID", "TS_OAUTH_GOOGLE_CLIENT_ID"], ["TS_GOOGLE_CLIENT_ID_FILE", "TS_OAUTH_GOOGLE_CLIENT_ID_FILE"]),
+            ReadSecret(
+                ["TS_GOOGLE_CLIENT_SECRET", "TS_OAUTH_GOOGLE_CLIENT_SECRET"],
+                ["TS_GOOGLE_CLIENT_SECRET_FILE", "TS_OAUTH_GOOGLE_CLIENT_SECRET_FILE"]));
+        var gitHub = new SocialProviderConfig(
+            ReadSecret(["TS_GITHUB_CLIENT_ID", "TS_OAUTH_GITHUB_CLIENT_ID"], ["TS_GITHUB_CLIENT_ID_FILE", "TS_OAUTH_GITHUB_CLIENT_ID_FILE"]),
+            ReadSecret(
+                ["TS_GITHUB_CLIENT_SECRET", "TS_OAUTH_GITHUB_CLIENT_SECRET"],
+                ["TS_GITHUB_CLIENT_SECRET_FILE", "TS_OAUTH_GITHUB_CLIENT_SECRET_FILE"]));
         var stripe = new StripeConfig(
-            ReadOptional("TS_STRIPE_SECRET_KEY"),
-            ReadOptional("TS_STRIPE_WEBHOOK_SECRET"),
-            ReadOptional("TS_STRIPE_PRICE_PRO"),
-            ReadOptional("TS_STRIPE_PRICE_SCALE"));
-        return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe);
-    }
+            ReadSecret(["TS_STRIPE_SECRET_KEY", "STRIPE_SECRET_KEY"], ["TS_STRIPE_SECRET_KEY_FILE", "STRIPE_SECRET_KEY_FILE"]),
+            ReadSecret(["TS_STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET"], ["TS_STRIPE_WEBHOOK_SECRET_FILE", "STRIPE_WEBHOOK_SECRET_FILE"]),
+            ReadSecret(["TS_STRIPE_PRICE_PRO", "STRIPE_PRICE_PRO"], ["TS_STRIPE_PRICE_PRO_FILE", "STRIPE_PRICE_PRO_FILE"]),
+            ReadSecret(["TS_STRIPE_PRICE_SCALE", "STRIPE_PRICE_SCALE"], ["TS_STRIPE_PRICE_SCALE_FILE", "STRIPE_PRICE_SCALE_FILE"]));
 
-    private static string ReadOptional(string name) =>
-        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value.Trim() : string.Empty;
-
-    private static byte[] LoadOrCreateMasterKey(string dataDir)
-    {
-        if (Environment.GetEnvironmentVariable("TS_MASTER_KEY") is { Length: > 0 } envKey)
+        var internalBind = Environment.GetEnvironmentVariable("TS_INTERNAL_BIND") is { Length: > 0 } bind ? bind.Trim() : null;
+        var internalPortRaw = Environment.GetEnvironmentVariable("TS_INTERNAL_PORT");
+        int? internalPort = null;
+        if (internalPortRaw is { Length: > 0 })
         {
-            return SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(envKey));
+            internalPort = ReadPort("TS_INTERNAL_PORT")
+                ?? throw new InvalidOperationException($"TS_INTERNAL_PORT '{internalPortRaw}' is not a valid TCP port.");
+        }
+        else if (internalBind is not null)
+        {
+            internalPort = DefaultInternalPort;
         }
 
-        if (Environment.GetEnvironmentVariable("TS_MASTER_KEY_FILE") is { Length: > 0 } keyFile && File.Exists(keyFile))
+        if (internalPort == port)
         {
-            var content = File.ReadAllText(keyFile).Trim();
-            if (content.Length > 0)
+            throw new InvalidOperationException($"TS_INTERNAL_PORT ({port.ToString(CultureInfo.InvariantCulture)}) must differ from TS_PORT.");
+        }
+
+        return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe)
+        {
+            IsProduction = DetectProduction(explicitPublicUrl, publicUrl),
+            MasterKeyExplicit = masterKeySecret.Length > 0,
+            InternalBind = internalPort is null ? null : internalBind ?? "0.0.0.0",
+            InternalPort = internalPort,
+            PeersFile = Environment.GetEnvironmentVariable("TS_PEERS_FILE") is { Length: > 0 } peersFile ? peersFile.Trim() : null,
+            AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
+        };
+    }
+
+    public static string ReadSecret(IReadOnlyList<string> envNames, IReadOnlyList<string> fileEnvNames)
+    {
+        ArgumentNullException.ThrowIfNull(envNames);
+        ArgumentNullException.ThrowIfNull(fileEnvNames);
+        string? fromFile = null;
+        foreach (var fileEnvName in fileEnvNames)
+        {
+            if (Environment.GetEnvironmentVariable(fileEnvName) is not { Length: > 0 } rawPath)
             {
-                return SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content));
+                continue;
             }
+
+            var path = rawPath.Trim();
+            if (!File.Exists(path))
+            {
+                throw new InvalidOperationException($"{fileEnvName} points to '{path}', which does not exist.");
+            }
+
+            var content = File.ReadAllText(path).Trim();
+            if (content.Length == 0)
+            {
+                throw new InvalidOperationException($"{fileEnvName} points to '{path}', which is empty.");
+            }
+
+            fromFile ??= content;
+        }
+
+        if (fromFile is not null)
+        {
+            return fromFile;
+        }
+
+        foreach (var envName in envNames)
+        {
+            if (Environment.GetEnvironmentVariable(envName) is { Length: > 0 } value && value.Trim() is { Length: > 0 } trimmed)
+            {
+                return trimmed;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    public static bool IsLoopbackUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback
+            || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
+    }
+
+    private static bool DetectProduction(string? explicitPublicUrl, string publicUrl)
+    {
+        if (!IsLoopbackUrl(publicUrl))
+        {
+            return true;
+        }
+
+        return explicitPublicUrl is not null
+            && string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")?.Trim(), "Production", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(Environment.GetEnvironmentVariable("TS_LOCAL_DEV")?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int? ReadPort(string name) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+        && parsed is > 0 and <= 65535
+            ? parsed
+            : null;
+
+    private static string[] ParseOrigins(string? raw)
+    {
+        if (raw is not { Length: > 0 })
+        {
+            return [];
+        }
+
+        List<string> origins = [];
+        foreach (var entry in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!Uri.TryCreate(entry, UriKind.Absolute, out var uri)
+                || uri.Scheme is not ("http" or "https")
+                || uri.AbsolutePath is not ("/" or "")
+                || uri.Query.Length > 0
+                || uri.UserInfo.Length > 0)
+            {
+                throw new InvalidOperationException($"TS_ALLOWED_ORIGINS contains an invalid origin: '{entry}'.");
+            }
+
+            var origin = uri.GetLeftPart(UriPartial.Authority);
+            if (!origins.Contains(origin, StringComparer.OrdinalIgnoreCase))
+            {
+                origins.Add(origin);
+            }
+        }
+
+        return [.. origins];
+    }
+
+    private static byte[] LoadOrCreateMasterKey(string dataDir, string explicitKey)
+    {
+        if (explicitKey.Length > 0)
+        {
+            if (explicitKey.Length < MinimumMasterKeyLength)
+            {
+                throw new InvalidOperationException(
+                    $"TS_MASTER_KEY must be at least {MinimumMasterKeyLength.ToString(CultureInfo.InvariantCulture)} characters of high-entropy secret material.");
+            }
+
+            return SHA256.HashData(Encoding.UTF8.GetBytes(explicitKey));
         }
 
         Directory.CreateDirectory(dataDir);
@@ -98,13 +294,46 @@ public sealed record ServerConfig(
             var existing = File.ReadAllBytes(persistedPath);
             if (existing.Length == 32)
             {
+                RestrictToOwner(persistedPath);
                 return existing;
             }
         }
 
         var generated = RandomNumberGenerator.GetBytes(32);
-        File.WriteAllBytes(persistedPath, generated);
+        WriteOwnerOnly(persistedPath, generated);
         return generated;
+    }
+
+    private static void WriteOwnerOnly(string path, byte[] content)
+    {
+        var temporary = path + ".tmp";
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using (var stream = new FileStream(temporary, options))
+        {
+            stream.Write(content);
+            stream.Flush(flushToDisk: true);
+        }
+
+        RestrictToOwner(temporary);
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    private static void RestrictToOwner(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
     }
 
     private static List<RegionPeer> ParseRegions(string localRegion, string localNode, string localUrl)
@@ -131,5 +360,81 @@ public sealed record ServerConfig(
         }
 
         return list;
+    }
+}
+
+public readonly record struct ProductionConfigValid;
+
+public readonly record struct ProductionConfigInvalid(IReadOnlyList<string> Problems);
+
+public readonly union ProductionConfigOutcome(ProductionConfigValid, ProductionConfigInvalid);
+
+public static class ProductionConfigValidator
+{
+    public static ProductionConfigOutcome Validate(ServerConfig config, bool trustAllProxies)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!config.IsProduction)
+        {
+            return new ProductionConfigValid();
+        }
+
+        List<string> problems = [];
+        if (!config.MasterKeyExplicit)
+        {
+            problems.Add("TS_MASTER_KEY or TS_MASTER_KEY_FILE must be set explicitly in production.");
+        }
+
+        if (config.Stripe.IsPartial)
+        {
+            problems.Add($"Stripe is partially configured; also set {string.Join(", ", config.Stripe.MissingPieces())}.");
+        }
+
+        if (config.Google.IsPartial)
+        {
+            problems.Add("Google OAuth needs both a client id and a client secret (TS_GOOGLE_CLIENT_ID / TS_OAUTH_GOOGLE_CLIENT_SECRET_FILE).");
+        }
+
+        if (config.GitHub.IsPartial)
+        {
+            problems.Add("GitHub OAuth needs both a client id and a client secret (TS_GITHUB_CLIENT_ID / TS_OAUTH_GITHUB_CLIENT_SECRET_FILE).");
+        }
+
+        if (config.PeersFile is { } peersFile && PeersFileProblem(peersFile) is { } peersProblem)
+        {
+            problems.Add(peersProblem);
+        }
+
+        if (trustAllProxies)
+        {
+            problems.Add("TS_TRUSTED_PROXIES='*' is not allowed in production; list the edge proxy addresses or CIDR networks.");
+        }
+
+        return problems.Count == 0 ? new ProductionConfigValid() : new ProductionConfigInvalid(problems);
+    }
+
+    private static string? PeersFileProblem(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return null;
+        }
+        catch (FileNotFoundException)
+        {
+            return $"TS_PEERS_FILE '{path}' does not exist.";
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return $"TS_PEERS_FILE '{path}' does not exist.";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return $"TS_PEERS_FILE '{path}' is not readable by the server process.";
+        }
+        catch (IOException exception)
+        {
+            return $"TS_PEERS_FILE '{path}' could not be read: {exception.GetType().Name}.";
+        }
     }
 }

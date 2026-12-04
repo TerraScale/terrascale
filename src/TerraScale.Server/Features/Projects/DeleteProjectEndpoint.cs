@@ -22,7 +22,7 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AccessDenied denied => OwnerSessionAccess.Denied(denied),
             OwnerSessionGranted => await DeleteAsync(projectId, cancellationToken),
         };
     }
@@ -34,7 +34,8 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         {
             bool => Results.Json(new DeletedResponse(projectId), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }

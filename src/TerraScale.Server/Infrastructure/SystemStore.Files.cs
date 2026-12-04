@@ -8,9 +8,11 @@ public sealed partial class SystemStore
 {
     private const int MaxObjectUpsertAttempts = 4;
 
+    private static readonly string PrefixUpperBound = char.ConvertFromUtf32(0x10FFFF);
+
     public async ValueTask<BucketCreateOutcome> CreateBucketAsync(string projectId, string name, CancellationToken cancellationToken)
     {
-        var trimmed = name.Trim();
+        var trimmed = (name ?? string.Empty).Trim();
         if (!Identifiers.IsValidName(trimmed))
         {
             return new SystemValidation("Bucket name must match ^[a-z][a-z0-9_]{0,62}$.");
@@ -35,17 +37,30 @@ public sealed partial class SystemStore
 
     public async ValueTask<BucketListOutcome> ListBucketsAsync(string projectId, CancellationToken cancellationToken)
     {
+        var page = await ListBucketsAsync(projectId, new PageRequest(CursorPagination.DefaultLimit, 0), cancellationToken);
+        return page switch
+        {
+            BucketPage listed => (BucketListOutcome)listed.Items,
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<BucketPageOutcome> ListBucketsAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
+    {
         var res = await engine.QueryAsync(
             SystemDb,
             BucketsCol,
             new QueryRequest(
                 Where: new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
                 Sort: [new SortSpec("name")],
-                Limit: 200),
+                Limit: page.Limit,
+                Offset: page.Offset),
             cancellationToken);
         return res switch
         {
-            QueryResponse r => (IReadOnlyList<BucketInfo>)r.Items.Select(ToBucketInfo).ToArray(),
+            QueryResponse r => new BucketPage(
+                r.Items.Select(ToBucketInfo).ToArray(),
+                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -110,8 +125,24 @@ public sealed partial class SystemStore
         CancellationToken cancellationToken)
     {
         var existing = await GetObjectMetadataAsync(bucketId, key, cancellationToken);
-        var write = existing is { } current
-            ? await engine.UpdateDocumentAsync(SystemDb, ObjectsCol, current.Id, payload, partial: false, cancellationToken)
+        return existing switch
+        {
+            ObjectInfo current => await WriteObjectDocumentAsync(bucketId, key, payload, current.Id, attempt, cancellationToken),
+            SystemNotFound => await WriteObjectDocumentAsync(bucketId, key, payload, null, attempt, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<ObjectRecordOutcome> WriteObjectDocumentAsync(
+        string bucketId,
+        string key,
+        JsonElement payload,
+        string? existingId,
+        int attempt,
+        CancellationToken cancellationToken)
+    {
+        var write = existingId is { } id
+            ? await engine.UpdateDocumentAsync(SystemDb, ObjectsCol, id, payload, partial: false, cancellationToken)
             : await engine.InsertDocumentAsync(SystemDb, ObjectsCol, payload, cancellationToken: cancellationToken);
         return write switch
         {
@@ -138,6 +169,20 @@ public sealed partial class SystemStore
 
     public async ValueTask<ObjectListOutcome> ListObjectsAsync(string bucketId, string? prefix, CancellationToken cancellationToken)
     {
+        var page = await ListObjectsAsync(bucketId, prefix, new PageRequest(CursorPagination.DefaultLimit, 0), cancellationToken);
+        return page switch
+        {
+            ObjectPage listed => (ObjectListOutcome)listed.Items,
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<ObjectPageOutcome> ListObjectsAsync(
+        string bucketId,
+        string? prefix,
+        PageRequest page,
+        CancellationToken cancellationToken)
+    {
         FilterNode filter = new(FilterOperator.Eq, "bucket_id", ToElement(bucketId));
         if (prefix is { Length: > 0 })
         {
@@ -146,25 +191,28 @@ public sealed partial class SystemStore
                 Children:
                 [
                     filter,
-                    new FilterNode(FilterOperator.StartsWith, "object_key", ToElement(prefix)),
+                    new FilterNode(FilterOperator.Gte, "object_key", ToElement(prefix)),
+                    new FilterNode(FilterOperator.Lt, "object_key", ToElement(prefix + PrefixUpperBound)),
                 ]);
         }
 
         var res = await engine.QueryAsync(
             SystemDb,
             ObjectsCol,
-            new QueryRequest(Where: filter, Sort: [new SortSpec("object_key")], Limit: 500),
+            new QueryRequest(Where: filter, Sort: [new SortSpec("object_key")], Limit: page.Limit, Offset: page.Offset),
             cancellationToken);
         return res switch
         {
-            QueryResponse r => (IReadOnlyList<ObjectInfo>)r.Items.Select(ToObjectInfo).ToArray(),
+            QueryResponse r => new ObjectPage(
+                r.Items.Select(ToObjectInfo).ToArray(),
+                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
-    public async ValueTask<ObjectInfo?> GetObjectMetadataAsync(string bucketId, string key, CancellationToken cancellationToken)
+    public async ValueTask<ObjectLookupOutcome> GetObjectMetadataAsync(string bucketId, string key, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(
             FilterOperator.And,
@@ -177,20 +225,27 @@ public sealed partial class SystemStore
         return res switch
         {
             QueryResponse r when r.Items.Count == 1 => ToObjectInfo(r.Items[0]),
-            QueryResponse => null,
-            CollectionNotFound => null,
-            EngineValidationFailure => null,
-            StorageFailure => null,
+            QueryResponse => new SystemNotFound($"Object '{key}' not found."),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
     public async ValueTask<DeleteRecordOutcome> DeleteObjectMetadataAsync(string bucketId, string key, CancellationToken cancellationToken)
     {
         var meta = await GetObjectMetadataAsync(bucketId, key, cancellationToken);
-        if (meta is null)
+        return meta switch
         {
-            return new SystemNotFound($"Object '{key}' not found.");
-        }
+            ObjectInfo info => await RemoveObjectRecordAsync(info, cancellationToken),
+            SystemNotFound nf => nf,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<DeleteRecordOutcome> RemoveObjectRecordAsync(ObjectInfo meta, CancellationToken cancellationToken)
+    {
+        var key = meta.Key;
         var del = await engine.DeleteDocumentAsync(SystemDb, ObjectsCol, meta.Id, cancellationToken);
         return del switch
         {

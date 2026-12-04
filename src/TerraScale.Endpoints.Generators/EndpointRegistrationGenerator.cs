@@ -40,7 +40,8 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
                 static (syntax, cancellationToken) => Inspect(syntax, cancellationToken))
             .Where(static candidate => candidate is not null)
             .Select(static (candidate, _) => candidate!)
-            .Collect();
+            .Collect()
+            .Select(static (found, _) => EquatableArray.From(Deduplicate(found)));
 
         context.RegisterSourceOutput(candidates.Combine(referencesLibrary), static (output, input) =>
         {
@@ -54,7 +55,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
             var unions = new SortedDictionary<string, UnionResponseInfo>(StringComparer.Ordinal);
             foreach (var candidate in found)
             {
-                if (candidate.Problem is { } problem)
+                if (DescriptorFor(candidate.Problem) is { } problem)
                 {
                     output.ReportDiagnostic(Diagnostic.Create(problem, candidate.Location?.ToLocation(), candidate.DisplayName));
                 }
@@ -72,6 +73,23 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
         });
     }
 
+    private static IEnumerable<Candidate> Deduplicate(ImmutableArray<Candidate> found)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var candidate in found.OrderBy(static item => item.FullyQualifiedName, StringComparer.Ordinal).ThenBy(static item => item.Location?.FilePath, StringComparer.Ordinal))
+        {
+            if (seen.Add(candidate.FullyQualifiedName))
+            {
+                yield return candidate;
+            }
+        }
+    }
+
+    private static DiagnosticDescriptor? DescriptorFor(ProblemKind problem) =>
+        problem == ProblemKind.Generic
+            ? GenericEndpoint
+            : problem == ProblemKind.Inaccessible ? InaccessibleEndpoint : null;
+
     private static Candidate? Inspect(GeneratorSyntaxContext syntax, CancellationToken cancellationToken)
     {
         if (syntax.SemanticModel.GetDeclaredSymbol(syntax.Node, cancellationToken) is not INamedTypeSymbol type
@@ -82,27 +100,15 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
             return null;
         }
 
-        if (type.DeclaringSyntaxReferences.Length > 1 && type.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken) != syntax.Node)
-        {
-            return null;
-        }
-
-        DiagnosticDescriptor? problem = null;
-        if (IsGeneric(type))
-        {
-            problem = GenericEndpoint;
-        }
-        else if (!IsAccessible(type))
-        {
-            problem = InaccessibleEndpoint;
-        }
-
-        var unionResponse = problem is null ? FindUnionResponse(type) : null;
+        var problem = IsGeneric(type)
+            ? ProblemKind.Generic
+            : IsAccessible(type) ? ProblemKind.None : ProblemKind.Inaccessible;
+        var unionResponse = problem == ProblemKind.None ? FindUnionResponse(type) : null;
         return new Candidate(
             type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             type.ToDisplayString(),
             problem,
-            problem is null ? null : LocationInfo.From(syntax.Node.GetLocation()),
+            problem == ProblemKind.None ? null : LocationInfo.From(syntax.Node.GetLocation()),
             unionResponse);
     }
 
@@ -129,7 +135,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
                 }
 
                 var direct = named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                return new UnionResponseInfo(direct, ImmutableArray.Create(direct), ImmutableArray.Create(true), Direct: true);
+                return new UnionResponseInfo(direct, new EquatableArray<string>(ImmutableArray.Create(direct)), new EquatableArray<bool>(ImmutableArray.Create(true)), Direct: true);
             }
 
             var caseTypes = UnionSymbols.CaseTypes(named);
@@ -146,7 +152,11 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
                 typed.Add(IsEndpointResponse(caseType));
             }
 
-            return new UnionResponseInfo(named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), names.MoveToImmutable(), typed.MoveToImmutable(), Direct: false);
+            return new UnionResponseInfo(
+                named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                new EquatableArray<string>(names.MoveToImmutable()),
+                new EquatableArray<bool>(typed.MoveToImmutable()),
+                Direct: false);
         }
 
         return null;
@@ -314,22 +324,19 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
         return source.ToString();
     }
 
-    private sealed record UnionResponseInfo(string FullyQualifiedName, ImmutableArray<string> CaseTypes, ImmutableArray<bool> TypedCases, bool Direct)
+    private enum ProblemKind
     {
-        public bool Equals(UnionResponseInfo? other) =>
-            other is not null
-            && string.Equals(FullyQualifiedName, other.FullyQualifiedName, StringComparison.Ordinal)
-            && CaseTypes.SequenceEqual(other.CaseTypes, StringComparer.Ordinal)
-            && TypedCases.SequenceEqual(other.TypedCases)
-            && Direct == other.Direct;
-
-        public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(FullyQualifiedName);
+        None,
+        Generic,
+        Inaccessible,
     }
+
+    private sealed record UnionResponseInfo(string FullyQualifiedName, EquatableArray<string> CaseTypes, EquatableArray<bool> TypedCases, bool Direct);
 
     private sealed record Candidate(
         string FullyQualifiedName,
         string DisplayName,
-        DiagnosticDescriptor? Problem,
+        ProblemKind Problem,
         LocationInfo? Location,
         UnionResponseInfo? UnionResponse);
 }

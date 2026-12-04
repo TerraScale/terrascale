@@ -21,6 +21,15 @@ public sealed class EndpointOptions
 
     public string ScalarRoute { get; set; } = "/api/docs";
 
+    public bool DocsEnabled { get; set; } = DocsEnabledFromEnvironment();
+
+    public static bool DocsEnabledFromEnvironment() =>
+        Environment.GetEnvironmentVariable("TS_DOCS_ENABLED")?.Trim() is not { } raw
+        || !(raw.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("0", StringComparison.Ordinal)
+            || raw.Equals("no", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("off", StringComparison.OrdinalIgnoreCase));
+
     internal EndpointResponseRegistry Responses { get; } = new();
 
     public EndpointOptions MapResponse<TCase>(
@@ -55,6 +64,12 @@ public sealed class EndpointOptions
         Responses.RegisterTerraScaleStandardResponses();
         return this;
     }
+}
+
+internal static class RequestBinderMethods
+{
+    internal static bool IsBodyless(string method) =>
+        HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsDelete(method) || HttpMethods.IsOptions(method);
 }
 
 public static class EndpointServiceCollectionExtensions
@@ -132,6 +147,11 @@ public static class EndpointServiceCollectionExtensions
             ArgumentNullException.ThrowIfNull(routes);
             var options = routes.ServiceProvider.GetRequiredService<EndpointOptions>();
             var docs = routes.MapGroup(string.Empty);
+            if (!options.DocsEnabled)
+            {
+                return docs;
+            }
+
             docs.MapOpenApi(options.OpenApiRoute);
             docs.MapScalarApiReference(options.ScalarRoute, scalar =>
             {
@@ -256,11 +276,11 @@ public static class EndpointServiceCollectionExtensions
             return;
         }
 
-        var bodyless = description.HttpMethod is { } method
-            && (HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsDelete(method) || HttpMethods.IsOptions(method));
+        var bodyless = description.HttpMethod is { } method && RequestBinderMethods.IsBodyless(method);
         var remaining = properties.Where(property => !routeBound.Contains(property)).ToList();
         var bodyKept = !bodyless || remaining.Exists(property => !RequestValues.CanBindFromString(property));
-        foreach (var property in remaining.Where(RequestValues.CanBindFromString))
+        var queryBindable = remaining.Where(property => RequestValues.CanBindFromString(property) && (bodyless || RequestValues.IsQueryOnly(property))).ToList();
+        foreach (var property in queryBindable)
         {
             var queryOnlyProperty = RequestValues.IsQueryOnly(property);
             var mustSend = (IsRequired(property, metadata) || (queryOnlyProperty && IsRequiredParameter(property))) && !routeOptional.Contains(property);
@@ -279,7 +299,7 @@ public static class EndpointServiceCollectionExtensions
             body.Required = true;
         }
 
-        var supplied = routeBound.Concat(remaining.Where(RequestValues.CanBindFromString)).Select(property => property.Name).ToHashSet(StringComparer.Ordinal);
+        var supplied = routeBound.Concat(queryBindable).Select(property => property.Name).ToHashSet(StringComparer.Ordinal);
         var queryOnly = remaining.Where(RequestValues.IsQueryOnly).Select(property => property.Name).ToHashSet(StringComparer.Ordinal);
         if (requestSchema is OpenApiSchema schema
             && (schema.Required?.Overlaps(supplied) == true || schema.Properties?.Keys.Any(queryOnly.Contains) == true)

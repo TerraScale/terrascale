@@ -10,6 +10,7 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
         Get("/projects/{projectId}/keys");
         AuthenticateInHandler();
         Tags("Projects");
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiKeyListResponse>(StatusCodes.Status200OK);
@@ -21,18 +22,25 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
         var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            OwnerSessionGranted => await ListAsync(projectId, cancellationToken),
+            AccessDenied denied => OwnerSessionAccess.Denied(denied),
+            OwnerSessionGranted => await ListAsync(projectId, CursorPagination.Parse(HttpContext.Request), cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string projectId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListAsync(string projectId, PageRequestOutcome paging, CancellationToken cancellationToken) =>
+        paging switch
+        {
+            PageRequest page => await ListPageAsync(projectId, page, cancellationToken),
+            PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+        };
+
+    private async ValueTask<IResult> ListPageAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListApiKeysAsync(projectId, cancellationToken);
+        var res = await systemStore.ListApiKeysAsync(projectId, page, cancellationToken);
         return res switch
         {
-            IReadOnlyList<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(items), ServerJson.Options),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            ItemPage<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(items.Items, items.NextCursor), ServerJson.Options),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }

@@ -1,0 +1,50 @@
+using System.Text.Json.Serialization;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth;
+
+public readonly record struct AuthBusy(TimeSpan RetryAfter);
+
+public readonly record struct AuthThrottled(TimeSpan RetryAfter);
+
+public readonly union AccountRegisterOutcome(AuthResponse, SystemConflict, SystemValidation, AuthBusy, SystemStorageError);
+
+public readonly union AccountLoginOutcome(AuthResponse, SystemValidation, AuthThrottled, AuthBusy, SystemStorageError);
+
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+
+public sealed record UpdateProfileRequest(string Name);
+
+public sealed record PasswordChangedResponse(bool Changed, int RevokedSessions);
+
+public sealed record SessionInfo(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current);
+
+public sealed record SessionListResponse(IReadOnlyList<SessionInfo> Items);
+
+public sealed record SessionsRevokedResponse(int Revoked);
+
+public sealed record AccountDeletedResponse(string Id, int DeletedProjects, bool Deleted = true);
+
+public readonly record struct WrongPassword(string Message);
+
+public readonly union PasswordChangeOutcome(PasswordChangedResponse, SystemValidation, WrongPassword, AuthBusy, UserNotFound, SystemStorageError);
+
+public readonly union SessionListOutcome(IReadOnlyList<SessionInfo>, SystemStorageError);
+
+public readonly union SessionRevokeOutcome(bool, SystemNotFound, SystemStorageError);
+
+public readonly union SessionsRevokeAllOutcome(int, SystemStorageError);
+
+public readonly union ProfileUpdateOutcome(UserInfo, SystemValidation, UserNotFound, SystemStorageError);
+
+public readonly union AccountDeleteOutcome(AccountDeletedResponse, UserNotFound, SystemBusy, SystemStorageError);
+
+public sealed record UpdateOAuthClientRequest(string? Name = null, IReadOnlyList<string>? RedirectUris = null);
+
+public sealed record OAuthRevokeRequest(
+    [property: JsonPropertyName("token")] string? Token = null,
+    [property: JsonPropertyName("token_type_hint")] string? TokenTypeHint = null,
+    [property: JsonPropertyName("client_id")] string? ClientId = null,
+    [property: JsonPropertyName("client_secret")] string? ClientSecret = null);
+
+public sealed record OAuthRevokeResponse(bool Revoked);

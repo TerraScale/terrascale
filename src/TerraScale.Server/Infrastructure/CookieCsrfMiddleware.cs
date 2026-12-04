@@ -10,7 +10,11 @@ public readonly union CsrfDecision(CsrfTrusted, CsrfBlocked);
 
 public sealed class CookieCsrfMiddleware(ServerConfig config)
 {
+    public const string DatastarRequestHeader = "Datastar-Request";
+
     private readonly Uri? _publicOrigin = Uri.TryCreate(config.PublicUrl, UriKind.Absolute, out var parsed) ? parsed : null;
+
+    private readonly bool _enforcePublicOrigin = !ServerConfig.IsLoopbackUrl(config.PublicUrl);
 
     public Task InvokeAsync(HttpContext context, RequestDelegate next)
     {
@@ -44,7 +48,7 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
         var fetchSite = request.Headers["Sec-Fetch-Site"].ToString();
         if (fetchSite.Length > 0)
         {
-            return fetchSite is "same-origin" or "none"
+            return fetchSite is "same-origin"
                 ? new CsrfTrusted("sec-fetch-site")
                 : new CsrfBlocked($"Sec-Fetch-Site '{fetchSite}' is not allowed to use cookie authentication.");
         }
@@ -57,7 +61,7 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
                 : new CsrfBlocked("Referer origin is not allowed to use cookie authentication.");
         }
 
-        return new CsrfTrusted("non-browser");
+        return new CsrfBlocked("Cookie-authenticated requests must carry an Origin, Sec-Fetch-Site or Referer header; use a Bearer token for non-browser clients.");
     }
 
     private bool IsAllowedOrigin(string candidate, HttpRequest request)
@@ -79,10 +83,22 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
         }
 
         var scheme = requiresHttps ? "https" : request.Scheme;
-        return request.Host.HasValue
+        var sameAsRequest = request.Host.HasValue
             && Uri.TryCreate($"{scheme}://{request.Host.Value}", UriKind.Absolute, out var requestOrigin)
             && SameOrigin(uri, requestOrigin);
+        if (!sameAsRequest)
+        {
+            return false;
+        }
+
+        return !_enforcePublicOrigin || _publicOrigin is not { } configured || IsPublicSubdomain(uri, configured);
     }
+
+    private static bool IsPublicSubdomain(Uri candidate, Uri publicOrigin) =>
+        string.Equals(candidate.Scheme, publicOrigin.Scheme, StringComparison.OrdinalIgnoreCase)
+        && candidate.Port == publicOrigin.Port
+        && candidate.Host.EndsWith("." + publicOrigin.Host, StringComparison.OrdinalIgnoreCase)
+        && candidate.Host.IndexOf('.', StringComparison.Ordinal) == candidate.Host.Length - publicOrigin.Host.Length - 1;
 
     private static bool SameOrigin(Uri left, Uri right) =>
         Uri.Compare(left, right, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
@@ -110,8 +126,16 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
 
     private static async Task RejectAsync(HttpContext context, CsrfBlocked blocked)
     {
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
         context.Response.Headers.CacheControl = "no-store";
+        if (string.Equals(context.Request.Headers[DatastarRequestHeader].ToString(), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            await DashboardResponses
+                .Toast(DashboardTones.Danger, "This action was blocked because it did not come from this TerraScale console. Reload the page and try again.", "Request blocked")
+                .ExecuteAsync(context);
+            return;
+        }
+
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
         await context.Response.WriteAsJsonAsync(
             new ApiError("csrf_blocked", blocked.Reason, context.TraceIdentifier),
             ServerJson.Options,

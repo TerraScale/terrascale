@@ -1,5 +1,7 @@
+using System.Net;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using System.Text.Json.Serialization.Metadata;
 using TerraScale.Dashboard;
 using TerraScale.Dashboard.Runtime;
@@ -18,6 +20,10 @@ using TerraScale.Server.Infrastructure.ObjectStorage;
 
 var config = ServerConfig.FromEnvironment();
 var security = SecurityConfig.FromEnvironment();
+if (ProductionConfigFailure(ProductionConfigValidator.Validate(config, TrustedProxies.FromEnvironment().TrustAll)) is { } productionFailure)
+{
+    throw new InvalidOperationException(productionFailure);
+}
 
 var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
 {
@@ -26,10 +32,17 @@ var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
 });
 builder.WebHost.UseStaticWebAssets();
 builder.AddTerraScaleTelemetry(config);
-builder.WebHost.UseUrls($"http://0.0.0.0:{config.Port}");
-
-builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = DashboardOptions.RequestBodyLimit(security.MaxObjectBytes));
-builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = DashboardOptions.MultipartBodyLimit(security.MaxObjectBytes));
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes;
+    options.Listen(IPAddress.Any, config.Port);
+    if (config.InternalPort is { } internalPort)
+    {
+        ListenInternal(options, config.InternalBind ?? "0.0.0.0", internalPort);
+    }
+});
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = RequestBodyLimits.UploadBytes(security.MaxObjectBytes));
+builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -59,9 +72,11 @@ builder.Services.AddTerraScaleBackups();
 builder.Services.AddTerraScaleTiering();
 builder.Services.AddTerraScaleWebhooks();
 builder.Services.AddTerraScaleSecurity();
+builder.Services.AddTerraScaleCors(config);
 builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleAnalytics();
 builder.Services.AddTerraScaleRealtime();
+builder.Services.AddTerraScaleAuthCleanup();
 builder.Services.AddTerraScaleEndpoints(options =>
 {
     options.Title = "TerraScale";
@@ -104,8 +119,10 @@ await app.UseTerraScaleWebhooksAsync(app.Lifetime.ApplicationStopping);
 app.WireTerraScaleEngineTiering();
 
 app.UseTerraScaleTelemetry(config);
+app.UseTerraScaleHttpHardening(config);
 app.UseTerraScaleAnalytics();
 app.UseTerraScaleSecurity();
+app.UseTerraScaleRequestQuota();
 app.UseTerraScaleReplication();
 app.UseTerraScaleRealtime();
 app.MapStaticAssets();
@@ -113,6 +130,26 @@ app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();
 
 await app.RunAsync();
+
+static string? ProductionConfigFailure(ProductionConfigOutcome outcome) => outcome switch
+{
+    ProductionConfigValid => null,
+    ProductionConfigInvalid invalid => "Production configuration is incomplete:" + Environment.NewLine + "  - " + string.Join(Environment.NewLine + "  - ", invalid.Problems),
+};
+
+static void ListenInternal(KestrelServerOptions options, string bind, int port)
+{
+    if (string.Equals(bind, "localhost", StringComparison.OrdinalIgnoreCase))
+    {
+        options.ListenLocalhost(port);
+        return;
+    }
+
+    var address = bind is "*" or "+" ? IPAddress.Any
+        : IPAddress.TryParse(bind.Trim('[', ']'), out var parsed) ? parsed
+        : throw new InvalidOperationException($"TS_INTERNAL_BIND '{bind}' must be an IP address, '*' or 'localhost'.");
+    options.Listen(address, port);
+}
 
 static string? InitializeFailure(AuthInitializeOutcome outcome) => outcome switch
 {
