@@ -1,0 +1,225 @@
+using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
+
+namespace TerraScale.Server.Features.Analytics;
+
+public sealed class RequestMetricsMiddleware(RequestDelegate next, MetricsAggregator aggregator, TimeProvider timeProvider)
+{
+    public async Task InvokeAsync(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!MetricsRoute.TryParse(context.Request.Path, out var route))
+        {
+            await next(context);
+            return;
+        }
+
+        var started = timeProvider.GetTimestamp();
+        var request = context.Request;
+        CountingStream? requestCounter = null;
+        if (request.ContentLength is null && MayHaveBody(request.Method))
+        {
+            requestCounter = new CountingStream(request.Body);
+            request.Body = requestCounter;
+        }
+
+        var originalBody = context.Features.Get<IHttpResponseBodyFeature>();
+        CountingStream? responseCounter = null;
+        StreamResponseBodyFeature? countingFeature = null;
+        if (originalBody is not null && !IsStreaming(request, route))
+        {
+            responseCounter = new CountingStream(originalBody.Stream);
+            countingFeature = new StreamResponseBodyFeature(responseCounter, originalBody);
+            context.Features.Set<IHttpResponseBodyFeature>(countingFeature);
+        }
+
+        var completed = false;
+        try
+        {
+            await next(context);
+            if (countingFeature is not null)
+            {
+                await countingFeature.CompleteAsync();
+            }
+
+            completed = true;
+        }
+        finally
+        {
+            if (countingFeature is not null && originalBody is not null)
+            {
+                context.Features.Set(originalBody);
+            }
+
+            var status = completed ? context.Response.StatusCode : StatusCodes.Status500InternalServerError;
+            if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status403Forbidden)
+            {
+                var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
+                var bytesOut = responseCounter?.BytesWritten ?? context.Response.ContentLength ?? 0;
+                var elapsed = timeProvider.GetElapsedTime(started);
+                aggregator.Record(
+                    route.ProjectId,
+                    route.Database,
+                    route.EndpointGroup,
+                    aggregator.Region,
+                    status,
+                    (long)elapsed.TotalMicroseconds,
+                    bytesIn,
+                    bytesOut);
+            }
+        }
+    }
+
+    public static bool IsStreaming(HttpRequest request, MetricsRoute route)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.Equals(route.EndpointGroup, EndpointGroups.Realtime, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var path = request.Path.Value ?? string.Empty;
+        if (path.EndsWith("/events", StringComparison.Ordinal) || path.EndsWith("/stream", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        foreach (var accept in request.Headers.Accept)
+        {
+            if (accept is not null && accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MayHaveBody(string method) =>
+        HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
+}
+
+public readonly record struct MetricsRoute(string ProjectId, string? Database, string EndpointGroup)
+{
+    private const int MaxSegments = 8;
+
+    public static bool TryParse(PathString path, out MetricsRoute route)
+    {
+        route = default;
+        var value = path.Value;
+        if (value is null || !value.StartsWith("/projects/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var span = value.AsSpan(1);
+        Span<Range> ranges = stackalloc Range[MaxSegments];
+        var count = span.Split(ranges, '/', StringSplitOptions.RemoveEmptyEntries);
+        if (count < 2)
+        {
+            return false;
+        }
+
+        var projectId = span[ranges[1]].ToString();
+        if (!Identifiers.IsValidDocumentId(projectId))
+        {
+            return false;
+        }
+
+        var group = EndpointGroups.Classify(span, ranges[..count]);
+        string? database = null;
+        if (count >= 4 && span[ranges[2]].SequenceEqual("databases"))
+        {
+            var name = span[ranges[3]].ToString();
+            database = Identifiers.IsValidName(name) ? name : null;
+        }
+
+        route = new MetricsRoute(projectId, database, group);
+        return true;
+    }
+}
+
+public static class EndpointGroups
+{
+    public const string Documents = "documents";
+    public const string Queries = "queries";
+    public const string Search = "search";
+    public const string Aggregate = "aggregate";
+    public const string Transactions = "transactions";
+    public const string Collections = "collections";
+    public const string Databases = "databases";
+    public const string Files = "files";
+    public const string Realtime = "realtime";
+    public const string Backups = "backups";
+    public const string Webhooks = "webhooks";
+    public const string Analytics = "analytics";
+    public const string Billing = "billing";
+    public const string Keys = "keys";
+    public const string Storage = "storage";
+    public const string Other = "other";
+
+    public static IReadOnlyList<string> All { get; } =
+    [
+        Documents, Queries, Search, Aggregate, Transactions, Collections, Databases, Files,
+        Realtime, Backups, Webhooks, Analytics, Billing, Keys, Storage, Other,
+    ];
+
+    public static string Classify(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
+    {
+        if (segments.Length < 3)
+        {
+            return Other;
+        }
+
+        var section = path[segments[2]];
+        if (section.SequenceEqual("databases"))
+        {
+            return ClassifyDatabase(path, segments);
+        }
+
+        return Match(section, "buckets", "files", Files)
+            ?? Match(section, "keys", "oauth", Keys)
+            ?? Match(section, "backups", "backups", Backups)
+            ?? Match(section, "webhooks", "webhooks", Webhooks)
+            ?? Match(section, "analytics", "metrics", Analytics)
+            ?? Match(section, "usage", "billing", Billing)
+            ?? Match(section, "subscription", "subscription", Billing)
+            ?? Match(section, "storage", "storage", Storage)
+            ?? Match(section, "events", "stream", Realtime)
+            ?? Match(section, "realtime", "realtime", Realtime)
+            ?? Other;
+    }
+
+    private static string ClassifyDatabase(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
+    {
+        if (segments.Length < 5)
+        {
+            return Databases;
+        }
+
+        var sub = path[segments[4]];
+        if (sub.SequenceEqual("collections"))
+        {
+            return segments.Length < 7 ? Collections : ClassifyCollection(path[segments[6]]);
+        }
+
+        return Match(sub, "transactions", "transactions", Transactions)
+            ?? Match(sub, "backups", "backups", Backups)
+            ?? Match(sub, "storage", "evict", Storage)
+            ?? Match(sub, "events", "stream", Realtime)
+            ?? Match(sub, "webhooks", "webhooks", Webhooks)
+            ?? Databases;
+    }
+
+    private static string ClassifyCollection(ReadOnlySpan<char> action) =>
+        Match(action, "documents", "documents", Documents)
+            ?? Match(action, "query", "query", Queries)
+            ?? Match(action, "search", "search", Search)
+            ?? Match(action, "aggregate", "aggregate", Aggregate)
+            ?? Match(action, "events", "stream", Realtime)
+            ?? Collections;
+
+    private static string? Match(ReadOnlySpan<char> segment, string first, string second, string group) =>
+        segment.SequenceEqual(first) || segment.SequenceEqual(second) ? group : null;
+}

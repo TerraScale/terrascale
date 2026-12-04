@@ -1,0 +1,240 @@
+namespace TerraScale.Server.Features.Analytics;
+
+public sealed record LatencyStats(double P50, double P95, double P99, double Avg);
+
+public sealed record AnalyticsTotals(
+    long Requests,
+    long Status2xx,
+    long Status4xx,
+    long Status5xx,
+    double ErrorRate,
+    long BytesIn,
+    long BytesOut,
+    LatencyStats LatencyMs);
+
+public sealed record AnalyticsSeriesPoint(
+    DateTimeOffset BucketStart,
+    long Requests,
+    long Errors,
+    long BytesIn,
+    long BytesOut,
+    double P50Ms,
+    double P95Ms,
+    double P99Ms);
+
+public sealed record EndpointBreakdownItem(string EndpointGroup, long Requests, long Errors, double P95Ms, long BytesOut);
+
+public sealed record StorageBreakdown(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
+
+public sealed record ProjectAnalyticsResponse(
+    string ProjectId,
+    string Range,
+    string? Database,
+    AnalyticsTotals Totals,
+    IReadOnlyList<AnalyticsSeriesPoint> Series,
+    IReadOnlyList<EndpointBreakdownItem> Endpoints,
+    StorageBreakdown Storage);
+
+public sealed record MetricsSummaryResponse(
+    string ProjectId,
+    string Range,
+    long Requests,
+    long Errors,
+    double ErrorRate,
+    double P50Ms,
+    double P95Ms,
+    double P99Ms,
+    long BytesIn,
+    long BytesOut,
+    long HotDbBytes,
+    long ColdDbBytes,
+    long BlobBytes);
+
+public readonly record struct AnalyticsInvalidRange(string Range, string Message);
+
+public readonly record struct AnalyticsStorageFailure(string Message);
+
+public readonly record struct AnalyticsFlushed(int Buckets, long Requests, IReadOnlyDictionary<string, long> ProjectRequests);
+
+public readonly union AnalyticsQueryOutcome(ProjectAnalyticsResponse, AnalyticsInvalidRange, AnalyticsStorageFailure);
+
+public readonly union MetricsSummaryOutcome(MetricsSummaryResponse, AnalyticsInvalidRange, AnalyticsStorageFailure);
+
+public readonly union AnalyticsFlushOutcome(AnalyticsFlushed, AnalyticsStorageFailure);
+
+public readonly union StorageBreakdownOutcome(StorageBreakdown, AnalyticsStorageFailure);
+
+public readonly union AnalyticsWindowOutcome(AnalyticsWindow, AnalyticsInvalidRange);
+
+public readonly record struct MetricBucketKey(
+    long MinuteEpoch,
+    string ProjectId,
+    string Database,
+    string EndpointGroup,
+    string Region);
+
+public readonly record struct MetricDelta(MetricBucketKey Key, MetricTotals Totals);
+
+public readonly record struct AnalyticsWindow(
+    string Range,
+    string Table,
+    long StartEpoch,
+    long EndEpoch,
+    long StepSeconds)
+{
+    public const string MinuteTable = "metrics_1m";
+
+    public const string HourTable = "metrics_1h";
+
+    public static AnalyticsWindowOutcome Resolve(string? range, DateTimeOffset now)
+    {
+        var epoch = now.ToUnixTimeSeconds();
+        var normalized = string.IsNullOrWhiteSpace(range) ? "1h" : range.Trim().ToLowerInvariant();
+        return normalized switch
+        {
+            "1h" => Build(normalized, MinuteTable, epoch, 60, 60),
+            "24h" => Build(normalized, HourTable, epoch, 3600, 24),
+            "7d" => Build(normalized, HourTable, epoch, 3600, 168),
+            "30d" => Build(normalized, HourTable, epoch, 86400, 30),
+            var other => new AnalyticsInvalidRange(other, "range must be one of 1h, 24h, 7d, 30d."),
+        };
+    }
+
+    public long Floor(long epoch) => epoch - Mod(epoch, StepSeconds);
+
+    public static long Floor(long epoch, long step) => epoch - Mod(epoch, step);
+
+    private static long Mod(long value, long step) => ((value % step) + step) % step;
+
+    private static AnalyticsWindow Build(string range, string table, long epoch, long step, int points)
+    {
+        var end = Floor(epoch, step) + step;
+        return new AnalyticsWindow(range, table, end - (step * points), end, step);
+    }
+}
+
+public sealed class MetricTotals
+{
+    public const int HistogramBuckets = 12;
+
+    public long Requests { get; set; }
+
+    public long Status2xx { get; set; }
+
+    public long Status4xx { get; set; }
+
+    public long Status5xx { get; set; }
+
+    public long BytesIn { get; set; }
+
+    public long BytesOut { get; set; }
+
+    public long LatencySumUs { get; set; }
+
+    public long[] Histogram { get; } = new long[HistogramBuckets];
+
+    public long Errors => Status4xx + Status5xx;
+
+    public bool IsEmpty => Requests == 0 && BytesIn == 0 && BytesOut == 0 && LatencySumUs == 0 && HistogramEmpty();
+
+    public void Add(MetricTotals other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        Requests += other.Requests;
+        Status2xx += other.Status2xx;
+        Status4xx += other.Status4xx;
+        Status5xx += other.Status5xx;
+        BytesIn += other.BytesIn;
+        BytesOut += other.BytesOut;
+        LatencySumUs += other.LatencySumUs;
+        for (var i = 0; i < HistogramBuckets; i++)
+        {
+            Histogram[i] += other.Histogram[i];
+        }
+    }
+
+    private bool HistogramEmpty()
+    {
+        for (var i = 0; i < HistogramBuckets; i++)
+        {
+            if (Histogram[i] != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
+
+public static class LatencyHistogram
+{
+    private static readonly double[] UpperBoundsMs = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500];
+
+    public static IReadOnlyList<double> BoundsMs => UpperBoundsMs;
+
+    public static int IndexFor(long latencyUs)
+    {
+        var ms = latencyUs / 1000.0;
+        for (var i = 0; i < UpperBoundsMs.Length; i++)
+        {
+            if (ms <= UpperBoundsMs[i])
+            {
+                return i;
+            }
+        }
+
+        return UpperBoundsMs.Length;
+    }
+
+    public static double Percentile(long[] histogram, double quantile)
+    {
+        ArgumentNullException.ThrowIfNull(histogram);
+        long total = 0;
+        for (var i = 0; i < histogram.Length; i++)
+        {
+            total += histogram[i];
+        }
+
+        if (total == 0)
+        {
+            return 0;
+        }
+
+        var target = quantile * total;
+        long cumulative = 0;
+        for (var i = 0; i < histogram.Length; i++)
+        {
+            var count = histogram[i];
+            if (count == 0)
+            {
+                continue;
+            }
+
+            if (cumulative + count >= target)
+            {
+                var lower = i == 0 ? 0 : UpperBoundsMs[i - 1];
+                var upper = i < UpperBoundsMs.Length ? UpperBoundsMs[i] : UpperBoundsMs[^1];
+                var fraction = Math.Clamp((target - cumulative) / count, 0, 1);
+                return Round(lower + ((upper - lower) * fraction));
+            }
+
+            cumulative += count;
+        }
+
+        return UpperBoundsMs[^1];
+    }
+
+    public static LatencyStats Stats(MetricTotals totals)
+    {
+        ArgumentNullException.ThrowIfNull(totals);
+        var avg = totals.Requests == 0 ? 0 : Round(totals.LatencySumUs / 1000.0 / totals.Requests);
+        return new LatencyStats(
+            Percentile(totals.Histogram, 0.50),
+            Percentile(totals.Histogram, 0.95),
+            Percentile(totals.Histogram, 0.99),
+            avg);
+    }
+
+    public static double Round(double value) => Math.Round(value, 3, MidpointRounding.AwayFromZero);
+}
