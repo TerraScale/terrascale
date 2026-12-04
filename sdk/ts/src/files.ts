@@ -1,19 +1,52 @@
-import { keyPath, pathOf, unwrapItems, type OpenResponse, type RequestOptions, type Transport, type UploadBody } from './http.js';
+import {
+  joinPath,
+  keyPath,
+  pathOf,
+  unwrapItems,
+  type OpenResponse,
+  type RequestOptions,
+  type RequestPath,
+  type Transport,
+  type UploadBody,
+} from './http.js';
+import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
 import { fail, ok, type SdkResult } from './result.js';
 import type { BucketInfo, DeletedResponse, ObjectInfo } from './types.js';
+import type { Page } from './types-account.js';
+import type { ObjectMetadata } from './types-data.js';
 
-export interface ListObjectsOptions extends RequestOptions {
+export interface ListObjectsOptions extends PageOptions {
   readonly prefix?: string;
 }
 
 export interface PutObjectOptions extends RequestOptions {
   readonly contentType?: string;
+  readonly ifNoneMatch?: '*';
+}
+
+export type ByteRange = string | { readonly start: number; readonly end?: number } | { readonly suffix: number };
+
+export interface GetObjectOptions extends RequestOptions {
+  readonly ifNoneMatch?: string;
+  readonly range?: ByteRange;
+  readonly disposition?: 'inline' | 'attachment';
+}
+
+export interface HeadObjectOptions extends RequestOptions {
+  readonly ifNoneMatch?: string;
 }
 
 export interface DownloadedObject {
   readonly key: string;
+  readonly status: number;
+  readonly notModified: boolean;
+  readonly partial: boolean;
   readonly contentType: string;
   readonly contentLength: number | null;
+  readonly contentRange: string | null;
+  readonly etag: string | null;
+  readonly lastModified: string | null;
+  readonly sha256: string | null;
   readonly headers: Headers;
   readonly body: ReadableStream<Uint8Array> | null;
   readonly bodyUsed: boolean;
@@ -21,6 +54,7 @@ export interface DownloadedObject {
   bytes(): Promise<SdkResult<Uint8Array>>;
   text(): Promise<SdkResult<string>>;
   blob(): Promise<SdkResult<Blob>>;
+  close(): Promise<void>;
 }
 
 function parseLength(value: string | null): number | null {
@@ -31,11 +65,58 @@ function parseLength(value: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+function rangeHeader(range: ByteRange): string {
+  if (typeof range === 'string') {
+    return range.startsWith('bytes=') ? range : `bytes=${range}`;
+  }
+  if ('suffix' in range) {
+    return `bytes=-${range.suffix}`;
+  }
+  return `bytes=${range.start}-${range.end ?? ''}`;
+}
+
+function guardedBody(source: ReadableStream<Uint8Array>, release: () => void): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          release();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      } catch (cause) {
+        release();
+        controller.error(cause);
+      }
+    },
+    async cancel(reason) {
+      release();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+}
+
 export function toDownloadedObject(key: string, opened: OpenResponse): DownloadedObject {
   const { response, classify, release } = opened;
-  const read = async <T>(reader: () => Promise<T>): Promise<SdkResult<T>> => {
+  const headers = response.headers;
+  const notModified = response.status === 304;
+  let wrapped: ReadableStream<Uint8Array> | null | undefined;
+  if (notModified || response.body === null) {
+    release();
+  }
+  const stream = (): ReadableStream<Uint8Array> | null => {
+    if (wrapped === undefined) {
+      wrapped = notModified || response.body === null ? null : guardedBody(response.body, release);
+    }
+    return wrapped;
+  };
+  const read = async <T>(reader: (source: Response) => Promise<T>): Promise<SdkResult<T>> => {
     try {
-      return ok(await reader());
+      const contentType = headers.get('content-type');
+      return ok(await reader(new Response(stream(), contentType === null ? {} : { headers: { 'content-type': contentType } })));
     } catch (cause) {
       return fail(classify(cause));
     } finally {
@@ -44,17 +125,33 @@ export function toDownloadedObject(key: string, opened: OpenResponse): Downloade
   };
   return {
     key,
-    contentType: response.headers.get('content-type') ?? 'application/octet-stream',
-    contentLength: parseLength(response.headers.get('content-length')),
-    headers: response.headers,
-    body: response.body,
-    get bodyUsed(): boolean {
-      return response.bodyUsed;
+    status: response.status,
+    notModified,
+    partial: response.status === 206,
+    contentType: headers.get('content-type') ?? 'application/octet-stream',
+    contentLength: parseLength(headers.get('content-length')),
+    contentRange: headers.get('content-range'),
+    etag: headers.get('etag'),
+    lastModified: headers.get('last-modified'),
+    sha256: headers.get('x-terrascale-sha256'),
+    headers,
+    get body(): ReadableStream<Uint8Array> | null {
+      return stream();
     },
-    arrayBuffer: () => read(() => response.arrayBuffer()),
-    bytes: () => read(async () => new Uint8Array(await response.arrayBuffer())),
-    text: () => read(() => response.text()),
-    blob: () => read(() => response.blob()),
+    get bodyUsed(): boolean {
+      return wrapped !== undefined && wrapped !== null && wrapped.locked;
+    },
+    arrayBuffer: () => read((source) => source.arrayBuffer()),
+    bytes: () => read(async (source) => new Uint8Array(await source.arrayBuffer())),
+    text: () => read((source) => source.text()),
+    blob: () => read((source) => source.blob()),
+    close: async () => {
+      release();
+      const body = stream();
+      if (body !== null && !body.locked) {
+        await body.cancel().catch(() => undefined);
+      }
+    },
   };
 }
 
@@ -73,12 +170,20 @@ export class BucketHandle {
     return this.#files.listObjects(this.name, options);
   }
 
+  listPage(options?: ListObjectsOptions): Promise<SdkResult<Page<ObjectInfo>>> {
+    return this.#files.listObjectsPage(this.name, options);
+  }
+
   put(key: string, body: UploadBody, options?: PutObjectOptions): Promise<SdkResult<ObjectInfo>> {
     return this.#files.putObject(this.name, key, body, options);
   }
 
-  get(key: string, options?: RequestOptions): Promise<SdkResult<DownloadedObject>> {
+  get(key: string, options?: GetObjectOptions): Promise<SdkResult<DownloadedObject>> {
     return this.#files.getObject(this.name, key, options);
+  }
+
+  head(key: string, options?: HeadObjectOptions): Promise<SdkResult<ObjectMetadata>> {
+    return this.#files.headObject(this.name, key, options);
   }
 
   delete(key: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
@@ -103,10 +208,16 @@ export class FilesClient {
     return new BucketHandle(this, name);
   }
 
-  listBuckets(options?: RequestOptions): Promise<SdkResult<BucketInfo[]>> {
+  listBuckets(options?: PageOptions): Promise<SdkResult<BucketInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), options })
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), query: pageQuery(options), options })
       .then((result) => unwrapItems<BucketInfo>(result));
+  }
+
+  listBucketsPage(options?: PageOptions): Promise<SdkResult<Page<BucketInfo>>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), query: pageQuery(options), options })
+      .then((result) => unwrapPage<BucketInfo>(result));
   }
 
   createBucket(name: string, options?: RequestOptions): Promise<SdkResult<BucketInfo>> {
@@ -118,15 +229,15 @@ export class FilesClient {
   }
 
   listObjects(bucket: string, options?: ListObjectsOptions): Promise<SdkResult<ObjectInfo[]>> {
-    const prefix = options?.prefix;
     return this.#transport
-      .json<unknown>({
-        method: 'GET',
-        path: this.#bucketsPath(bucket, 'objects'),
-        query: { prefix: prefix === undefined || prefix === '' ? undefined : prefix },
-        options,
-      })
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(bucket, 'objects'), query: objectsQuery(options), options })
       .then((result) => unwrapItems<ObjectInfo>(result));
+  }
+
+  listObjectsPage(bucket: string, options?: ListObjectsOptions): Promise<SdkResult<Page<ObjectInfo>>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(bucket, 'objects'), query: objectsQuery(options), options })
+      .then((result) => unwrapPage<ObjectInfo>(result));
   }
 
   putObject(bucket: string, key: string, body: UploadBody, options?: PutObjectOptions): Promise<SdkResult<ObjectInfo>> {
@@ -135,24 +246,80 @@ export class FilesClient {
       path: this.#objectPath(bucket, key),
       body,
       contentType: options?.contentType,
-      options,
+      options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch }),
     });
   }
 
-  async getObject(bucket: string, key: string, options?: RequestOptions): Promise<SdkResult<DownloadedObject>> {
-    const opened = await this.#transport.stream({ method: 'GET', path: this.#objectPath(bucket, key), options });
+  async getObject(bucket: string, key: string, options?: GetObjectOptions): Promise<SdkResult<DownloadedObject>> {
+    const opened = await this.#transport.stream({
+      method: 'GET',
+      path: this.#objectPath(bucket, key),
+      query: { disposition: options?.disposition },
+      allowStatus: [304],
+      options: withHeaders(options, {
+        'if-none-match': options?.ifNoneMatch,
+        range: options?.range === undefined ? undefined : rangeHeader(options.range),
+      }),
+    });
     return opened.ok ? ok(toDownloadedObject(key, opened.data)) : opened;
+  }
+
+  async headObject(bucket: string, key: string, options?: HeadObjectOptions): Promise<SdkResult<ObjectMetadata>> {
+    const opened = await this.#transport.stream({
+      method: 'HEAD',
+      path: this.#objectPath(bucket, key),
+      allowStatus: [304],
+      options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch }),
+    });
+    if (!opened.ok) {
+      return opened;
+    }
+    const { response, release } = opened.data;
+    release();
+    await response.body?.cancel().catch(() => undefined);
+    const headers = response.headers;
+    return ok({
+      key,
+      status: response.status,
+      notModified: response.status === 304,
+      contentType: headers.get('content-type'),
+      contentLength: parseLength(headers.get('content-length')),
+      etag: headers.get('etag'),
+      lastModified: headers.get('last-modified'),
+      sha256: headers.get('x-terrascale-sha256'),
+      headers,
+    });
   }
 
   deleteObject(bucket: string, key: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: this.#objectPath(bucket, key), options });
   }
 
-  #bucketsPath(...rest: readonly string[]): string {
+  #bucketsPath(...rest: readonly string[]): RequestPath {
     return pathOf('projects', this.projectId, 'buckets', ...rest);
   }
 
-  #objectPath(bucket: string, key: string): string {
-    return `${this.#bucketsPath(bucket, 'objects')}/${keyPath(key)}`;
+  #objectPath(bucket: string, key: string): RequestPath {
+    return joinPath(this.#bucketsPath(bucket, 'objects'), keyPath(key));
   }
+}
+
+function objectsQuery(options: ListObjectsOptions | undefined): Readonly<Record<string, string | undefined>> {
+  const prefix = options?.prefix;
+  return { ...pageQuery(options), prefix: prefix === undefined || prefix === '' ? undefined : prefix };
+}
+
+function withHeaders<T extends RequestOptions>(
+  options: T | undefined,
+  extra: Readonly<Record<string, string | undefined>>,
+): RequestOptions | undefined {
+  const entries = Object.entries(extra).filter((entry): entry is [string, string] => entry[1] !== undefined);
+  if (entries.length === 0) {
+    return options;
+  }
+  const headers = new Headers(options?.headers);
+  for (const [name, value] of entries) {
+    headers.set(name, value);
+  }
+  return { ...options, headers };
 }

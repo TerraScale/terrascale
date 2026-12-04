@@ -2,8 +2,17 @@
   <PropertyGroup>
     <RootNamespace>TerraScale.Sdk</RootNamespace>
     <AssemblyName>TerraScale.Sdk</AssemblyName>
-    <PackageId>TerraScale.Sdk</PackageId>
     <IsPackable>true</IsPackable>
-    <Description>TerraScale .NET SDK for databases, documents, files, auth, and billing.</Description>
+    <PackageId>TerraScale.Sdk</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>TerraScale</Authors>
+    <Description>TerraScale .NET SDK for databases, documents, realtime change streams, files, webhooks, auth, OAuth, and billing.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://terrascale.tech</PackageProjectUrl>
+    <PackageTags>terrascale;database;sqlite;baas;sdk</PackageTags>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 </Project>

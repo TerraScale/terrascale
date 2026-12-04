@@ -1,6 +1,6 @@
 # Quickstart
 
-Go from zero to a queried collection in about two minutes. Every request below works against the hosted platform at `https://terrascale.tech` or against a local `terrascale` binary.
+Go from zero to a queried collection in about two minutes. Every request below works against the hosted platform at `https://terrascale.tech` or against your own `terrascale` server.
 
 ## 1. Pick a target
 
@@ -10,16 +10,23 @@ Go from zero to a queried collection in about two minutes. Every request below w
 export TS_URL=https://terrascale.tech
 ```
 
+```sh [Docker]
+docker build -t terrascale .
+docker run -d --name terrascale -p 8080:8080 -v terrascale-data:/data terrascale
+export TS_URL=http://127.0.0.1:8080
+```
+
 ```sh [Local binary]
+dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -o ./out
 export TS_DATA_DIR=./terrascale-data
 export TS_PORT=8080
-./terrascale
+./out/terrascale &
 export TS_URL=http://127.0.0.1:8080
 ```
 
 :::
 
-The local binary is the same single process that runs `terrascale.tech`. It stores everything under `TS_DATA_DIR` and listens on `TS_PORT` (default `8080`). See [Architecture](/architecture#configuration) for every setting.
+There is no prebuilt download: you build `terrascale` from a checkout of the TerraScale repository. The **Docker** tab builds the repository `Dockerfile`, which publishes the server into a container image. The **Local binary** tab runs the same `dotnet publish` yourself (it needs the .NET 11 SDK) and starts the resulting `./out/terrascale` in the background; stop it later with `kill %1`. Both run the same single process that serves `terrascale.tech`. It stores everything under `TS_DATA_DIR` (`/data` in the container) and listens on `TS_PORT` (default `8080`). See [Getting the binary](/architecture#getting-the-binary) and [Configuration](/architecture#configuration) for every setting.
 
 Check that it is up:
 
@@ -98,7 +105,7 @@ curl -s -X POST $TS_URL/projects/$TS_PROJECT/keys \
 }
 ```
 
-The `secret` is shown once. Use it as a Bearer token from your servers; it can only reach this project.
+The `secret` is shown once. Use it as a Bearer token from your servers; it can only reach this project. Pass `"scopes": ["read"]` or `["read","write"]`, and optionally `"expiresAt"`, to issue a narrower key; see [API keys](/auth-and-billing#api-keys).
 
 ```sh
 export TS_KEY=ts_key_...
@@ -180,6 +187,8 @@ curl -s -X POST $TS_URL/projects/$TS_PROJECT/databases/main/collections/posts/qu
 }
 ```
 
+To page through large result sets, send the returned `nextCursor` back as `cursor`; see [Pagination](/querying#pagination).
+
 ## 7. Watch changes live
 
 Open a second terminal and stream the collection over Server-Sent Events, then insert another document:
@@ -195,6 +204,7 @@ curl -N "$TS_URL/projects/$TS_PROJECT/databases/main/collections/posts/events" \
 
 event: insert
 id: 2:1733220000000456
+retry: 1000
 data: {"seq":2,"hlc":1733220000000456,"opId":"01JF...","originNode":"local-1","eventType":"insert","database":"main","collection":"posts","documentId":"01JF...","document":{"title":"Second post","views":0},"timestamp":"2026-12-03T10:01:00+00:00"}
 ```
 
@@ -204,6 +214,6 @@ data: {"seq":2,"hlc":1733220000000456,"opId":"01JF...","originNode":"local-1","e
 - Learn filters, includes, aggregations, search and transactions in [Querying](/querying).
 - Use typed clients: [.NET SDK](/sdk-dotnet) or [TypeScript SDK](/sdk-typescript).
 - React to changes with [Realtime](/realtime) and [Webhooks](/webhooks).
-- Back up, restore and tier databases in [Operations](/operations).
+- Take snapshot backups, restore them and tier databases in [Operations](/operations).
 - Compare plans (Free $0, Pro $29/mo, Scale $99/mo) in [Auth & Billing](/auth-and-billing#plans).
 - Explore every endpoint live at `https://terrascale.tech/api/docs`.

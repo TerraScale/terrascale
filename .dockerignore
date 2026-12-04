@@ -1,0 +1,12 @@
+.git
+.github
+.claude
+**/node_modules
+**/bin
+**/obj
+**/dist
+**/.terrascale-data
+.terrascale-data
+sites/
+e2e/
+sdk/ts/

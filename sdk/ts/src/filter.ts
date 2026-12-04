@@ -16,6 +16,10 @@ export interface FilterHelpers<TField extends string = string, TRelation extends
   endsWith(field: TField, value: string): FilterNode;
   isNull(field: TField): FilterNode;
   isNotNull(field: TField): FilterNode;
+  notIn(field: TField, values: readonly FilterValue[]): FilterNode;
+  iContains(field: TField, value: string): FilterNode;
+  arrayContains(field: TField, value: FilterValue): FilterNode;
+  exists(field: TField, present?: boolean): FilterNode;
   and(...nodes: readonly FilterNode[]): FilterNode;
   or(...nodes: readonly FilterNode[]): FilterNode;
   not(node: FilterNode): FilterNode;
@@ -39,7 +43,7 @@ export function toFilterValue(value: FilterValue | undefined): JsonValue {
   return value as JsonValue;
 }
 
-function compare(op: Exclude<ComparisonOperator, 'in' | 'isNull'>, field: string, value: FilterValue | undefined): FilterNode {
+function compare(op: Exclude<ComparisonOperator, 'in' | 'notIn' | 'isNull' | 'exists'>, field: string, value: FilterValue | undefined): FilterNode {
   return { op: filterOperatorToWire[op], field, value: toFilterValue(value) };
 }
 
@@ -49,12 +53,15 @@ export function comparison(
   value?: FilterValue | readonly FilterValue[],
 ): FilterNode {
   switch (op) {
-    case 'in': {
+    case 'in':
+    case 'notIn': {
       const values: readonly FilterValue[] = Array.isArray(value) ? value : value === undefined ? [] : [value as FilterValue];
-      return { op: 'In', field, value: values.map((item) => toFilterValue(item)) };
+      return { op: filterOperatorToWire[op], field, value: values.map((item) => toFilterValue(item)) };
     }
     case 'isNull':
       return value === false ? { op: 'IsNull', field, value: false } : { op: 'IsNull', field };
+    case 'exists':
+      return { op: 'Exists', field, value: value !== false };
     default:
       return compare(op, field, value as FilterValue | undefined);
   }
@@ -84,6 +91,10 @@ export function createFilterHelpers<TField extends string = string, TRelation ex
     endsWith: (field, value) => compare('endsWith', field, value),
     isNull: (field) => comparison(field, 'isNull'),
     isNotNull: (field) => comparison(field, 'isNull', false),
+    notIn: (field, values) => comparison(field, 'notIn', values),
+    iContains: (field, value) => compare('iContains', field, value),
+    arrayContains: (field, value) => compare('arrayContains', field, value),
+    exists: (field, present) => comparison(field, 'exists', present !== false),
     and: (...nodes) => ({ op: 'And', children: [...nodes] }),
     or: (...nodes) => ({ op: 'Or', children: [...nodes] }),
     not: (node) => ({ op: 'Not', children: [node] }),

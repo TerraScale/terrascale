@@ -63,6 +63,18 @@ public static class Filter
             JsonSerializer.SerializeToElement<IReadOnlyList<JsonElement>>(elements, SdkJson.Options));
     }
 
+    public static FilterNode NotIn(string field, params ReadOnlySpan<FilterValue> values)
+    {
+        var node = In(field, values);
+        return node with { Op = FilterOperator.NotIn };
+    }
+
+    public static FilterNode IContains(string field, string text) => Compare(FilterOperator.IContains, field, text);
+
+    public static FilterNode ArrayContains(string field, FilterValue value) => Compare(FilterOperator.ArrayContains, field, value);
+
+    public static FilterNode Exists(string field, bool exists = true) => Compare(FilterOperator.Exists, field, exists);
+
     public static FilterNode IsNull(string field)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);

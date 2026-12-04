@@ -22,6 +22,18 @@ bun add @terrascale/sdk
 
 :::
 
+The package is ESM only and needs Node.js 20 or newer (`engines.node >= 20`). Its single entry point is `exports["."]`, which resolves to `dist/index.js` with types in `dist/index.d.ts`, so deep imports such as `@terrascale/sdk/dist/http.js` are not supported.
+
+To build or pack the SDK from this repository, use the `sdk/ts` scripts. `npm pack` and `npm publish` run `prepack`, which compiles `src/` into `dist/` first:
+
+```sh
+npm --prefix sdk/ts ci
+npm --prefix sdk/ts run build
+cd sdk/ts && npm pack
+```
+
+Install the resulting `terrascale-sdk-0.1.0.tgz` in another project with `npm install ./terrascale-sdk-0.1.0.tgz`.
+
 ## Connect
 
 ```ts
@@ -41,14 +53,20 @@ const db = ts.db(projectId, 'main')
 | `url` | | Base URL, such as `https://terrascale.tech` or `http://127.0.0.1:8080` |
 | `apiKey` | `null` | Project API key (`ts_key_...`) sent as `Authorization: Bearer` |
 | `token` | `null` | Session token (`ts_sess_...`). Takes precedence over `apiKey` |
-| `credentials` | | Pass `'include'` in browsers to reuse the `ts_session` cookie |
+| `credentials` | | Pass `'include'` in a same-origin browser app to reuse the `ts_session` cookie |
 | `fetch` | `globalThis.fetch` | Custom fetch implementation |
 | `headers` | | Extra headers on every request |
-| `timeoutMs` | none | Per-request timeout. Override per call with `{ timeoutMs }` |
+| `timeoutMs` | `30000` | Per-request timeout in milliseconds. `0` or `null` disables it. Override per call with `{ timeoutMs }` |
 | `bookmark` | `null` | Initial causal bookmark (see [Bookmarks](#read-your-writes-bookmarks)) |
 | `forwardBookmarks` | `true` | Send the latest bookmark on every request |
 
-The client exposes `ts.auth`, `ts.projects`, `ts.billing`, `ts.analytics`, `ts.oauthClients` and `ts.discovery`, plus the factories `ts.db(projectId, database)`, `ts.files(projectId)` and `ts.webhooks(projectId)`.
+A timed-out request fails with `kind: 'timeout'`. For JSON calls the timeout covers the whole request, including reading the response body. For file downloads, backup downloads and event streams it covers only the wait for response headers, so a long download or an open `subscribe()` is not cut off.
+
+The client exposes `ts.auth`, `ts.projects`, `ts.billing`, `ts.analytics`, `ts.oauthClients` and `ts.discovery`, plus the factories `ts.db(projectId, database)`, `ts.files(projectId)` and `ts.webhooks(projectId)`. `ts.withToken(token)` returns a new client that shares the transport settings but carries its own token, and `ts.setToken(token)` changes the token in place.
+
+### Browsers and CORS
+
+A browser app served from the same origin as the API needs nothing extra. An app on another origin, such as a Vite dev server on `http://localhost:5173`, works only if the server lists that origin in `TS_ALLOWED_ORIGINS` (see [CORS](/architecture#cors)). Cross-origin requests cannot carry cookies, so authenticate with `token` or `apiKey` there, not `credentials: 'include'`. Never ship a project API key to a browser; use a session token or an OAuth access token instead.
 
 ## Results, not exceptions
 
@@ -100,7 +118,13 @@ function unwrap<T>(result: SdkResult<T>): T {
 }
 ```
 
-`SdkError` carries `kind` (`http`, `network`, `timeout`, `aborted`, `parse`, `invalid`), `category`, `status`, the API `code` (such as `unique_violation`), `message`, and, when the server sent them, `requestId` (from `X-Request-ID`) and `retryAfterSeconds`. `isRetryable(error)` is `true` for rate limits, `503`, `5xx`, network errors and timeouts.
+`SdkError` carries `kind` (`http`, `network`, `timeout`, `aborted`, `parse`, `invalid`), `category`, `status`, the API `code` (such as `unique_violation`), `message`, and, when the server sent them, `requestId` (from `X-Request-ID`) and `retryAfterSeconds`. `isRetryable(error)` is `true` for rate limits, `503`, `5xx`, network errors and timeouts, except the codes that will not change on retry: `feature_unavailable`, `billing_not_configured`, `provider_not_configured` and `tiering_disabled`.
+
+`code` is typed as `SdkErrorCode`, which is the exported `KnownErrorCode` union widened with `string`. `KnownErrorCode` covers the server codes, such as `owner_session_required`, `precondition_failed` and `database_busy`, and the SDK's own codes: `network_error`, `timeout`, `aborted`, `parse_error`, `idle_timeout`, `stream_ended`, `invalid_event_stream`, and the webhook verification codes (`signature_*` and `crypto_unavailable`). Any other code still arrives as a plain string.
+
+`403` failures such as `insufficient_scope`, `owner_session_required` and `csrf_blocked` have category `forbidden`. A failed write precondition (`412 precondition_failed`) has category `conflict`. When a proxy answers with an HTML error page instead of JSON, `message` holds a short summary rather than the raw HTML.
+
+Paths are checked before any request is sent. An empty, `.` or `..` segment in a collection, document, bucket or object key, or a segment containing `\` or a control character such as NUL, fails with `kind: 'invalid'` and code `validation_error`. A key such as `users/../avatar.png` is therefore never sent, so it cannot delete a parent resource.
 
 The remaining examples use `unwrap` for brevity.
 
@@ -119,7 +143,90 @@ console.log(key.secret)
 unwrap(await ts.projects.createDatabase(project.id, 'main'))
 ```
 
-`register`, `login` and `logout` store or clear the session token on the client. Pass `{ persistToken: false }` to keep the client unchanged. Projects, API keys and OAuth clients require a session token; API keys cannot manage them.
+`register`, `login`, `logout`, `logoutAll` and `deleteMe` store or clear the session token on the client. Pass `{ persistToken: false }` to keep the client unchanged, which is what a server handling many users should do; then call `ts.withToken(session.data.token)` per user. Projects, API keys and OAuth clients require a session token; API keys cannot manage them (`403 owner_session_required`).
+
+### Account lifecycle
+
+```ts
+unwrap(await ts.auth.updateMe({ name: 'Ada Lovelace' }))
+unwrap(await ts.auth.changePassword({ currentPassword: 'correct-horse-battery', newPassword: 'even-longer-passphrase' }))
+
+for (const s of unwrap(await ts.auth.listSessions())) {
+  console.log(s.id, s.current, s.createdAt, s.expiresAt)
+}
+unwrap(await ts.auth.revokeSession('01JFSESSION...'))
+
+unwrap(await ts.auth.logoutAll())
+
+const start = ts.auth.socialStartUrl('github', '/dashboard')
+if (start.ok) {
+  window.location.assign(start.data)
+}
+```
+
+| Method | Route |
+| --- | --- |
+| `me()` | `GET /auth/me` |
+| `updateMe({ name })` | `PATCH /auth/me` |
+| `deleteMe()` | `DELETE /auth/me` |
+| `changePassword({ currentPassword, newPassword })` | `POST /auth/password` |
+| `listSessions()` | `GET /auth/sessions` |
+| `revokeSession(sessionId)` | `DELETE /auth/sessions/{sessionId}` |
+| `logoutAll()` | `POST /auth/logout-all` |
+| `socialStartUrl(provider, next?)` | Builds `/auth/social/{provider}/start?next=...` without a request |
+
+`logoutAll` revokes every session including the current one, and `deleteMe` deletes the account with all its projects, so both clear the client's token. See [Account lifecycle](/auth-and-billing#account-lifecycle) for the server rules.
+
+### Projects and scoped keys
+
+```ts
+unwrap(await ts.projects.update(project.id, { name: 'blog-prod' }))
+console.log(unwrap(await ts.projects.get(project.id)).name)
+
+const reader = unwrap(
+  await ts.projects.createKey(project.id, 'analytics-reader', {
+    scopes: ['read'],
+    expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000)
+  })
+)
+
+const rotated = unwrap(await ts.projects.rotateKey(project.id, reader.key.id))
+console.log(rotated.secret)
+
+for (const k of unwrap(await ts.projects.listKeys(project.id))) {
+  console.log(k.name, k.scopes, k.expiresAt, k.lastUsedAt)
+}
+
+const details = unwrap(await ts.projects.getDatabase(project.id, 'main'))
+```
+
+Omit `scopes` for a full-access key, or list any of `'read'`, `'write'` and `'admin'`. `rotateKey` replaces the secret in place: the key keeps its id, name, scopes and expiry, and the old secret stops working. See [Scopes](/auth-and-billing#scopes).
+
+### Pagination
+
+Every list method has a `...Page` twin that takes `{ limit, cursor }` (`{ limit, before }` for webhook deliveries) and returns `{ items, nextCursor }`. The plain list methods return the first page as an array and accept the same options.
+
+```ts
+let cursor: string | null = null
+do {
+  const result = await ts.projects.listPage({ limit: 50, cursor })
+  const page = unwrap(result)
+  for (const p of page.items) {
+    console.log(p.id, p.name)
+  }
+  cursor = page.nextCursor
+} while (cursor !== null)
+```
+
+| Pages | Method |
+| --- | --- |
+| Projects | `ts.projects.listPage(options)` |
+| API keys | `ts.projects.listKeysPage(projectId, options)` |
+| Databases | `ts.projects.listDatabasesPage(projectId, options)` |
+| OAuth clients | `ts.oauthClients.listPage(projectId, options)` |
+| Buckets | `files.listBucketsPage(options)` |
+| Objects | `files.listObjectsPage(bucket, { prefix, limit, cursor })` or `bucket.listPage(...)` |
+| Webhook deliveries | `hooks.listDeliveriesPage(webhookId, { limit, before })` |
 
 ## Schema-full collections
 
@@ -177,6 +284,22 @@ const postsCol = db.collection(posts)
 unwrap(await postsCol.addField('category', field.text({ searchable: true })))
 ```
 
+### Schema evolution
+
+```ts
+unwrap(await postsCol.dropField('category'))
+unwrap(await db.dropRelation('posts', 'writer'))
+
+for (const index of unwrap(await postsCol.listIndexes())) {
+  console.log(index.name, index.fields, index.unique, index.implicit)
+}
+
+const info = unwrap(await db.get())
+console.log(info.collectionCount, info.tier, info.lastSeq, info.restoreEpoch)
+```
+
+`dropField` and `dropRelation` return the updated `CollectionDefinition` and exist on both `db` (with a collection argument) and collection handles. `listIndexes` includes the implicit `{field}_unique` index behind every unique field, flagged `implicit: true`. See [Schema evolution](/data-model#schema-evolution) for which fields can be dropped.
+
 ## Documents
 
 `db.collection(definition)` returns a typed handle. `db.collection('name')` returns an untyped handle for collections you did not define in code.
@@ -200,6 +323,38 @@ unwrap(await postsCol.delete('welcome'))
 ```
 
 `posts` is a `hybrid` collection, so `tags` is stored as JSON next to the typed columns. Every read returns `StoredDocument<T>`: `{ id, createdAt, updatedAt, data }`.
+
+### Conditional writes and `$unset`
+
+Pass the `updatedAt` you last read as `expectedUpdatedAt` to make an update or delete fail if someone else changed the document first. List fields in `unset` to remove them in the same patch.
+
+```ts
+const current = unwrap(await postsCol.get(post.id))
+
+const saved = await postsCol.update(
+  post.id,
+  { views: (current.data.views ?? 0) + 1 },
+  { expectedUpdatedAt: current.updatedAt, unset: ['rating'] }
+)
+if (!saved.ok && saved.error.code === 'precondition_failed') {
+  console.log('changed by someone else, reload and retry')
+}
+
+unwrap(await postsCol.delete(post.id, { expectedUpdatedAt: current.updatedAt }))
+```
+
+`expectedUpdatedAt` takes the ISO string or a `Date`. A mismatch fails with `412 precondition_failed` (category `conflict`). See [Optimistic concurrency](/data-model#optimistic-concurrency).
+
+### Bulk updates and deletes
+
+```ts
+const archived = unwrap(await postsCol.bulkUpdate((f) => f.lt('views', 10), { published: false }))
+console.log(archived.matched, archived.affected, archived.ids)
+
+unwrap(await postsCol.bulkDelete((f) => f.and(f.eq('published', false), f.lt('views', 1))))
+```
+
+Both need a `where` filter and, with an API key, the `admin` scope. They run atomically, and a filter matching more than 1000 documents fails with `400 validation_error`. See [Bulk updates and deletes](/data-model#bulk-updates-and-deletes).
 
 ## Schemaless documents
 
@@ -233,7 +388,7 @@ for (const item of page.items) {
 }
 ```
 
-Pass a callback for compound filters. `f` exposes `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `contains`, `startsWith`, `endsWith`, `isNull`, `isNotNull`, `and`, `or`, `not` and `relation`.
+Pass a callback for compound filters. `f` exposes `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `notIn`, `contains`, `iContains`, `startsWith`, `endsWith`, `arrayContains`, `exists`, `isNull`, `isNotNull`, `and`, `or`, `not` and `relation`. `contains`, `startsWith` and `endsWith` are case-sensitive; use `iContains` to ignore case.
 
 ```ts
 const flagged = await postsCol
@@ -244,7 +399,36 @@ const flagged = await postsCol
   .first()
 ```
 
-`run()` returns `{ items, total, limit, offset }`. `first()` returns the first document or `null`. Use `runQuery(request)` to send a raw `QueryRequest` as documented in [Querying](/querying).
+```ts
+const tagged = await postsCol
+  .query()
+  .where((f) => f.and(f.arrayContains('tags', 'intro'), f.exists('rating'), f.notIn('author_id', ['spam-bot'])))
+  .where((f) => f.iContains('title', 'terrascale'))
+  .run()
+```
+
+`run()` returns `{ items, total, limit, offset, nextCursor }`, where `nextCursor` is present only when another page exists. `first()` returns the first document or `null`. Use `runQuery(request)` to send a raw `QueryRequest` as documented in [Querying](/querying).
+
+### Cursor pagination
+
+`cursor()` continues from the previous page's `nextCursor`, which is more stable than `offset` while documents are being written. `includeTotal(false)` skips the count query when you do not need `total`.
+
+```ts
+const newest = postsCol.query().sort('createdAt', 'desc').limit(100).includeTotal(false)
+
+let page = unwrap(await newest.run())
+for (;;) {
+  for (const item of page.items) {
+    console.log(item.id)
+  }
+  if (!page.nextCursor) {
+    break
+  }
+  page = unwrap(await newest.cursor(page.nextCursor).run())
+}
+```
+
+A cursor is only valid for the same filter and sort. See [Pagination](/querying#pagination).
 
 ## Relationships
 
@@ -316,7 +500,15 @@ All operations commit in one SQLite transaction or none do. A failure returns `o
 
 ## Realtime
 
-`subscribe()` opens a Server-Sent Events stream on `GET .../collections/{collection}/events` and yields typed change events. It reconnects with `Last-Event-ID` and exponential backoff (honouring `retry:` and `Retry-After`).
+`subscribe()` opens a Server-Sent Events stream and yields typed change events. It is available at three levels:
+
+| Call | Stream | Resume |
+| --- | --- | --- |
+| `collection.subscribe(options)` | One collection | `afterSeq`, `lastEventId` |
+| `db.subscribe(options)` | Every collection in the database | `afterSeq`, `lastEventId` |
+| `ts.projects.subscribe(projectId, options)` | Every database in the project | Live only |
+
+The subscription reconnects with `Last-Event-ID` and exponential backoff capped at 30 seconds, honouring `retry:` and `Retry-After`. Transient failures on the first connect are retried too.
 
 ```ts
 const controller = new AbortController()
@@ -337,14 +529,35 @@ if (subscription.error !== null) {
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `afterSeq` | | Replay changes after this sequence before streaming live |
-| `lastEventId` | | Resume from a previous `subscription.lastEventId` |
+| `afterSeq` | | Replay changes after this sequence before streaming live. Not on the project stream |
+| `lastEventId` | | Resume from a previous `subscription.lastEventId`. Not on the project stream |
+| `events` | all | Only these event types, such as `['insert', 'delete']` |
+| `documentId` | | Only changes to this document |
 | `reconnect` | `true` | Reconnect after a dropped stream |
-| `reconnectDelayMs` | `1000` | Base backoff delay |
+| `reconnectDelayMs` | `1000` | Base backoff delay, doubled per attempt up to 30 s |
 | `maxReconnectAttempts` | `10` | Attempts before giving up |
+| `idleTimeoutMs` | `60000` | Reconnect when nothing, not even a heartbeat, arrives for this long. `0` or `null` disables it |
 | `signal` | | Abort to close the stream. `subscription.close()` does the same |
+| `headers` | | Extra headers on the stream request |
 
-Each event has `eventId` (`{seq}:{hlc}`), `seq`, `hlc`, `opId`, `originNode`, `eventType` (`insert`, `update`, `delete` or `overflow`), `database`, `collection`, `documentId`, `document` and `timestamp`. `hlc` is a string holding the exact 64-bit hybrid logical clock, parsed from the raw payload so no precision is lost. See [Realtime](/realtime) for the wire format.
+```ts
+const feed = db.subscribe({ events: ['insert'], idleTimeoutMs: 45_000 })
+for await (const change of feed) {
+  console.log(change.collection, change.documentId)
+}
+
+const everything = ts.projects.subscribe(projectId, { events: ['delete'] })
+```
+
+Each event has `eventId`, `seq`, `hlc`, `opId`, `originNode`, `eventType` (`insert`, `update`, `delete` or `overflow`), `database`, `collection`, `documentId`, `document` and `timestamp`. `eventId` is `{seq}:{hlc}`, or `{nodeId}:{restoreEpoch}:{seq}:{hlc}` when the server uses the `v2` format; `parseEventId` reads both. `hlc` is a string holding the exact 64-bit hybrid logical clock, parsed from the raw payload so no precision is lost.
+
+The stream ends on its own when the server sends a terminal event:
+
+- `overflow` is yielded as a change with `overflowReason`, and the loop then ends. Re-query, or resubscribe from `subscription.lastEventId`.
+- `shutdown` makes the SDK reconnect, normally to another node.
+- `revoked` and `closed` end the loop and set `subscription.error` with the server's reason as `code`, such as `credentials_revoked` or `project_deleted`.
+
+Frames without a `data:` line, such as comments and heartbeats, are skipped. See [Realtime](/realtime) for the wire format.
 
 ## Files
 
@@ -359,14 +572,47 @@ console.log(info.sizeBytes, info.sha256)
 const download = unwrap(await avatars.get('users/ada.png'))
 const bytes = unwrap(await download.bytes())
 
-for (const obj of unwrap(await avatars.list({ prefix: 'users/' }))) {
+for (const obj of unwrap(await avatars.list({ prefix: 'users/', limit: 100 }))) {
   console.log(obj.key, obj.sizeBytes)
 }
 
 unwrap(await avatars.delete('users/ada.png'))
 ```
 
-`put` accepts `Uint8Array`, `ArrayBuffer`, `Blob`, `string` or `ReadableStream<Uint8Array>`. Downloads expose `body` as a stream plus `arrayBuffer()`, `bytes()`, `text()` and `blob()`, each returning an `SdkResult`.
+`put` accepts `Uint8Array`, `ArrayBuffer`, `Blob`, `string` or `ReadableStream<Uint8Array>`. Downloads expose `body` as a stream plus `arrayBuffer()`, `bytes()`, `text()` and `blob()`, each returning an `SdkResult`. If you read `body` yourself and stop early, call `download.close()` so the connection and abort listener are released.
+
+### Caching, ranges and HEAD
+
+```ts
+const created = await avatars.put('users/grace.png', bytes, { contentType: 'image/png', ifNoneMatch: '*' })
+if (!created.ok && created.error.code === 'precondition_failed') {
+  console.log('already exists')
+}
+
+const meta = unwrap(await avatars.head('users/ada.png'))
+console.log(meta.etag, meta.lastModified, meta.contentLength, meta.sha256)
+
+if (meta.etag !== null) {
+  const again = unwrap(await avatars.get('users/ada.png', { ifNoneMatch: meta.etag }))
+  if (again.notModified) {
+    await again.close()
+  }
+}
+
+const firstKb = unwrap(await avatars.get('users/ada.png', { range: { start: 0, end: 1023 } }))
+console.log(firstKb.status, firstKb.partial, firstKb.contentRange)
+
+const preview = unwrap(await avatars.get('users/ada.png', { disposition: 'inline' }))
+```
+
+| Option | On | Effect |
+| --- | --- | --- |
+| `ifNoneMatch: '*'` | `put` | Create only. Fails with `412 precondition_failed` if the key exists |
+| `ifNoneMatch: etag` | `get`, `head` | Returns `notModified: true` (HTTP 304, no body) when the ETag still matches |
+| `range` | `get` | `{ start, end? }`, `{ suffix }` or a raw `bytes=...` string. Returns `206` with `partial: true` and `contentRange` |
+| `disposition: 'inline'` | `get` | Ask for inline display. The server only honours it for safe media types |
+
+`DownloadedObject` and `head()` results carry `status`, `notModified`, `etag`, `lastModified`, `contentType`, `contentLength` and `sha256`. See [Files](/files#download).
 
 ## Backups and restore
 
@@ -399,7 +645,7 @@ if (evicted.ok) {
 }
 ```
 
-`tier` is `hot` or `cold`. Cold databases hydrate transparently on the next request. `evict()` fails with `tiering_disabled` when the node has no object storage configured.
+`tier` is `hot` or `cold`. Cold databases hydrate transparently on the next request; call `db.hydrate()` to warm one up ahead of traffic. It returns `{ databaseKey, databaseName, tier, hydrated, rawBytes }`, where `hydrated` is `false` if the database was already hot. `evict()` fails with `tiering_disabled` when the node has no object storage configured. See [Hydrate](/operations#hydrate).
 
 ## Billing
 
@@ -421,7 +667,12 @@ const checkout = unwrap(
 const portal = unwrap(await ts.billing.portal({ returnUrl: 'https://example.com/settings' }))
 const usage = unwrap(await ts.billing.usage(projectId))
 console.log(usage.monthlyRequests, usage.limits.maxMonthlyRequests)
+
+const account = unwrap(await ts.billing.getAccountUsage())
+console.log(account.effectivePlanSlug, account.subscriptionStatus, account.storageBytes, account.limits.maxStorageBytes)
 ```
+
+`getAccountUsage()` (`GET /billing/usage`, session token only) sums every project you own: counts, database, backup and object bytes, and the limits of your effective plan. A request over a quota fails with `402 plan_limit_exceeded` (category `plan_limit_exceeded`). See [Quotas](/auth-and-billing#quotas).
 
 Plans are `free` ($0), `pro` ($29/mo) and `scale` ($99/mo). See [Auth & Billing](/auth-and-billing#plans).
 
@@ -453,13 +704,50 @@ console.log(hook.secret)
 
 unwrap(await hooks.update(hook.id, { enabled: false }))
 const ping = unwrap(await hooks.test(hook.id))
+console.log(ping.status, ping.lastStatusCode)
 
-for (const delivery of unwrap(await hooks.listDeliveries(hook.id, { limit: 20 }))) {
+const page = unwrap(await hooks.listDeliveriesPage(hook.id, { limit: 20 }))
+for (const delivery of page.items) {
   console.log(delivery.eventType, delivery.status, delivery.attemptCount, delivery.lastStatusCode)
+}
+const older = unwrap(await hooks.listDeliveriesPage(hook.id, { limit: 20, before: page.nextCursor }))
+
+const rotated = unwrap(await hooks.rotateSecret(hook.id))
+console.log(rotated.secret, rotated.previousSecretExpiresAt)
+
+const failed = page.items.find((d) => d.status === 'failed')
+if (failed !== undefined) {
+  unwrap(await hooks.redeliver(hook.id, failed.id))
 }
 ```
 
-The `whsec_...` secret is returned once. See [Webhooks](/webhooks) for event types and signature verification.
+The `whsec_...` secret is returned once by `create` and `rotateSecret`. After a rotation the old secret keeps signing alongside the new one until `previousSecretExpiresAt` (24 hours). `test` delivers a ping synchronously and returns the finished delivery. See [Webhooks](/webhooks) for event types, retries and errors.
+
+### Verify signatures
+
+`verifyWebhookSignature` checks the `X-TerraScale-Signature` header with WebCrypto HMAC-SHA256, so it runs on Node.js 20+, Bun, Deno, Workers and browsers. It accepts headers with several `v1=` values, which the server sends during a secret rotation.
+
+```ts
+import { verifyWebhookSignature, WEBHOOK_SIGNATURE_HEADER } from '@terrascale/sdk'
+
+export async function handle(request: Request): Promise<Response> {
+  const raw = await request.text()
+  const verified = await verifyWebhookSignature(
+    process.env.TS_WEBHOOK_SECRET ?? '',
+    request.headers.get(WEBHOOK_SIGNATURE_HEADER),
+    raw,
+    { toleranceSeconds: 300 }
+  )
+  if (!verified.ok) {
+    return new Response(verified.error.message, { status: 400 })
+  }
+  const event = JSON.parse(raw)
+  console.log(event.type, verified.data.timestamp)
+  return new Response(null, { status: 204 })
+}
+```
+
+Pass the raw body (`string`, `Uint8Array` or `ArrayBuffer`), not re-serialized JSON. `toleranceSeconds` defaults to `DEFAULT_WEBHOOK_TOLERANCE_SECONDS` (300); `now` overrides the clock in tests. On success `data` holds the signed `timestamp` and the `signatureIndex` of the matching `v1` value. `parseWebhookSignature` exposes the parsed header, and `WEBHOOK_EVENT_HEADER` and `WEBHOOK_DELIVERY_HEADER` name the other delivery headers.
 
 ## OAuth clients and discovery
 
@@ -467,13 +755,40 @@ The `whsec_...` secret is returned once. See [Webhooks](/webhooks) for event typ
 const oauthClient = unwrap(
   await ts.oauthClients.create(projectId, { name: 'cli', redirectUris: ['http://127.0.0.1:7777/callback'] })
 )
-console.log(oauthClient.client.clientId)
+const clientId = oauthClient.client.clientId
 
 const discovery = unwrap(await ts.discovery.discovery())
 console.log(discovery.endpoints.oidcConfiguration, discovery.endpoints.openApi, discovery.regions.length)
 ```
 
-`ts.discovery` also offers `health()`, `ready()`, `regions()`, `openIdConfiguration()` and `jwks()`.
+`ts.discovery` also offers `health()`, `ready()`, `regions()`, `openIdConfiguration()` and `jwks()`. `discovery.capabilities` reports which optional features this node has enabled.
+
+Manage a client and run the token flow:
+
+| Method | Route |
+| --- | --- |
+| `ts.oauthClients.update(projectId, clientId, input)` | `PATCH /projects/{projectId}/oauth/clients/{clientId}` |
+| `ts.oauthClients.rotateSecret(projectId, clientId)` | `POST .../oauth/clients/{clientId}/rotate-secret`. Confidential clients only |
+| `ts.oauthClients.listPage(projectId, { limit, cursor })` | `GET /projects/{projectId}/oauth/clients` |
+| `ts.oauthClients.exchangeCode(input)` | `POST /oauth/token` with `grant_type=authorization_code` |
+| `ts.oauthClients.refreshToken(input)` | `POST /oauth/token` with `grant_type=refresh_token` |
+| `ts.oauthClients.revokeToken(input)` | `POST /oauth/revoke` |
+| `ts.oauthClients.getUserInfo(accessToken?)` | `GET /oauth/userinfo` |
+
+```ts
+const tokens = unwrap(
+  await ts.oauthClients.exchangeCode({
+    clientId,
+    code: 'code-from-callback',
+    redirectUri: 'http://127.0.0.1:7777/callback',
+    codeVerifier: 'pkce-verifier'
+  })
+)
+const me = unwrap(await ts.oauthClients.getUserInfo(tokens.access_token))
+unwrap(await ts.oauthClients.revokeToken({ clientId, token: tokens.refresh_token ?? '' }))
+```
+
+See [OAuth](/auth-and-billing#oauth-oidc) for the flow and which tokens revocation affects.
 
 ## Read-your-writes bookmarks
 

@@ -43,7 +43,7 @@ features:
     linkText: Realtime
   - icon: 🌍
     title: Multi-Region & Tiered Storage
-    details: Millions of SQLite databases per node, active-active replication with read-your-writes bookmarks, Zstd-compressed S3 cold tiering, backups and point-in-time restore.
+    details: Millions of SQLite databases per node, active-active replication with read-your-writes bookmarks, Zstd-compressed S3 cold tiering, and snapshot backup & restore.
     link: /architecture
     linkText: Architecture
   - icon: 🛡️

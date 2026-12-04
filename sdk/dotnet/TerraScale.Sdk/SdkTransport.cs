@@ -1,12 +1,24 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
 
-internal sealed record SdkErrorBody(string? Code, string? Message, string? Title, string? Detail, string? RequestId);
+internal sealed record SdkErrorBody(
+    string? Code,
+    string? Message,
+    string? Title,
+    string? Detail,
+    string? RequestId,
+    [property: JsonPropertyName("error")] JsonElement? Error = null,
+    [property: JsonPropertyName("error_description")] string? ErrorDescription = null)
+{
+    public string? OAuthCode => Error is { ValueKind: JsonValueKind.String } code ? code.GetString() : null;
+}
 
 internal readonly union HttpExchangeOutcome(HttpResponseMessage, TransportFailure, RequestTimedOut);
 
@@ -15,6 +27,8 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
     public const string JsonMediaType = "application/json";
 
     public const string RequestIdHeader = "X-Request-ID";
+
+    private const int MaxPlainErrorLength = 512;
 
     private static readonly IReadOnlyList<KeyValuePair<string, string>> NoHeaders = [];
 
@@ -74,8 +88,13 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         CancellationToken cancellationToken = default)
         where TOutcome : ISdkOutcome<TOutcome>
     {
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            content?.Dispose();
+            return TOutcome.FromFailure(invalid);
+        }
         using var request = CreateRequest(method, path, content, JsonMediaType, headers);
-        var exchange = await ExchangeAsync(request, cancellationToken).ConfigureAwait(false);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
         return exchange switch
         {
             HttpResponseMessage response => await ReadJsonAsync(response, responseType, onSuccess, cancellationToken).ConfigureAwait(false),
@@ -84,24 +103,62 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         };
     }
 
-    public async Task<TOutcome> SendStreamAsync<TOutcome>(
+    public Task<TOutcome> SendStreamAsync<TOutcome>(
         HttpMethod method,
         string path,
         string accept,
         IReadOnlyList<KeyValuePair<string, string>> headers,
         Func<HttpResponseMessage, Stream, TOutcome> onSuccess,
         CancellationToken cancellationToken = default)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendStreamAsync(method, path, accept, headers, onSuccess, allowNotModified: false, cancellationToken);
+
+    public async Task<TOutcome> SendStreamAsync<TOutcome>(
+        HttpMethod method,
+        string path,
+        string accept,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        Func<HttpResponseMessage, Stream, TOutcome> onSuccess,
+        bool allowNotModified,
+        CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome>
     {
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            return TOutcome.FromFailure(invalid);
+        }
         using var request = CreateRequest(method, path, null, accept, headers);
-        var exchange = await ExchangeAsync(request, cancellationToken).ConfigureAwait(false);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         return exchange switch
         {
-            HttpResponseMessage response => await OpenStreamAsync(response, onSuccess, cancellationToken).ConfigureAwait(false),
+            HttpResponseMessage response => await OpenStreamAsync(response, onSuccess, allowNotModified, cancellationToken).ConfigureAwait(false),
             TransportFailure failure => TOutcome.FromFailure(failure),
             RequestTimedOut timeout => TOutcome.FromFailure(timeout),
         };
     }
+
+    public async Task<TOutcome> SendHeadAsync<TOutcome>(
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        Func<HttpResponseMessage, TOutcome> onSuccess,
+        CancellationToken cancellationToken = default)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            return TOutcome.FromFailure(invalid);
+        }
+        using var request = CreateRequest(HttpMethod.Head, path, null, "*/*", headers);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        return exchange switch
+        {
+            HttpResponseMessage response => await ReadHeadAsync(response, onSuccess, cancellationToken).ConfigureAwait(false),
+            TransportFailure failure => TOutcome.FromFailure(failure),
+            RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+        };
+    }
+
+    public Uri ResolveUri(string path) => new(baseAddress, path);
 
     private HttpRequestMessage CreateRequest(
         HttpMethod method,
@@ -134,11 +191,14 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
     }
 
-    private async Task<HttpExchangeOutcome> ExchangeAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    private async Task<HttpExchangeOutcome> ExchangeAsync(
+        HttpRequestMessage request,
+        HttpCompletionOption completion,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var response = await httpClient.SendAsync(request, completion, cancellationToken).ConfigureAwait(false);
             if (response.Headers.TryGetValues(CausalBookmark.HeaderName, out var values))
             {
                 foreach (var value in values)
@@ -153,6 +213,10 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
             return new RequestTimedOut($"{request.Method} {request.RequestUri} timed out after {httpClient.Timeout}.");
         }
         catch (HttpRequestException ex)
+        {
+            return new TransportFailure($"{request.Method} {request.RequestUri} failed: {ex.Message}");
+        }
+        catch (IOException ex)
         {
             return new TransportFailure($"{request.Method} {request.RequestUri} failed: {ex.Message}");
         }
@@ -204,14 +268,20 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
     private async Task<TOutcome> OpenStreamAsync<TOutcome>(
         HttpResponseMessage response,
         Func<HttpResponseMessage, Stream, TOutcome> onSuccess,
+        bool allowNotModified,
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome>
     {
+        if (allowNotModified && response.StatusCode == HttpStatusCode.NotModified)
+        {
+            return onSuccess(response, Stream.Null);
+        }
         if (!response.IsSuccessStatusCode)
         {
             using (response)
             {
-                return TOutcome.FromFailure(await ReadFailureAsync(response, cancellationToken).ConfigureAwait(false));
+                using var bodyTimeout = BodyTimeout(cancellationToken);
+                return TOutcome.FromFailure(await ReadFailureAsync(response, cancellationToken, bodyTimeout.Token).ConfigureAwait(false));
             }
         }
 
@@ -237,13 +307,39 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
     }
 
-    private async Task<ApiFailure> ReadFailureAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private async Task<TOutcome> ReadHeadAsync<TOutcome>(
+        HttpResponseMessage response,
+        Func<HttpResponseMessage, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        using (response)
+        {
+            return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotModified
+                ? onSuccess(response)
+                : TOutcome.FromFailure(await ReadFailureAsync(response, cancellationToken).ConfigureAwait(false));
+        }
+    }
+
+    private LinkedTimeout BodyTimeout(CancellationToken cancellationToken)
+    {
+        var timeout = httpClient.Timeout;
+        var timer = timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan
+            ? new CancellationTokenSource(timeout, timeProvider)
+            : new CancellationTokenSource();
+        return new LinkedTimeout(timer, CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token));
+    }
+
+    private Task<ApiFailure> ReadFailureAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
+        ReadFailureAsync(response, cancellationToken, cancellationToken);
+
+    private async Task<ApiFailure> ReadFailureAsync(HttpResponseMessage response, CancellationToken cancellationToken, CancellationToken readToken)
     {
         var status = (int)response.StatusCode;
         string text;
         try
         {
-            text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            text = await response.Content.ReadAsStringAsync(readToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -259,8 +355,8 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
 
         var body = ParseErrorBody(text);
-        var code = body?.Code is { Length: > 0 } explicitCode ? explicitCode : ApiFailureExtensions.FallbackCode(status);
-        var message = FirstText(body?.Message, body?.Detail, body?.Title, response.ReasonPhrase, text) is { } found
+        var code = FirstText(body?.Code, body?.OAuthCode) is { Length: > 0 } explicitCode ? explicitCode : ApiFailureExtensions.FallbackCode(status);
+        var message = FirstText(body?.Message, body?.ErrorDescription, body?.Detail, body?.Title, response.ReasonPhrase, PlainText(text)) is { } found
             ? found
             : string.Create(CultureInfo.InvariantCulture, $"HTTP {status}");
         var requestId = FirstText(body?.RequestId, RequestIdOf(response));
@@ -303,6 +399,16 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
     }
 
+    private static string? PlainText(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0 || trimmed[0] == '<')
+        {
+            return null;
+        }
+        return trimmed.Length > MaxPlainErrorLength ? trimmed[..MaxPlainErrorLength] : trimmed;
+    }
+
     private static string? FirstText(params ReadOnlySpan<string?> candidates)
     {
         foreach (var candidate in candidates)
@@ -313,5 +419,16 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
             }
         }
         return null;
+    }
+}
+
+internal readonly struct LinkedTimeout(CancellationTokenSource timer, CancellationTokenSource linked) : IDisposable
+{
+    public CancellationToken Token => linked.Token;
+
+    public void Dispose()
+    {
+        linked.Dispose();
+        timer.Dispose();
     }
 }

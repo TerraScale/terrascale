@@ -66,4 +66,52 @@ public sealed record WebhookDeletedResponse(string Id, bool Deleted);
 
 internal sealed record WebhookListResponse(IReadOnlyList<WebhookInfo> Webhooks);
 
-internal sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries);
+internal sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries, string? NextCursor = null);
+
+public sealed record RotatedWebhookSecret(string Id, string Secret, string SecretPrefix, DateTimeOffset PreviousSecretExpiresAt);
+
+public static class WebhookEventTypes
+{
+    public const string DocumentCreated = "document.created";
+
+    public const string DocumentUpdated = "document.updated";
+
+    public const string DocumentDeleted = "document.deleted";
+
+    public const string FileUploaded = "file.uploaded";
+
+    public const string FileDeleted = "file.deleted";
+
+    public const string BackupCompleted = "backup.completed";
+
+    public const string BackupFailed = "backup.failed";
+
+    public const string BackupRestored = "backup.restored";
+
+    public const string BackupDeleted = "backup.deleted";
+
+    public const string DatabaseCreated = "database.created";
+
+    public const string DatabaseDeleted = "database.deleted";
+
+    public const string CollectionCreated = "collection.created";
+
+    public const string CollectionDeleted = "collection.deleted";
+
+    public const string ProjectDeleted = "project.deleted";
+
+    public const string BillingUpdated = "billing.updated";
+
+    public const string Ping = "webhook.ping";
+}
+
+public static class WebhookDeliveryStatuses
+{
+    public const string Pending = "pending";
+
+    public const string Retrying = "retrying";
+
+    public const string Delivered = "delivered";
+
+    public const string Failed = "failed";
+}

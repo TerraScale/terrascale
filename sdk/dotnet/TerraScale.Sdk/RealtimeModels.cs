@@ -11,6 +11,12 @@ public static class ChangeEventTypes
     public const string Delete = "delete";
 
     public const string Overflow = "overflow";
+
+    public const string Shutdown = "shutdown";
+
+    public const string Revoked = "revoked";
+
+    public const string Closed = "closed";
 }
 
 public sealed record SubscribeOptions
@@ -24,6 +30,14 @@ public sealed record SubscribeOptions
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     public int MaxReconnectAttempts { get; init; } = 10;
+
+    public TimeSpan IdleTimeout { get; init; } = DefaultIdleTimeout;
+
+    public IReadOnlyList<string>? Events { get; init; }
+
+    public string? DocumentId { get; init; }
+
+    public static TimeSpan DefaultIdleTimeout { get; } = TimeSpan.FromSeconds(60);
 }
 
 public sealed record CollectionChangeEvent(
@@ -45,6 +59,8 @@ public sealed record CollectionChangeEvent(
 
 public sealed record CollectionChangeEvent<T>(CollectionChangeEvent Raw, T? Document)
 {
+    public string? DeserializationError { get; init; }
+
     public string EventType => Raw.EventType;
 
     public string DocumentId => Raw.DocumentId;
@@ -57,6 +73,19 @@ public sealed record CollectionChangeEvent<T>(CollectionChangeEvent Raw, T? Docu
 }
 
 public readonly record struct SubscriptionClosed(string Reason, string? LastEventId);
+
+public static class SubscriptionCloseReasons
+{
+    public const string Cancelled = "cancelled";
+
+    public const string Disposed = "disposed";
+
+    public const string StreamEnded = "stream_ended";
+
+    public const string Overflow = ChangeEventTypes.Overflow;
+
+    public const string CredentialsRevoked = "credentials_revoked";
+}
 
 public readonly union SubscriptionEnd(SubscriptionClosed, ApiFailure);
 

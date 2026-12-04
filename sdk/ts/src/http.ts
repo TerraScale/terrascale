@@ -4,13 +4,15 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export interface RequestOptions {
   readonly signal?: AbortSignal;
-  readonly timeoutMs?: number;
+  readonly timeoutMs?: number | null;
   readonly headers?: HeadersInit;
 }
 
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
 export type UploadBody = Uint8Array | ArrayBuffer | Blob | string | ReadableStream<Uint8Array>;
 
-export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export type QueryParams = Readonly<Record<string, string | undefined>>;
 
@@ -19,7 +21,7 @@ export interface TransportConfig {
   readonly fetch: FetchLike | undefined;
   readonly headers: HeadersInit | undefined;
   readonly credentials: RequestCredentials | undefined;
-  readonly timeoutMs: number | undefined;
+  readonly timeoutMs: number | null | undefined;
   readonly forwardBookmarks?: boolean | undefined;
 }
 
@@ -72,14 +74,21 @@ export function isNewerBookmark(candidate: ParsedBookmark, current: ParsedBookma
   return candidate.hlc > current.hlc || (candidate.hlc === current.hlc && candidate.seq > current.seq);
 }
 
+export interface InvalidPath {
+  readonly invalid: SdkError;
+}
+
+export type RequestPath = string | InvalidPath;
+
 export interface CallSpec {
   readonly method: HttpMethod;
-  readonly path: string;
+  readonly path: RequestPath;
   readonly query?: QueryParams | undefined;
   readonly json?: unknown;
   readonly body?: UploadBody | undefined;
   readonly contentType?: string | undefined;
   readonly accept?: string | undefined;
+  readonly allowStatus?: readonly number[] | undefined;
   readonly options?: RequestOptions | undefined;
 }
 
@@ -172,8 +181,9 @@ export class Transport {
     if (!opened.ok) {
       return opened;
     }
-    const { response, classify, release } = opened.data;
-    if (response.ok) {
+    const { response, classify, release, stopTimer } = opened.data;
+    if (response.ok || spec.allowStatus?.includes(response.status) === true) {
+      stopTimer();
       return opened;
     }
     const text = await readText(response, classify);
@@ -191,14 +201,14 @@ export class Transport {
       return prepared;
     }
     const controller = new AbortController();
-    const timeoutMs = spec.options?.timeoutMs ?? this.#config.timeoutMs;
+    const timeoutMs = resolveTimeout(spec.options?.timeoutMs, this.#config.timeoutMs);
     let timedOut = false;
     const onAbort = (): void => {
       controller.abort(external?.reason);
     };
     external?.addEventListener('abort', onAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined =
-      timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      timeoutMs !== null && Number.isFinite(timeoutMs) && timeoutMs > 0
         ? setTimeout(() => {
           timedOut = true;
           controller.abort();
@@ -210,9 +220,13 @@ export class Transport {
         timer = undefined;
       }
     };
+    let released = false;
     const release = (): void => {
       stopTimer();
-      external?.removeEventListener('abort', onAbort);
+      if (!released) {
+        released = true;
+        external?.removeEventListener('abort', onAbort);
+      }
     };
     const classify = (cause: unknown): SdkError => {
       if (timedOut) {
@@ -238,6 +252,10 @@ export class Transport {
   }
 
   #prepare(spec: CallSpec, accept: string): SdkResult<PreparedRequest> {
+    const path = spec.path;
+    if (typeof path !== 'string') {
+      return fail(path.invalid);
+    }
     try {
       const headers = new Headers(this.#config.headers);
       if (!headers.has('accept')) {
@@ -272,22 +290,80 @@ export class Transport {
           init.duplex = 'half';
         }
       }
-      return ok({ url: buildUrl(this.#config.baseUrl, spec.path, spec.query), init });
+      return ok({ url: buildUrl(this.#config.baseUrl, path, spec.query), init });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }
   }
 }
 
-export function pathOf(...segments: readonly string[]): string {
-  return `/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`;
+export function pathOf(...segments: readonly string[]): RequestPath {
+  const encoded: string[] = [];
+  for (const segment of segments) {
+    const problem = segmentProblem(segment);
+    if (problem !== null) {
+      return invalidPath(`Invalid path segment ${JSON.stringify(segment)}: ${problem}`);
+    }
+    encoded.push(encodeURIComponent(segment));
+  }
+  return `/${encoded.join('/')}`;
 }
 
-export function keyPath(key: string): string {
-  return key
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
+export function keyPath(key: string): RequestPath {
+  const trimmed = key.replace(/^\/+/, '');
+  if (trimmed === '') {
+    return invalidPath('Object key must not be empty.');
+  }
+  const encoded: string[] = [];
+  for (const segment of trimmed.split('/')) {
+    const problem = segmentProblem(segment);
+    if (problem !== null) {
+      return invalidPath(`Invalid object key ${JSON.stringify(key)}: ${problem}`);
+    }
+    encoded.push(encodeURIComponent(segment));
+  }
+  return encoded.join('/');
+}
+
+export function joinPath(base: RequestPath, tail: RequestPath): RequestPath {
+  if (typeof base !== 'string') {
+    return base;
+  }
+  if (typeof tail !== 'string') {
+    return tail;
+  }
+  return `${base}/${tail}`;
+}
+
+export function isValidPath(path: RequestPath): path is string {
+  return typeof path === 'string';
+}
+
+function segmentProblem(segment: string): string | null {
+  if (segment === '') {
+    return 'empty path segments are not allowed.';
+  }
+  if (segment === '.' || segment === '..') {
+    return "'.' and '..' path segments are not allowed.";
+  }
+  if (segment.includes('\\')) {
+    return 'backslashes are not allowed.';
+  }
+  if (/[\u0000-\u001f\u007f]/.test(segment)) {
+    return 'control characters are not allowed.';
+  }
+  return null;
+}
+
+function invalidPath(message: string): InvalidPath {
+  return { invalid: createSdkError('invalid', 'validation_error', message) };
+}
+
+function resolveTimeout(requested: number | null | undefined, configured: number | null | undefined): number | null {
+  if (requested !== undefined) {
+    return requested;
+  }
+  return configured === undefined ? DEFAULT_TIMEOUT_MS : configured;
 }
 
 export function buildUrl(baseUrl: string, path: string, query?: QueryParams): string {
@@ -389,8 +465,12 @@ function fallbackCode(status: number): string {
       return 'not_found';
     case 409:
       return 'conflict';
+    case 412:
+      return 'precondition_failed';
     case 413:
       return 'payload_too_large';
+    case 416:
+      return 'invalid_range';
     case 429:
       return 'rate_limited';
     case 503:
@@ -429,17 +509,34 @@ function pickString(body: Record<string, unknown> | null, ...keys: readonly stri
 function httpError(response: Response, text: string): SdkError {
   const parsed = tryParse(text);
   const body = isRecord(parsed) ? parsed : null;
-  const code = pickString(body, 'code') ?? fallbackCode(response.status);
-  const trimmed = text.trim();
+  const code = pickString(body, 'code', 'error') ?? fallbackCode(response.status);
   const message =
-    pickString(body, 'message', 'detail', 'title') ??
-    (body === null && trimmed !== '' ? trimmed.slice(0, MAX_MESSAGE_LENGTH) : undefined) ??
-    (response.statusText !== '' ? response.statusText : `Request failed with status ${response.status}.`);
+    pickString(body, 'message', 'error_description', 'detail', 'title') ??
+    (body === null ? plainMessage(response, text) : undefined) ??
+    statusMessage(response);
   const requestId = pickString(body, 'requestId') ?? response.headers.get(REQUEST_ID_HEADER) ?? undefined;
   return createSdkError('http', code, message, response.status, parsed, {
     requestId,
     retryAfterSeconds: retryAfterSeconds(response),
   });
+}
+
+function statusMessage(response: Response): string {
+  return response.statusText !== '' ? response.statusText : `Request failed with status ${response.status}.`;
+}
+
+function plainMessage(response: Response, text: string): string | undefined {
+  const trimmed = text.trim();
+  if (trimmed === '') {
+    return undefined;
+  }
+  const contentType = response.headers.get('content-type') ?? '';
+  if (/html|xml/i.test(contentType) || trimmed.startsWith('<')) {
+    const title = /<title[^>]*>([^<]*)<\/title>/i.exec(trimmed)?.[1]?.replace(/\s+/g, ' ').trim() ?? '';
+    const summary = title !== '' ? title : statusMessage(response);
+    return `Upstream returned an HTML error page (HTTP ${response.status}): ${summary.slice(0, 200)}`;
+  }
+  return trimmed.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, MAX_MESSAGE_LENGTH);
 }
 
 function timeoutError(timeoutMs: number, cause: unknown): SdkError {

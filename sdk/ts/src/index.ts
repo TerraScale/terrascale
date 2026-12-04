@@ -1,6 +1,7 @@
 export { createClient, TerraScaleClient, type ClientOptions } from './client.js';
 export { AuthClient, type SessionOptions } from './auth.js';
-export { ProjectsClient } from './projects.js';
+export { ProjectsClient, type CreateApiKeyOptions, type ProjectSubscribeOptions } from './projects.js';
+export type { PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
 export { DatabaseClient, type CreateBackupOptions, type DownloadedBackup } from './database.js';
@@ -9,8 +10,11 @@ export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } fr
 export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';
 export {
   CollectionSubscription,
+  DEFAULT_IDLE_TIMEOUT_MS,
   SseParser,
+  parseEventId,
   toChangeEvent,
+  type ParsedEventId,
   type ServerSentEvent,
   type SubscribeOptions,
   type SubscriptionOpener,
@@ -23,6 +27,8 @@ export {
   type CreateIndexOptions,
   type GetDocumentOptions,
   type SearchOptions,
+  type UpdateDocumentOptions,
+  type WriteConditionOptions,
 } from './collection.js';
 export {
   QueryBuilder,
@@ -46,10 +52,25 @@ export {
 export {
   BucketHandle,
   FilesClient,
+  type ByteRange,
   type DownloadedObject,
+  type GetObjectOptions,
+  type HeadObjectOptions,
   type ListObjectsOptions,
   type PutObjectOptions,
 } from './files.js';
+export {
+  DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+  WEBHOOK_DELIVERY_HEADER,
+  WEBHOOK_EVENT_HEADER,
+  WEBHOOK_SIGNATURE_HEADER,
+  parseWebhookSignature,
+  verifyWebhookSignature,
+  type ParsedWebhookSignature,
+  type VerifiedWebhookSignature,
+  type VerifyWebhookOptions,
+  type WebhookPayload,
+} from './webhook-signature.js';
 export {
   combine,
   comparison,
@@ -131,6 +152,7 @@ export {
 export {
   BOOKMARK_HEADER,
   BOOKMARK_STATUS_HEADER,
+  DEFAULT_TIMEOUT_MS,
   REQUEST_ID_HEADER,
   isNewerBookmark,
   parseBookmark,
@@ -140,3 +162,5 @@ export {
   type UploadBody,
 } from './http.js';
 export type * from './types.js';
+export type * from './types-account.js';
+export type * from './types-data.js';

@@ -16,7 +16,7 @@ export interface ClientOptions {
   readonly fetch?: FetchLike;
   readonly headers?: HeadersInit;
   readonly credentials?: RequestCredentials;
-  readonly timeoutMs?: number;
+  readonly timeoutMs?: number | null;
   readonly bookmark?: string | null;
   readonly forwardBookmarks?: boolean;
 }

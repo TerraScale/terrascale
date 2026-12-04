@@ -33,13 +33,17 @@ export type FilterValueFor<TData, K> = K extends keyof TData
 
 export type WhereValueArgs<TData, K, O extends ComparisonOperator> = O extends 'isNull'
   ? [isNull?: boolean]
-  : O extends 'in'
-    ? [values: readonly FilterValueFor<TData, K>[]]
-    : O extends 'contains' | 'startsWith' | 'endsWith'
-      ? [value: string]
-      : O extends 'eq' | 'neq'
-        ? [value: FilterValueFor<TData, K> | null]
-        : [value: FilterValueFor<TData, K>];
+  : O extends 'exists'
+    ? [present?: boolean]
+    : O extends 'in' | 'notIn'
+      ? [values: readonly FilterValueFor<TData, K>[]]
+      : O extends 'contains' | 'startsWith' | 'endsWith' | 'iContains'
+        ? [value: string]
+        : O extends 'arrayContains'
+          ? [value: FilterValue]
+          : O extends 'eq' | 'neq'
+            ? [value: FilterValueFor<TData, K> | null]
+            : [value: FilterValueFor<TData, K>];
 
 export type QueryExecutor = (
   request: QueryRequest,
@@ -55,6 +59,8 @@ export interface QueryState {
   readonly select: readonly string[] | undefined;
   readonly limit: number | undefined;
   readonly offset: number | undefined;
+  readonly cursor?: string | undefined;
+  readonly includeTotal?: boolean | undefined;
 }
 
 const EMPTY_STATE: QueryState = {
@@ -177,6 +183,14 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
     return this.#with({ offset });
   }
 
+  cursor(cursor: string | null | undefined): QueryBuilder<TShape, TIncluded> {
+    return this.#with({ cursor: cursor === null || cursor === '' ? undefined : cursor });
+  }
+
+  includeTotal(includeTotal: boolean = true): QueryBuilder<TShape, TIncluded> {
+    return this.#with({ includeTotal });
+  }
+
   toRequest(): QueryRequest {
     const state = this.#state;
     return {
@@ -186,6 +200,8 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
       ...(state.select === undefined ? {} : { select: [...state.select] }),
       ...(state.limit === undefined ? {} : { limit: state.limit }),
       ...(state.offset === undefined ? {} : { offset: state.offset }),
+      ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
+      ...(state.includeTotal === undefined ? {} : { includeTotal: state.includeTotal }),
     };
   }
 

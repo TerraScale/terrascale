@@ -1,16 +1,22 @@
-import type { OpenResponse } from './http.js';
+import type { OpenResponse, RequestPath, Transport } from './http.js';
 import { createSdkError, isRetryable, type SdkError, type SdkResult } from './result.js';
 import type { CollectionChangeEvent } from './types.js';
+import type { RealtimeDocumentEvent } from './types-data.js';
 
 export interface SubscribeOptions {
   readonly lastEventId?: string;
   readonly afterSeq?: number;
+  readonly events?: readonly RealtimeDocumentEvent[];
+  readonly documentId?: string;
   readonly reconnect?: boolean;
   readonly reconnectDelayMs?: number;
   readonly maxReconnectAttempts?: number;
+  readonly idleTimeoutMs?: number | null;
   readonly signal?: AbortSignal;
   readonly headers?: HeadersInit;
 }
+
+export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
 export interface ServerSentEvent {
   readonly id: string | undefined;
@@ -67,7 +73,7 @@ export class SseParser {
 
   #line(line: string, events: ServerSentEvent[]): void {
     if (line === '') {
-      if (this.#data.length > 0 || this.#event !== undefined) {
+      if (this.#data.length > 0) {
         events.push({ id: this.#id, event: this.#event ?? 'message', data: this.#data.join('\n'), retry: this.#retry });
       }
       this.#event = undefined;
@@ -95,10 +101,42 @@ export class SseParser {
   }
 }
 
+export interface ParsedEventId {
+  readonly nodeId: string | undefined;
+  readonly restoreEpoch: number | undefined;
+  readonly seq: string;
+  readonly hlc: string | undefined;
+}
+
+const DIGITS = /^[0-9]+$/;
+
+export function parseEventId(eventId: string): ParsedEventId | null {
+  const parts = eventId.trim().split(':');
+  if (parts.length >= 4) {
+    const nodeId = parts.slice(0, -3).join(':');
+    const [epoch, seq, hlc] = parts.slice(-3);
+    if (nodeId === '' || epoch === undefined || seq === undefined || hlc === undefined) {
+      return null;
+    }
+    return DIGITS.test(epoch) && DIGITS.test(seq) && DIGITS.test(hlc) ? { nodeId, restoreEpoch: Number(epoch), seq, hlc } : null;
+  }
+  if (parts.length === 3) {
+    return null;
+  }
+  const [seq, hlc] = parts;
+  if (seq === undefined || !DIGITS.test(seq) || (hlc !== undefined && !DIGITS.test(hlc))) {
+    return null;
+  }
+  return { nodeId: undefined, restoreEpoch: undefined, seq, hlc };
+}
+
 export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | undefined): CollectionChangeEvent<T> | null {
+  if (sse.data.trim() === '') {
+    return null;
+  }
   let raw: unknown;
   try {
-    raw = sse.data.trim() === '' ? {} : JSON.parse(sse.data);
+    raw = JSON.parse(sse.data);
   } catch {
     return null;
   }
@@ -111,12 +149,12 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
   const overflow = eventType === 'overflow';
   const payloadId = overflow && text('lastEventId') !== '' ? text('lastEventId') : undefined;
   const eventId = payloadId ?? sse.id ?? fallbackId ?? '';
-  const idMatch = EVENT_ID_PATTERN.exec(eventId);
+  const parsedId = parseEventId(eventId);
   const document = body['document'];
   return {
     eventId,
-    seq: typeof body['seq'] === 'number' ? body['seq'] : Number(idMatch?.[1] ?? 0),
-    hlc: idMatch?.[2] ?? exactHlc(sse.data, body['hlc']),
+    seq: typeof body['seq'] === 'number' ? body['seq'] : Number(parsedId?.seq ?? 0),
+    hlc: parsedId?.hlc ?? exactHlc(sse.data, body['hlc']),
     opId: text('opId'),
     originNode: text('originNode'),
     eventType: eventType === '' ? 'message' : eventType,
@@ -129,9 +167,9 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
   };
 }
 
-const EVENT_ID_PATTERN = /^([0-9]+):([0-9]+)$/;
 const HLC_PATTERN = /"hlc"\s*:\s*(?:"([0-9]+)"|([0-9]+))/;
 const MAX_BACKOFF_MS = 30_000;
+const TERMINATION_EVENTS: ReadonlySet<string> = new Set(['shutdown', 'revoked', 'closed']);
 
 function exactHlc(data: string, parsed: unknown): string {
   const match = HLC_PATTERN.exec(data);
@@ -144,11 +182,76 @@ function exactHlc(data: string, parsed: unknown): string {
   return parsed === undefined || parsed === null ? '0' : String(parsed);
 }
 
-function backoffMs(error: SdkError, attempts: number, baseMs: number): number {
-  if (error.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0) {
+function backoffMs(error: SdkError | null, attempts: number, baseMs: number): number {
+  if (error !== null && error.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0) {
     return Math.min(error.retryAfterSeconds * 1000, MAX_BACKOFF_MS);
   }
   return Math.min(baseMs * 2 ** Math.min(attempts, 16), MAX_BACKOFF_MS);
+}
+
+interface Termination {
+  readonly event: string;
+  readonly reason: string;
+  readonly lastEventId: string | undefined;
+}
+
+function toTermination(sse: ServerSentEvent): Termination | null {
+  if (!TERMINATION_EVENTS.has(sse.event)) {
+    return null;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(sse.data);
+  } catch {
+    body = null;
+  }
+  const record = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  const reason = typeof record['reason'] === 'string' && record['reason'] !== '' ? record['reason'] : sse.event;
+  const lastEventId = typeof record['lastEventId'] === 'string' && record['lastEventId'] !== '' ? record['lastEventId'] : undefined;
+  return { event: sse.event, reason, lastEventId };
+}
+
+function terminationError(termination: Termination): SdkError {
+  switch (termination.event) {
+    case 'shutdown':
+      return createSdkError('network', 'server_shutting_down', `The server is shutting down (${termination.reason}).`);
+    case 'revoked':
+      return createSdkError('http', termination.reason, `The event stream was revoked (${termination.reason}).`, 401);
+    default:
+      return createSdkError('http', termination.reason, `The event stream was closed (${termination.reason}).`, 404);
+  }
+}
+
+function resolveIdle(value: number | null | undefined): number | null {
+  if (value === undefined) {
+    return DEFAULT_IDLE_TIMEOUT_MS;
+  }
+  return value === null || !Number.isFinite(value) || value <= 0 ? null : value;
+}
+
+export function subscribeTo<T>(
+  transport: Transport,
+  path: RequestPath,
+  options: SubscribeOptions,
+  resumable: boolean,
+): CollectionSubscription<T> {
+  return new CollectionSubscription<T>((lastEventId, signal) => {
+    const headers = new Headers(options.headers);
+    const resume = resumable && lastEventId !== undefined && lastEventId !== '';
+    if (resume) {
+      headers.set('last-event-id', lastEventId);
+    }
+    const afterSeq = resumable && !resume && options.afterSeq !== undefined ? String(options.afterSeq) : undefined;
+    const events = options.events === undefined || options.events.length === 0 ? undefined : options.events.join(',');
+    const documentId = options.documentId === undefined || options.documentId === '' ? undefined : options.documentId;
+    return transport.stream({
+      method: 'GET',
+      path,
+      query: { afterSeq, events, documentId },
+      accept: 'text/event-stream',
+      options: { signal, headers },
+    });
+  }, options);
 }
 
 export class CollectionSubscription<T = Record<string, unknown>> implements AsyncIterable<CollectionChangeEvent<T>> {
@@ -213,6 +316,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     const signal = this.#controller.signal;
     const reconnect = this.#options.reconnect ?? true;
     const maxAttempts = this.#options.maxReconnectAttempts ?? 10;
+    const idleMs = resolveIdle(this.#options.idleTimeoutMs);
     let delayMs = this.#options.reconnectDelayMs ?? 1000;
     let attempts = 0;
     try {
@@ -231,7 +335,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           await sleep(waitMs, signal);
           continue;
         }
-        const { response, release } = opened.data;
+        const { response, release, classify } = opened.data;
         const body = response.body;
         if (body === null) {
           release();
@@ -241,17 +345,44 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         this.#error = null;
         const reader = body.getReader();
         const parser = new SseParser();
+        let idled = false;
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const disarm = (): void => {
+          if (idleTimer !== undefined) {
+            clearTimeout(idleTimer);
+            idleTimer = undefined;
+          }
+        };
+        const arm = (): void => {
+          disarm();
+          if (idleMs !== null) {
+            idleTimer = setTimeout(() => {
+              idled = true;
+              reader.cancel().catch(() => undefined);
+            }, idleMs);
+          }
+        };
         const cancelRead = (): void => {
           reader.cancel().catch(() => undefined);
         };
         signal.addEventListener('abort', cancelRead, { once: true });
-        let overflowed = false;
+        let terminal = false;
+        let dropError: SdkError | null = null;
         try {
-          while (!overflowed) {
+          let reading = true;
+          while (reading && !terminal) {
             let chunk: ReadableStreamReadResult<Uint8Array>;
+            arm();
             try {
               chunk = await reader.read();
-            } catch {
+            } catch (cause) {
+              dropError = signal.aborted ? null : idled ? idleError(idleMs) : classify(cause);
+              break;
+            } finally {
+              disarm();
+            }
+            if (idled) {
+              dropError = idleError(idleMs);
               break;
             }
             const events = chunk.done ? parser.flush() : parser.push(chunk.value);
@@ -259,6 +390,16 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               delayMs = sse.retry ?? delayMs;
               if (sse.id !== undefined && sse.id !== '') {
                 this.#lastEventId = sse.id;
+              }
+              const termination = toTermination(sse);
+              if (termination !== null) {
+                if (termination.lastEventId !== undefined) {
+                  this.#lastEventId = termination.lastEventId;
+                }
+                dropError = terminationError(termination);
+                terminal = termination.event !== 'shutdown';
+                reading = false;
+                break;
               }
               const change = toChangeEvent<T>(sse, this.#lastEventId);
               if (change === null) {
@@ -268,7 +409,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
                 if (change.eventId !== '') {
                   this.#lastEventId = change.eventId;
                 }
-                overflowed = true;
+                terminal = true;
                 yield change;
                 break;
               }
@@ -276,25 +417,39 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               yield change;
             }
             if (chunk.done) {
-              break;
+              reading = false;
             }
           }
         } finally {
+          disarm();
           signal.removeEventListener('abort', cancelRead);
           release();
           await reader.cancel().catch(() => undefined);
         }
-        if (overflowed || signal.aborted || !reconnect || attempts >= maxAttempts) {
+        if (signal.aborted) {
           break;
         }
+        if (terminal) {
+          this.#error = dropError;
+          break;
+        }
+        this.#error = dropError ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
+        if (!reconnect || attempts >= maxAttempts) {
+          break;
+        }
+        const waitMs = backoffMs(null, attempts, delayMs);
         attempts++;
-        await sleep(delayMs, signal);
+        await sleep(waitMs, signal);
       }
     } finally {
       this.#closed = true;
       this.#release();
     }
   }
+}
+
+function idleError(idleMs: number | null): SdkError {
+  return createSdkError('timeout', 'idle_timeout', `No data or heartbeat received on the event stream for ${idleMs ?? 0}ms.`);
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

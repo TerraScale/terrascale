@@ -52,12 +52,27 @@ public sealed class DownloadedObject : DownloadedContent
         : base(response, content)
     {
         Key = key;
-        ETag = response.Headers.ETag?.Tag;
+        ETag = response.Headers.ETag?.Tag ?? Header(response, "ETag");
+        LastModified = response.Content.Headers.LastModified;
+        Sha256 = Header(response, ObjectHeaders.Sha256);
+        NotModified = response.StatusCode == System.Net.HttpStatusCode.NotModified;
+        IsPartial = response.StatusCode == System.Net.HttpStatusCode.PartialContent;
+        ContentRange = response.Content.Headers.ContentRange;
     }
 
     public string Key { get; }
 
     public string? ETag { get; }
+
+    public DateTimeOffset? LastModified { get; }
+
+    public string? Sha256 { get; }
+
+    public bool NotModified { get; }
+
+    public bool IsPartial { get; }
+
+    public System.Net.Http.Headers.ContentRangeHeaderValue? ContentRange { get; }
 }
 
 public sealed class DownloadedBackup : DownloadedContent

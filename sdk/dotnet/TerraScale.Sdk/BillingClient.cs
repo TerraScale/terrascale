@@ -53,6 +53,9 @@ public sealed class BillingClient
         return CreatePortalSessionAsync(new BillingPortalRequest(returnUrl.AbsoluteUri), cancellationToken);
     }
 
+    public Task<GetAccountUsageOutcome> GetAccountUsageAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<AccountUsage, GetAccountUsageOutcome>("billing/usage", static body => body, cancellationToken);
+
     public Task<GetProjectUsageOutcome> GetProjectUsageAsync(string projectId, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ProjectUsage, GetProjectUsageOutcome>(
             $"{ProjectsClient.ProjectPath(projectId)}/usage",

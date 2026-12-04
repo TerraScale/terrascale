@@ -15,7 +15,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,8 +38,72 @@ jobs:
       - name: Verify (zero comments, legacy check, Release build -warnaserror, SDKs, docs, E2E)
         run: bash scripts/verify.sh --e2e
 
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build multi-arch image (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Load linux/amd64 image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: terrascale:ci
+          cache-from: type=gha
+
+      - name: Container smoke test (/ready, /app.css, /datastar.js)
+        run: |
+          docker run -d --name terrascale-smoke -p 8080:8080 \
+            -e TS_MASTER_KEY="$(openssl rand -hex 32)" \
+            terrascale:ci
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8080/ready; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != 1 ]; then
+            docker logs terrascale-smoke
+            echo "::error title=Container smoke test::/ready never returned 200"
+            exit 1
+          fi
+          for path in /ready /app.css /datastar.js; do
+            status="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$path")"
+            echo "$path -> $status"
+            if [ "$status" != 200 ]; then
+              docker logs terrascale-smoke
+              echo "::error title=Container smoke test::$path returned $status"
+              exit 1
+            fi
+          done
+          if [ "$(docker inspect -f '{{.Config.User}}' terrascale:ci)" != "1654:1654" ]; then
+            echo "::error title=Container smoke test::image must run as 1654:1654"
+            exit 1
+          fi
+
+      - name: Stop smoke container
+        if: always()
+        run: docker rm -f terrascale-smoke || true
+
   deploy-server:
-    needs: verify
+    needs: [verify, docker]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     concurrency:
@@ -61,9 +125,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -79,7 +140,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/arm64
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: |
             ghcr.io/terrascale/terrascale:${{ github.sha }}

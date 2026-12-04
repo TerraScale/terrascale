@@ -1,10 +1,9 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace TerraScale.Sdk;
 
-public sealed class CollectionClient
+public sealed partial class CollectionClient
 {
     internal const string LastEventIdHeader = "Last-Event-ID";
 
@@ -188,29 +187,13 @@ public sealed class CollectionClient
         CancellationToken cancellationToken = default)
     {
         var effective = options ?? new SubscribeOptions();
-        var opened = await OpenEventsAsync(effective, effective.LastEventId, cancellationToken).ConfigureAwait(false);
+        var scope = new ChangeStreamScope($"{Path}/events", Database.ProjectId, Database.Name, Name, Resumable: true);
+        var opened = await ChangeSubscription.ConnectAsync(Transport, scope, effective, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SseConnection connection => new CollectionSubscription(this, effective, connection),
+            SseConnection connection => new CollectionSubscription(this, new ChangeSubscription(Transport, scope, effective, connection)),
             ApiFailure failure => failure,
         };
-    }
-
-    internal Task<SseOpenOutcome> OpenEventsAsync(SubscribeOptions options, string? lastEventId, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<KeyValuePair<string, string>> headers = lastEventId is { Length: > 0 } id
-            ? [new(LastEventIdHeader, id)]
-            : [];
-        var afterSeq = lastEventId is { Length: > 0 } || options.AfterSeq is not { } seq
-            ? null
-            : seq.ToString(CultureInfo.InvariantCulture);
-        return Transport.SendStreamAsync<SseOpenOutcome>(
-            HttpMethod.Get,
-            SdkPath.WithQuery($"{Path}/events", ("afterSeq", afterSeq)),
-            EventStreamMediaType,
-            headers,
-            static (response, stream) => new SseConnection(response, stream),
-            cancellationToken);
     }
 
     internal string DocumentPath(string id) => $"{DocumentsPath}/{SdkPath.Segment(id)}";

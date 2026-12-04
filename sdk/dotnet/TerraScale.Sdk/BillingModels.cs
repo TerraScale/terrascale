@@ -46,4 +46,34 @@ public sealed record ProjectUsage(
     long StorageBytes,
     int ApiKeysCount,
     long MonthlyRequests,
-    PlanLimits Limits);
+    PlanLimits Limits)
+{
+    public string? SubscriptionStatus { get; init; }
+
+    public string? EffectivePlanSlug { get; init; }
+
+    public long ObjectBytes { get; init; }
+
+    public long DatabaseBytes { get; init; }
+
+    public long BackupBytes { get; init; }
+}
+
+public sealed record AccountUsage(
+    string UserId,
+    string Period,
+    string PlanSlug,
+    string EffectivePlanSlug,
+    string SubscriptionStatus,
+    int ProjectsCount,
+    int DatabasesCount,
+    int BucketsCount,
+    int ObjectsCount,
+    int ApiKeysCount,
+    long ObjectBytes,
+    long DatabaseBytes,
+    long BackupBytes,
+    long StorageBytes,
+    long MonthlyRequests,
+    PlanLimits Limits,
+    IReadOnlyList<ProjectUsage> Items);

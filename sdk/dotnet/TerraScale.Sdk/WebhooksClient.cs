@@ -65,5 +65,33 @@ public sealed class WebhooksClient
             cancellationToken);
     }
 
+    public Task<ListPageOutcome<WebhookDeliveryInfo>> ListDeliveriesPageAsync(
+        string webhookId,
+        int limit = 50,
+        string? before = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        return _transport.GetAsync<WebhookDeliveryListResponse, ListPageOutcome<WebhookDeliveryInfo>>(
+            SdkPath.WithQuery(
+                $"{WebhookPath(webhookId)}/deliveries",
+                ("limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                ("before", before)),
+            static body => new ItemPage<WebhookDeliveryInfo>(body.Deliveries, body.NextCursor),
+            cancellationToken);
+    }
+
+    public Task<RotateWebhookSecretOutcome> RotateSecretAsync(string webhookId, CancellationToken cancellationToken = default) =>
+        _transport.PostEmptyAsync<RotatedWebhookSecret, RotateWebhookSecretOutcome>(
+            $"{WebhookPath(webhookId)}/rotate-secret",
+            static body => body,
+            cancellationToken);
+
+    public Task<RedeliverWebhookOutcome> RedeliverAsync(string webhookId, string deliveryId, CancellationToken cancellationToken = default) =>
+        _transport.PostEmptyAsync<WebhookDeliveryInfo, RedeliverWebhookOutcome>(
+            $"{WebhookPath(webhookId)}/deliveries/{SdkPath.Segment(deliveryId)}/redeliver",
+            static body => body,
+            cancellationToken);
+
     private string WebhookPath(string webhookId) => $"{_path}/{SdkPath.Segment(webhookId)}";
 }

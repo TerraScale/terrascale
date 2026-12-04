@@ -9,6 +9,7 @@ for arg in "$@"; do
     --e2e) run_e2e=1 ;;
     -h|--help)
       echo "usage: scripts/verify.sh [--e2e]"
+      echo "  --e2e  also run the e2e suite and e2e/replication-journey.mjs"
       exit 0
       ;;
     *)
@@ -24,7 +25,7 @@ step() {
 }
 
 roots=()
-for root in src sdk sites e2e scripts .github Makefile; do
+for root in src sdk sites e2e scripts .github Makefile Dockerfile .dockerignore; do
   if [[ -e "$root" ]]; then
     roots+=("$root")
   fi
@@ -65,8 +66,14 @@ for file in "${files[@]}"; do
     *.ts|*.tsx|*.js|*.mjs)
       hits="$(awk -v delim='`' "$code_comment_awk" "$file")"
       ;;
-    *.yml|*.yaml|Makefile|wrangler.toml)
+    *.yml|*.yaml|Makefile|wrangler.toml|Dockerfile|.dockerignore)
       hits="$(grep -nE '^[[:space:]]*#' "$file" || true)"
+      ;;
+    *.css)
+      hits="$(grep -nF '/*' "$file" || true)"
+      ;;
+    *.razor)
+      hits="$(grep -nF '@*' "$file" || true)"
       ;;
     *.sh)
       hits="$(awk 'FNR > 1 && /^[[:space:]]*#/ { print FNR ":" $0 }' "$file")"
@@ -189,10 +196,38 @@ if [[ -d sdk/dotnet ]]; then
   done
 fi
 
+if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
+  step "sdk/dotnet pack check"
+  pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
+  trap 'rm -rf "$pack_dir"' EXIT
+  dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$pack_dir" --no-build
+  if ! compgen -G "$pack_dir/TerraScale.Sdk.*.nupkg" > /dev/null || ! compgen -G "$pack_dir/TerraScale.Sdk.*.snupkg" > /dev/null; then
+    ls -la "$pack_dir" >&2
+    echo "verify: dotnet pack did not produce TerraScale.Sdk .nupkg and .snupkg" >&2
+    exit 1
+  fi
+  rm -rf "$pack_dir"
+  trap - EXIT
+  echo "ok"
+fi
+
 if [[ -f sdk/ts/package.json ]]; then
   step "sdk/ts build"
   npm_install sdk/ts
   (cd sdk/ts && npm run build)
+
+  step "sdk/ts pack check"
+  pack_listing="$(cd sdk/ts && npm pack --dry-run --json --ignore-scripts)"
+  if ! grep -q '"path": "dist/index.js"' <<< "$pack_listing" || ! grep -q '"path": "dist/index.d.ts"' <<< "$pack_listing"; then
+    printf '%s\n' "$pack_listing" >&2
+    echo "verify: npm pack for sdk/ts is missing dist/index.js or dist/index.d.ts" >&2
+    exit 1
+  fi
+  if grep -qE '"path": "src/' <<< "$pack_listing"; then
+    echo "verify: npm pack for sdk/ts must ship dist only" >&2
+    exit 1
+  fi
+  echo "ok"
 fi
 
 if [[ -f sites/docs/package.json ]]; then
@@ -210,6 +245,9 @@ fi
 if ((run_e2e)); then
   step "e2e"
   (cd e2e && npm run e2e)
+
+  step "e2e replication journey"
+  node e2e/replication-journey.mjs
 fi
 
 step "verify passed"

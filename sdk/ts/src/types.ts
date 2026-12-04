@@ -1,3 +1,5 @@
+import type { ApiKeyScope, DiscoveryCapabilities } from './types-account.js';
+
 export type JsonPrimitive = string | number | boolean | null;
 
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -25,7 +27,11 @@ export type WireFilterOperator =
   | 'And'
   | 'Or'
   | 'Not'
-  | 'Relation';
+  | 'Relation'
+  | 'NotIn'
+  | 'IContains'
+  | 'ArrayContains'
+  | 'Exists';
 
 export type WireSortDirection = 'Asc' | 'Desc';
 
@@ -104,6 +110,7 @@ export interface DiscoveryResponse {
   readonly publicUrl: string;
   readonly regions: readonly RegionPeer[];
   readonly endpoints: DiscoveryEndpoints;
+  readonly capabilities: DiscoveryCapabilities;
 }
 
 export interface RegisterRequest {
@@ -146,6 +153,9 @@ export interface ApiKeyInfo {
   readonly name: string;
   readonly prefix: string;
   readonly createdAt: string;
+  readonly scopes?: readonly ApiKeyScope[];
+  readonly expiresAt?: string;
+  readonly lastUsedAt?: string;
 }
 
 export interface CreatedApiKeyResponse {
@@ -299,6 +309,8 @@ export interface QueryRequest {
   readonly select?: readonly string[];
   readonly limit?: number;
   readonly offset?: number;
+  readonly cursor?: string;
+  readonly includeTotal?: boolean;
 }
 
 export interface AggregateMetric {
@@ -342,6 +354,7 @@ export interface QueryResponse<T = Record<string, unknown>> {
   readonly total: number;
   readonly limit: number;
   readonly offset: number;
+  readonly nextCursor?: string;
 }
 
 export type AggregateRow<K extends string = string> = string extends K
@@ -424,6 +437,11 @@ export interface ProjectUsage {
   readonly apiKeysCount: number;
   readonly monthlyRequests: number;
   readonly limits: PlanLimits;
+  readonly subscriptionStatus: string;
+  readonly effectivePlanSlug: string;
+  readonly objectBytes: number;
+  readonly databaseBytes: number;
+  readonly backupBytes: number;
 }
 
 export type StorageTier = 'hot' | 'cold';
@@ -594,13 +612,12 @@ export interface WebhookInfo {
   readonly id: string;
   readonly projectId: string;
   readonly url: string;
-  readonly secretPrefix?: string;
+  readonly secretPrefix: string;
   readonly events: readonly string[];
   readonly enabled: boolean;
   readonly description?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
-  readonly [key: string]: unknown;
 }
 
 export interface CreatedWebhookResponse {

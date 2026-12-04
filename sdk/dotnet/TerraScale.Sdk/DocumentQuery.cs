@@ -9,6 +9,8 @@ public abstract class DocumentQueryBuilder<TSelf>
     private FilterNode? _where;
     private int _limit = 50;
     private int _offset;
+    private string? _cursor;
+    private bool? _includeTotal;
 
     private protected DocumentQueryBuilder()
     {
@@ -80,13 +82,29 @@ public abstract class DocumentQueryBuilder<TSelf>
         return Self;
     }
 
+    public TSelf After(string? cursor)
+    {
+        _cursor = cursor is { Length: > 0 } ? cursor : null;
+        return Self;
+    }
+
+    public TSelf IncludeTotal(bool includeTotal = true)
+    {
+        _includeTotal = includeTotal;
+        return Self;
+    }
+
     public QueryRequest ToRequest() => new(
         _where,
         _sort.Count > 0 ? [.. _sort] : null,
         _include.Count > 0 ? [.. _include] : null,
         _select.Count > 0 ? [.. _select] : null,
         _limit,
-        _offset);
+        _offset)
+    {
+        Cursor = _cursor,
+        IncludeTotal = _includeTotal,
+    };
 }
 
 public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>

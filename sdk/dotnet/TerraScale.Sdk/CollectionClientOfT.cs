@@ -4,7 +4,7 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
 
-public sealed class CollectionClient<T>
+public sealed partial class CollectionClient<T>
 {
     private readonly JsonTypeInfo<T> _typeInfo;
 
@@ -146,9 +146,12 @@ public sealed class CollectionClient<T>
     }
 
     private Task<UpdateTypedDocumentOutcome<T>> SendUpdateAsync(string id, HttpContent content, CancellationToken cancellationToken) =>
+        SendPatchAsync(Untyped.DocumentPath(id), content, cancellationToken);
+
+    private Task<UpdateTypedDocumentOutcome<T>> SendPatchAsync(string path, HttpContent content, CancellationToken cancellationToken) =>
         Transport.SendJsonAsync<StoredDocument, UpdateTypedDocumentOutcome<T>>(
             HttpMethod.Patch,
-            Untyped.DocumentPath(id),
+            path,
             content,
             SdkJson.TypeInfo<StoredDocument>(),
             stored => ReadDocument<UpdateTypedDocumentOutcome<T>>(stored, static typed => typed),
@@ -192,7 +195,7 @@ public sealed class CollectionClient<T>
             }
             items.Add(value);
         }
-        return onSuccess(new TypedQueryPage<T>(items, response.Total, response.Limit, response.Offset));
+        return onSuccess(new TypedQueryPage<T>(items, response.Total, response.Limit, response.Offset) { NextCursor = response.NextCursor });
     }
 
     private TypedDocument<T>? ToTyped(StoredDocument document)

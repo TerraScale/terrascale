@@ -1,6 +1,7 @@
 import { CollectionHandle, type CollectionContext, type CreateIndexOptions } from './collection.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
-import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
+import { pathOf, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { ok, type SdkResult } from './result.js';
 import {
   isCollectionDef,
@@ -26,6 +27,7 @@ import type {
   TransactionRequest,
   TransactionResponse,
 } from './types.js';
+import type { DatabaseDetails, HydrateDatabaseResponse, IndexInfo } from './types-data.js';
 
 export interface DownloadedBackup extends DownloadedObject {
   readonly backupId: string;
@@ -69,6 +71,14 @@ export class DatabaseClient {
   collection(target: string | AnyCollectionDef): CollectionHandle<ShapeOf<AnyCollectionDef>> | CollectionHandle<UntypedShape> {
     const ctx: CollectionContext = { transport: this.#transport, projectId: this.projectId, database: this.name };
     return typeof target === 'string' ? new CollectionHandle(ctx, target) : new CollectionHandle(ctx, target.name, target);
+  }
+
+  get(options?: RequestOptions): Promise<SdkResult<DatabaseDetails>> {
+    return this.#transport.json<DatabaseDetails>({ method: 'GET', path: this.#path(), options });
+  }
+
+  subscribe<T = Record<string, unknown>>(options: SubscribeOptions = {}): CollectionSubscription<T> {
+    return subscribeTo<T>(this.#transport, this.#path('events'), options, true);
   }
 
   listCollections(options?: RequestOptions): Promise<SdkResult<CollectionDefinition[]>> {
@@ -115,6 +125,28 @@ export class DatabaseClient {
     });
   }
 
+  dropField(collection: string, field: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#transport.json<CollectionDefinition>({
+      method: 'DELETE',
+      path: this.#path('collections', collection, 'fields', field),
+      options,
+    });
+  }
+
+  dropRelation(collection: string, relation: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#transport.json<CollectionDefinition>({
+      method: 'DELETE',
+      path: this.#path('collections', collection, 'relations', relation),
+      options,
+    });
+  }
+
+  listIndexes(collection: string, options?: RequestOptions): Promise<SdkResult<IndexInfo[]>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#path('collections', collection, 'indexes'), options })
+      .then((result) => unwrapItems<IndexInfo>(result));
+  }
+
   createIndex(
     collection: string,
     name: string,
@@ -143,6 +175,10 @@ export class DatabaseClient {
 
   evict(options?: RequestOptions): Promise<SdkResult<EvictDatabaseResponse>> {
     return this.#transport.json<EvictDatabaseResponse>({ method: 'POST', path: this.#path('evict'), options });
+  }
+
+  hydrate(options?: RequestOptions): Promise<SdkResult<HydrateDatabaseResponse>> {
+    return this.#transport.json<HydrateDatabaseResponse>({ method: 'POST', path: this.#path('hydrate'), options });
   }
 
   createBackup(options?: CreateBackupOptions): Promise<SdkResult<BackupInfo>> {
@@ -208,7 +244,7 @@ export class DatabaseClient {
     });
   }
 
-  #path(...rest: readonly string[]): string {
+  #path(...rest: readonly string[]): RequestPath {
     return pathOf('projects', this.projectId, 'databases', this.name, ...rest);
   }
 }

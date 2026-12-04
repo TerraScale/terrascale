@@ -44,7 +44,10 @@ public sealed record DiscoveryResponse(
     string Node,
     string PublicUrl,
     IReadOnlyList<RegionPeer> Regions,
-    DiscoveryEndpoints Endpoints);
+    DiscoveryEndpoints Endpoints)
+{
+    public DiscoveryCapabilities? Capabilities { get; init; }
+}
 
 public sealed record OpenIdConfiguration(
     [property: JsonPropertyName("issuer")] string Issuer,
@@ -85,9 +88,21 @@ public sealed record CreateProjectRequest(string Name);
 
 public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt);
 
-public sealed record CreateApiKeyRequest(string Name);
+public sealed record CreateApiKeyRequest(string Name)
+{
+    public IReadOnlyList<string>? Scopes { get; init; }
 
-public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string Prefix, DateTimeOffset CreatedAt);
+    public DateTimeOffset? ExpiresAt { get; init; }
+}
+
+public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string Prefix, DateTimeOffset CreatedAt)
+{
+    public IReadOnlyList<string>? Scopes { get; init; }
+
+    public DateTimeOffset? ExpiresAt { get; init; }
+
+    public DateTimeOffset? LastUsedAt { get; init; }
+}
 
 public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 
@@ -128,4 +143,7 @@ public sealed record ObjectInfo(
 
 public sealed record DeletedResponse(string Id, bool Deleted = true);
 
-internal sealed record ItemsResponse<T>(IReadOnlyList<T> Items);
+internal sealed record ItemsResponse<T>(IReadOnlyList<T> Items, string? NextCursor = null)
+{
+    public ItemPage<T> ToPage() => new(Items, NextCursor);
+}

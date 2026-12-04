@@ -25,7 +25,11 @@ export type ComparisonOperator =
   | 'contains'
   | 'startsWith'
   | 'endsWith'
-  | 'isNull';
+  | 'isNull'
+  | 'notIn'
+  | 'iContains'
+  | 'arrayContains'
+  | 'exists';
 
 export type FilterOperator = ComparisonOperator | 'and' | 'or' | 'not' | 'relation';
 
@@ -69,6 +73,10 @@ export const filterOperatorToWire = {
   startsWith: 'StartsWith',
   endsWith: 'EndsWith',
   isNull: 'IsNull',
+  notIn: 'NotIn',
+  iContains: 'IContains',
+  arrayContains: 'ArrayContains',
+  exists: 'Exists',
   and: 'And',
   or: 'Or',
   not: 'Not',

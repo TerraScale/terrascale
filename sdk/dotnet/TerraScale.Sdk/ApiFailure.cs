@@ -94,6 +94,47 @@ public static class ApiErrorCodes
     public const string EmptyResponse = "empty_response";
     public const string InvalidDocument = "invalid_document";
     public const string InvalidEventStream = "invalid_event_stream";
+    public const string NotFound = "not_found";
+    public const string OwnerSessionRequired = "owner_session_required";
+    public const string CsrfBlocked = "csrf_blocked";
+    public const string InternalError = "internal_error";
+    public const string DatabaseBusy = "database_busy";
+    public const string InsufficientScope = "insufficient_scope";
+    public const string PreconditionFailed = "precondition_failed";
+    public const string AuthBusy = "auth_busy";
+    public const string ColdStorageUnavailable = "cold_storage_unavailable";
+    public const string PayloadTooLarge = "payload_too_large";
+    public const string SessionNotFound = "session_not_found";
+    public const string UserNotFound = "user_not_found";
+    public const string PublicClient = "public_client";
+    public const string InvalidReturnUrl = "invalid_return_url";
+    public const string ProviderNotSupported = "provider_not_supported";
+    public const string ProviderNotConfigured = "provider_not_configured";
+    public const string InvalidEvents = "invalid_events";
+    public const string InvalidDocumentId = "invalid_document_id";
+    public const string InvalidLimit = "invalid_limit";
+    public const string IndexNotFound = "index_not_found";
+    public const string DeliveryInProgress = "delivery_in_progress";
+    public const string WebhookPingRateLimited = "webhook_ping_rate_limited";
+    public const string ObjectStorageError = "object_storage_error";
+    public const string ObjectStorageUnavailable = "object_storage_unavailable";
+    public const string SnapshotCorrupt = "snapshot_corrupt";
+    public const string SnapshotStale = "snapshot_stale";
+    public const string DatabaseDeleted = "database_deleted";
+    public const string CredentialsRevoked = "credentials_revoked";
+    public const string ServerShuttingDown = "server_shutting_down";
+    public const string ApiKeyRevoked = "api_key_revoked";
+    public const string ProjectDeleted = "project_deleted";
+    public const string UnsupportedMediaType = "unsupported_media_type";
+    public const string ServiceUnavailable = "service_unavailable";
+    public const string InvalidRequest = "invalid_request";
+    public const string InvalidClient = "invalid_client";
+    public const string InvalidGrant = "invalid_grant";
+    public const string InvalidScope = "invalid_scope";
+    public const string InvalidToken = "invalid_token";
+    public const string UnsupportedGrantType = "unsupported_grant_type";
+    public const string UnsupportedTokenType = "unsupported_token_type";
+    public const string TemporarilyUnavailable = "temporarily_unavailable";
 }
 
 public static class ApiFailureExtensions
@@ -188,7 +229,7 @@ public static class ApiFailureExtensions
         public bool IsRetryable => failure switch
         {
             RateLimited => true,
-            ServiceUnavailable => true,
+            ServiceUnavailable s => !string.Equals(s.Code, ApiErrorCodes.FeatureUnavailable, StringComparison.Ordinal),
             ServerFailure => true,
             TransportFailure => true,
             RequestTimedOut => true,
@@ -225,11 +266,12 @@ public static class ApiFailureExtensions
         401 => ApiErrorCodes.Unauthorized,
         402 => ApiErrorCodes.PlanLimitExceeded,
         403 => ApiErrorCodes.Forbidden,
-        404 => "not_found",
+        404 => ApiErrorCodes.NotFound,
         409 => ApiErrorCodes.Conflict,
-        413 => "payload_too_large",
+        412 => ApiErrorCodes.PreconditionFailed,
+        413 => ApiErrorCodes.PayloadTooLarge,
         429 => ApiErrorCodes.RateLimited,
-        503 => "service_unavailable",
+        503 => ApiErrorCodes.ServiceUnavailable,
         >= 500 => ApiErrorCodes.ServerError,
         < 500 => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"http_{status}"),
     };

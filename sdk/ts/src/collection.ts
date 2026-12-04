@@ -1,8 +1,8 @@
 import { aggregateFunctionToWire, collectionModeToWire, type AggregateFunction } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
-import { pathOf, type RequestOptions, type Transport } from './http.js';
+import { pathOf, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
 import { QueryBuilder } from './query.js';
-import { CollectionSubscription, type SubscribeOptions } from './realtime.js';
+import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import type { SdkResult } from './result.js';
 import {
   toCreateRequest,
@@ -24,6 +24,7 @@ import type {
   SearchRequest,
   StoredDocument,
 } from './types.js';
+import type { BulkWriteResponse, IndexInfo } from './types-data.js';
 
 export interface GetDocumentOptions<TRelation extends string = string> extends RequestOptions {
   readonly include?: readonly TRelation[];
@@ -36,6 +37,21 @@ export interface SearchOptions extends RequestOptions {
 
 export interface CreateIndexOptions extends RequestOptions {
   readonly unique?: boolean;
+}
+
+export interface WriteConditionOptions extends RequestOptions {
+  readonly expectedUpdatedAt?: string | Date;
+}
+
+export interface UpdateDocumentOptions<TField extends string = string> extends WriteConditionOptions {
+  readonly unset?: readonly TField[];
+}
+
+export function expectedVersion(value: string | Date | undefined): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return value instanceof Date ? value.toISOString() : value;
 }
 
 export interface AggregateMetricInput<TField extends string = string, TAs extends string = string> {
@@ -116,22 +132,22 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
+  dropField(field: TShape['field'], options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', path: this.#path('fields', field), options });
+  }
+
+  dropRelation(relation: TShape['relation'], options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', path: this.#path('relations', relation), options });
+  }
+
+  listIndexes(options?: RequestOptions): Promise<SdkResult<IndexInfo[]>> {
+    return this.#ctx.transport
+      .json<unknown>({ method: 'GET', path: this.#path('indexes'), options })
+      .then((result) => unwrapItems<IndexInfo>(result));
+  }
+
   subscribe(options: SubscribeOptions = {}): CollectionSubscription<TShape['data']> {
-    return new CollectionSubscription<TShape['data']>((lastEventId, signal) => {
-      const headers = new Headers(options.headers);
-      if (lastEventId !== undefined && lastEventId !== '') {
-        headers.set('last-event-id', lastEventId);
-      }
-      const afterSeq =
-        (lastEventId === undefined || lastEventId === '') && options.afterSeq !== undefined ? String(options.afterSeq) : undefined;
-      return this.#ctx.transport.stream({
-        method: 'GET',
-        path: this.#path('events'),
-        query: { afterSeq },
-        accept: 'text/event-stream',
-        options: { signal, headers },
-      });
-    }, options);
+    return subscribeTo<TShape['data']>(this.#ctx.transport, this.#path('events'), options, true);
   }
 
   createIndex(
@@ -170,11 +186,39 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
-  update(id: string, patch: TShape['update'], options?: RequestOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+  update(
+    id: string,
+    patch: TShape['update'],
+    options?: UpdateDocumentOptions<TShape['field']>,
+  ): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+    const unset = options?.unset;
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PATCH',
       path: this.#path('documents', id),
-      json: patch,
+      query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
+      json: unset === undefined || unset.length === 0 ? patch : { ...(patch as object), $unset: [...unset] },
+      options,
+    });
+  }
+
+  bulkUpdate(
+    where: FilterInput<TShape['field'], TShape['relation']>,
+    set: TShape['update'],
+    options?: RequestOptions,
+  ): Promise<SdkResult<BulkWriteResponse>> {
+    return this.#ctx.transport.json<BulkWriteResponse>({
+      method: 'POST',
+      path: this.#path('bulk', 'update'),
+      json: { where: resolveFilter(where), set },
+      options,
+    });
+  }
+
+  bulkDelete(where: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<BulkWriteResponse>> {
+    return this.#ctx.transport.json<BulkWriteResponse>({
+      method: 'POST',
+      path: this.#path('bulk', 'delete'),
+      json: { where: resolveFilter(where) },
       options,
     });
   }
@@ -188,8 +232,13 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
-  delete(id: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', path: this.#path('documents', id), options });
+  delete(id: string, options?: WriteConditionOptions): Promise<SdkResult<DeletedResponse>> {
+    return this.#ctx.transport.json<DeletedResponse>({
+      method: 'DELETE',
+      path: this.#path('documents', id),
+      query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
+      options,
+    });
   }
 
   query(): QueryBuilder<TShape> {
@@ -249,11 +298,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
-  #databasePath(...rest: readonly string[]): string {
+  #databasePath(...rest: readonly string[]): RequestPath {
     return pathOf('projects', this.#ctx.projectId, 'databases', this.#ctx.database, ...rest);
   }
 
-  #path(...rest: readonly string[]): string {
+  #path(...rest: readonly string[]): RequestPath {
     return this.#databasePath('collections', this.name, ...rest);
   }
 }

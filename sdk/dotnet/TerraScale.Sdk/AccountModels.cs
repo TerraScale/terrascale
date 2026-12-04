@@ -1,0 +1,102 @@
+using System.Text.Json.Serialization;
+
+namespace TerraScale.Sdk;
+
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+
+public sealed record PasswordChangedResponse(bool Changed, int RevokedSessions);
+
+public sealed record UpdateProfileRequest(string Name);
+
+public sealed record AccountSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current);
+
+public sealed record SessionsRevokedResponse(int Revoked);
+
+public sealed record AccountDeletedResponse(string Id, int DeletedProjects, bool Deleted = true);
+
+public static class SocialProviders
+{
+    public const string Google = "google";
+
+    public const string GitHub = "github";
+}
+
+public sealed record UpdateOAuthClientRequest(string? Name = null, IReadOnlyList<string>? RedirectUris = null);
+
+public static class OAuthGrantTypes
+{
+    public const string AuthorizationCode = "authorization_code";
+
+    public const string RefreshToken = "refresh_token";
+}
+
+public static class OAuthTokenTypeHints
+{
+    public const string AccessToken = "access_token";
+
+    public const string RefreshToken = "refresh_token";
+}
+
+internal sealed record OAuthTokenRequest(
+    [property: JsonPropertyName("grant_type")] string GrantType,
+    [property: JsonPropertyName("client_id")] string ClientId,
+    [property: JsonPropertyName("client_secret")] string? ClientSecret = null,
+    [property: JsonPropertyName("code")] string? Code = null,
+    [property: JsonPropertyName("redirect_uri")] string? RedirectUri = null,
+    [property: JsonPropertyName("code_verifier")] string? CodeVerifier = null,
+    [property: JsonPropertyName("refresh_token")] string? RefreshToken = null,
+    [property: JsonPropertyName("scope")] string? Scope = null);
+
+internal sealed record OAuthRevokeRequest(
+    [property: JsonPropertyName("token")] string Token,
+    [property: JsonPropertyName("client_id")] string ClientId,
+    [property: JsonPropertyName("client_secret")] string? ClientSecret = null,
+    [property: JsonPropertyName("token_type_hint")] string? TokenTypeHint = null);
+
+public sealed record OAuthTokenResponse(
+    [property: JsonPropertyName("access_token")] string AccessToken,
+    [property: JsonPropertyName("token_type")] string TokenType,
+    [property: JsonPropertyName("expires_in")] long ExpiresIn,
+    [property: JsonPropertyName("refresh_token")] string? RefreshToken,
+    [property: JsonPropertyName("id_token")] string? IdToken,
+    [property: JsonPropertyName("scope")] string Scope);
+
+public sealed record OAuthRevokeResponse(bool Revoked);
+
+public sealed record OidcUserInfo(
+    [property: JsonPropertyName("sub")] string Subject,
+    [property: JsonPropertyName("email")] string? Email = null,
+    [property: JsonPropertyName("email_verified")] bool? EmailVerified = null,
+    [property: JsonPropertyName("name")] string? Name = null);
+
+public static class ApiKeyScopes
+{
+    public const string Read = "read";
+
+    public const string Write = "write";
+
+    public const string Admin = "admin";
+}
+
+public sealed record UpdateProjectRequest(string Name);
+
+public readonly record struct PageOptions(int? Limit = null, string? Cursor = null);
+
+public sealed record ItemPage<T>(IReadOnlyList<T> Items, string? NextCursor)
+{
+    [JsonIgnore]
+    public bool HasMore => NextCursor is { Length: > 0 };
+}
+
+public sealed record DatabaseDetails(
+    string Id,
+    string ProjectId,
+    string Name,
+    DateTimeOffset CreatedAt,
+    int CollectionCount,
+    string Tier,
+    bool Hot,
+    long LocalBytes,
+    long LastSeq,
+    long MaxHlc,
+    long RestoreEpoch);

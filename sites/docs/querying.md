@@ -11,6 +11,8 @@ Every query, aggregation and search compiles to parameterized SQLite SQL against
 | `POST` | `.../query` | `QueryRequest` | `QueryResponse` |
 | `POST` | `.../aggregate` | `AggregateRequest` | `AggregateResponse` |
 | `POST` | `.../search` | `SearchRequest` | `QueryResponse` |
+| `POST` | `.../bulk/update` | `{ "where", "set" }` | `BulkWriteResponse` |
+| `POST` | `.../bulk/delete` | `{ "where" }` | `BulkWriteResponse` |
 | `POST` | `/projects/{projectId}/databases/{database}/transactions` | `TransactionRequest` | `TransactionResponse` |
 
 The examples use the `authors`, `posts` and `comments` collections from [Data Model](/data-model), where `posts.author_id` and `comments.post_id` are `Ref` fields.
@@ -37,7 +39,9 @@ To stream changes instead of polling, see [Realtime](/realtime). Every route is 
 | `include` | `IncludeSpec[]` | `null` | Load related documents |
 | `select` | `string[]` | all fields | Projects the returned `data` |
 | `limit` | int | `50` | `1` to `1000` |
-| `offset` | int | `0` | Must be non-negative |
+| `offset` | int | `0` | Must be non-negative. Cannot be combined with `cursor` |
+| `cursor` | string | `null` | `nextCursor` from the previous page. See [Pagination](#pagination) |
+| `includeTotal` | bool | `true` | Set `false` to skip the `COUNT(*)`; `total` is then `-1` |
 
 `QueryResponse`:
 
@@ -57,7 +61,26 @@ To stream changes instead of polling, see [Realtime](/realtime). Every route is 
 }
 ```
 
-`total` counts every match, ignoring `limit` and `offset`.
+`total` counts every match, ignoring `limit` and `offset`. `nextCursor` is added when the page is full.
+
+## Pagination
+
+`offset` paging is simple but re-scans skipped rows and shifts when documents are inserted. For large or live collections, use keyset cursors:
+
+1. Send the first query without `cursor`, usually with `"includeTotal": false`.
+2. While the response has `nextCursor`, send the same query again with `"cursor": "<nextCursor>"`.
+
+```json
+{
+  "where": { "op": "Eq", "field": "published", "value": true },
+  "sort": [{ "field": "createdAt", "direction": "Desc" }],
+  "limit": 100,
+  "includeTotal": false,
+  "cursor": "eyJrIjpbIjIwMjYtMTItMDNUMTA6MDA6MTAr..."
+}
+```
+
+The cursor encodes the sort keys of the last row (with `id` as the tie-breaker), so pages stay stable under concurrent writes. Keep `where` and `sort` identical between pages: a cursor from a different sort returns `400 validation_error` (`Cursor does not match this query's sort order.`), and `cursor` with a non-zero `offset` is rejected. `nextCursor` is present whenever a page comes back full, so the last page may be empty.
 
 ## Filters
 
@@ -88,6 +111,10 @@ A `FilterNode` has this shape:
 | `Contains` | `field`, string `value` | `{ "op": "Contains", "field": "title", "value": "SQL" }` |
 | `StartsWith` | `field`, string `value` | `{ "op": "StartsWith", "field": "email", "value": "ada" }` |
 | `EndsWith` | `field`, string `value` | `{ "op": "EndsWith", "field": "email", "value": "@example.com" }` |
+| `NotIn` | `field`, array `value` | `{ "op": "NotIn", "field": "status", "value": ["spam", "deleted"] }` |
+| `IContains` | `field`, string `value` | `{ "op": "IContains", "field": "title", "value": "sqlite" }` |
+| `ArrayContains` | `field`, scalar `value` | `{ "op": "ArrayContains", "field": "tags", "value": "intro" }` |
+| `Exists` | `field`, optional boolean `value` | `{ "op": "Exists", "field": "meta.featured" }` or `"value": false` for missing |
 | `IsNull` | `field`, optional `value` | `{ "op": "IsNull", "field": "rating" }` or `"value": false` for `IS NOT NULL` |
 | `And` | `children` | All children match |
 | `Or` | `children` | Any child matches |
@@ -96,9 +123,12 @@ A `FilterNode` has this shape:
 
 Notes:
 
-- `Eq` and `Neq` with `null` compile to `IS NULL` and `IS NOT NULL`.
-- `Contains`, `StartsWith` and `EndsWith` use `LIKE` with escaped wildcards.
-- An empty `In` array matches nothing. An empty `And` matches everything, an empty `Or` matches nothing.
+- `Eq` and `Neq` with `null` compile to `IS NULL` and `IS NOT NULL`. `Neq` with a value also matches documents where the field is `null`.
+- `Contains`, `StartsWith` and `EndsWith` are exact, case-sensitive substring matches. `IContains` is case-insensitive for ASCII letters (SQLite `LIKE` with escaped wildcards). An empty string matches any non-null value.
+- `In` and `NotIn` take an array and may include `null`. An empty `In` matches nothing and an empty `NotIn` matches everything. `NotIn` without `null` in the list also matches documents where the field is `null`.
+- `ArrayContains` matches when the field is a JSON array holding the value, such as `tags` containing `"intro"`. Non-array values never match.
+- `Exists` tests whether a key is present. On a JSON path, a key explicitly set to `null` counts as present, unlike `IsNull`. On a typed column, it is the same as `IsNull` with `"value": false`.
+- An empty `And` matches everything, an empty `Or` matches nothing.
 - Filters nest up to 16 levels.
 
 Compound example:
@@ -266,6 +296,17 @@ Every collection has an FTS5 index. `Text` fields and fields marked `searchable:
 
 The query is tokenized into letters and digits, and every token becomes a prefix term joined with `AND`, so `hybrid sqlite` matches documents containing words starting with `hybrid` and `sqlite`. Operators and quotes in the input are treated as plain text, which keeps user input safe. The response is a `QueryResponse` ordered by relevance.
 
+## Bulk mutations
+
+`POST .../bulk/update` and `POST .../bulk/delete` apply one change to every document matching a `where` filter, atomically and up to 1000 documents per call. See [Bulk updates and deletes](/data-model#bulk-updates-and-deletes).
+
+```json
+{
+  "where": { "op": "Lt", "field": "updatedAt", "value": "2026-01-01T00:00:00Z" },
+  "set": { "archived": true }
+}
+```
+
 ## Transactions
 
 `POST /projects/{projectId}/databases/{database}/transactions` runs every operation in one SQLite transaction, across any collections in the database. Either all operations commit, or none do.
@@ -289,7 +330,7 @@ The query is tokenized into letters and digits, and every token becomes a prefix
 | `Upsert` | Required | Required | Creates or replaces the document |
 | `Delete` | Required | | Deletes the document. `onDelete` rules apply |
 
-Operations run in order, so later operations can reference documents created earlier in the same request.
+Operations run in order, so later operations can reference documents created earlier in the same request. `Update` data may contain [`$unset`](/data-model#removing-fields-with-unset).
 
 ```json
 {

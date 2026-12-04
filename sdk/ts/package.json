@@ -2,6 +2,23 @@
   "name": "@terrascale/sdk",
   "version": "0.1.0",
   "description": "Typed, zero-dependency TypeScript client for the TerraScale HTTP API.",
+  "keywords": [
+    "terrascale",
+    "database",
+    "sqlite",
+    "baas",
+    "sdk",
+    "typescript",
+    "realtime",
+    "webhooks"
+  ],
+  "homepage": "https://terrascale.tech",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TerraScale/terrascale.git",
+    "directory": "sdk/ts"
+  },
+  "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -9,15 +26,24 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build"
   },
   "devDependencies": {
     "typescript": "^5.8.0"

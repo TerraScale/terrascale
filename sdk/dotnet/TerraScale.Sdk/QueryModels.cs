@@ -21,6 +21,10 @@ public enum FilterOperator
     Or,
     Not,
     Relation,
+    NotIn,
+    IContains,
+    ArrayContains,
+    Exists,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SortDirection>))]
@@ -75,7 +79,12 @@ public sealed record QueryRequest(
     IReadOnlyList<IncludeSpec>? Include = null,
     IReadOnlyList<string>? Select = null,
     int Limit = 50,
-    int Offset = 0);
+    int Offset = 0)
+{
+    public string? Cursor { get; init; }
+
+    public bool? IncludeTotal { get; init; }
+}
 
 public sealed record AggregateMetric(
     string As,
@@ -110,7 +119,10 @@ public sealed record QueryResponse(
     IReadOnlyList<StoredDocument> Items,
     long Total,
     int Limit,
-    int Offset);
+    int Offset)
+{
+    public string? NextCursor { get; init; }
+}
 
 public sealed record AggregateResponse(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows);
 
@@ -133,4 +145,7 @@ public sealed record TypedQueryPage<T>(
     IReadOnlyList<TypedDocument<T>> Items,
     long Total,
     int Limit,
-    int Offset);
+    int Offset)
+{
+    public string? NextCursor { get; init; }
+}

@@ -2,19 +2,46 @@ namespace TerraScale.Sdk;
 
 internal static class SdkPath
 {
-    public static string Segment(string value)
+    private const string EscapedBackslash = "%5C";
+
+    private const string EscapedNul = "%00";
+
+    public static string Segment(string? value) => value is { Length: > 0 } text ? Uri.EscapeDataString(text) : string.Empty;
+
+    public static string Key(string? key)
     {
-        ArgumentException.ThrowIfNullOrEmpty(value);
-        return Uri.EscapeDataString(value);
+        var trimmed = key?.TrimStart('/') ?? string.Empty;
+        return trimmed.Length == 0 ? string.Empty : string.Join('/', trimmed.Split('/').Select(Uri.EscapeDataString));
     }
 
-    public static string Key(string key)
+    public static ApiFailure? Validate(string path)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        return string.Join('/', key.Split('/').Select(Uri.EscapeDataString));
+        var query = path.IndexOf('?', StringComparison.Ordinal);
+        var route = query >= 0 ? path[..query] : path;
+        foreach (var segment in route.Split('/'))
+        {
+            if (segment.Length == 0)
+            {
+                return Invalid("Request paths must not contain empty segments (check for empty ids, names or keys).");
+            }
+            if (segment is "." or "..")
+            {
+                return Invalid("Request paths must not contain '.' or '..' segments.");
+            }
+            if (segment.Contains(EscapedBackslash, StringComparison.OrdinalIgnoreCase) || segment.Contains(EscapedNul, StringComparison.Ordinal))
+            {
+                return Invalid("Request path segments must not contain backslashes or NUL characters.");
+            }
+        }
+        return null;
     }
+
+    private static ValidationFailed Invalid(string message) => new(ApiErrorCodes.ValidationError, message);
 
     public static string List(IEnumerable<string> values) => string.Join(',', values.Select(Uri.EscapeDataString));
+
+    public static string? Join(IEnumerable<string>? values) =>
+        values?.Where(static value => value is { Length: > 0 }).ToArray() is { Length: > 0 } items ? string.Join(',', items) : null;
 
     public static string WithQuery(string path, params ReadOnlySpan<(string Name, string? Value)> parameters)
     {

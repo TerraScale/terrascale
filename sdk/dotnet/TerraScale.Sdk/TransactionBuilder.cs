@@ -13,15 +13,15 @@ public sealed class TransactionBuilder
 
     public int Count => _operations.Count;
 
-    public TransactionBuilder Create(string collection, JsonElement data) => Add(TransactionOpKind.Create, collection, null, data);
+    public TransactionBuilder Create(string collection, JsonElement data, string? id = null) => Add(TransactionOpKind.Create, collection, id, data);
 
-    public TransactionBuilder Create(string collection, JsonObject data) => Create(collection, ToElement(data));
+    public TransactionBuilder Create(string collection, JsonObject data, string? id = null) => Create(collection, ToElement(data), id);
 
-    public TransactionBuilder Create<TDocument>(string collection, TDocument data) =>
-        Create(collection, ToElement(data, SdkJson.TypeInfo<TDocument>()));
+    public TransactionBuilder Create<TDocument>(string collection, TDocument data, string? id = null) =>
+        Create(collection, ToElement(data, SdkJson.TypeInfo<TDocument>()), id);
 
-    public TransactionBuilder Create<TDocument>(string collection, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
-        Create(collection, ToElement(data, typeInfo));
+    public TransactionBuilder Create<TDocument>(string collection, TDocument data, JsonTypeInfo<TDocument> typeInfo, string? id = null) =>
+        Create(collection, ToElement(data, typeInfo), id);
 
     public TransactionBuilder Update(string collection, string id, JsonElement data) => Add(TransactionOpKind.Update, collection, id, data);
 

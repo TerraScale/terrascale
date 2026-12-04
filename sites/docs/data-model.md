@@ -15,6 +15,17 @@ All collection routes live under:
 /projects/{projectId}/databases/{database}/collections
 ```
 
+## Databases
+
+| Method | Route | Body | Result |
+| --- | --- | --- | --- |
+| `POST` | `/projects/{projectId}/databases` | `{ "name": "main" }` | `201` `DatabaseInfo` |
+| `GET` | `/projects/{projectId}/databases?limit=&cursor=` | | `{ "items": DatabaseInfo[], "nextCursor": "..." }` |
+| `GET` | `/projects/{projectId}/databases/{database}` | | `DatabaseDetails` with `collectionCount`, `tier`, `localBytes`, `lastSeq`, `maxHlc` and `restoreEpoch` |
+| `DELETE` | `/projects/{projectId}/databases/{database}` | | `{ "id": "...", "deleted": true }`, or `409 database_busy` while it is in use |
+
+Lists use [cursor pagination](/auth-and-billing#cursor-pagination). Schema changes (databases, collections, fields, indexes, relations) need an API key with the `admin` scope; document writes need `write`.
+
 ## Collection modes
 
 | Mode | Typed fields | Unknown keys | Use it for |
@@ -144,6 +155,20 @@ Other collection routes:
 | `GET` | `.../collections/{collection}` | `CollectionDefinition` |
 | `DELETE` | `.../collections/{collection}` | Drops the table and its FTS5 index |
 
+## Schema evolution
+
+Collections change online, without downtime or a rebuild. Every change runs in one SQLite transaction with the schema metadata, replicates to every region, and returns the updated `CollectionDefinition`.
+
+| Method | Route | Change |
+| --- | --- | --- |
+| `POST` | `.../collections/{collection}/fields` | [Add a typed field](#online-field-addition) |
+| `DELETE` | `.../collections/{collection}/fields/{field}` | [Drop a typed field](#drop-a-field) |
+| `POST` | `.../collections/{collection}/relations` | [Add a relation](#add-a-relation) |
+| `DELETE` | `.../collections/{collection}/relations/{relation}` | [Drop a relation](#drop-a-relation) |
+| `GET` | `.../collections/{collection}/indexes` | [List indexes](#indexes) |
+| `POST` | `.../collections/{collection}/indexes` | [Create an index](#indexes) |
+| `DELETE` | `.../collections/{collection}/indexes/{index}` | [Drop an index](#indexes) |
+
 ## Foreign keys
 
 `Ref` fields compile to SQLite `FOREIGN KEY ... REFERENCES` constraints, and every connection runs with `PRAGMA foreign_keys = ON`. The target collection must already exist (or be the collection itself, for self-references).
@@ -176,6 +201,10 @@ Relations power `include` and the `Relation` filter in [Querying](/querying#rela
 
 Relations are metadata only, so adding one never rewrites data. They replicate to every region like any other schema change.
 
+### Drop a relation
+
+`DELETE .../collections/{collection}/relations/{relation}` removes an explicit relation and returns `200` with the updated `CollectionDefinition`. Data is untouched. Inferred relations come from `Ref` fields and cannot be dropped this way. An unknown name returns `400 validation_error`.
+
 ## Indexes
 
 Indexes accept typed fields and JSON paths (up to 8 segments, such as `meta.source.channel`). Multiple fields create a composite index.
@@ -187,6 +216,17 @@ Indexes accept typed fields and JSON paths (up to 8 segments, such as `meta.sour
 ```
 
 `DELETE .../collections/{collection}/indexes/{index}` returns `{ "id": "by_source_published", "deleted": true }`.
+
+`GET .../collections/{collection}/indexes` lists every index, including the implicit ones TerraScale creates for `unique` fields:
+
+```json
+{
+  "items": [
+    { "name": "by_source_published", "fields": ["meta.source", "published"], "unique": false, "implicit": false },
+    { "name": "email_unique", "fields": ["email"], "unique": true, "implicit": true }
+  ]
+}
+```
 
 ## Online field addition
 
@@ -203,15 +243,28 @@ Rules:
 - `Schemaless` collections cannot gain typed columns. Create a `Schema` or `Hybrid` collection instead.
 - A new `required` field must provide a `defaultValue`, which existing documents receive. Optional fields start as `null`.
 
+## Drop a field
+
+`DELETE .../collections/{collection}/fields/{field}` removes a typed column from a `Schema` or `Hybrid` collection and returns `200` with the updated `CollectionDefinition`. The column's values are deleted with it, and the FTS5 index is rebuilt when the field was searchable.
+
+The drop is refused with `400 validation_error` while anything still depends on the field:
+
+- the collection is `Schemaless`, or the field does not exist
+- the field is a `Ref` (foreign keys cannot be dropped)
+- an index uses the field (drop the index first)
+- the field is the `localField` of a relation on this collection, or the `targetField` of a relation on another collection (drop the relation first)
+
 ## Documents
 
 | Method | Route | Body | Result |
 | --- | --- | --- | --- |
 | `POST` | `.../collections/{collection}/documents` | JSON object, optional `id` | `201` `StoredDocument` |
 | `GET` | `.../collections/{collection}/documents/{id}?include=author,comments` | | `StoredDocument` |
-| `PATCH` | `.../collections/{collection}/documents/{id}` | Partial JSON object | Merged `StoredDocument` |
+| `PATCH` | `.../collections/{collection}/documents/{id}` | Partial JSON object, optional `$unset` | Merged `StoredDocument` |
 | `PUT` | `.../collections/{collection}/documents/{id}` | Full JSON object | Created or replaced `StoredDocument` |
 | `DELETE` | `.../collections/{collection}/documents/{id}` | | `{ "id": "...", "deleted": true }` |
+| `POST` | `.../collections/{collection}/bulk/update` | `{ "where", "set" }` | `BulkWriteResponse` |
+| `POST` | `.../collections/{collection}/bulk/delete` | `{ "where" }` | `BulkWriteResponse` |
 
 `StoredDocument`:
 
@@ -223,6 +276,58 @@ Rules:
   "data": { "title": "Hello TerraScale", "views": 42 }
 }
 ```
+
+### Removing fields with `$unset`
+
+A `PATCH` merges the keys you send. To remove keys, list them in `$unset`:
+
+```json
+{ "status": "archived", "$unset": ["draft_notes", "meta"] }
+```
+
+- Flexible JSON keys are removed from the document.
+- Optional typed fields are set to `null`. Required typed fields cannot be unset (`400 validation_error`).
+- On a strict `Schema` collection, unknown names are rejected.
+- `id`, `createdAt` and `updatedAt` cannot be unset.
+
+`$unset` only applies to partial updates: `PATCH`, transaction `Update` operations and bulk updates.
+
+### Optimistic concurrency
+
+`PATCH` and `DELETE` accept the `updatedAt` you last read, either as an `If-Match` header or an `expectedUpdatedAt` query parameter. The write happens only if the document is unchanged; otherwise it returns `412 precondition_failed` with the current `updatedAt` in the message, and you can re-read and retry.
+
+```sh
+curl -s -X PATCH "$TS_URL/projects/$TS_PROJECT/databases/main/collections/posts/documents/01JFPOST..." \
+  -H "Authorization: Bearer $TS_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'If-Match: "2026-12-03T10:00:10+00:00"' \
+  -d '{"views": 43}'
+```
+
+The value must be the ISO 8601 `updatedAt` exactly as returned; surrounding quotes are optional.
+
+### Bulk updates and deletes
+
+Bulk routes apply one change to every document matching a [`FilterNode`](/querying#filters), in a single transaction:
+
+```json
+{
+  "where": { "op": "Eq", "field": "status", "value": "draft" },
+  "set": { "status": "archived", "$unset": ["draft_notes"] }
+}
+```
+
+```json
+{ "matched": 12, "affected": 12, "ids": ["01JF...", "01JF..."] }
+```
+
+- `where` is required, so an empty body can never rewrite or delete a whole collection.
+- `set` is merged like a `PATCH`, including `$unset`, and every constraint and foreign key is checked.
+- A filter matching more than 1000 documents is refused with `400 validation_error`; narrow it and repeat.
+- Deletes follow each `Ref` field's `onDelete` rule. Any failure rolls back the whole batch.
+- Bulk routes need an API key with the `admin` scope.
+
+Every changed document produces the usual realtime events and `document.updated` or `document.deleted` webhooks.
 
 ## Errors
 
@@ -237,7 +342,8 @@ Every error uses the same envelope:
 | `400` | `validation_error` |
 | `401` | `unauthorized` |
 | `402` | `plan_limit_exceeded` |
-| `403` | `forbidden` |
+| `403` | `forbidden`, `insufficient_scope` |
 | `404` | `project_not_found`, `database_not_found`, `collection_not_found`, `document_not_found` |
-| `409` | `collection_exists`, `unique_violation`, `foreign_key_violation` |
+| `409` | `collection_exists`, `unique_violation`, `foreign_key_violation`, `database_busy` |
+| `412` | `precondition_failed` |
 | `500` | `storage_error` |

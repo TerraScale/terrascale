@@ -26,16 +26,22 @@ internal readonly record struct SseStreamEnded(string Reason);
 
 internal readonly union SseReadOutcome(ServerSentEvent, SseStreamEnded, TransportFailure);
 
-internal sealed class ServerSentEventReader(Stream stream) : IDisposable
+internal readonly record struct ChangeParseFailed(string Message);
+
+internal readonly union ChangeParseOutcome(CollectionChangeEvent, ChangeParseFailed);
+
+internal sealed class ServerSentEventReader(Stream stream, Action? onActivity = null) : IDisposable
 {
     private readonly StreamReader _reader = new(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
     private int? _retry;
+    private string? _lastEventId;
+
+    public string? LastEventId => _lastEventId;
 
     public void Dispose() => _reader.Dispose();
 
     public async Task<SseReadOutcome> NextAsync(CancellationToken cancellationToken)
     {
-        string? id = null;
         string? eventType = null;
         var data = new StringBuilder();
         var hasData = false;
@@ -67,12 +73,16 @@ internal sealed class ServerSentEventReader(Stream stream) : IDisposable
             {
                 return new SseStreamEnded("end_of_stream");
             }
+            onActivity?.Invoke();
             if (line.Length == 0)
             {
-                if (hasData || eventType is not null)
+                if (hasData && data.Length > 0)
                 {
-                    return new ServerSentEvent(id, eventType ?? "message", data.ToString(), _retry);
+                    return new ServerSentEvent(_lastEventId, eventType is { Length: > 0 } named ? named : "message", data.ToString(), _retry);
                 }
+                eventType = null;
+                data.Clear();
+                hasData = false;
                 continue;
             }
             if (line[0] == ':')
@@ -88,7 +98,10 @@ internal sealed class ServerSentEventReader(Stream stream) : IDisposable
             }
             if (field == "id")
             {
-                id = value;
+                if (!value.Contains('\0', StringComparison.Ordinal))
+                {
+                    _lastEventId = value;
+                }
             }
             else if (field == "event")
             {
@@ -110,20 +123,20 @@ internal sealed class ServerSentEventReader(Stream stream) : IDisposable
         }
     }
 
-    public static CollectionChangeEvent? ToChangeEvent(ServerSentEvent sse, string? fallbackId)
+    public static ChangeParseOutcome ToChangeEvent(ServerSentEvent sse, string? fallbackId)
     {
         ChangeEventWire? wire;
         try
         {
-            wire = sse.Data.Length == 0 ? new ChangeEventWire() : JsonSerializer.Deserialize(sse.Data, SdkJson.TypeInfo<ChangeEventWire>());
+            wire = JsonSerializer.Deserialize(sse.Data, SdkJson.TypeInfo<ChangeEventWire>());
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return null;
+            return new ChangeParseFailed($"Event '{sse.EventType}' carried invalid JSON: {ex.Message}");
         }
         if (wire is null)
         {
-            return null;
+            return new ChangeParseFailed($"Event '{sse.EventType}' carried a null payload.");
         }
         var eventType = sse.EventType is { Length: > 0 } named && named != "message" ? named : wire.EventType ?? "message";
         var overflow = string.Equals(eventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
@@ -144,15 +157,95 @@ internal sealed class ServerSentEventReader(Stream stream) : IDisposable
             overflow ? wire.Reason ?? string.Empty : null);
     }
 
-    private static (long Seq, long Hlc) ParseEventId(string eventId)
+    public static string TerminationReason(ServerSentEvent sse)
     {
-        var colon = eventId.IndexOf(':', StringComparison.Ordinal);
-        if (colon <= 0
-            || !long.TryParse(eventId.AsSpan(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out var seq)
-            || !long.TryParse(eventId.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var hlc))
+        try
+        {
+            return JsonSerializer.Deserialize(sse.Data, SdkJson.TypeInfo<ChangeEventWire>())?.Reason is { Length: > 0 } reason
+                ? reason
+                : sse.EventType;
+        }
+        catch (JsonException)
+        {
+            return sse.EventType;
+        }
+    }
+
+    internal static (long Seq, long Hlc) ParseEventId(string eventId)
+    {
+        var parts = eventId.Split(':');
+        if (parts.Length < 2
+            || !long.TryParse(parts[^2], NumberStyles.None, CultureInfo.InvariantCulture, out var seq)
+            || !long.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var hlc))
         {
             return (0, 0);
         }
         return (seq, hlc);
+    }
+}
+
+internal sealed class IdleWatchdog : IDisposable
+{
+    private readonly Lock _gate = new();
+    private readonly CancellationTokenSource _target;
+    private readonly TimeSpan _timeout;
+    private readonly ITimer? _timer;
+    private bool _fired;
+    private bool _disposed;
+
+    public IdleWatchdog(TimeProvider timeProvider, TimeSpan timeout, CancellationTokenSource target)
+    {
+        _target = target;
+        _timeout = timeout;
+        if (IsEnabled(timeout))
+        {
+            _timer = timeProvider.CreateTimer(static state => ((IdleWatchdog)state!).Fire(), this, timeout, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    public bool Fired
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _fired;
+            }
+        }
+    }
+
+    public static bool IsEnabled(TimeSpan timeout) => timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan;
+
+    public void Touch()
+    {
+        lock (_gate)
+        {
+            if (!_disposed)
+            {
+                _timer?.Change(_timeout, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+        }
+        _timer?.Dispose();
+    }
+
+    private void Fire()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _fired = true;
+            _ = _target.CancelAsync();
+        }
     }
 }

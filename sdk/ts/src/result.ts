@@ -59,6 +59,50 @@ export type KnownErrorCode =
   | 'invalid_database'
   | 'invalid_cursor'
   | 'realtime_capacity_exceeded'
+  | 'owner_session_required'
+  | 'csrf_blocked'
+  | 'internal_error'
+  | 'database_busy'
+  | 'insufficient_scope'
+  | 'precondition_failed'
+  | 'auth_busy'
+  | 'cold_storage_unavailable'
+  | 'payload_too_large'
+  | 'object_storage_error'
+  | 'object_storage_unavailable'
+  | 'session_not_found'
+  | 'index_not_found'
+  | 'public_client'
+  | 'invalid_events'
+  | 'invalid_document_id'
+  | 'invalid_limit'
+  | 'invalid_return_url'
+  | 'provider_not_supported'
+  | 'provider_not_configured'
+  | 'snapshot_stale'
+  | 'snapshot_corrupt'
+  | 'database_deleted'
+  | 'webhook_ping_rate_limited'
+  | 'service_unavailable'
+  | 'unsupported_media_type'
+  | 'invalid_grant'
+  | 'invalid_client'
+  | 'invalid_scope'
+  | 'invalid_token'
+  | 'unsupported_grant_type'
+  | 'unsupported_token_type'
+  | 'temporarily_unavailable'
+  | 'credentials_revoked'
+  | 'api_key_revoked'
+  | 'project_deleted'
+  | 'idle_timeout'
+  | 'stream_ended'
+  | 'invalid_event_stream'
+  | 'signature_missing'
+  | 'signature_malformed'
+  | 'signature_expired'
+  | 'signature_mismatch'
+  | 'crypto_unavailable'
   | 'not_found'
   | 'bad_request'
   | 'server_error'
@@ -67,7 +111,12 @@ export type KnownErrorCode =
   | 'timeout'
   | 'aborted'
   | 'parse_error'
-  | 'invalid_request';
+  | 'invalid_request'
+  | 'invalid_document'
+  | 'invalid_json'
+  | 'delivery_in_progress'
+  | 'user_not_found'
+  | 'server_shutting_down';
 
 export type SdkErrorCode = KnownErrorCode | (string & {});
 
@@ -131,6 +180,7 @@ export function categorize(kind: SdkErrorKind, status: number | null): SdkErrorC
 export function categorizeStatus(status: number): SdkErrorCategory {
   switch (status) {
     case 400:
+    case 416:
     case 422:
       return 'validation';
     case 401:
@@ -142,6 +192,7 @@ export function categorizeStatus(status: number): SdkErrorCategory {
     case 404:
       return 'not_found';
     case 409:
+    case 412:
       return 'conflict';
     case 413:
       return 'payload_too_large';
@@ -154,7 +205,17 @@ export function categorizeStatus(status: number): SdkErrorCategory {
   }
 }
 
+const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
+  'feature_unavailable',
+  'billing_not_configured',
+  'provider_not_configured',
+  'tiering_disabled',
+]);
+
 export function isRetryable(error: SdkError): boolean {
+  if (NON_RETRYABLE_CODES.has(error.code)) {
+    return false;
+  }
   switch (error.category) {
     case 'rate_limited':
     case 'service_unavailable':

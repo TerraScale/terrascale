@@ -1,4 +1,5 @@
-import { isRecord, pathOf, type RequestOptions, type Transport } from './http.js';
+import { isRecord, pathOf, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { unwrapPage } from './pagination.js';
 import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import type {
   CreatedWebhookResponse,
@@ -8,9 +9,12 @@ import type {
   WebhookDeliveryInfo,
   WebhookInfo,
 } from './types.js';
+import type { Page } from './types-account.js';
+import type { RotatedWebhookSecretResponse } from './types-data.js';
 
 export interface ListDeliveriesOptions extends RequestOptions {
   readonly limit?: number;
+  readonly before?: string | null;
 }
 
 function unwrapArray<T>(result: SdkResult<unknown>, key: string): SdkResult<T[]> {
@@ -81,16 +85,41 @@ export class WebhooksClient {
 
   listDeliveries(webhookId: string, options?: ListDeliveriesOptions): Promise<SdkResult<WebhookDeliveryInfo[]>> {
     return this.#transport
-      .json<unknown>({
-        method: 'GET',
-        path: this.#path(webhookId, 'deliveries'),
-        query: { limit: String(options?.limit ?? 50) },
-        options,
-      })
+      .json<unknown>({ method: 'GET', path: this.#path(webhookId, 'deliveries'), query: deliveriesQuery(options), options })
       .then((result) => unwrapArray<WebhookDeliveryInfo>(result, 'deliveries'));
   }
 
-  #path(...rest: readonly string[]): string {
+  listDeliveriesPage(webhookId: string, options?: ListDeliveriesOptions): Promise<SdkResult<Page<WebhookDeliveryInfo>>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#path(webhookId, 'deliveries'), query: deliveriesQuery(options), options })
+      .then((result) => unwrapPage<WebhookDeliveryInfo>(result, 'deliveries'));
+  }
+
+  rotateSecret(webhookId: string, options?: RequestOptions): Promise<SdkResult<RotatedWebhookSecretResponse>> {
+    return this.#transport.json<RotatedWebhookSecretResponse>({
+      method: 'POST',
+      path: this.#path(webhookId, 'rotate-secret'),
+      options,
+    });
+  }
+
+  redeliver(webhookId: string, deliveryId: string, options?: RequestOptions): Promise<SdkResult<WebhookDeliveryInfo>> {
+    return this.#transport.json<WebhookDeliveryInfo>({
+      method: 'POST',
+      path: this.#path(webhookId, 'deliveries', deliveryId, 'redeliver'),
+      options,
+    });
+  }
+
+  #path(...rest: readonly string[]): RequestPath {
     return pathOf('projects', this.projectId, 'webhooks', ...rest);
   }
+}
+
+function deliveriesQuery(options: ListDeliveriesOptions | undefined): Readonly<Record<string, string | undefined>> {
+  const before = options?.before;
+  return {
+    limit: String(options?.limit ?? 50),
+    before: before === undefined || before === null || before === '' ? undefined : before,
+  };
 }

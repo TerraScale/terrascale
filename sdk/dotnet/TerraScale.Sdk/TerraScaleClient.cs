@@ -25,6 +25,8 @@ public sealed class TerraScaleClientOptions
 
 public sealed class TerraScaleClient : IDisposable
 {
+    public static readonly TimeSpan PooledConnectionLifetime = TimeSpan.FromMinutes(2);
+
     private readonly SdkHttpLease _lease;
     private readonly SdkTransport _transport;
     private int _disposed;
@@ -126,6 +128,8 @@ public sealed class TerraScaleClient : IDisposable
         _transport.Session.Token = token;
     }
 
+    public void UpdateToken(string? token) => SetToken(token);
+
     public void SetBookmark(string? bookmark)
     {
         ThrowIfDisposed();
@@ -152,7 +156,7 @@ public sealed class TerraScaleClient : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero);
         var client = options.HttpMessageHandler is { } handler
             ? new HttpClient(handler, options.DisposeHandler) { Timeout = options.Timeout }
-            : new HttpClient { Timeout = options.Timeout };
+            : new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = PooledConnectionLifetime }, disposeHandler: true) { Timeout = options.Timeout };
         return new SdkHttpLease(client, ownsHttpClient: true);
     }
 

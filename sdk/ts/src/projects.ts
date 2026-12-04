@@ -1,9 +1,20 @@
 import { DatabaseClient } from './database.js';
 import { FilesClient } from './files.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
+import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
+import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { WebhooksClient } from './webhooks.js';
 import type { SdkResult } from './result.js';
 import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
+import type { ApiKeyScope, Page, UpdateProjectRequest } from './types-account.js';
+import type { DatabaseDetails } from './types-data.js';
+
+export interface CreateApiKeyOptions extends RequestOptions {
+  readonly scopes?: readonly ApiKeyScope[];
+  readonly expiresAt?: string | Date;
+}
+
+export type ProjectSubscribeOptions = Omit<SubscribeOptions, 'afterSeq' | 'lastEventId'>;
 
 export class ProjectsClient {
   readonly #transport: Transport;
@@ -12,31 +23,73 @@ export class ProjectsClient {
     this.#transport = transport;
   }
 
-  list(options?: RequestOptions): Promise<SdkResult<ProjectInfo[]>> {
+  list(options?: PageOptions): Promise<SdkResult<ProjectInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: '/projects', options })
+      .json<unknown>({ method: 'GET', path: '/projects', query: pageQuery(options), options })
       .then((result) => unwrapItems<ProjectInfo>(result));
+  }
+
+  listPage(options?: PageOptions): Promise<SdkResult<Page<ProjectInfo>>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: '/projects', query: pageQuery(options), options })
+      .then((result) => unwrapPage<ProjectInfo>(result));
+  }
+
+  get(projectId: string, options?: RequestOptions): Promise<SdkResult<ProjectInfo>> {
+    return this.#transport.json<ProjectInfo>({ method: 'GET', path: pathOf('projects', projectId), options });
   }
 
   create(name: string, options?: RequestOptions): Promise<SdkResult<ProjectInfo>> {
     return this.#transport.json<ProjectInfo>({ method: 'POST', path: '/projects', json: { name }, options });
   }
 
+  update(projectId: string, input: UpdateProjectRequest, options?: RequestOptions): Promise<SdkResult<ProjectInfo>> {
+    return this.#transport.json<ProjectInfo>({
+      method: 'PATCH',
+      path: pathOf('projects', projectId),
+      json: { name: input.name },
+      options,
+    });
+  }
+
   delete(projectId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: pathOf('projects', projectId), options });
   }
 
-  listKeys(projectId: string, options?: RequestOptions): Promise<SdkResult<ApiKeyInfo[]>> {
+  subscribe<T = Record<string, unknown>>(projectId: string, options: ProjectSubscribeOptions = {}): CollectionSubscription<T> {
+    return subscribeTo<T>(this.#transport, pathOf('projects', projectId, 'events'), options, false);
+  }
+
+  listKeys(projectId: string, options?: PageOptions): Promise<SdkResult<ApiKeyInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: pathOf('projects', projectId, 'keys'), options })
+      .json<unknown>({ method: 'GET', path: pathOf('projects', projectId, 'keys'), query: pageQuery(options), options })
       .then((result) => unwrapItems<ApiKeyInfo>(result));
   }
 
-  createKey(projectId: string, name: string, options?: RequestOptions): Promise<SdkResult<CreatedApiKeyResponse>> {
+  listKeysPage(projectId: string, options?: PageOptions): Promise<SdkResult<Page<ApiKeyInfo>>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: pathOf('projects', projectId, 'keys'), query: pageQuery(options), options })
+      .then((result) => unwrapPage<ApiKeyInfo>(result));
+  }
+
+  createKey(projectId: string, name: string, options?: CreateApiKeyOptions): Promise<SdkResult<CreatedApiKeyResponse>> {
+    const expiresAt = options?.expiresAt;
     return this.#transport.json<CreatedApiKeyResponse>({
       method: 'POST',
       path: pathOf('projects', projectId, 'keys'),
-      json: { name },
+      json: {
+        name,
+        ...(options?.scopes === undefined ? {} : { scopes: [...options.scopes] }),
+        ...(expiresAt === undefined ? {} : { expiresAt: expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt }),
+      },
+      options,
+    });
+  }
+
+  rotateKey(projectId: string, keyId: string, options?: RequestOptions): Promise<SdkResult<CreatedApiKeyResponse>> {
+    return this.#transport.json<CreatedApiKeyResponse>({
+      method: 'POST',
+      path: pathOf('projects', projectId, 'keys', keyId, 'rotate'),
       options,
     });
   }
@@ -53,10 +106,24 @@ export class ProjectsClient {
     return this.deleteKey(projectId, keyId, options);
   }
 
-  listDatabases(projectId: string, options?: RequestOptions): Promise<SdkResult<DatabaseInfo[]>> {
+  listDatabases(projectId: string, options?: PageOptions): Promise<SdkResult<DatabaseInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: pathOf('projects', projectId, 'databases'), options })
+      .json<unknown>({ method: 'GET', path: pathOf('projects', projectId, 'databases'), query: pageQuery(options), options })
       .then((result) => unwrapItems<DatabaseInfo>(result));
+  }
+
+  listDatabasesPage(projectId: string, options?: PageOptions): Promise<SdkResult<Page<DatabaseInfo>>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: pathOf('projects', projectId, 'databases'), query: pageQuery(options), options })
+      .then((result) => unwrapPage<DatabaseInfo>(result));
+  }
+
+  getDatabase(projectId: string, database: string, options?: RequestOptions): Promise<SdkResult<DatabaseDetails>> {
+    return this.#transport.json<DatabaseDetails>({
+      method: 'GET',
+      path: pathOf('projects', projectId, 'databases', database),
+      options,
+    });
   }
 
   createDatabase(projectId: string, name: string, options?: RequestOptions): Promise<SdkResult<DatabaseInfo>> {

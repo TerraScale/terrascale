@@ -9,6 +9,7 @@ import type {
   CheckoutSession,
   ProjectUsage,
 } from './types.js';
+import type { AccountUsage } from './types-account.js';
 
 export class BillingClient {
   readonly #transport: Transport;
@@ -43,6 +44,10 @@ export class BillingClient {
       json: { returnUrl: input.returnUrl },
       options,
     });
+  }
+
+  getAccountUsage(options?: RequestOptions): Promise<SdkResult<AccountUsage>> {
+    return this.#transport.json<AccountUsage>({ method: 'GET', path: '/billing/usage', options });
   }
 
   usage(projectId: string, options?: RequestOptions): Promise<SdkResult<ProjectUsage>> {
