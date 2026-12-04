@@ -4,8 +4,11 @@ import { HttpClient } from "./src/http.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { billingPhase } from "./src/phases/billing.ts";
 import { dashboardPhase } from "./src/phases/dashboard.ts";
+import { deployContractPhase } from "./src/phases/deploy-contract.ts";
 import { enginePhase } from "./src/phases/engine.ts";
+import { engineAdvancedPhase } from "./src/phases/engine-advanced.ts";
 import { filesPhase } from "./src/phases/files.ts";
+import { hardeningOpsPhase } from "./src/phases/hardening-ops.ts";
 import { oauthPhase } from "./src/phases/oauth.ts";
 import { platformPhase } from "./src/phases/platform.ts";
 import { realtimeOpsPhase } from "./src/phases/realtime-analytics-webhooks.ts";
@@ -29,6 +32,9 @@ const phases = {
   realtime_ops: realtimeOpsPhase,
   dashboard: dashboardPhase,
   sdks: sdksPhase,
+  engine_advanced: engineAdvancedPhase,
+  hardening_ops: hardeningOpsPhase,
+  deploy_contract: deployContractPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
