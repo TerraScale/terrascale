@@ -15,6 +15,7 @@ public sealed class DeleteDatabaseEndpoint(
         AuthenticateInHandler();
         Tags("Databases");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -31,12 +32,14 @@ public sealed class DeleteDatabaseEndpoint(
 
     private async ValueTask<IResult> DeleteAsync(string projectId, string database, CancellationToken cancellationToken)
     {
-        var res = await systemStore.DeleteDatabaseAsync(projectId, database, cancellationToken);
+        RequestAuth.MarkAuthorizedDatabase(HttpContext, database);
+        var res = await systemStore.DeleteDatabaseCheckedAsync(projectId, database, cancellationToken);
         return res switch
         {
             bool => CompleteDelete(projectId, database),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", nf.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 

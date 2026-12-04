@@ -72,36 +72,21 @@ public sealed class PullReplicationOpsEndpoint(
                 break;
         }
 
-        var read = await engine.ReadOpLogSinceAsync(databaseKey, since, limit, cancellationToken);
-        return read switch
+        var pulled = await engine.PullOpLogBatchAsync(databaseKey, since, limit, cancellationToken);
+        return pulled switch
         {
-            IReadOnlyList<OpLogEntry> entries => await RespondAsync(databaseKey, entries, cancellationToken),
-            StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
-        };
-    }
-
-    private async ValueTask<IResult> RespondAsync(string databaseKey, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
-    {
-        var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-        var ownMax = await engine.GetOriginMaxHlcAsync(databaseKey, config.NodeId, cancellationToken);
-        return summary switch
-        {
-            DatabaseReplicationSummary found => ownMax switch
+            OpLogBatch batch => Respond(new ReplicationPullResponse(
+                config.NodeId,
+                databaseKey,
+                batch.LastSeq,
+                batch.MaxHlc,
+                batch.HasMore,
+                batch.Entries)
             {
-                long originMax => Respond(new ReplicationPullResponse(
-                    config.NodeId,
-                    databaseKey,
-                    found.LastSeq,
-                    found.MaxHlc,
-                    entries.Count > 0 && entries[^1].Seq < found.LastSeq,
-                    entries)
-                {
-                    OriginMaxHlc = originMax,
-                    RestoreEpoch = found.RestoreEpoch,
-                    Exists = true,
-                }),
-                StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
-            },
+                OriginMaxHlc = batch.OriginMaxHlc,
+                RestoreEpoch = batch.RestoreEpoch,
+                Exists = true,
+            }),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
     }

@@ -26,8 +26,14 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
         };
     }
 
-    private async ValueTask<IResult> CheckQuotaAsync(ProjectInfo project, string name, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CheckQuotaAsync(ProjectInfo project, string? name, CancellationToken cancellationToken)
     {
+        if (name is null)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "name is required.");
+        }
+
+        using var gate = await billingStore.AcquireOwnerQuotaGateAsync(project.OwnerId, cancellationToken);
         var quota = await billingStore.CheckDatabaseQuotaAsync(project.OwnerId, project.Id, cancellationToken);
         return quota switch
         {
@@ -45,7 +51,7 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
             DatabaseInfo db => Results.Json(db, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }

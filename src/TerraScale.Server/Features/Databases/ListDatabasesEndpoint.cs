@@ -26,11 +26,21 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
 
     private async ValueTask<IResult> ListAsync(string projectId, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListDatabasesAsync(projectId, cancellationToken);
+        var parsed = CursorPagination.Parse(HttpContext.Request);
+        return parsed switch
+        {
+            PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+            PageRequest page => await ReadPageAsync(projectId, page, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> ReadPageAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
+    {
+        var res = await systemStore.ListDatabasesAsync(projectId, page, cancellationToken);
         return res switch
         {
-            IReadOnlyList<DatabaseInfo> items => Results.Json(new DatabaseListResponse(items), ServerJson.Options),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            ItemPage<DatabaseInfo> items => Results.Json(new DatabaseListResponse(items.Items, items.NextCursor), ServerJson.Options),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }

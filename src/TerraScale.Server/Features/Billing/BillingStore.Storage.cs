@@ -115,12 +115,25 @@ public sealed partial class BillingStore
             missingIsEmpty: true);
         return states switch
         {
-            List<StoredDocument> docs => docs.ToDictionary(
-                static doc => RequiredString(doc.Data, "database_key"),
-                static doc => OptionalLong(doc.Data, "raw_bytes") ?? OptionalLong(doc.Data, "compressed_bytes") ?? 0L,
-                StringComparer.Ordinal),
+            List<StoredDocument> docs => DeduplicateColdBytes(docs),
             BillingStorageError s => s,
         };
+    }
+
+    private static Dictionary<string, long> DeduplicateColdBytes(List<StoredDocument> docs)
+    {
+        var result = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (var i = 0; i < docs.Count; i++)
+        {
+            var key = RequiredString(docs[i].Data, "database_key");
+            var bytes = OptionalLong(docs[i].Data, "raw_bytes") ?? OptionalLong(docs[i].Data, "compressed_bytes") ?? 0L;
+            if (!result.TryGetValue(key, out var existing) || bytes > existing)
+            {
+                result[key] = bytes;
+            }
+        }
+
+        return result;
     }
 
     private async ValueTask<CountOutcome> SumFieldAsync(string collection, FilterNode filter, string field, CancellationToken cancellationToken)
@@ -178,8 +191,19 @@ public sealed partial class BillingStore
 
     private static long FileBytes(string path)
     {
-        var info = new FileInfo(path);
-        return info.Exists ? info.Length : 0;
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? info.Length : 0;
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private static long? OptionalLong(IReadOnlyDictionary<string, JsonElement> data, string field) =>
