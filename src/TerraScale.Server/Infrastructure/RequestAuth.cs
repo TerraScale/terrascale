@@ -38,6 +38,10 @@ public sealed class RequestAuth(SystemStore systemStore)
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
             AuthenticatedApiKey key when key.ProjectId != projectId =>
                 new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.")),
+            AuthenticatedApiKey key when MissingScope(context, key) is { } missing =>
+                new AccessDenied(
+                    StatusCodes.Status403Forbidden,
+                    new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
             AuthenticatedApiKey => await LookupProjectForAccessAsync(projectId, ownerId: null, cancellationToken),
             AuthenticatedUser user => await LookupProjectForAccessAsync(projectId, user.UserId, cancellationToken),
         };
@@ -46,6 +50,13 @@ public sealed class RequestAuth(SystemStore systemStore)
             AuthorizedProjectAccess granted => Stamp(context, granted),
             AccessDenied denied => denied,
         };
+    }
+
+    public static ApiKeyScopes? MissingScope(HttpContext context, AuthenticatedApiKey key)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var required = ApiKeyScopePolicy.Required(context.Request);
+        return (key.Scopes & required) == required ? null : required;
     }
 
     public static void MarkAuthorizedProject(HttpContext context, string projectId)
@@ -85,7 +96,10 @@ public sealed class RequestAuth(SystemStore systemStore)
     }
 
     public static IResult ErrorResult(int statusCode, string code, string message) =>
-        Results.Json(new ApiError(code, message), ServerJson.Options, statusCode: statusCode);
+        new ApiErrorResult(statusCode, code, message);
+
+    public static IResult StorageErrorResult(string detail) =>
+        new ApiErrorResult(StatusCodes.Status500InternalServerError, "storage_error", detail);
 
     public static IResult MapEngineError(CollectionNotFound nf) =>
         ErrorResult(StatusCodes.Status404NotFound, "collection_not_found", $"Collection '{nf.Name}' not found.");
@@ -106,7 +120,7 @@ public sealed class RequestAuth(SystemStore systemStore)
         ErrorResult(StatusCodes.Status409Conflict, "foreign_key_violation", fk.Detail);
 
     public static IResult MapEngineError(StorageFailure s) =>
-        ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Detail);
+        StorageErrorResult(s.Detail);
 
     private async ValueTask<ProjectAccessOutcome> LookupProjectForAccessAsync(
         string projectId,

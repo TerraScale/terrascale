@@ -56,7 +56,7 @@ public static class CursorPagination
 
     private static int? DecodeOffset(string cursor)
     {
-        if (cursor.Length > 64)
+        if (cursor.Length > 64 || !Base64Url.IsValid(cursor))
         {
             return null;
         }

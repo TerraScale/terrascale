@@ -22,7 +22,7 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AccessDenied denied => OwnerSessionAccess.Denied(denied),
             OwnerSessionGranted => await RevokeAsync(projectId, keyId, cancellationToken),
         };
     }
@@ -34,7 +34,7 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         {
             bool => Results.Json(new DeletedResponse(keyId), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "key_not_found", nf.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }

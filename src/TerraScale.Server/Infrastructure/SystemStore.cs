@@ -68,6 +68,7 @@ public sealed partial class SystemStore(
                 new FieldDefinition("prefix", FieldType.Text, Required: true),
                 new FieldDefinition("key_hash", FieldType.Text, Required: true, Unique: true),
             ]), cancellationToken);
+        await EnsureApiKeyLifecycleFieldsAsync(cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             DatabasesCol,
@@ -208,23 +209,7 @@ public sealed partial class SystemStore(
     {
         if (token.StartsWith("ts_key_", StringComparison.Ordinal))
         {
-            var keyQuery = await engine.QueryAsync(
-                SystemDb,
-                ApiKeysCol,
-                new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "key_hash", ToElement(tokenHash)), Limit: 1),
-                cancellationToken);
-            return keyQuery switch
-            {
-                QueryResponse resp when resp.Items.Count == 1 => new AuthenticatedApiKey(
-                    resp.Items[0].Id,
-                    GetString(resp.Items[0], "project_id"),
-                    GetString(resp.Items[0], "name"),
-                    ApiKeyScopes.All),
-                QueryResponse => new UnauthorizedCaller("Invalid API key."),
-                CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
-                EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
-                StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
-            };
+            return await AuthenticateApiKeyAsync(tokenHash, cancellationToken);
         }
 
         var sessQuery = await engine.QueryAsync(
