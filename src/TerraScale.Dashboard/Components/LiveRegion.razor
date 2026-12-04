@@ -1,0 +1,55 @@
+<div class="live-region @Class" data-live-region="@Id">
+    <div id="@Id" class="live-region-body" aria-live="polite">@ChildContent</div>
+    @if (StreamUrl is { Length: > 0 })
+    {
+        <div class="live-region-link" hidden data-init="@StreamExpression" data-indicator="@IndicatorSignal"></div>
+    }
+    @if (PollAttributes is { } poll)
+    {
+        <div class="live-region-poll" @attributes="poll"></div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? StreamUrl { get; set; }
+
+    [Parameter]
+    public TimeSpan? PollFallback { get; set; }
+
+    [Parameter]
+    public string? PollUrl { get; set; }
+
+    [Parameter]
+    public string IndicatorSignal { get; set; } = DashboardTabs.LiveSignal;
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string StreamExpression =>
+        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retryInterval: 1500, retryScaler: 2, retryMaxWaitMs: 30000, retryMaxCount: 1000}})";
+
+    private Dictionary<string, object>? PollAttributes
+    {
+        get
+        {
+            if (PollFallback is not { } interval || PollUrl is not { Length: > 0 } url || interval <= TimeSpan.Zero)
+            {
+                return null;
+            }
+
+            var seconds = Math.Max(1, (int)Math.Round(interval.TotalSeconds));
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["hidden"] = true,
+                [$"data-on-interval__duration.{seconds.ToString(CultureInfo.InvariantCulture)}s"] = $"@get({DashboardJson.JsString(url)})",
+            };
+        }
+    }
+}

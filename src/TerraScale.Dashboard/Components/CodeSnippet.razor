@@ -1,0 +1,27 @@
+<div class="code-snippet" id="@Id" data-language="@Language">
+    <div class="code-header">
+        <span class="code-title">@Title</span>
+        <span class="row">
+            <span class="badge badge-muted mono">@Language</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-on:click="@CopyExpression">Copy</button>
+        </span>
+    </div>
+    <pre class="code-block"><code>@Code</code></pre>
+</div>
+
+@code {
+    private const string CopyExpression =
+        "navigator.clipboard && navigator.clipboard.writeText(el.closest('.code-snippet').querySelector('code').textContent).then(() => { el.textContent = 'Copied'; })";
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Language { get; set; } = "text";
+
+    [Parameter]
+    public string? Id { get; set; }
+}

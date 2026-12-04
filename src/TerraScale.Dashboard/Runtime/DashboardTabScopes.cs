@@ -1,0 +1,66 @@
+using TerraScale.Endpoints.Datastar;
+
+namespace TerraScale.Dashboard.Runtime;
+
+public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Client, DashboardTab Tab, string? ProjectId)
+{
+    public string RequireProjectId => ProjectId ?? string.Empty;
+
+    public string PageUrl => DashboardTabs.PageUrl(Tab.Key, ProjectId);
+
+    public string FragmentUrl => DashboardTabs.FragmentUrl(Tab.Key, ProjectId);
+
+    public string StreamUrl => DashboardTabs.StreamUrl(Tab.Key, ProjectId);
+
+    public string ActionUrl(string action) => DashboardTabs.ActionUrl(Tab.Key, action, ProjectId);
+}
+
+public readonly record struct DashboardUnknownTab(string Key);
+
+public readonly union DashboardTabScopeOutcome(DashboardTabScope, DashboardAnonymous, DashboardUnavailable, DashboardUnknownTab);
+
+public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFactory sdk)
+{
+    public const string ProjectQuery = "projectId";
+
+    public async ValueTask<DashboardTabScopeOutcome> ResolveAsync(HttpContext context, string tabKey, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (DashboardTabs.Find(tabKey) is not { } tab)
+        {
+            return new DashboardUnknownTab(tabKey);
+        }
+
+        var outcome = await session.ResolveAsync(context, cancellationToken);
+        return outcome switch
+        {
+            DashboardUser user => new DashboardTabScope(user, sdk.ForToken(context, user.Token), tab, ProjectIdOf(context)),
+            DashboardAnonymous anonymous => anonymous,
+            DashboardUnavailable unavailable => unavailable,
+        };
+    }
+
+    public async ValueTask<DatastarResponse> RespondAsync(
+        HttpContext context,
+        string tabKey,
+        Func<DashboardTabScope, ValueTask<DatastarResponse>> onScope,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(onScope);
+        var outcome = await ResolveAsync(context, tabKey, cancellationToken);
+        return outcome switch
+        {
+            DashboardTabScope scope => await onScope(scope),
+            DashboardAnonymous => DashboardResponses.SignInRedirect(DashboardTabs.PageUrl(tabKey, ProjectIdOf(context))),
+            DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable),
+            DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view"),
+        };
+    }
+
+    public static string? ProjectIdOf(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var requested = DashboardUrls.Query(context, ProjectQuery);
+        return requested.Length > 0 ? requested : DashboardCookies.Read(context, DashboardCookies.Project);
+    }
+}

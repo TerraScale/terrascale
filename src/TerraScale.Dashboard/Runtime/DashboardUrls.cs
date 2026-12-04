@@ -1,0 +1,45 @@
+namespace TerraScale.Dashboard.Runtime;
+
+public static class DashboardUrls
+{
+    public const string AppHome = "/app";
+    public const string Login = "/login";
+    public const string Register = "/register";
+    public const string Logout = "/logout";
+    public const string ApiDocs = "/api/docs";
+
+    public static string SafeNext(string? raw, string fallback = AppHome) =>
+        raw is { Length: > 0 and <= 2048 }
+            && raw[0] == '/'
+            && (raw.Length == 1 || (raw[1] != '/' && raw[1] != '\\'))
+            && !raw.Contains('\\', StringComparison.Ordinal)
+            && raw.AsSpan().IndexOfAny('\r', '\n') < 0
+            ? raw
+            : fallback;
+
+    public static string WithNext(string path, string next) =>
+        string.Equals(next, AppHome, StringComparison.Ordinal) ? path : $"{path}?next={Uri.EscapeDataString(next)}";
+
+    public static string LoginFor(string next) => $"{Login}?next={Uri.EscapeDataString(SafeNext(next))}";
+
+    public static string SocialStart(string provider, string next) =>
+        $"/auth/social/{Uri.EscapeDataString(provider)}/start?next={Uri.EscapeDataString(SafeNext(next))}";
+
+    public static string CurrentPathAndQuery(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Request.Path.Value + context.Request.QueryString.Value;
+    }
+
+    public static string Query(HttpContext context, string key)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Request.Query.TryGetValue(key, out var values) && values.Count > 0 && values[0] is { } text ? text : string.Empty;
+    }
+
+    public static string Route(HttpContext context, string key)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Request.RouteValues.TryGetValue(key, out var value) && value?.ToString() is { } text ? text : string.Empty;
+    }
+}

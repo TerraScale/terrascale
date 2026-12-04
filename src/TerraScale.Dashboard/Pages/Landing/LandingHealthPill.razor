@@ -1,0 +1,10 @@
+<a class="status-pill status-@Health.Tone" href="/app/health" title="@($"Checked {DashboardFormat.Time(Health.CheckedAt)}")">
+    <span class="live-dot" aria-hidden="true"></span>
+    <span class="status-pill-label">@Health.Label</span>
+    <span class="status-pill-meta mono">@Health.Region · @Health.Node</span>
+</a>
+
+@code {
+    [Parameter, EditorRequired]
+    public LandingHealth Health { get; set; } = default!;
+}

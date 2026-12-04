@@ -1,0 +1,9 @@
+<AuthLayout PageTitle="Authorization error · TerraScale" Heading="Authorization request invalid">
+    <ErrorBanner Message="@Message" Tone="@DashboardTones.Danger" />
+    <a class="btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Back to console</a>
+</AuthLayout>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Message { get; set; } = string.Empty;
+}

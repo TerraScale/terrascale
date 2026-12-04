@@ -1,0 +1,40 @@
+<div class="stat-card stat-@Tone" id="@Id">
+    <span class="stat-label">@Label</span>
+    <strong class="stat-value">@Value</strong>
+    @if (Subtitle is { Length: > 0 })
+    {
+        <span class="stat-sub">@Subtitle</span>
+    }
+    @if (Ratio is { } ratio)
+    {
+        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@Percent(ratio)">
+            <div class="progress-bar @ProgressTone(ratio)" style="@($"width: {Percent(ratio)}%")"></div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Value { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Subtitle { get; set; }
+
+    [Parameter]
+    public string Tone { get; set; } = DashboardTones.Muted;
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public double? Ratio { get; set; }
+
+    private static string Percent(double ratio) =>
+        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string ProgressTone(double ratio) =>
+        ratio >= 0.9d ? DashboardTones.Danger : ratio >= 0.7d ? DashboardTones.Warn : DashboardTones.Ok;
+}

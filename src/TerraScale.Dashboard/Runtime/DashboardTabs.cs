@@ -1,0 +1,62 @@
+namespace TerraScale.Dashboard.Runtime;
+
+public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped);
+
+public static class DashboardTabs
+{
+    public const string DefaultKey = "projects";
+    public const string TargetId = "ts-tab";
+    public const string TargetSelector = "#ts-tab";
+    public const string ToastId = "ts-toast";
+    public const string ToastSelector = "#ts-toast";
+    public const string ModalId = "ts-modal";
+    public const string ModalSelector = "#ts-modal";
+    public const string LiveSignal = "tsLive";
+    public const string WorkspaceSection = "Workspace";
+    public const string PlatformSection = "Platform";
+
+    public static IReadOnlyList<DashboardTab> All { get; } =
+    [
+        new("projects", "Projects", WorkspaceSection, "▦", "Create projects, switch context and review ownership.", false),
+        new("databases", "Databases & Schema", WorkspaceSection, "⛁", "Schema-full, hybrid and schemaless collections with relations and indexes.", true),
+        new("explorer", "Document Explorer", WorkspaceSection, "⌕", "Query, insert, edit and delete documents through the SDK.", true),
+        new("files", "Files", WorkspaceSection, "⧉", "Buckets and objects stored in TerraScale object storage.", true),
+        new("keys", "API Keys & OAuth", WorkspaceSection, "⚿", "Project API keys and OAuth applications.", true),
+        new("billing", "Billing & Usage", PlatformSection, "◈", "Plans, subscription status and project usage against limits.", true),
+        new("analytics", "Analytics", PlatformSection, "◔", "Request volume, latency and error rates per project.", true),
+        new("webhooks", "Webhooks", PlatformSection, "⇄", "Signed event deliveries to your endpoints.", true),
+        new("health", "Discovery & Health", PlatformSection, "♥", "Cluster regions, node health and discovery endpoints.", false),
+    ];
+
+    public static DashboardTab Default => All[0];
+
+    public static DashboardTab? Find(string? key)
+    {
+        if (key is not { Length: > 0 })
+        {
+            return null;
+        }
+
+        foreach (var tab in All)
+        {
+            if (string.Equals(tab.Key, key, StringComparison.Ordinal))
+            {
+                return tab;
+            }
+        }
+
+        return null;
+    }
+
+    public static string PageUrl(string tab, string? projectId) => WithProject($"/app/{Uri.EscapeDataString(tab)}", projectId);
+
+    public static string FragmentUrl(string tab, string? projectId) => WithProject($"/app/_/tabs/{Uri.EscapeDataString(tab)}", projectId);
+
+    public static string StreamUrl(string tab, string? projectId) => WithProject($"/app/_/stream/{Uri.EscapeDataString(tab)}", projectId);
+
+    public static string ActionUrl(string tab, string action, string? projectId) =>
+        WithProject($"/app/_/{Uri.EscapeDataString(tab)}/{Uri.EscapeDataString(action)}", projectId);
+
+    private static string WithProject(string path, string? projectId) =>
+        projectId is { Length: > 0 } ? $"{path}?projectId={Uri.EscapeDataString(projectId)}" : path;
+}

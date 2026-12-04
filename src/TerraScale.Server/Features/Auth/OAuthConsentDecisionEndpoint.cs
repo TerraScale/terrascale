@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.WebUtilities;
 using TerraScale.Endpoints;
-using TerraScale.Server.Features.Web.Auth;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -25,7 +24,7 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        OAuthConsentPageEndpoint.ApplyFrameProtection(HttpContext);
+        OAuthFrameProtection.Apply(HttpContext);
         if (!HttpContext.Request.HasFormContentType)
         {
             return Invalid("invalid_request", "The consent decision must be submitted as a form.");

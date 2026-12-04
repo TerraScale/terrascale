@@ -1,0 +1,48 @@
+<AuthLayout PageTitle="Authorize application · TerraScale" Heading="@($"Authorize {View.ClientName}")" Subtitle="This application is requesting access to your TerraScale account.">
+    <div class="consent-meta">
+        <span>Signed in as <strong class="text-secondary">@User.DisplayName</strong> · @User.Email</span>
+        <span>Application <strong>@View.ClientName</strong> <span class="mono">@View.ClientId</span></span>
+        <span>Redirects to @if (RedirectHost is { } host)
+            {
+                <span class="mono">@host</span>
+            }
+            else
+            {
+                <span class="text-danger">an invalid redirect URI</span>
+            }</span>
+    </div>
+    <ul class="consent-scopes">
+        @foreach (var scope in View.Scopes)
+        {
+            <li class="consent-scope-item"><div><strong>@scope</strong><span>@Describe(scope)</span></div></li>
+        }
+    </ul>
+    <form class="stack-sm" method="post" action="/oauth/consent">
+        <input type="hidden" name="request" value="@View.RequestToken" />
+        <input type="hidden" name="csrf_token" value="@View.CsrfToken" />
+        <button type="submit" class="btn btn-primary btn-block" name="decision" value="approve">Authorize application</button>
+        <button type="submit" class="btn btn-ghost btn-block" name="decision" value="deny">Deny access</button>
+    </form>
+</AuthLayout>
+
+@code {
+    private static readonly Dictionary<string, string> ScopeDescriptions = new(StringComparer.Ordinal)
+    {
+        ["openid"] = "Confirm your TerraScale identity",
+        ["profile"] = "Read your name",
+        ["email"] = "Read your email address and whether it is verified",
+        ["offline_access"] = "Stay signed in when you are not using the app",
+    };
+
+    [Parameter, EditorRequired]
+    public DashboardUser User { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public OAuthConsentView View { get; set; } = default!;
+
+    private string? RedirectHost =>
+        Uri.TryCreate(View.RedirectUri, UriKind.Absolute, out var uri) && uri.Authority.Length > 0 ? uri.Authority : null;
+
+    private static string Describe(string scope) =>
+        ScopeDescriptions.TryGetValue(scope, out var description) ? description : "Access granted for this permission";
+}

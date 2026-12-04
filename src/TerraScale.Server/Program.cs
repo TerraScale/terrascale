@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using TerraScale.Dashboard;
+using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server;
@@ -15,7 +17,12 @@ using TerraScale.Server.Infrastructure.ObjectStorage;
 
 var config = ServerConfig.FromEnvironment();
 
-var builder = WebApplication.CreateSlimBuilder(args);
+var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory,
+});
+builder.WebHost.UseStaticWebAssets();
 builder.AddTerraScaleTelemetry(config);
 builder.WebHost.UseUrls($"http://0.0.0.0:{config.Port}");
 
@@ -55,6 +62,16 @@ builder.Services.AddTerraScaleEndpoints(options =>
     options.Version = "terrascale";
     options.ScalarRoute = "/api/docs";
 });
+builder.Services.AddTerraScaleDashboard(DashboardOptions.ForLoopback(
+    config.Port,
+    config.PublicUrl,
+    config.Region,
+    config.Node,
+    config.Google.IsConfigured,
+    config.GitHub.IsConfigured,
+    config.Stripe.IsConfigured));
+builder.Services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();
+builder.Services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
 
 var app = builder.Build();
 
@@ -84,6 +101,7 @@ app.UseTerraScaleAnalytics();
 app.UseTerraScaleSecurity();
 app.UseTerraScaleReplication();
 app.UseTerraScaleRealtime();
+app.MapStaticAssets();
 app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();
 

@@ -1,0 +1,123 @@
+<DocumentShell Title="@($"{Tab.Label} · TerraScale Console")" BodyClass="app-page">
+    <div class="app-shell" data-signals="@Signals">
+        <aside class="sidebar">
+            <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="/assets/logo-terrascale-white.svg" alt="TerraScale" /></a>
+            <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")">
+                <label class="field-label" for="ts-project">Project</label>
+                @if (Projects.Count == 0)
+                {
+                    <span class="muted sidebar-empty">No projects yet</span>
+                }
+                else
+                {
+                    <select id="ts-project" name="projectId" class="select" data-on:change="el.form.submit()">
+                        @foreach (var project in Projects)
+                        {
+                            <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
+                        }
+                    </select>
+                    <noscript><button type="submit" class="btn btn-secondary btn-sm">Switch</button></noscript>
+                }
+            </form>
+            <nav class="sidebar-nav" aria-label="Console">
+                @foreach (var section in Sections)
+                {
+                    <div class="sidebar-section">@section</div>
+                    @foreach (var item in DashboardTabs.All.Where(t => t.Section == section))
+                    {
+                        <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)">
+                            <span class="nav-icon" aria-hidden="true">@item.Icon</span>
+                            <span>@item.Label</span>
+                        </a>
+                    }
+                }
+            </nav>
+            <div class="sidebar-footer">
+                <div class="user-chip">
+                    <span class="avatar" aria-hidden="true">@User.Initials</span>
+                    <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
+                </div>
+                <form method="post" action="@DashboardUrls.Logout">
+                    <button type="submit" class="btn btn-ghost btn-sm btn-block">Sign out</button>
+                </form>
+                <span class="badge badge-muted mono">@Options.Region · @Options.Node</span>
+            </div>
+        </aside>
+        <main id="ts-main" class="workspace" data-tab="@Tab.Key">
+            <header class="workspace-header">
+                <div>
+                    <h1 class="workspace-title">@Tab.Label</h1>
+                    <p class="workspace-sub">@Tab.Description</p>
+                </div>
+                <div class="row">
+                    @if (ActiveProject is { } active)
+                    {
+                        <span class="badge badge-accent mono" title="Active project">@active.Name · @active.Id</span>
+                    }
+                    <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
+                        <span class="live-dot" aria-hidden="true"></span>
+                        <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : 'Connecting…'")">Connecting…</span>
+                    </span>
+                </div>
+            </header>
+            <div class="workspace-body">
+                <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
+                @if (Tab.ProjectScoped && ActiveProject is null)
+                {
+                    <EmptyState Title="Select or create a project" Message="This view works on a single project. Create one from Projects to get started." Icon="▦">
+                        <a class="btn btn-primary btn-sm" href="@DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)">Open Projects</a>
+                    </EmptyState>
+                }
+                else
+                {
+                    <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId)">
+                        <div class="tab-loading" aria-busy="true">
+                            <div class="skeleton skeleton-title"></div>
+                            <div class="grid-3">
+                                <div class="skeleton skeleton-card"></div>
+                                <div class="skeleton skeleton-card"></div>
+                                <div class="skeleton skeleton-card"></div>
+                            </div>
+                            <div class="skeleton skeleton-table"></div>
+                        </div>
+                    </LiveRegion>
+                }
+            </div>
+        </main>
+    </div>
+    <Toast />
+    <div id="@DashboardTabs.ModalId"></div>
+</DocumentShell>
+
+@code {
+    private static readonly string[] Sections = [DashboardTabs.WorkspaceSection, DashboardTabs.PlatformSection];
+
+    [Parameter, EditorRequired]
+    public DashboardUser User { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DashboardOptions Options { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DashboardTab Tab { get; set; } = DashboardTabs.Default;
+
+    [Parameter]
+    public IReadOnlyList<ProjectInfo> Projects { get; set; } = [];
+
+    [Parameter]
+    public string? ActiveProjectId { get; set; }
+
+    [Parameter]
+    public DashboardError? ProjectsError { get; set; }
+
+    private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
+
+    private string Signals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        [DashboardTabs.LiveSignal] = false,
+        ["projectId"] = ActiveProjectId ?? string.Empty,
+        ["tab"] = Tab.Key,
+    });
+
+    private string NavClass(DashboardTab item) => item.Key == Tab.Key ? "nav-item active" : "nav-item";
+}

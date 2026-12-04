@@ -9,6 +9,7 @@
     <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
     <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../TerraScale.Engine/TerraScale.Engine.csproj" />
+    <ProjectReference Include="../TerraScale.Dashboard/TerraScale.Dashboard.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Geralt" />
@@ -19,9 +20,5 @@
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="Stripe.net" />
     <PackageReference Include="Sentry.AspNetCore" />
-  </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="../../assets/logos/logo-icon-blue.svg" LogicalName="TerraScale.Server.Assets.logo-icon-blue.svg" />
-    <EmbeddedResource Include="../../assets/logos/logo-terrascale-white.svg" LogicalName="TerraScale.Server.Assets.logo-terrascale-white.svg" />
   </ItemGroup>
 </Project>

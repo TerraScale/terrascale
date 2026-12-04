@@ -1,0 +1,27 @@
+<div class="stack-lg tab-pending" data-tab="@Tab.Key">
+    <SectionHeader Title="@Tab.Label" Subtitle="@Tab.Description" Kicker="Console" />
+    <div class="grid-3">
+        <StatCard Label="Project" Value="@(ProjectId is { Length: > 0 } id ? id : "All projects")" Subtitle="Context for this view" Tone="@DashboardTones.Accent" />
+        <StatCard Label="Live channel" Value="Connected" Subtitle="@($"Rendered {DashboardFormat.Time(RenderedAt)}")" Tone="@DashboardTones.Ok" Id="ts-tab-live" />
+        <StatCard Label="Last change" Value="@(LastEvent?.Kind ?? "Waiting")" Subtitle="@LastEventDetail" Tone="@DashboardTones.Muted" />
+    </div>
+    <EmptyState Title="@($"{Tab.Label} is loading on the TerraScale SDK")" Message="This workspace view streams live updates from your project. Its full controls arrive with the next console release." Icon="@Tab.Icon" />
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardTab Tab { get; set; } = DashboardTabs.Default;
+
+    [Parameter]
+    public string? ProjectId { get; set; }
+
+    [Parameter]
+    public DateTimeOffset RenderedAt { get; set; }
+
+    [Parameter]
+    public DashboardLiveEvent? LastEvent { get; set; }
+
+    private string LastEventDetail => LastEvent is { } live
+        ? string.Join(" · ", new[] { live.Database, live.Collection }.Where(static part => part is { Length: > 0 }))
+        : "No changes since this view opened";
+}

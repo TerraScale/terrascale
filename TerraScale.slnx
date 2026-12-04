@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/TerraScale.Dashboard/TerraScale.Dashboard.csproj" />
     <Project Path="src/TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
     <Project Path="src/TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" />
     <Project Path="src/TerraScale.Engine/TerraScale.Engine.csproj" />

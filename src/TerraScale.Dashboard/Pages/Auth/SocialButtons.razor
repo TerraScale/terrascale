@@ -1,0 +1,27 @@
+<div class="social-grid">
+    @if (Options.GoogleEnabled)
+    {
+        <a class="btn btn-secondary btn-social" href="@DashboardUrls.SocialStart("google", Next)">Continue with Google</a>
+    }
+    else
+    {
+        <span class="btn btn-secondary btn-social" aria-disabled="true" title="Google sign-in is not configured on this server">Continue with Google</span>
+    }
+    @if (Options.GitHubEnabled)
+    {
+        <a class="btn btn-secondary btn-social" href="@DashboardUrls.SocialStart("github", Next)">Continue with GitHub</a>
+    }
+    else
+    {
+        <span class="btn btn-secondary btn-social" aria-disabled="true" title="GitHub sign-in is not configured on this server">Continue with GitHub</span>
+    }
+</div>
+<div class="auth-divider">or</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardOptions Options { get; set; } = default!;
+
+    [Parameter]
+    public string Next { get; set; } = DashboardUrls.AppHome;
+}

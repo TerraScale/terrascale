@@ -1,0 +1,49 @@
+@if (Error is { } error)
+{
+    <div class="alert alert-@error.Tone error-banner" role="alert" id="@Id">
+        <div class="stack-sm">
+            <strong>@error.Title</strong>
+            <span>@error.Message</span>
+            @if (error.RequestId is { Length: > 0 } requestId)
+            {
+                <span class="muted mono error-request">Request @requestId · @error.Code</span>
+            }
+        </div>
+        @if (RetryUrl is { Length: > 0 })
+        {
+            <a class="btn btn-secondary btn-sm" href="@RetryUrl">Retry</a>
+        }
+    </div>
+}
+else if (Message is { Length: > 0 })
+{
+    <div class="alert alert-@Tone error-banner" role="alert" id="@Id">
+        <div class="stack-sm">
+            @if (Title is { Length: > 0 })
+            {
+                <strong>@Title</strong>
+            }
+            <span>@Message</span>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public DashboardError? Error { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? Message { get; set; }
+
+    [Parameter]
+    public string Tone { get; set; } = DashboardTones.Danger;
+
+    [Parameter]
+    public string? RetryUrl { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+}

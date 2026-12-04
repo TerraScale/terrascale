@@ -1,0 +1,27 @@
+<DocumentShell Title="@PageTitle" BodyClass="auth-page">
+    <main class="auth-shell">
+        <div class="auth-card">
+            <a class="auth-brand" href="/"><img src="/assets/logo-terrascale-white.svg" alt="TerraScale" /></a>
+            <h1 class="auth-title">@Heading</h1>
+            @if (Subtitle is { Length: > 0 })
+            {
+                <p class="auth-sub">@Subtitle</p>
+            }
+            @ChildContent
+        </div>
+    </main>
+</DocumentShell>
+
+@code {
+    [Parameter, EditorRequired]
+    public string PageTitle { get; set; } = "TerraScale";
+
+    [Parameter, EditorRequired]
+    public string Heading { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Subtitle { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

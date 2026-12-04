@@ -1,0 +1,26 @@
+<div id="@DashboardTabs.ToastId" class="toast-region" aria-live="polite">
+    @if (Message is { Length: > 0 })
+    {
+        <div class="toast toast-@Tone" role="status">
+            <div class="toast-body">
+                @if (Title is { Length: > 0 })
+                {
+                    <strong>@Title</strong>
+                }
+                <span>@Message</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" data-on:click="el.closest('.toast').remove()">Dismiss</button>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string Tone { get; set; } = DashboardTones.Info;
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? Message { get; set; }
+}

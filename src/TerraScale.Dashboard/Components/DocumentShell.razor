@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>@Title</title>
+    <meta name="description" content="@Description" />
+    <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/site.css" />
+    <link rel="stylesheet" href="/console.css" />
+    <link rel="stylesheet" href="/components.css" />
+    <script type="module" src="/datastar.js"></script>
+    @HeadContent
+</head>
+<body class="@BodyClass">
+    @ChildContent
+</body>
+</html>
+
+@code {
+    [Parameter]
+    public string Title { get; set; } = "TerraScale";
+
+    [Parameter]
+    public string Description { get; set; } = "TerraScale is a hybrid document and SQL platform with schema-full collections, relations, files, auth and realtime.";
+
+    [Parameter]
+    public string? BodyClass { get; set; }
+
+    [Parameter]
+    public RenderFragment? HeadContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

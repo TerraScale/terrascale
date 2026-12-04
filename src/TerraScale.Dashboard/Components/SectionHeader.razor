@@ -1,0 +1,34 @@
+<header class="section-header" id="@Id">
+    <div class="section-header-text">
+        @if (Kicker is { Length: > 0 })
+        {
+            <span class="section-kicker">@Kicker</span>
+        }
+        <h2 class="section-header-title">@Title</h2>
+        @if (Subtitle is { Length: > 0 })
+        {
+            <p class="section-header-sub">@Subtitle</p>
+        }
+    </div>
+    @if (Actions is not null)
+    {
+        <div class="section-header-actions">@Actions</div>
+    }
+</header>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Subtitle { get; set; }
+
+    [Parameter]
+    public string? Kicker { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public RenderFragment? Actions { get; set; }
+}
