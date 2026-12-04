@@ -107,6 +107,9 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         "X-TerraScale-Sha256",
         "Content-Disposition",
         "ETag",
+        "Last-Modified",
+        "Content-Range",
+        "Accept-Ranges",
     ];
 
     private const string NoStore = "no-store";
