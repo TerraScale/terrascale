@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -24,9 +25,31 @@ public readonly record struct OpenedBlob(Stream Content, long Length, byte[] Hea
 
 public readonly union OpenBlobOutcome(OpenedBlob, BlobNotFound, BlobInvalidKey, BlobIoFailure);
 
-public sealed class FileBlobStore(ServerConfig config)
+public readonly record struct StagedBlob(string Path, long SizeBytes, string Sha256);
+
+public readonly union StageBlobOutcome(StagedBlob, BlobTooLarge, BlobInvalidKey, BlobIoFailure);
+
+public readonly record struct BlobBackup(string Path, long SizeBytes);
+
+public readonly record struct BlobAbsent(string Key);
+
+public readonly union BackupBlobOutcome(BlobBackup, BlobAbsent, BlobInvalidKey, BlobIoFailure);
+
+public readonly record struct BlobPromoted(string Key, long SizeBytes);
+
+public readonly union PromoteBlobOutcome(BlobPromoted, BlobInvalidKey, BlobIoFailure);
+
+public sealed class FileBlobStore(ServerConfig config, TimeProvider timeProvider) : IDisposable
 {
+    private const int CopyBufferBytes = 81920;
+
     private readonly string _root = Path.Combine(config.DataDirectory, "files");
+    private readonly KeyedGatePool _objectGates = new();
+
+    public void Dispose() => _objectGates.Dispose();
+
+    public ValueTask<GateLease> AcquireObjectGateAsync(string projectId, string bucket, string key, CancellationToken cancellationToken) =>
+        _objectGates.AcquireAsync($"{projectId}/{bucket}/{key}", cancellationToken);
 
     public async ValueTask<WriteBlobOutcome> WriteAsync(
         string projectId,
@@ -62,43 +85,66 @@ public sealed class FileBlobStore(ServerConfig config)
         long maxBytes,
         CancellationToken cancellationToken)
     {
+        var staged = await StageAsync(projectId, bucket, key, content, maxBytes, cancellationToken);
+        return staged switch
+        {
+            StagedBlob blob => Promote(projectId, bucket, key, blob) switch
+            {
+                BlobPromoted => new BlobWritten(key, blob.SizeBytes, blob.Sha256),
+                BlobInvalidKey invalid => invalid,
+                BlobIoFailure io => io,
+            },
+            BlobTooLarge tooLarge => tooLarge,
+            BlobInvalidKey invalid => invalid,
+            BlobIoFailure io => io,
+        };
+    }
+
+    public async ValueTask<StageBlobOutcome> StageAsync(
+        string projectId,
+        string bucket,
+        string key,
+        Stream content,
+        long maxBytes,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(content);
         if (!TryResolvePath(projectId, bucket, key, out var path))
         {
             return new BlobInvalidKey("Invalid object key.");
         }
 
-        var tempPath = $"{path}.{Ulid.NewUlid()}.tmp";
+        var tempPath = TempPathFor(path, "stage");
+        var keep = false;
         try
         {
-            var dir = Path.GetDirectoryName(path);
-            if (dir is not null)
+            if (Path.GetDirectoryName(path) is { } dir)
             {
                 Directory.CreateDirectory(dir);
             }
 
             long totalBytes = 0;
-            string hashHex;
-            await using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            await using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, CopyBufferBytes, useAsync: true))
             using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
-                var buffer = new byte[81920];
+                var buffer = new byte[CopyBufferBytes];
                 int read;
                 while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
                 {
-                    totalBytes += read;
-                    if (totalBytes > maxBytes)
+                    if (read > maxBytes - totalBytes)
                     {
                         return new BlobTooLarge(maxBytes);
                     }
 
+                    totalBytes += read;
                     await fs.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     sha.AppendData(buffer, 0, read);
                 }
-                hashHex = Convert.ToHexStringLower(sha.GetCurrentHash());
-            }
 
-            File.Move(tempPath, path, overwrite: true);
-            return new BlobWritten(key, totalBytes, hashHex);
+                await fs.FlushAsync(cancellationToken);
+                keep = true;
+                return new StagedBlob(tempPath, totalBytes, Convert.ToHexStringLower(sha.GetCurrentHash()));
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -106,9 +152,93 @@ public sealed class FileBlobStore(ServerConfig config)
         }
         finally
         {
-            DeleteTempQuietly(tempPath);
+            if (!keep)
+            {
+                DeleteTempQuietly(tempPath);
+            }
         }
     }
+
+    public PromoteBlobOutcome Promote(string projectId, string bucket, string key, StagedBlob staged)
+    {
+        if (!TryResolvePath(projectId, bucket, key, out var path) || !IsTempFor(path, staged.Path))
+        {
+            DeleteTempQuietly(staged.Path);
+            return new BlobInvalidKey("Invalid object key.");
+        }
+
+        try
+        {
+            File.Move(staged.Path, path, overwrite: true);
+            return new BlobPromoted(key, staged.SizeBytes);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DeleteTempQuietly(staged.Path);
+            return new BlobIoFailure(ex.Message);
+        }
+    }
+
+    public PromoteBlobOutcome Restore(string projectId, string bucket, string key, BlobBackup backup) =>
+        Promote(projectId, bucket, key, new StagedBlob(backup.Path, backup.SizeBytes, string.Empty));
+
+    public bool Exists(string projectId, string bucket, string key) =>
+        TryResolvePath(projectId, bucket, key, out var path) && File.Exists(path);
+
+    public async ValueTask<BackupBlobOutcome> BackupAsync(string projectId, string bucket, string key, CancellationToken cancellationToken)
+    {
+        if (!TryResolvePath(projectId, bucket, key, out var path))
+        {
+            return new BlobInvalidKey("Invalid object key.");
+        }
+
+        if (!File.Exists(path))
+        {
+            return new BlobAbsent(key);
+        }
+
+        var backupPath = TempPathFor(path, "bak");
+        var keep = false;
+        try
+        {
+            await using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferBytes, useAsync: true))
+            await using (var target = new FileStream(backupPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, CopyBufferBytes, useAsync: true))
+            {
+                await source.CopyToAsync(target, CopyBufferBytes, cancellationToken);
+                await target.FlushAsync(cancellationToken);
+                keep = true;
+                return new BlobBackup(backupPath, target.Length);
+            }
+        }
+        catch (FileNotFoundException)
+        {
+            return new BlobAbsent(key);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new BlobIoFailure(ex.Message);
+        }
+        finally
+        {
+            if (!keep)
+            {
+                DeleteTempQuietly(backupPath);
+            }
+        }
+    }
+
+    public static Stream OpenTemp(string tempPath) =>
+        new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferBytes, useAsync: true);
+
+    public static void DiscardTemp(string tempPath) => DeleteTempQuietly(tempPath);
+
+    private string TempPathFor(string path, string kind) =>
+        $"{path}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.{kind}.tmp";
+
+    private static bool IsTempFor(string path, string tempPath) =>
+        tempPath.StartsWith(path + ".", StringComparison.Ordinal)
+        && tempPath.EndsWith(".tmp", StringComparison.Ordinal)
+        && string.Equals(Path.GetDirectoryName(tempPath), Path.GetDirectoryName(path), StringComparison.Ordinal);
 
     public async ValueTask<OpenBlobOutcome> OpenReadWithHeadAsync(
         string projectId,

@@ -12,6 +12,7 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStor
         AuthenticateInHandler();
         Tags("Files");
         Produces<BucketListResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -21,16 +22,20 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStor
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ListAsync(projectId, cancellationToken),
+            AuthorizedProjectAccess => CursorPagination.Parse(HttpContext.Request) switch
+            {
+                PageRequest page => await ListAsync(projectId, page, cancellationToken),
+                PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+            },
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string projectId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListBucketsAsync(projectId, cancellationToken);
+        var res = await systemStore.ListBucketsAsync(projectId, page, cancellationToken);
         return res switch
         {
-            IReadOnlyList<BucketInfo> items => Results.Json(new BucketListResponse(items), ServerJson.Options),
+            BucketPage listed => Results.Json(new BucketListResponse(listed.Items, listed.NextCursor), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
