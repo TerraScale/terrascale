@@ -5,7 +5,7 @@ using System.Xml;
 
 namespace TerraScale.Server.Infrastructure.ObjectStorage;
 
-public sealed class S3ObjectClient : IDisposable
+public sealed partial class S3ObjectClient : IDisposable
 {
     public const long SignedPayloadMaxBytes = 32L * 1024 * 1024;
 
@@ -40,7 +40,7 @@ public sealed class S3ObjectClient : IDisposable
                 throw new ArgumentException("Remote S3 mode requires an endpoint.", nameof(config));
             }
 
-            _signer = new SigV4Signer(config.AccessKey, config.SecretKey, config.Region, timeProvider);
+            _signer = new SigV4Signer(config.AccessKey, config.SecretKey, config.Region, config.SessionToken, timeProvider);
             var handler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
@@ -106,17 +106,28 @@ public sealed class S3ObjectClient : IDisposable
         try
         {
             var length = new FileInfo(filePath).Length;
+            if (length > MultipartThresholdBytes)
+            {
+                return await PutMultipartAsync(key, objectKey, filePath, length, mediaType, metadata, deadline.Token);
+            }
+
             var payloadHash = length <= SignedPayloadMaxBytes
                 ? await S3Streams.HashFileAsync(filePath, deadline.Token)
                 : SigV4Signer.UnsignedPayload;
-            await using var source = OpenRead(filePath);
-            using var content = new StreamContent(source, S3Streams.BufferBytes);
-            content.Headers.ContentLength = length;
-            content.Headers.ContentType = MediaTypeHeaderValue.Parse(mediaType);
-            using var request = CreateRequest(HttpMethod.Put, objectKey, string.Empty);
-            request.Content = content;
-            AddMetadata(request, metadata);
-            using var response = await SendAsync(request, payloadHash, deadline.Token);
+            using var exchange = await SendWithRetryAsync(
+                () =>
+                {
+                    var content = new StreamContent(OpenRead(filePath), S3Streams.BufferBytes);
+                    content.Headers.ContentLength = length;
+                    content.Headers.ContentType = MediaTypeHeaderValue.Parse(mediaType);
+                    var request = CreateRequest(HttpMethod.Put, objectKey, string.Empty);
+                    request.Content = content;
+                    AddMetadata(request, metadata);
+                    return request;
+                },
+                payloadHash,
+                deadline.Token);
+            var response = exchange.Response;
             if (!response.IsSuccessStatusCode)
             {
                 return await ReadErrorAsync(response, deadline.Token);
@@ -162,12 +173,19 @@ public sealed class S3ObjectClient : IDisposable
         try
         {
             var payloadHash = SigV4Signer.HexSha256(bytes.Span);
-            using var content = new ReadOnlyMemoryContent(bytes);
-            content.Headers.ContentLength = bytes.Length;
-            content.Headers.ContentType = MediaTypeHeaderValue.Parse(mediaType);
-            using var request = CreateRequest(HttpMethod.Put, objectKey, string.Empty);
-            request.Content = content;
-            using var response = await SendAsync(request, payloadHash, deadline.Token);
+            using var exchange = await SendWithRetryAsync(
+                () =>
+                {
+                    var content = new ReadOnlyMemoryContent(bytes);
+                    content.Headers.ContentLength = bytes.Length;
+                    content.Headers.ContentType = MediaTypeHeaderValue.Parse(mediaType);
+                    var request = CreateRequest(HttpMethod.Put, objectKey, string.Empty);
+                    request.Content = content;
+                    return request;
+                },
+                payloadHash,
+                deadline.Token);
+            var response = exchange.Response;
             if (!response.IsSuccessStatusCode)
             {
                 return await ReadErrorAsync(response, deadline.Token);
@@ -211,12 +229,15 @@ public sealed class S3ObjectClient : IDisposable
         }
 
         var destination = Path.GetFullPath(destinationPath);
-        var tempPath = $"{destination}.{Ulid.NewUlid()}.tmp";
+        var tempPath = $"{destination}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.tmp";
         using var deadline = new RequestDeadline(_config.TransferTimeout, _timeProvider, cancellationToken);
         try
         {
-            using var request = CreateRequest(HttpMethod.Get, objectKey, string.Empty);
-            using var response = await SendAsync(request, SigV4Signer.EmptyPayloadSha256, deadline.Token);
+            using var exchange = await SendWithRetryAsync(
+                () => CreateRequest(HttpMethod.Get, objectKey, string.Empty),
+                SigV4Signer.EmptyPayloadSha256,
+                deadline.Token);
+            var response = exchange.Response;
             if (!response.IsSuccessStatusCode)
             {
                 var error = await ReadErrorAsync(response, deadline.Token);
@@ -275,8 +296,11 @@ public sealed class S3ObjectClient : IDisposable
         using var deadline = new RequestDeadline(_config.RequestTimeout, _timeProvider, cancellationToken);
         try
         {
-            using var request = CreateRequest(HttpMethod.Get, objectKey, string.Empty);
-            using var response = await SendAsync(request, SigV4Signer.EmptyPayloadSha256, deadline.Token);
+            using var exchange = await SendWithRetryAsync(
+                () => CreateRequest(HttpMethod.Get, objectKey, string.Empty),
+                SigV4Signer.EmptyPayloadSha256,
+                deadline.Token);
+            var response = exchange.Response;
             if (!response.IsSuccessStatusCode)
             {
                 var error = await ReadErrorAsync(response, deadline.Token);
@@ -329,8 +353,11 @@ public sealed class S3ObjectClient : IDisposable
         using var deadline = new RequestDeadline(_config.RequestTimeout, _timeProvider, cancellationToken);
         try
         {
-            using var request = CreateRequest(HttpMethod.Head, objectKey, string.Empty);
-            using var response = await SendAsync(request, SigV4Signer.EmptyPayloadSha256, deadline.Token);
+            using var exchange = await SendWithRetryAsync(
+                () => CreateRequest(HttpMethod.Head, objectKey, string.Empty),
+                SigV4Signer.EmptyPayloadSha256,
+                deadline.Token);
+            var response = exchange.Response;
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 return new S3NotFound(key);
@@ -388,8 +415,11 @@ public sealed class S3ObjectClient : IDisposable
         using var deadline = new RequestDeadline(_config.RequestTimeout, _timeProvider, cancellationToken);
         try
         {
-            using var request = CreateRequest(HttpMethod.Delete, objectKey, string.Empty);
-            using var response = await SendAsync(request, SigV4Signer.EmptyPayloadSha256, deadline.Token);
+            using var exchange = await SendWithRetryAsync(
+                () => CreateRequest(HttpMethod.Delete, objectKey, string.Empty),
+                SigV4Signer.EmptyPayloadSha256,
+                deadline.Token);
+            var response = exchange.Response;
             if (response.IsSuccessStatusCode)
             {
                 return new S3Deleted(key);
@@ -443,15 +473,23 @@ public sealed class S3ObjectClient : IDisposable
             while (collected.Count < maxKeys)
             {
                 var pageSize = Math.Min(MaxKeysPerPage, maxKeys - collected.Count);
-                using var request = CreateRequest(HttpMethod.Get, null, ListQuery(objectPrefix, pageSize, continuation));
-                using var response = await SendAsync(request, SigV4Signer.EmptyPayloadSha256, deadline.Token);
+                var query = ListQuery(objectPrefix, pageSize, continuation);
+                using var exchange = await SendWithRetryAsync(
+                    () => CreateRequest(HttpMethod.Get, null, query),
+                    SigV4Signer.EmptyPayloadSha256,
+                    deadline.Token);
+                var response = exchange.Response;
                 if (!response.IsSuccessStatusCode)
                 {
                     return await ReadErrorAsync(response, deadline.Token);
                 }
 
                 await using var body = await response.Content.ReadAsStreamAsync(deadline.Token);
-                var page = await S3Xml.ReadListPageAsync(body, deadline.Token);
+                if (await S3Xml.ReadListPageBoundedAsync(body, deadline.Token) is not { } page)
+                {
+                    return new S3Error(0, S3Error.MalformedResponseCode, "The S3 list response exceeded the size limit.");
+                }
+
                 var remaining = maxKeys - collected.Count;
                 collected.AddRange(page.Objects.Take(remaining));
                 truncated = page.Objects.Count > remaining || (page.IsTruncated && page.NextContinuationToken is not null);
@@ -545,39 +583,6 @@ public sealed class S3ObjectClient : IDisposable
         }
     }
 
-    private static string ReadETag(HttpResponseMessage response) =>
-        response.Headers.TryGetValues("ETag", out var values) ? values.FirstOrDefault() ?? string.Empty : string.Empty;
-
-    private static bool IsNotFound(S3Error error) =>
-        error.StatusCode == (int)HttpStatusCode.NotFound && error.Code is "NoSuchKey" or "NotFound" or "Not Found" or "";
-
-    private static S3Error TimedOut(TimeSpan limit) =>
-        new(0, S3Error.TimeoutCode, $"Object storage request exceeded {limit.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s.");
-
-    private static S3Error Transport(Exception ex) => new(0, S3Error.TransportCode, ex.Message);
-
-    private static async ValueTask<S3Error> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        var status = (int)response.StatusCode;
-        if (status is >= 300 and < 400)
-        {
-            var location = response.Headers.Location?.ToString() ?? "unknown";
-            return new S3Error(status, S3Error.RedirectCode, $"Object storage redirected to {location}; check region and path style.");
-        }
-
-        byte[]? body = null;
-        if (response.RequestMessage?.Method != HttpMethod.Head)
-        {
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            body = await S3Streams.ReadBoundedAsync(stream, MaxErrorBodyBytes, cancellationToken);
-        }
-
-        var parsed = body is null ? null : S3Xml.ReadError(body);
-        return parsed is { } error
-            ? new S3Error(status, error.Code, error.Message)
-            : new S3Error(status, response.ReasonPhrase ?? string.Empty, $"Object storage returned HTTP {status}.");
-    }
-
     private S3Error? Precheck(string key)
     {
         if (!_config.IsEnabled)
@@ -597,40 +602,5 @@ public sealed class S3ObjectClient : IDisposable
         }
 
         return result;
-    }
-
-    private HttpRequestMessage CreateRequest(HttpMethod method, string? objectKey, string query) =>
-        new(method, BuildObjectUri(objectKey, query));
-
-    private Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string payloadHash, CancellationToken cancellationToken)
-    {
-        var http = _http ?? throw new InvalidOperationException("Remote S3 client is not configured.");
-        var signer = _signer ?? throw new InvalidOperationException("Remote S3 signer is not configured.");
-        signer.Sign(request, payloadHash);
-        return http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-    }
-
-    private sealed class RequestDeadline : IDisposable
-    {
-        private readonly CancellationTokenSource _timeout;
-        private readonly CancellationTokenSource _linked;
-        private readonly CancellationToken _caller;
-
-        public RequestDeadline(TimeSpan limit, TimeProvider timeProvider, CancellationToken caller)
-        {
-            _caller = caller;
-            _timeout = new CancellationTokenSource(limit, timeProvider);
-            _linked = CancellationTokenSource.CreateLinkedTokenSource(caller, _timeout.Token);
-        }
-
-        public CancellationToken Token => _linked.Token;
-
-        public bool Expired => _timeout.IsCancellationRequested && !_caller.IsCancellationRequested;
-
-        public void Dispose()
-        {
-            _linked.Dispose();
-            _timeout.Dispose();
-        }
     }
 }

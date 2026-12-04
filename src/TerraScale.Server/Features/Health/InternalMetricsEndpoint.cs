@@ -1,0 +1,167 @@
+using System.Diagnostics;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Net.Http.Headers;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Realtime;
+using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Features.Webhooks;
+using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.ObjectStorage;
+
+namespace TerraScale.Server.Features.Health;
+
+public sealed class InternalMetricsEndpoint(
+    ServerConfig config,
+    TimeProvider timeProvider,
+    IServiceProvider services) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/internal/metrics");
+        AuthenticateInHandler();
+        Tags("Health");
+        Metadata(new ExcludeFromDescriptionAttribute());
+        Produces<SaturationReport>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers[HeaderNames.CacheControl] = "no-store";
+        if (!Authorized())
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Peer or console credentials are required.");
+        }
+
+        var report = new SaturationReport(
+            config.Region,
+            config.Node,
+            timeProvider.GetUtcNow(),
+            ProcessStats(),
+            ReadinessProbe.FreeSpace(config.DataDirectory) is { } disk
+                ? new DiskSaturation(disk.AvailableBytes, disk.TotalBytes, ReadinessProbe.MinFreeBytes)
+                : null,
+            RealtimeStats(),
+            WebhookStats(),
+            AnalyticsStats(),
+            ReplicationStats(),
+            await TieringStatsAsync(cancellationToken),
+            ObjectStorageStats());
+        return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
+    }
+
+    private bool Authorized()
+    {
+        if (services.GetService<PeerAuth>() is { } peerAuth && peerAuth.Verify(HttpContext) is PeerAuthorized)
+        {
+            return true;
+        }
+
+        return services.GetService<DashboardOptions>() is { } dashboard && dashboard.IsConsoleInternal(HttpContext);
+    }
+
+    private ProcessSaturation ProcessStats()
+    {
+        using var process = Process.GetCurrentProcess();
+        return new ProcessSaturation(
+            process.WorkingSet64,
+            GC.GetTotalMemory(false),
+            ThreadPool.ThreadCount,
+            ThreadPool.PendingWorkItemCount,
+            (timeProvider.GetUtcNow() - new DateTimeOffset(process.StartTime.ToUniversalTime())).TotalSeconds);
+    }
+
+    private RealtimeSaturation? RealtimeStats() =>
+        services.GetService<ChangeStreamHub>() is { } hub
+            ? new RealtimeSaturation(
+                hub.ActiveSubscribers,
+                hub.TopicCount,
+                hub.DispatchQueueDepth,
+                hub.Config.DispatchQueueCapacity,
+                hub.DroppedBatches,
+                hub.Rejected,
+                hub.IsStopping)
+            : null;
+
+    private WebhookSaturation? WebhookStats()
+    {
+        if (services.GetService<WebhookDispatcher>() is not { } dispatcher)
+        {
+            return null;
+        }
+
+        var bridge = services.GetService<WebhookEventBridge>();
+        return new WebhookSaturation(
+            dispatcher.InFlightCount,
+            dispatcher.OpenBreakerCount,
+            dispatcher.PendingDispatchCount,
+            bridge?.QueuedDeliveries ?? 0,
+            bridge?.DroppedCount ?? 0);
+    }
+
+    private AnalyticsSaturation? AnalyticsStats()
+    {
+        if (services.GetService<MetricsAggregator>() is not { } aggregator)
+        {
+            return null;
+        }
+
+        var worker = services.GetService<MetricsFlushWorker>();
+        return new AnalyticsSaturation(
+            aggregator.ActiveBuckets,
+            aggregator.MaxInflightBuckets,
+            aggregator.DroppedRecords,
+            worker?.Flushes ?? 0,
+            worker?.BillingFailures ?? 0);
+    }
+
+    private ReplicationSaturation? ReplicationStats()
+    {
+        if (services.GetService<PeerDiscovery>() is not { } discovery)
+        {
+            return null;
+        }
+
+        var peers = discovery.GetSyncStates();
+        var reachable = peers.Count(static peer => peer.Reachable);
+        var coordinator = services.GetService<ReplicationCoordinator>();
+        return new ReplicationSaturation(
+            peers.Count,
+            reachable,
+            coordinator?.ActiveDatabaseCount ?? 0,
+            coordinator?.DroppedOutboundBatches ?? 0);
+    }
+
+    private async ValueTask<TieringSaturation?> TieringStatsAsync(CancellationToken cancellationToken)
+    {
+        if (services.GetService<TieredStorageService>() is not { } tiering)
+        {
+            return null;
+        }
+
+        var pending = tiering.PendingTasks.IsReady ? await tiering.PendingTasks.CountAsync(cancellationToken) : 0;
+        return new TieringSaturation(tiering.IsEnabled, pending);
+    }
+
+    private ObjectStorageSaturation ObjectStorageStats()
+    {
+        if (services.GetService<S3HealthProbe>() is not { } probe || !probe.IsEnabled)
+        {
+            return new ObjectStorageSaturation("disabled", null, null);
+        }
+
+        return probe.Last switch
+        {
+            null => new ObjectStorageSaturation("unknown", null, null),
+            { } last => last switch
+            {
+                S3ProbeDisabled => new ObjectStorageSaturation("disabled", null, null),
+                S3ProbeHealthy healthy => new ObjectStorageSaturation("healthy", healthy.LatencyMs, healthy.CheckedAt),
+                S3ProbeUnhealthy unhealthy => new ObjectStorageSaturation(unhealthy.Code, null, unhealthy.CheckedAt),
+            },
+        };
+    }
+}

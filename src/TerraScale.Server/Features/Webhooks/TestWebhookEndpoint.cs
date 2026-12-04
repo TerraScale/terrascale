@@ -8,6 +8,7 @@ public readonly union TestWebhookResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiRateLimited,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -51,6 +52,7 @@ public sealed class TestWebhookEndpoint(RequestAuth auth, WebhookService? webhoo
         {
             WebhookDeliveryInfo delivery => delivery,
             WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
+            WebhookRateLimited limited => new ApiRateLimited(limited.RetryAfter, limited.Message, "webhook_ping_rate_limited"),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };
     }

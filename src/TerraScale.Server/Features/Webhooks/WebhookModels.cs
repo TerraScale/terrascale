@@ -17,6 +17,22 @@ public static class WebhookEventTypes
 
     public const string BackupCompleted = "backup.completed";
 
+    public const string BackupFailed = "backup.failed";
+
+    public const string BackupRestored = "backup.restored";
+
+    public const string BackupDeleted = "backup.deleted";
+
+    public const string DatabaseCreated = "database.created";
+
+    public const string DatabaseDeleted = "database.deleted";
+
+    public const string CollectionCreated = "collection.created";
+
+    public const string CollectionDeleted = "collection.deleted";
+
+    public const string ProjectDeleted = "project.deleted";
+
     public const string BillingUpdated = "billing.updated";
 
     public const string Ping = "webhook.ping";
@@ -29,8 +45,18 @@ public static class WebhookEventTypes
         FileUploaded,
         FileDeleted,
         BackupCompleted,
+        BackupFailed,
+        BackupRestored,
+        BackupDeleted,
+        DatabaseCreated,
+        DatabaseDeleted,
+        CollectionCreated,
+        CollectionDeleted,
+        ProjectDeleted,
         BillingUpdated,
     ];
+
+    public static IReadOnlyList<string> Collection { get; } = [CollectionCreated, CollectionDeleted];
 
     public static IReadOnlyList<string> Document { get; } = [DocumentCreated, DocumentUpdated, DocumentDeleted];
 
@@ -99,7 +125,12 @@ public sealed record WebhookDeliveryInfo(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset CreatedAt);
 
-public sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries);
+public sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries)
+{
+    public string? NextCursor { get; init; }
+}
+
+public sealed record RotatedWebhookSecretResponse(string Id, string Secret, string SecretPrefix, DateTimeOffset PreviousSecretExpiresAt);
 
 public sealed record WebhookEventEnvelope<TData>(string Id, string Type, string ProjectId, DateTimeOffset CreatedAt, TData Data);
 
@@ -113,6 +144,13 @@ public sealed record DocumentEventData(
 public sealed record FileEventData(string Bucket, string Key, long? SizeBytes);
 
 public sealed record BackupEventData(string DatabaseId, string ObjectKey, long RawBytes, long CompressedBytes, string RawSha256);
+
+public sealed record LifecycleEventData(
+    string? Database = null,
+    string? Collection = null,
+    string? BackupId = null,
+    long? RestoreEpoch = null,
+    string? Reason = null);
 
 public sealed record BillingEventData(string UserId, string PlanSlug, string Status);
 
@@ -130,6 +168,10 @@ public sealed record WebhookRecord(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
 {
+    public string? PreviousSecretEnc { get; init; }
+
+    public DateTimeOffset? PreviousSecretExpiresAt { get; init; }
+
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
 
     public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);
@@ -153,6 +195,10 @@ public sealed record WebhookDeliveryRecord(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset CreatedAt)
 {
+    public string? LeaseOwner { get; init; }
+
+    public DateTimeOffset? LeaseUntil { get; init; }
+
     public WebhookDeliveryInfo ToInfo() => new(
         Id,
         WebhookId,
@@ -208,9 +254,17 @@ public readonly record struct SsrfResolved(IReadOnlyList<IPAddress> Addresses);
 
 public readonly record struct WebhookAttemptDelivered(int StatusCode, long DurationMs);
 
-public readonly record struct WebhookAttemptRejected(int StatusCode, string Body, long DurationMs);
+public readonly record struct WebhookAttemptRejected(int StatusCode, string Body, long DurationMs)
+{
+    public TimeSpan? RetryAfter { get; init; }
+}
 
-public readonly record struct WebhookAttemptErrored(string Error, long DurationMs);
+public readonly record struct WebhookAttemptErrored(string Error, long DurationMs)
+{
+    public bool Permanent { get; init; }
+}
+
+public readonly record struct WebhookRateLimited(string Message, TimeSpan RetryAfter);
 
 public readonly union SsrfCheckOutcome(SsrfAllowed, SsrfBlocked);
 
@@ -228,7 +282,11 @@ public readonly union WebhookDeleteOutcome(DeletedResponse, WebhookNotFound, Web
 
 public readonly union WebhookDeliveryListOutcome(WebhookDeliveryListResponse, WebhookNotFound, WebhookStorageFailure);
 
-public readonly union WebhookTestOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookStorageFailure);
+public readonly union WebhookTestOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookRateLimited, WebhookStorageFailure);
+
+public readonly union WebhookRotateOutcome(RotatedWebhookSecretResponse, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookRedeliverOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookInvalid, WebhookStorageFailure);
 
 public readonly union WebhookStoreInitOutcome(WebhookStoreReady, WebhookStorageFailure);
 
@@ -248,9 +306,9 @@ public readonly union WebhookAttemptOutcome(WebhookAttemptDelivered, WebhookAtte
 
 public static class WebhookPayloads
 {
-    public static string NewEventId() => $"evt_{Ulid.NewUlid()}";
+    public static string NewEventId(DateTimeOffset now) => $"evt_{Ulid.NewUlid(now)}";
 
-    public static string NewDeliveryId() => Ulid.NewUlid().ToString();
+    public static string NewDeliveryId(DateTimeOffset now) => Ulid.NewUlid(now).ToString();
 
     public static string Serialize<TData>(string eventId, string eventType, string projectId, DateTimeOffset createdAt, TData data) =>
         JsonSerializer.Serialize(

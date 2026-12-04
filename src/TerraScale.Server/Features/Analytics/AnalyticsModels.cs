@@ -1,6 +1,9 @@
 namespace TerraScale.Server.Features.Analytics;
 
-public sealed record LatencyStats(double P50, double P95, double P99, double Avg);
+public sealed record LatencyStats(double P50, double P95, double P99, double Avg)
+{
+    public double MaxMs { get; init; }
+}
 
 public sealed record AnalyticsTotals(
     long Requests,
@@ -55,6 +58,10 @@ public readonly record struct AnalyticsInvalidRange(string Range, string Message
 public readonly record struct AnalyticsStorageFailure(string Message);
 
 public readonly record struct AnalyticsFlushed(int Buckets, long Requests, IReadOnlyDictionary<string, long> ProjectRequests);
+
+public readonly record struct PendingBillingDelta(string ProjectId, string Period, long Requests, int Attempts);
+
+public readonly union PendingBillingOutcome(IReadOnlyList<PendingBillingDelta>, AnalyticsStorageFailure);
 
 public readonly union AnalyticsQueryOutcome(ProjectAnalyticsResponse, AnalyticsInvalidRange, AnalyticsStorageFailure);
 
@@ -115,7 +122,9 @@ public readonly record struct AnalyticsWindow(
 
 public sealed class MetricTotals
 {
-    public const int HistogramBuckets = 12;
+    public const int HistogramBuckets = 16;
+
+    public const int LegacyHistogramBuckets = 12;
 
     public long Requests { get; set; }
 
@@ -130,6 +139,8 @@ public sealed class MetricTotals
     public long BytesOut { get; set; }
 
     public long LatencySumUs { get; set; }
+
+    public long MaxLatencyUs { get; set; }
 
     public long[] Histogram { get; } = new long[HistogramBuckets];
 
@@ -147,6 +158,7 @@ public sealed class MetricTotals
         BytesIn += other.BytesIn;
         BytesOut += other.BytesOut;
         LatencySumUs += other.LatencySumUs;
+        MaxLatencyUs = Math.Max(MaxLatencyUs, other.MaxLatencyUs);
         for (var i = 0; i < HistogramBuckets; i++)
         {
             Histogram[i] += other.Histogram[i];
@@ -169,7 +181,7 @@ public sealed class MetricTotals
 
 public static class LatencyHistogram
 {
-    private static readonly double[] UpperBoundsMs = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500];
+    private static readonly double[] UpperBoundsMs = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
 
     public static IReadOnlyList<double> BoundsMs => UpperBoundsMs;
 
@@ -239,7 +251,10 @@ public static class LatencyHistogram
             Percentile(totals.Histogram, 0.50),
             Percentile(totals.Histogram, 0.95),
             Percentile(totals.Histogram, 0.99),
-            avg);
+            avg)
+        {
+            MaxMs = Round(totals.MaxLatencyUs / 1000.0),
+        };
     }
 
     public static double Round(double value) => Math.Round(value, 3, MidpointRounding.AwayFromZero);

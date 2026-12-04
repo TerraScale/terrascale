@@ -9,8 +9,11 @@ public sealed class WebhookService(
     WebhookSsrfGuard guard,
     WebhookSigner signer,
     WebhookDispatcher dispatcher,
-    WebhookConfig config) : IDisposable
+    WebhookConfig config,
+    TimeProvider time) : IDisposable
 {
+    public static readonly TimeSpan PreviousSecretGrace = TimeSpan.FromHours(24);
+
     private readonly SemaphoreSlim _createGate = new(1, 1);
 
     public async ValueTask<WebhookCreateOutcome> CreateAsync(string projectId, CreateWebhookRequest? request, CancellationToken cancellationToken)
@@ -94,12 +97,39 @@ public sealed class WebhookService(
         };
     }
 
-    public async ValueTask<WebhookDeliveryListOutcome> ListDeliveriesAsync(string projectId, string webhookId, int limit, CancellationToken cancellationToken)
+    public async ValueTask<WebhookDeliveryListOutcome> ListDeliveriesAsync(
+        string projectId,
+        string webhookId,
+        int limit,
+        CancellationToken cancellationToken,
+        string? before = null)
     {
         var found = await FindAsync(projectId, webhookId, cancellationToken);
         return found switch
         {
-            WebhookRecord record => await ListRecordDeliveriesAsync(record, limit, cancellationToken),
+            WebhookRecord record => await ListRecordDeliveriesAsync(record, limit, before, cancellationToken),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookRotateOutcome> RotateSecretAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var found = await FindAsync(projectId, webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record => await RotateRecordSecretAsync(record, cancellationToken),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookRedeliverOutcome> RedeliverAsync(string projectId, string webhookId, string deliveryId, CancellationToken cancellationToken)
+    {
+        var found = await FindAsync(projectId, webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record => await dispatcher.RedeliverAsync(record, deliveryId, cancellationToken),
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -287,12 +317,35 @@ public sealed class WebhookService(
         };
     }
 
-    private async ValueTask<WebhookDeliveryListOutcome> ListRecordDeliveriesAsync(WebhookRecord record, int limit, CancellationToken cancellationToken)
+    private async ValueTask<WebhookDeliveryListOutcome> ListRecordDeliveriesAsync(WebhookRecord record, int limit, string? before, CancellationToken cancellationToken)
     {
-        var listed = await store.ListWebhookDeliveriesAsync(record.Id, limit, cancellationToken);
+        var listed = await store.ListWebhookDeliveriesAsync(record.Id, limit, before, cancellationToken);
         return listed switch
         {
-            IReadOnlyList<WebhookDeliveryRecord> deliveries => new WebhookDeliveryListResponse([.. deliveries.Select(static delivery => delivery.ToInfo())]),
+            IReadOnlyList<WebhookDeliveryRecord> deliveries => new WebhookDeliveryListResponse([.. deliveries.Select(static delivery => delivery.ToInfo())])
+            {
+                NextCursor = deliveries.Count >= limit && deliveries.Count > 0 ? deliveries[^1].Id : null,
+            },
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<WebhookRotateOutcome> RotateRecordSecretAsync(WebhookRecord record, CancellationToken cancellationToken)
+    {
+        var secret = signer.CreateSecret();
+        var expiresAt = time.GetUtcNow() + PreviousSecretGrace;
+        var changes = new Dictionary<string, object?>
+        {
+            ["secret_enc"] = secret.Encrypted,
+            ["secret_prefix"] = secret.Prefix,
+            ["previous_secret_enc"] = record.SecretEnc,
+            ["previous_secret_expires_at"] = WebhookStore.FormatTimestamp(expiresAt),
+        };
+        var updated = await store.UpdateWebhookAsync(record.ProjectId, record.Id, changes, cancellationToken);
+        return updated switch
+        {
+            WebhookRecord next => new RotatedWebhookSecretResponse(next.Id, secret.Value, next.SecretPrefix, expiresAt),
+            WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
     }

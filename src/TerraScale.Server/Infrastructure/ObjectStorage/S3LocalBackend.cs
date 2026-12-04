@@ -118,7 +118,7 @@ public sealed class S3LocalBackend
         }
 
         var destination = Path.GetFullPath(destinationPath);
-        var tempPath = $"{destination}.{Ulid.NewUlid()}.tmp";
+        var tempPath = $"{destination}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? ".");
@@ -337,5 +337,5 @@ public sealed class S3LocalBackend
         }
     }
 
-    private string NewStagingPath() => Path.Combine(_stagingRoot, $"{Ulid.NewUlid()}.tmp");
+    private string NewStagingPath() => Path.Combine(_stagingRoot, $"{Ulid.NewUlid(_timeProvider.GetUtcNow())}.tmp");
 }

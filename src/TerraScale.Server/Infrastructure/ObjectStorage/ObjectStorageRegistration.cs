@@ -13,6 +13,7 @@ public static class ObjectStorageRegistration
             services.AddSingleton(config);
             services.AddSingleton(static sp => new S3ObjectClient(sp.GetRequiredService<S3Config>(), sp.GetRequiredService<TimeProvider>()));
             services.AddSingleton<SqliteSnapshotCodec>();
+            services.AddSingleton<S3HealthProbe>();
             return services;
         }
     }

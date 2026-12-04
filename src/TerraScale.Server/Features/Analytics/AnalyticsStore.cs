@@ -18,11 +18,24 @@ public sealed partial class AnalyticsStore(
 
     private static readonly string HistogramParameters = BuildHistogramColumns("@");
 
+    public const int PruneBatchRows = 5_000;
+
+    public const int MaxPruneBatches = 200;
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SqliteConnection? _connection;
     private int _disposed;
+    private int _billingQueue;
 
     public string DatabasePath => config.DatabasePath;
+
+    public bool BillingQueueEnabled => Volatile.Read(ref _billingQueue) == 1;
+
+    public bool EnableBillingQueue(bool enabled)
+    {
+        Volatile.Write(ref _billingQueue, enabled ? 1 : 0);
+        return enabled;
+    }
 
     public async ValueTask<AnalyticsFlushOutcome> FlushAsync(CancellationToken cancellationToken)
     {
@@ -63,8 +76,34 @@ public sealed partial class AnalyticsStore(
     public async ValueTask<AnalyticsFlushOutcome> PruneAsync(CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
-        var minuteCutoff = (now - config.MinuteRetention).ToUnixTimeSeconds();
-        var hourCutoff = (now - config.HourRetention).ToUnixTimeSeconds();
+        var removed = 0;
+        foreach (var (table, cutoff) in (ValueTuple<string, long>[])[
+            (AnalyticsWindow.MinuteTable, (now - config.MinuteRetention).ToUnixTimeSeconds()),
+            (AnalyticsWindow.HourTable, (now - config.HourRetention).ToUnixTimeSeconds())])
+        {
+            for (var batch = 0; batch < MaxPruneBatches; batch++)
+            {
+                var deleted = await PruneBatchAsync(table, cutoff, cancellationToken);
+                if (deleted is AnalyticsStorageFailure failure)
+                {
+                    return failure;
+                }
+
+                var count = deleted is AnalyticsFlushed flushed ? flushed.Buckets : 0;
+                removed += count;
+                if (count < PruneBatchRows)
+                {
+                    break;
+                }
+            }
+        }
+
+        await MaintainAsync(removed > 0, cancellationToken);
+        return new AnalyticsFlushed(removed, 0, new Dictionary<string, long>(StringComparer.Ordinal));
+    }
+
+    private async ValueTask<AnalyticsFlushOutcome> PruneBatchAsync(string table, long cutoff, CancellationToken cancellationToken)
+    {
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -73,16 +112,40 @@ public sealed partial class AnalyticsStore(
                 {
                     await using var command = conn.CreateCommand();
                     command.CommandText =
-                        """
-                        DELETE FROM metrics_1m WHERE bucket_epoch < @minuteCutoff;
-                        DELETE FROM metrics_1h WHERE bucket_epoch < @hourCutoff;
+                        $"""
+                        DELETE FROM {table} WHERE (bucket_epoch, project_id, database_key, endpoint_group, region) IN (
+                            SELECT bucket_epoch, project_id, database_key, endpoint_group, region FROM {table}
+                            WHERE bucket_epoch < @cutoff LIMIT {PruneBatchRows});
                         """;
-                    command.Parameters.AddWithValue("@minuteCutoff", minuteCutoff);
-                    command.Parameters.AddWithValue("@hourCutoff", hourCutoff);
+                    command.Parameters.AddWithValue("@cutoff", cutoff);
                     var removed = await command.ExecuteNonQueryAsync(ct);
                     return (AnalyticsFlushOutcome)new AnalyticsFlushed(removed, 0, new Dictionary<string, long>(StringComparer.Ordinal));
                 },
                 static failure => failure,
+                cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async ValueTask MaintainAsync(bool vacuum, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await ExecuteAsync(
+                async (conn, ct) =>
+                {
+                    await using var command = conn.CreateCommand();
+                    command.CommandText = vacuum
+                        ? "PRAGMA incremental_vacuum(2000); PRAGMA wal_checkpoint(PASSIVE);"
+                        : "PRAGMA wal_checkpoint(PASSIVE);";
+                    await command.ExecuteNonQueryAsync(ct);
+                    return true;
+                },
+                static _ => false,
                 cancellationToken);
         }
         finally
@@ -112,6 +175,7 @@ public sealed partial class AnalyticsStore(
             _gate.Release();
         }
 
+        await DisposeReadersAsync();
         _gate.Dispose();
     }
 
@@ -130,6 +194,11 @@ public sealed partial class AnalyticsStore(
                     await minute.ExecuteNonQueryAsync(ct);
                     Bind(hour, delta.Key with { MinuteEpoch = AnalyticsWindow.Floor(delta.Key.MinuteEpoch, 3600) }, delta.Totals);
                     await hour.ExecuteNonQueryAsync(ct);
+                }
+
+                if (BillingQueueEnabled)
+                {
+                    await QueueBillingAsync(conn, tx, deltas, ct);
                 }
 
                 await tx.CommitAsync(ct);
@@ -157,10 +226,11 @@ public sealed partial class AnalyticsStore(
         command.CommandText =
             $"""
             INSERT INTO {table} (bucket_epoch, project_id, database_key, endpoint_group, region,
-                requests, status_2xx, status_4xx, status_5xx, bytes_in, bytes_out, latency_sum_us, {HistogramColumns})
+                requests, status_2xx, status_4xx, status_5xx, bytes_in, bytes_out, latency_sum_us, {HistogramColumns}, max_latency_us)
             VALUES (@bucket, @project, @database, @group, @region,
-                @requests, @status_2xx, @status_4xx, @status_5xx, @bytes_in, @bytes_out, @latency_sum_us, {HistogramParameters})
-            ON CONFLICT(bucket_epoch, project_id, database_key, endpoint_group, region) DO UPDATE SET {updates};
+                @requests, @status_2xx, @status_4xx, @status_5xx, @bytes_in, @bytes_out, @latency_sum_us, {HistogramParameters}, @max_latency_us)
+            ON CONFLICT(bucket_epoch, project_id, database_key, endpoint_group, region) DO UPDATE SET {updates},
+                max_latency_us = MAX(max_latency_us, excluded.max_latency_us);
             """;
         foreach (var name in (string[])["@bucket", "@project", "@database", "@group", "@region"])
         {
@@ -172,6 +242,7 @@ public sealed partial class AnalyticsStore(
             command.Parameters.Add(new SqliteParameter("@" + column, 0L));
         }
 
+        command.Parameters.Add(new SqliteParameter("@max_latency_us", 0L));
         return command;
     }
 
@@ -190,6 +261,7 @@ public sealed partial class AnalyticsStore(
         p["@bytes_in"].Value = totals.BytesIn;
         p["@bytes_out"].Value = totals.BytesOut;
         p["@latency_sum_us"].Value = totals.LatencySumUs;
+        p["@max_latency_us"].Value = totals.MaxLatencyUs;
         for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
         {
             p["@hist_b" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)].Value = totals.Histogram[i];
@@ -284,9 +356,11 @@ public sealed partial class AnalyticsStore(
         try
         {
             await conn.OpenAsync(cancellationToken);
+            await EnableIncrementalVacuumAsync(conn, cancellationToken);
             await using var command = conn.CreateCommand();
             command.CommandText = SchemaSql();
             await command.ExecuteNonQueryAsync(cancellationToken);
+            await MigrateColumnsAsync(conn, cancellationToken);
         }
         catch
         {
@@ -322,6 +396,13 @@ public sealed partial class AnalyticsStore(
             {RollupTableSql(AnalyticsWindow.MinuteTable, histogram.ToString())}
             {RollupTableSql(AnalyticsWindow.HourTable, histogram.ToString())}
             DROP TABLE IF EXISTS storage_snapshots;
+            CREATE TABLE IF NOT EXISTS pending_billing (
+                project_id TEXT NOT NULL,
+                period TEXT NOT NULL,
+                requests INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (project_id, period)
+            ) WITHOUT ROWID;
             """;
     }
 
@@ -340,6 +421,7 @@ public sealed partial class AnalyticsStore(
             bytes_in INTEGER NOT NULL DEFAULT 0,
             bytes_out INTEGER NOT NULL DEFAULT 0,
             latency_sum_us INTEGER NOT NULL DEFAULT 0{histogram},
+            max_latency_us INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (bucket_epoch, project_id, database_key, endpoint_group, region)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS ix_{table}_project ON {table} (project_id, bucket_epoch);

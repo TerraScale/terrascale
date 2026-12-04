@@ -63,7 +63,6 @@ public sealed partial class WebhookStore
     }
 
     public async ValueTask<WebhookDeliveriesOutcome> ListDueDeliveriesAsync(
-        string originNode,
         DateTimeOffset now,
         int limit,
         CancellationToken cancellationToken)
@@ -72,7 +71,6 @@ public sealed partial class WebhookStore
             FilterOperator.And,
             Children:
             [
-                Eq("origin_node", originNode),
                 new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(
                     new[] { WebhookDeliveryStatus.Pending, WebhookDeliveryStatus.Retrying },
                     ServerJson.Options)),
@@ -92,13 +90,16 @@ public sealed partial class WebhookStore
         };
     }
 
-    public async ValueTask<WebhookDeliveriesOutcome> ListWebhookDeliveriesAsync(string webhookId, int limit, CancellationToken cancellationToken)
+    public async ValueTask<WebhookDeliveriesOutcome> ListWebhookDeliveriesAsync(string webhookId, int limit, string? before, CancellationToken cancellationToken)
     {
+        var where = before is { Length: > 0 } cursor
+            ? new FilterNode(FilterOperator.And, Children: [Eq("webhook_id", webhookId), new FilterNode(FilterOperator.Lt, "id", SystemDocuments.ToElement(cursor))])
+            : Eq("webhook_id", webhookId);
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
             new QueryRequest(
-                Where: Eq("webhook_id", webhookId),
+                Where: where,
                 Sort: [new SortSpec("id", SortDirection.Desc)],
                 Limit: Math.Clamp(limit, 1, MaxDeliveriesListed)),
             cancellationToken);
@@ -151,7 +152,24 @@ public sealed partial class WebhookStore
             ["last_duration_ms"] = update.DurationMs,
             ["next_attempt_at"] = update.NextAttemptAt is { } next ? FormatTimestamp(next) : null,
             ["delivered_at"] = update.DeliveredAt is { } delivered ? FormatTimestamp(delivered) : null,
+            ["lease_owner"] = null,
+            ["lease_until"] = null,
         };
+        return await UpdateDeliveryAsync(deliveryId, values, cancellationToken);
+    }
+
+    public ValueTask<WebhookDeliveryOutcome> ClaimDeliveryAsync(string deliveryId, string owner, DateTimeOffset leaseUntil, CancellationToken cancellationToken) =>
+        UpdateDeliveryAsync(
+            deliveryId,
+            new Dictionary<string, object?>
+            {
+                ["lease_owner"] = owner,
+                ["lease_until"] = FormatTimestamp(leaseUntil),
+            },
+            cancellationToken);
+
+    private async ValueTask<WebhookDeliveryOutcome> UpdateDeliveryAsync(string deliveryId, Dictionary<string, object?> values, CancellationToken cancellationToken)
+    {
         var updated = await engine.UpdateDocumentAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
@@ -219,5 +237,9 @@ public sealed partial class WebhookStore
         ReadNullableLong(document, "last_duration_ms"),
         SystemDocuments.ReadTimestamp(document, "next_attempt_at"),
         SystemDocuments.ReadTimestamp(document, "delivered_at"),
-        document.CreatedAt);
+        document.CreatedAt)
+    {
+        LeaseOwner = SystemDocuments.ReadString(document, "lease_owner"),
+        LeaseUntil = SystemDocuments.ReadTimestamp(document, "lease_until"),
+    };
 }

@@ -46,6 +46,19 @@ public sealed class WebhookSigner(CryptoService crypto)
     public static string PrefixOf(string secret) =>
         secret.Length <= VisiblePrefixLength ? $"{secret}..." : $"{secret[..VisiblePrefixLength]}...";
 
+    public static string Sign(string secret, string? previousSecret, long unixSeconds, ReadOnlySpan<byte> rawBody)
+    {
+        var current = Sign(secret, unixSeconds, rawBody);
+        if (string.IsNullOrEmpty(previousSecret) || string.Equals(previousSecret, secret, StringComparison.Ordinal))
+        {
+            return current;
+        }
+
+        var previous = Sign(previousSecret, unixSeconds, rawBody);
+        var marker = previous.IndexOf(",v1=", StringComparison.Ordinal);
+        return marker < 0 ? current : current + previous[marker..];
+    }
+
     public static string Sign(string secret, long unixSeconds, ReadOnlySpan<byte> rawBody)
     {
         ArgumentNullException.ThrowIfNull(secret);

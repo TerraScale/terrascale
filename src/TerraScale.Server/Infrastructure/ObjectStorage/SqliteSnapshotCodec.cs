@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Security.Cryptography;
 using ZstdSharp;
+using ZstdSharp.Unsafe;
 
 namespace TerraScale.Server.Infrastructure.ObjectStorage;
 
@@ -29,7 +30,25 @@ public sealed class SqliteSnapshotCodec
 
     public const int MagicLength = 16;
 
+    public const int MaxWindowLog = 27;
+
     private const int BufferBytes = 81920;
+
+    private readonly TimeProvider _timeProvider;
+
+    public SqliteSnapshotCodec(TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
+    }
+
+    public static DecompressionStream CreateBoundedDecompressionStream(Stream input, int bufferBytes, bool leaveOpen)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var stream = new DecompressionStream(input, bufferBytes, checkEndOfStream: true, leaveOpen: leaveOpen);
+        stream.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxWindowLog);
+        return stream;
+    }
 
     public static ReadOnlySpan<byte> SqliteMagic => "SQLite format 3\0"u8;
 
@@ -41,7 +60,7 @@ public sealed class SqliteSnapshotCodec
         ArgumentException.ThrowIfNullOrEmpty(rawPath);
         ArgumentException.ThrowIfNullOrEmpty(zstPath);
         var destination = Path.GetFullPath(zstPath);
-        var tempPath = $"{destination}.{Ulid.NewUlid()}.tmp";
+        var tempPath = $"{destination}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.tmp";
         var rented = ArrayPool<byte>.Shared.Rent(BufferBytes);
         try
         {
@@ -82,6 +101,7 @@ public sealed class SqliteSnapshotCodec
                 }
 
                 await hashingOutput.FlushAsync(cancellationToken);
+                output.Flush(flushToDisk: true);
                 compressedBytes = hashingOutput.BytesWritten;
                 compressedSha = hashingOutput.HashHex();
                 rawSha = Convert.ToHexStringLower(rawHash.GetCurrentHash());
@@ -112,7 +132,7 @@ public sealed class SqliteSnapshotCodec
         ArgumentException.ThrowIfNullOrEmpty(destPath);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRawBytes);
         var destination = Path.GetFullPath(destPath);
-        var tempPath = $"{destination}.{Ulid.NewUlid()}.tmp";
+        var tempPath = $"{destination}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.tmp";
         var rented = ArrayPool<byte>.Shared.Rent(BufferBytes);
         try
         {
@@ -125,7 +145,7 @@ public sealed class SqliteSnapshotCodec
             long rawBytes = 0;
             string rawSha;
             await using (var input = new FileStream(zstPath, FileMode.Open, FileAccess.Read, FileShare.Read, BufferBytes, useAsync: true))
-            await using (var decompressor = new DecompressionStream(input, BufferBytes, checkEndOfStream: true, leaveOpen: true))
+            await using (var decompressor = CreateBoundedDecompressionStream(input, BufferBytes, leaveOpen: true))
             await using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferBytes, useAsync: true))
             using (var rawHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
@@ -148,6 +168,7 @@ public sealed class SqliteSnapshotCodec
                 }
 
                 await output.FlushAsync(cancellationToken);
+                output.Flush(flushToDisk: true);
                 rawSha = Convert.ToHexStringLower(rawHash.GetCurrentHash());
             }
 

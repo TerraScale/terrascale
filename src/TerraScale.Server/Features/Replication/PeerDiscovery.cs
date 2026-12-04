@@ -1,9 +1,12 @@
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class PeerDiscovery : IDisposable
+public sealed partial class PeerDiscovery : IDisposable
 {
+    public static readonly TimeSpan FileCheckInterval = TimeSpan.FromSeconds(5);
+
     private readonly ReplicationConfig _config;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<PeerDiscovery> _logger;
     private readonly Lock _gate = new();
     private readonly List<PeerDescriptor> _envPeers;
     private readonly FileSystemWatcher? _watcher;
@@ -12,12 +15,16 @@ public sealed class PeerDiscovery : IDisposable
     private DateTime _fileStamp = DateTime.MinValue;
     private long _fileLength = -1;
     private int _dirty = 1;
+    private long _lastFileCheck;
+    private string? _lastRejection;
+    private DateTimeOffset? _recoveredOutageStart;
 
-    public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider)
+    public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider, ILogger<PeerDiscovery> logger)
     {
         _config = config;
         _timeProvider = timeProvider;
-        _envPeers = config.PeersEnvRaw is { } raw ? Parse(raw) : [];
+        _logger = logger;
+        _envPeers = config.PeersEnvRaw is { } raw ? Parse(raw, "TS_PEERS") : [];
         _merged = _envPeers;
         _watcher = config.PeersFilePath is { } path ? CreateWatcher(path) : null;
     }
@@ -53,19 +60,56 @@ public sealed class PeerDiscovery : IDisposable
         }
     }
 
+    public void RecordLocalIssue(string node, string error)
+    {
+        lock (_gate)
+        {
+            var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, null);
+            _health[node] = previous with { LastError = error };
+        }
+    }
+
+    public DateTimeOffset? ConsumeOutageWindowStart()
+    {
+        lock (_gate)
+        {
+            DateTimeOffset? oldest = _recoveredOutageStart;
+            _recoveredOutageStart = null;
+            foreach (var health in _health.Values)
+            {
+                if (health.FailingSince is { } since && (oldest is null || since < oldest))
+                {
+                    oldest = since;
+                }
+            }
+
+            return oldest;
+        }
+    }
+
     public void Record(string node, string? error)
     {
         var now = _timeProvider.GetUtcNow();
         lock (_gate)
         {
+            var known = _health.TryGetValue(node, out var previous);
             if (error is null)
             {
-                _health[node] = new PeerHealth(true, now, null);
+                if (known && previous.FailingSince is { } recoveredFrom
+                    && (_recoveredOutageStart is null || recoveredFrom < _recoveredOutageStart))
+                {
+                    _recoveredOutageStart = recoveredFrom;
+                }
+
+                _health[node] = new PeerHealth(true, now, null, null);
                 return;
             }
 
-            var lastSuccess = _health.TryGetValue(node, out var previous) ? previous.LastSuccessAt : null;
-            _health[node] = new PeerHealth(false, lastSuccess, error);
+            _health[node] = new PeerHealth(
+                false,
+                known ? previous.LastSuccessAt : null,
+                error,
+                known && previous.FailingSince is { } failingSince ? failingSince : now);
         }
     }
 
@@ -92,6 +136,19 @@ public sealed class PeerDiscovery : IDisposable
     private void RefreshFromFileIfChanged()
     {
         if (_config.PeersFilePath is not { } path)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetTimestamp();
+        var last = Interlocked.Read(ref _lastFileCheck);
+        var periodic = last == 0 || _timeProvider.GetElapsedTime(last, now) >= FileCheckInterval;
+        if (Volatile.Read(ref _dirty) == 0 && !periodic)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _lastFileCheck, now, last) != last)
         {
             return;
         }
@@ -128,6 +185,7 @@ public sealed class PeerDiscovery : IDisposable
 
         if (!TryParseFile(content, out var filePeers))
         {
+            LogMalformedPeersFile(_logger, path);
             lock (_gate)
             {
                 _fileStamp = stamp;
@@ -237,17 +295,44 @@ public sealed class PeerDiscovery : IDisposable
 
     private bool TryParseFile(string content, out IReadOnlyList<PeerDescriptor> peers)
     {
-        if (!PeerListParser.TryParsePeers(content, out var parsed))
+        if (!PeerListParser.TryParsePeers(content, PeerListParser.AllowInsecurePeers, out var parsed, out var rejected))
         {
             peers = [];
             return false;
         }
 
+        ReportRejected(_config.PeersFilePath ?? "TS_PEERS_FILE", rejected);
         peers = ExcludeSelf(parsed);
         return true;
     }
 
-    private List<PeerDescriptor> Parse(string raw) => ExcludeSelf(PeerListParser.ParsePeers(raw));
+    private List<PeerDescriptor> Parse(string raw, string source)
+    {
+        if (!PeerListParser.TryParsePeers(raw, PeerListParser.AllowInsecurePeers, out var parsed, out var rejected))
+        {
+            LogMalformedPeersFile(_logger, source);
+            return [];
+        }
+
+        ReportRejected(source, rejected);
+        return ExcludeSelf(parsed);
+    }
+
+    private void ReportRejected(string source, IReadOnlyList<string> rejected)
+    {
+        if (rejected.Count == 0)
+        {
+            return;
+        }
+
+        var summary = string.Join("; ", rejected);
+        if (string.Equals(Interlocked.Exchange(ref _lastRejection, summary), summary, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        LogRejectedPeers(_logger, source, rejected.Count, summary);
+    }
 
     private List<PeerDescriptor> ExcludeSelf(IReadOnlyList<PeerDescriptor> raw)
     {
@@ -266,5 +351,11 @@ public sealed class PeerDiscovery : IDisposable
         return peers;
     }
 
-    private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError);
+    private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError, DateTimeOffset? FailingSince);
+
+    [LoggerMessage(EventId = 7120, Level = LogLevel.Warning, Message = "Peer list from {Source} is malformed JSON; keeping the previous peer set")]
+    private static partial void LogMalformedPeersFile(ILogger logger, string source);
+
+    [LoggerMessage(EventId = 7121, Level = LogLevel.Warning, Message = "Peer list from {Source} rejected {Count} peer(s): {Reasons}")]
+    private static partial void LogRejectedPeers(ILogger logger, string source, int count, string reasons);
 }

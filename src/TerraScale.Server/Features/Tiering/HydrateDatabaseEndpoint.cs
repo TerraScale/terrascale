@@ -1,0 +1,74 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Tiering;
+
+public sealed record HydrateDatabaseResponse(
+    string DatabaseKey,
+    string DatabaseName,
+    string Tier,
+    bool Hydrated,
+    long RawBytes);
+
+public readonly union HydrateDatabaseResult(
+    HydrateDatabaseResponse,
+    ApiBadRequest,
+    ApiConflict,
+    ApiUnauthorized,
+    ApiForbidden,
+    ApiNotFound,
+    ApiServiceUnavailable,
+    ApiInternalError);
+
+public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorageService? tiering = null)
+    : EndpointWithoutRequest<HydrateDatabaseResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/databases/{database}/hydrate");
+        AuthenticateInHandler();
+        Tags("Storage");
+    }
+
+    public override async ValueTask<HydrateDatabaseResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        if (tiering is null)
+        {
+            return DatabaseAccessResults.FeatureUnavailable("Tiered storage");
+        }
+
+        var authorized = await access.AuthorizeAsync(HttpContext, cancellationToken);
+        return authorized switch
+        {
+            AccessDenied denied => DatabaseAccessResults.From(denied) switch
+            {
+                ApiUnauthorized unauthorized => unauthorized,
+                ApiForbidden forbidden => forbidden,
+                ApiNotFound notFound => notFound,
+                ApiInternalError error => error,
+            },
+            AuthorizedDatabase database => await HydrateAsync(tiering, database, cancellationToken),
+        };
+    }
+
+    private static async ValueTask<HydrateDatabaseResult> HydrateAsync(
+        TieredStorageService tiering,
+        AuthorizedDatabase database,
+        CancellationToken cancellationToken)
+    {
+        var databaseKey = SystemStore.ProjectDbKey(database.Project.Id, database.Database.Name);
+        var hydrated = await tiering.HydrateDatabaseAsync(databaseKey, cancellationToken);
+        return hydrated switch
+        {
+            TierHydrated done => new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, true, done.RawBytes),
+            TierAlreadyHot hot => new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, false, tiering.LocalBytes(hot.DatabaseKey)),
+            TierNotInColdStore => new ApiConflict("Database has no cold snapshot and no local data on this node.", "database_empty"),
+            TierSnapshotCorrupt => new ApiInternalError("The cold snapshot failed verification.", "snapshot_corrupt"),
+            TierSnapshotStale => new ApiConflict("The cold snapshot predates the latest restore.", "snapshot_stale"),
+            TierTombstoned => new ApiConflict("The database was deleted after its cold snapshot was taken.", "database_deleted"),
+            TierDisabled disabled => new ApiBadRequest(disabled.Message, "tiering_disabled"),
+            TierStorageFailure => new ApiServiceUnavailable("Cold storage is temporarily unavailable; retry shortly.", "cold_storage_unavailable"),
+        };
+    }
+}

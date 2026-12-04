@@ -21,7 +21,9 @@ public readonly union PeerStatusOutcome(ReplicationStatusResponse, PeerUnreachab
 
 public readonly union SnapshotDownloadOutcome(SnapshotDownloaded, PeerUnreachable, PeerRejected);
 
-public readonly union BlobDownloadOutcome(BlobWritten, BlobNotFound, BlobInvalidKey, BlobIoFailure, PeerUnreachable, PeerRejected);
+public readonly record struct BlobDownloaded(string TempPath, long SizeBytes, string Sha256);
+
+public readonly union BlobDownloadOutcome(BlobDownloaded, BlobNotFound, BlobIoFailure, PeerUnreachable, PeerRejected);
 
 public readonly union PeerDecodeOutcome(DecodedPayload, PeerRejected);
 
@@ -233,6 +235,13 @@ public sealed class PeerHttpClient : IDisposable
                 FileOptions.Asynchronous);
             await decoded.CopyToAsync(target, token);
             await target.FlushAsync(token);
+            if (decoded.State is BoundedReadOverLimit over)
+            {
+                await target.DisposeAsync();
+                DiscardFile(destinationFilePath);
+                return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Snapshot exceeded the {over.LimitBytes}-byte limit.");
+            }
+
             _metrics.RecordReceived(target.Length, counting.BytesRead);
             return new SnapshotDownloaded(destinationFilePath, target.Length);
         }
@@ -245,11 +254,6 @@ public sealed class PeerHttpClient : IDisposable
         {
             DiscardFile(destinationFilePath);
             return new PeerUnreachable(peer.Node, TimeoutReason);
-        }
-        catch (ReplicationLimitExceededException ex)
-        {
-            DiscardFile(destinationFilePath);
-            return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, ex.Message);
         }
         catch (ZstdException ex)
         {
@@ -278,6 +282,7 @@ public sealed class PeerHttpClient : IDisposable
         using var timeout = new CancellationTokenSource(_config.TransferTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
+        var tempPath = Path.Combine(_config.TempDirectory, $"blob.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.download");
         try
         {
             var path = $"internal/replication/blobs/{Uri.EscapeDataString(projectId)}/{Uri.EscapeDataString(bucket)}/{EscapeKey(key)}";
@@ -303,33 +308,52 @@ public sealed class PeerHttpClient : IDisposable
             await using var counting = new CountingStream(wire);
             await using var decoder = encoding == WireEncoding.Zstd ? ReplicationCompression.CreateDecompressionStream(counting) : null;
             await using var decoded = new BoundedReadStream(decoder ?? counting, _config.MaxBlobBytes, Timeout.InfiniteTimeSpan, _timeProvider);
-            var written = await _blobs.WriteAsync(projectId, bucket, key, decoded, token);
-            return written switch
+            Directory.CreateDirectory(_config.TempDirectory);
+            var copied = await Infrastructure.ObjectStorage.S3Streams.CopyBoundedAsync(decoded, tempPath, long.MaxValue, token);
+            if (decoded.State is BoundedReadOverLimit over)
             {
-                BlobWritten ok => Received(ok, counting),
-                BlobInvalidKey invalid => invalid,
-                BlobIoFailure io => io,
-            };
+                DiscardFile(tempPath);
+                return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Blob exceeded the {over.LimitBytes}-byte limit.");
+            }
+
+            if (copied is not { } file)
+            {
+                DiscardFile(tempPath);
+                return new BlobIoFailure("Blob download could not be buffered.");
+            }
+
+            _metrics.RecordReceived(file.SizeBytes, counting.BytesRead);
+            return new BlobDownloaded(tempPath, file.SizeBytes, file.Sha256);
         }
         catch (HttpRequestException ex)
         {
+            DiscardFile(tempPath);
             return new PeerUnreachable(peer.Node, ex.Message);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            DiscardFile(tempPath);
             return new PeerUnreachable(peer.Node, TimeoutReason);
-        }
-        catch (ReplicationLimitExceededException ex)
-        {
-            return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, ex.Message);
-        }
-        catch (IOException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message);
         }
         catch (ZstdException ex)
         {
+            DiscardFile(tempPath);
             return new PeerRejected(peer.Node, 0, ex.Message);
+        }
+        catch (IOException ex)
+        {
+            DiscardFile(tempPath);
+            return new PeerUnreachable(peer.Node, ex.Message);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            DiscardFile(tempPath);
+            return new BlobIoFailure(ex.Message);
+        }
+        catch
+        {
+            DiscardFile(tempPath);
+            throw;
         }
     }
 
@@ -391,12 +415,6 @@ public sealed class PeerHttpClient : IDisposable
     {
         _metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
         return JsonSerializer.Deserialize<T>(payload.Body.Span, ServerJson.Options);
-    }
-
-    private BlobWritten Received(BlobWritten written, CountingStream wire)
-    {
-        _metrics.RecordReceived(written.SizeBytes, wire.BytesRead);
-        return written;
     }
 
     private static PeerRejected Rejected(PeerDescriptor peer, HttpResponseMessage response) =>

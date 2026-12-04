@@ -12,11 +12,18 @@ public sealed record TierEvictionPassResult(
     int Failed,
     long HotBytesBefore,
     long HotBytesAfter,
-    IReadOnlyList<string> EvictedKeys);
+    IReadOnlyList<string> EvictedKeys)
+{
+    public int Deferred { get; init; }
+}
 
 public sealed partial class TieredStorageService
 {
     private const string ProjectKeyPrefix = "p_";
+
+    public static readonly TimeSpan MinimumHotResidency = TimeSpan.FromSeconds(60);
+
+    private const string PeersBehindMessage = "Peers have not caught up with this database yet; eviction deferred.";
 
     public static bool TryParseDatabaseKey(string databaseKey, out string projectId, out string databaseName)
     {
@@ -53,7 +60,7 @@ public sealed partial class TieredStorageService
     }
 
     public ValueTask<TierEvictOutcome> EvictDatabaseNowAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
-        EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, cancellationToken);
+        EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, requirePeerCatchUp: false, cancellationToken);
 
     public async ValueTask<StorageStatusOutcome> GetStatusAsync(string projectId, string databaseName, CancellationToken cancellationToken)
     {
@@ -114,35 +121,23 @@ public sealed partial class TieredStorageService
             return new TierEvictionPassResult(0, 0, 0, 0, 0, []);
         }
 
-        var candidates = new List<EvictionCandidate>();
-        foreach (var hot in _engine.ListHotDatabases())
-        {
-            if (TryParseDatabaseKey(hot.DatabaseKey, out var projectId, out var databaseName))
-            {
-                candidates.Add(new EvictionCandidate(
-                    hot.DatabaseKey,
-                    projectId,
-                    databaseName,
-                    Math.Max(hot.DiskBytes, LocalBytes(hot.DatabaseKey)),
-                    hot.LastAccessTimestamp));
-            }
-        }
-
+        var candidates = CollectCandidates();
         var hotBefore = candidates.Sum(static c => c.Bytes);
         var hotBytes = hotBefore;
         var evicted = new List<string>();
         var failed = 0;
-        candidates.Sort(static (a, b) => a.LastAccessTimestamp.CompareTo(b.LastAccessTimestamp));
+        var deferred = 0;
+        candidates.Sort(static (a, b) => b.IdleFor.CompareTo(a.IdleFor));
         foreach (var candidate in candidates)
         {
-            var idle = _timeProvider.GetElapsedTime(candidate.LastAccessTimestamp) >= _config.IdleAfter;
-            var overBudget = hotBytes > _config.HotMaxBytes;
+            var idle = candidate.IdleFor >= _config.IdleAfter;
+            var overBudget = hotBytes > _config.HotMaxBytes && candidate.IdleFor >= MinimumHotResidency;
             if (!idle && !overBudget)
             {
                 continue;
             }
 
-            var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, cancellationToken);
+            var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, requirePeerCatchUp: true, cancellationToken);
             var succeeded = outcome switch
             {
                 EvictDatabaseResponse => true,
@@ -158,6 +153,10 @@ public sealed partial class TieredStorageService
                 hotBytes -= candidate.Bytes;
                 LogEvicted(_logger, candidate.DatabaseKey, idle ? "idle" : "hot-budget", candidate.Bytes);
             }
+            else if (outcome is TierEvictConflict or TierNotFound)
+            {
+                deferred++;
+            }
             else
             {
                 failed++;
@@ -165,7 +164,37 @@ public sealed partial class TieredStorageService
             }
         }
 
-        return new TierEvictionPassResult(candidates.Count, evicted.Count, failed, hotBefore, hotBytes, evicted);
+        return new TierEvictionPassResult(candidates.Count, evicted.Count, failed, hotBefore, hotBytes, evicted) { Deferred = deferred };
+    }
+
+    private List<EvictionCandidate> CollectCandidates()
+    {
+        var byKey = new Dictionary<string, EvictionCandidate>(StringComparer.Ordinal);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        foreach (var (databaseKey, lastWriteUtc) in _engine.EnumerateDatabaseFiles())
+        {
+            if (TryParseDatabaseKey(databaseKey, out var projectId, out var databaseName))
+            {
+                var idleFor = now > lastWriteUtc ? now - lastWriteUtc : TimeSpan.Zero;
+                byKey[databaseKey] = new EvictionCandidate(databaseKey, projectId, databaseName, LocalBytes(databaseKey), idleFor);
+            }
+        }
+
+        foreach (var hot in _engine.ListHotDatabases())
+        {
+            if (!TryParseDatabaseKey(hot.DatabaseKey, out var projectId, out var databaseName))
+            {
+                continue;
+            }
+
+            var idleFor = _timeProvider.GetElapsedTime(hot.LastAccessTimestamp);
+            var bytes = Math.Max(hot.DiskBytes, LocalBytes(hot.DatabaseKey));
+            byKey[hot.DatabaseKey] = byKey.TryGetValue(hot.DatabaseKey, out var fromFile)
+                ? fromFile with { Bytes = Math.Max(bytes, fromFile.Bytes), IdleFor = idleFor < fromFile.IdleFor ? idleFor : fromFile.IdleFor }
+                : new EvictionCandidate(hot.DatabaseKey, projectId, databaseName, bytes, idleFor);
+        }
+
+        return [.. byKey.Values];
     }
 
     public static string DescribeEvict(TierEvictOutcome outcome) => outcome switch
@@ -178,10 +207,14 @@ public sealed partial class TieredStorageService
         TierStorageFailure failure => failure.Message,
     };
 
+    private bool PeersCaughtUp(string databaseKey, long lastSeq) =>
+        Volatile.Read(ref _peerCatchUpChecker) is not { } checker || checker(databaseKey, lastSeq);
+
     private async ValueTask<TierEvictOutcome> EvictKeyAsync(
         string databaseKey,
         string projectId,
         string databaseName,
+        bool requirePeerCatchUp,
         CancellationToken cancellationToken)
     {
         if (!IsEnabled)
@@ -196,7 +229,7 @@ public sealed partial class TieredStorageService
 
         if (Volatile.Read(ref _localEvictor) is { } customEvictor)
         {
-            return await EvictWithCustomEvictorAsync(databaseKey, projectId, databaseName, customEvictor, cancellationToken);
+            return await EvictWithCustomEvictorAsync(databaseKey, projectId, databaseName, customEvictor, requirePeerCatchUp, cancellationToken);
         }
 
         var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
@@ -221,6 +254,12 @@ public sealed partial class TieredStorageService
             databaseKey,
             async (rawPath, meta, ct) =>
             {
+                if (requirePeerCatchUp && !PeersCaughtUp(databaseKey, meta.LastSeq))
+                {
+                    uploadFailure = new TierEvictConflict(databaseKey, PeersBehindMessage);
+                    return new StorageFailure(PeersBehindMessage);
+                }
+
                 var uploaded = await UploadSnapshotForEvictionAsync(
                     databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, Math.Max(restoreEpoch, meta.RestoreEpoch), ct);
                 var ok = uploaded switch
@@ -295,6 +334,7 @@ public sealed partial class TieredStorageService
         string projectId,
         string databaseName,
         Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> evictor,
+        bool requirePeerCatchUp,
         CancellationToken cancellationToken)
     {
         if (!_gates.TryAcquire(databaseKey, out var lease))
@@ -302,7 +342,7 @@ public sealed partial class TieredStorageService
             return new TierEvictConflict(databaseKey, "Another tiering operation is in progress for this database.");
         }
 
-        var rawPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid()}.evict.sqlite");
+        var rawPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.evict.sqlite");
         try
         {
             if (!File.Exists(LocalDatabasePath(databaseKey)))
@@ -328,6 +368,11 @@ public sealed partial class TieredStorageService
             };
             Directory.CreateDirectory(WorkDirectory);
             var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, cancellationToken);
+            if (requirePeerCatchUp && exported is SnapshotExported pending && !PeersCaughtUp(databaseKey, pending.LastSeq))
+            {
+                return new TierEvictConflict(databaseKey, PeersBehindMessage);
+            }
+
             return exported switch
             {
                 SnapshotExported snapshot => await UploadAndDropLocalAsync(
@@ -442,5 +487,5 @@ public sealed partial class TieredStorageService
         string ProjectId,
         string DatabaseName,
         long Bytes,
-        long LastAccessTimestamp);
+        TimeSpan IdleFor);
 }

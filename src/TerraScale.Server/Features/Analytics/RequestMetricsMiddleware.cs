@@ -32,24 +32,30 @@ public sealed class RequestMetricsMiddleware(
 
         var originalBody = context.Features.Get<IHttpResponseBodyFeature>();
         CountingStream? responseCounter = null;
-        StreamResponseBodyFeature? countingFeature = null;
-        if (originalBody is not null && !IsStreaming(request, route))
+        CountingResponseBodyFeature? countingFeature = null;
+        if (originalBody is not null)
         {
             responseCounter = new CountingStream(originalBody.Stream);
-            countingFeature = new StreamResponseBodyFeature(responseCounter, originalBody);
+            countingFeature = new CountingResponseBodyFeature(responseCounter, originalBody);
             context.Features.Set<IHttpResponseBodyFeature>(countingFeature);
         }
 
         var completed = false;
+        int? rejectedStatus = null;
         try
         {
             await next(context);
             if (countingFeature is not null)
             {
-                await countingFeature.CompleteAsync();
+                await CompleteQuietlyAsync(countingFeature, IsStreaming(request, route));
             }
 
             completed = true;
+        }
+        catch (BadHttpRequestException rejected)
+        {
+            rejectedStatus = rejected.StatusCode;
+            throw;
         }
         finally
         {
@@ -58,12 +64,17 @@ public sealed class RequestMetricsMiddleware(
                 context.Features.Set(originalBody);
             }
 
-            var status = completed ? context.Response.StatusCode : StatusCodes.Status500InternalServerError;
+            var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
             if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status403Forbidden
                 && AuthorizedProject(context, route) is { } projectId)
             {
                 var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
-                var bytesOut = responseCounter?.BytesWritten ?? context.Response.ContentLength ?? 0;
+                var bytesOut = (responseCounter?.BytesWritten ?? 0) + (countingFeature?.FileBytes ?? 0);
+                if (bytesOut == 0)
+                {
+                    bytesOut = context.Response.ContentLength ?? 0;
+                }
+
                 var elapsed = timeProvider.GetElapsedTime(started);
                 aggregator.Record(
                     projectId,
@@ -80,8 +91,46 @@ public sealed class RequestMetricsMiddleware(
 
     private bool IsConsoleRead(HttpContext context) =>
         dashboard is not null
-        && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+        && IsReadOnly(context.Request)
         && dashboard.IsConsoleInternal(context);
+
+    private static bool IsReadOnly(HttpRequest request)
+    {
+        if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+        {
+            return true;
+        }
+
+        if (!HttpMethods.IsPost(request.Method))
+        {
+            return false;
+        }
+
+        var path = request.Path.Value ?? string.Empty;
+        return path.EndsWith("/query", StringComparison.Ordinal)
+            || path.EndsWith("/search", StringComparison.Ordinal)
+            || path.EndsWith("/aggregate", StringComparison.Ordinal);
+    }
+
+    private static async ValueTask CompleteQuietlyAsync(CountingResponseBodyFeature feature, bool streaming)
+    {
+        if (!streaming)
+        {
+            await feature.CompleteAsync();
+            return;
+        }
+
+        try
+        {
+            await feature.CompleteAsync();
+        }
+        catch (IOException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
 
     public static bool IsStreaming(HttpRequest request, MetricsRoute route)
     {
@@ -131,6 +180,22 @@ public sealed class RequestMetricsMiddleware(
 
     private static bool MayHaveBody(string method) =>
         HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
+}
+
+public sealed class CountingResponseBodyFeature(Stream counter, IHttpResponseBodyFeature original)
+    : StreamResponseBodyFeature(counter, original)
+{
+    private long _fileBytes;
+
+    public long FileBytes => Interlocked.Read(ref _fileBytes);
+
+    public override async Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
+    {
+        await Writer.FlushAsync(cancellationToken);
+        await PriorFeature!.SendFileAsync(path, offset, count, cancellationToken);
+        var sent = count ?? Math.Max(0, new FileInfo(path).Length - offset);
+        Interlocked.Add(ref _fileBytes, sent);
+    }
 }
 
 public readonly record struct MetricsRoute(string ProjectId, string? Database, string EndpointGroup)

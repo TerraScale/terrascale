@@ -11,6 +11,7 @@ public sealed class SigV4Signer
     public const string EmptyPayloadSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     public const string ContentSha256Header = "x-amz-content-sha256";
     public const string DateHeader = "x-amz-date";
+    public const string SecurityTokenHeader = "x-amz-security-token";
 
     private const string Service = "s3";
     private const string Terminator = "aws4_request";
@@ -26,8 +27,14 @@ public sealed class SigV4Signer
     private readonly byte[] _secretKeyBytes;
     private readonly string _region;
     private readonly TimeProvider _timeProvider;
+    private readonly string _sessionToken;
 
     public SigV4Signer(string accessKey, string secretKey, string region, TimeProvider timeProvider)
+        : this(accessKey, secretKey, region, string.Empty, timeProvider)
+    {
+    }
+
+    public SigV4Signer(string accessKey, string secretKey, string region, string sessionToken, TimeProvider timeProvider)
     {
         ArgumentException.ThrowIfNullOrEmpty(accessKey);
         ArgumentException.ThrowIfNullOrEmpty(secretKey);
@@ -36,6 +43,7 @@ public sealed class SigV4Signer
         _secretKeyBytes = Encoding.UTF8.GetBytes($"AWS4{secretKey}");
         _region = region;
         _timeProvider = timeProvider;
+        _sessionToken = sessionToken ?? string.Empty;
     }
 
     public void Sign(HttpRequestMessage request, string payloadSha256)
@@ -55,9 +63,14 @@ public sealed class SigV4Signer
         request.Headers.Remove("Authorization");
         request.Headers.Remove(DateHeader);
         request.Headers.Remove(ContentSha256Header);
+        request.Headers.Remove(SecurityTokenHeader);
         request.Headers.Host = HostHeader(uri);
         request.Headers.TryAddWithoutValidation(DateHeader, amzDate);
         request.Headers.TryAddWithoutValidation(ContentSha256Header, payloadSha256);
+        if (_sessionToken.Length > 0)
+        {
+            request.Headers.TryAddWithoutValidation(SecurityTokenHeader, _sessionToken);
+        }
 
         var headers = CollectHeaders(request);
         var signedHeaders = string.Join(';', headers.Keys);
@@ -186,7 +199,7 @@ public sealed class SigV4Signer
             var name = header.Key.ToLowerInvariant();
             if (name == "host" || name.StartsWith("x-amz-", StringComparison.Ordinal) || SignedContentHeaders.Contains(name))
             {
-                headers[name] = JoinValues(header.Value);
+                Merge(headers, name, JoinValues(header.Value));
             }
         }
 
@@ -197,7 +210,7 @@ public sealed class SigV4Signer
                 var name = header.Key.ToLowerInvariant();
                 if (name.StartsWith("x-amz-", StringComparison.Ordinal) || SignedContentHeaders.Contains(name))
                 {
-                    headers[name] = JoinValues(header.Value);
+                    Merge(headers, name, JoinValues(header.Value));
                 }
             }
         }
@@ -208,9 +221,13 @@ public sealed class SigV4Signer
     private static string JoinValues(IEnumerable<string> values) =>
         string.Join(',', values.Select(static value => CollapseWhitespace(value.Trim())));
 
-    private static string CollapseWhitespace(string value)
+    private static void Merge(SortedDictionary<string, string> headers, string name, string value) =>
+        headers[name] = headers.TryGetValue(name, out var existing) ? $"{existing},{value}" : value;
+
+    public static string CollapseWhitespace(string value)
     {
-        if (!value.Contains("  ", StringComparison.Ordinal))
+        ArgumentNullException.ThrowIfNull(value);
+        if (value.AsSpan().IndexOfAny(' ', '\t') < 0)
         {
             return value;
         }
@@ -219,11 +236,11 @@ public sealed class SigV4Signer
         var previousSpace = false;
         foreach (var c in value)
         {
-            if (c == ' ')
+            if (c is ' ' or '\t')
             {
                 if (!previousSpace)
                 {
-                    builder.Append(c);
+                    builder.Append(' ');
                 }
 
                 previousSpace = true;

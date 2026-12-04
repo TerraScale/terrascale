@@ -5,7 +5,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, ReplicationCoordinator coordinator, RequestAuth auth)
+public sealed class ReplicationBookmarkMiddleware(
+    RequestDelegate next,
+    ReplicationCoordinator coordinator,
+    RequestAuth auth,
+    UnreplicatedWaitLimiter limiter)
 {
     public const string BookmarkHeader = "X-TerraScale-Bookmark";
     public const string BookmarkStatusHeader = "X-TerraScale-Bookmark-Status";
@@ -34,22 +38,28 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
         if (context.Request.Headers[BookmarkHeader].ToString() is { Length: > 0 } raw
             && CausalBookmark.TryParse(raw, out var bookmark)
             && CarriesCredentials(context.Request)
-            && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark)
-            && await AdmitsWaitAsync(context, targetDatabase, bookmark, context.RequestAborted))
+            && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
         {
-            var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, context.RequestAborted);
-            context.Response.Headers[BookmarkStatusHeader] = waited switch
+            var admission = await AdmitWaitAsync(context, targetDatabase, bookmark, context.RequestAborted);
+            using (admission.Slot)
             {
-                BookmarkReached => "reached",
-                BookmarkTimedOut => "timeout",
-                StorageFailure => "error",
-            };
+                if (admission.Admitted)
+                {
+                    var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, context.RequestAborted);
+                    context.Response.Headers[BookmarkStatusHeader] = waited switch
+                    {
+                        BookmarkReached => "reached",
+                        BookmarkTimedOut => "timeout",
+                        StorageFailure => "error",
+                    };
+                }
+            }
         }
 
         var slot = coordinator.BeginCommitScope();
         context.Response.OnStarting(() =>
         {
-            if (slot.Resolve(targetDatabase) is { } written)
+            if (slot.ResolveForResponse(targetDatabase, context.Response.StatusCode) is { } written)
             {
                 context.Response.Headers[BookmarkHeader] = written.Format();
             }
@@ -60,7 +70,12 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
         await next(context);
     }
 
-    private async ValueTask<bool> AdmitsWaitAsync(
+    private readonly record struct WaitAdmission(bool Admitted, IDisposable? Slot)
+    {
+        public static WaitAdmission Denied => new(false, null);
+    }
+
+    private async ValueTask<WaitAdmission> AdmitWaitAsync(
         HttpContext context,
         string targetDatabase,
         CausalBookmark bookmark,
@@ -68,31 +83,52 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
     {
         if (!IsWellFormedToken(RequestAuth.ExtractToken(context)))
         {
-            return false;
+            return WaitAdmission.Denied;
         }
 
         if (await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
         {
-            return true;
+            return new WaitAdmission(true, null);
         }
 
         if (!coordinator.AdmitsUnreplicatedCaller(bookmark))
         {
-            return false;
+            return WaitAdmission.Denied;
+        }
+
+        var slot = limiter.TryEnter(context.Connection.RemoteIpAddress);
+        if (slot is null)
+        {
+            context.Response.Headers[BookmarkStatusHeader] = "throttled";
+            return WaitAdmission.Denied;
         }
 
         if (string.Equals(targetDatabase, SystemStore.SystemDb, StringComparison.Ordinal))
         {
-            return true;
+            return new WaitAdmission(true, slot);
         }
 
-        var systemCaughtUp = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken) switch
+        try
         {
-            BookmarkReached => true,
-            BookmarkTimedOut => false,
-            StorageFailure => false,
-        };
-        return systemCaughtUp && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken);
+            var systemCaughtUp = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken) switch
+            {
+                BookmarkReached => true,
+                BookmarkTimedOut => false,
+                StorageFailure => false,
+            };
+            if (systemCaughtUp && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
+            {
+                return new WaitAdmission(true, slot);
+            }
+        }
+        catch
+        {
+            slot.Dispose();
+            throw;
+        }
+
+        slot.Dispose();
+        return WaitAdmission.Denied;
     }
 
     public static bool IsWellFormedToken(string? token)

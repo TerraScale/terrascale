@@ -11,6 +11,11 @@ public sealed partial class ReplicationCoordinator
 
     public int BootstrapGateCount => _bootstrapGates.Count;
 
+    public async ValueTask<LocalColdOutcome> CheckLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
+        Volatile.Read(ref _coldChecker) is { } checker
+            ? await checker(databaseKey, cancellationToken)
+            : new LocalNotCold(databaseKey);
+
     public void SetColdDatabaseChecker(Func<string, CancellationToken, ValueTask<LocalColdOutcome>>? checker) =>
         Volatile.Write(ref _coldChecker, checker);
 
@@ -193,9 +198,20 @@ public sealed partial class ReplicationCoordinator
         await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
     }
 
+    public async ValueTask<bool> AdoptRestoreTieWinnerAsync(string winnerNode, string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
+    {
+        if (_discovery.Find(winnerNode) is not { } peer)
+        {
+            _active.RequestCatchUp(databaseKey);
+            return false;
+        }
+
+        return await AdoptPeerRestoreAsync(peer, databaseKey, restoreEpoch, locallyCold: false, cancellationToken, force: true);
+    }
+
     private RestoreEpochView? RecordEpochFailure(PeerDescriptor peer, StorageFailure failure)
     {
-        _discovery.Record(peer.Node, failure.Detail);
+        _discovery.RecordLocalIssue(peer.Node, failure.Detail);
         return null;
     }
 
@@ -204,11 +220,12 @@ public sealed partial class ReplicationCoordinator
         string databaseKey,
         long restoreEpoch,
         bool locallyCold,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool force = false)
     {
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
         var recheck = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
-        var alreadyAdopted = recheck switch
+        var alreadyAdopted = !force && recheck switch
         {
             RestoreEpochView view => view.LocalApplied >= restoreEpoch && !view.LocallyCold,
             StorageFailure => false,
@@ -218,16 +235,29 @@ public sealed partial class ReplicationCoordinator
             return true;
         }
 
-        var tempPath = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid()}.restore");
+        var tempPath = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore");
         var downloaded = await _client.DownloadSnapshotAsync(peer, databaseKey, tempPath, cancellationToken);
         try
         {
-            var restored = downloaded switch
+            if (downloaded is not SnapshotDownloaded file)
             {
-                SnapshotDownloaded file => await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, cancellationToken),
-                PeerUnreachable unreachable => new StorageFailure(unreachable.Reason),
-                PeerRejected rejected => (RestoreDatabaseOutcome)new StorageFailure(Describe(rejected)),
-            };
+                switch (downloaded)
+                {
+                    case PeerUnreachable unreachable:
+                        _discovery.Record(peer.Node, unreachable.Reason);
+                        break;
+                    case PeerRejected rejected:
+                        RecordRejected(peer, rejected);
+                        break;
+                    case SnapshotDownloaded:
+                        break;
+                }
+
+                _active.RequestCatchUp(databaseKey);
+                return false;
+            }
+
+            var restored = await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, cancellationToken);
             var error = restored switch
             {
                 DatabaseRestored => null,
@@ -236,7 +266,7 @@ public sealed partial class ReplicationCoordinator
             };
             if (error is not null)
             {
-                _discovery.Record(peer.Node, error);
+                _discovery.RecordLocalIssue(peer.Node, error);
                 _active.RequestCatchUp(databaseKey);
                 return false;
             }

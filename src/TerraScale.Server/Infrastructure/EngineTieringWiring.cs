@@ -21,16 +21,19 @@ public static class EngineTieringWiring
             engine.SetColdHydrator(
                 (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, ct),
                 (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
-            var remoteSub = engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, batch));
+            var stopping = app.Lifetime.ApplicationStopping;
+            var remoteSub = engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
             coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
             coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
             coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
             tiering.SetEvictedListener(coordinator.ForgetDatabase);
+            tiering.SetPeerCatchUpChecker(coordinator.IsCaughtUpByPeers);
 
             app.Lifetime.ApplicationStopping.Register(() =>
             {
                 remoteSub.Dispose();
                 tiering.SetEvictedListener(null);
+                tiering.SetPeerCatchUpChecker(null);
                 engine.SetColdHydrator(null);
             });
             return app;
@@ -52,7 +55,7 @@ public static class EngineTieringWiring
         return state switch
         {
             DatabaseStorageState { Tier: StorageTier.Cold } => await HydrateFromColdStoreAsync(tiering, databaseKey, destinationPath, coldRecorded: true, cancellationToken),
-            DatabaseStorageState => new DbNotInColdStore(databaseKey),
+            DatabaseStorageState => await HydrateFromColdStoreAsync(tiering, databaseKey, destinationPath, coldRecorded: false, cancellationToken),
             TierStateMissing => await HydrateFromColdStoreAsync(tiering, databaseKey, destinationPath, coldRecorded: false, cancellationToken),
             TierStorageFailure failure => new StorageFailure($"Reading the storage tier of '{databaseKey}' failed: {failure.Message}"),
         };
@@ -75,6 +78,8 @@ public static class EngineTieringWiring
             TierDisabled => new DbNotInColdStore(databaseKey),
             TierSnapshotCorrupt corrupt => new StorageFailure($"Cold snapshot corrupt for '{databaseKey}': {corrupt.Reason}"),
             TierSnapshotStale stale => new StorageFailure($"Cold snapshot stale for '{databaseKey}' (manifest epoch {stale.ManifestEpoch} < current {stale.CurrentEpoch})."),
+            TierTombstoned when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but was deleted after its snapshot."),
+            TierTombstoned => new DbNotInColdStore(databaseKey),
             TierStorageFailure failure => new StorageFailure(failure.Message),
         };
     }
@@ -111,7 +116,12 @@ public static class EngineTieringWiring
         };
     }
 
-    private static void SyncRemoteSystemState(BackupStore backupStore, TieredStorageService tiering, CommittedOpBatch batch)
+    private static void SyncRemoteSystemState(
+        BackupStore backupStore,
+        TieredStorageService tiering,
+        ReplicationCoordinator coordinator,
+        CommittedOpBatch batch,
+        CancellationToken stopping)
     {
         if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
@@ -120,9 +130,20 @@ public static class EngineTieringWiring
 
         foreach (var entry in batch.Entries)
         {
-            if (string.Equals(entry.Collection, TieredStorageStore.Collection, StringComparison.Ordinal) && entry.DocId is { Length: > 0 } stateKey)
+            if ((string.Equals(entry.Collection, TieredStorageStore.Collection, StringComparison.Ordinal)
+                    || string.Equals(entry.Collection, TieredStorageStore.LegacyCollection, StringComparison.Ordinal))
+                && entry.DocId is { Length: > 0 } stateKey)
             {
                 tiering.InvalidateState(stateKey);
+                continue;
+            }
+
+            if (string.Equals(entry.Collection, "projects", StringComparison.Ordinal)
+                && string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)
+                && entry.DocId is { Length: > 0 } deletedProject)
+            {
+                tiering.OnRemoteProjectDeleted(deletedProject);
+                backupStore.ForgetProjectEpochs(deletedProject);
                 continue;
             }
 
@@ -144,6 +165,7 @@ public static class EngineTieringWiring
             if (ParseEpoch(entry.Payload) is { } parsed)
             {
                 backupStore.UpdateCachedRestoreEpoch(parsed.DatabaseKey, parsed.Epoch);
+                ResolveEpochTie(backupStore, coordinator, backupStore.ObserveRemoteEpoch(parsed), stopping);
             }
             else if (entry.DocId is { Length: > 0 } unparsedKey)
             {
@@ -152,7 +174,36 @@ public static class EngineTieringWiring
         }
     }
 
-    private static (string DatabaseKey, long Epoch)? ParseEpoch(string? payload)
+    private static void ResolveEpochTie(BackupStore backupStore, ReplicationCoordinator coordinator, RestoreEpochTie tie, CancellationToken stopping)
+    {
+        Func<Task>? work = tie switch
+        {
+            EpochTieNone => null,
+            EpochTieWon won => async () => await backupStore.ReassertEpochAsync(won.Ours, stopping),
+            EpochTieLost lost when lost.Winner.RestoredByNode is { Length: > 0 } winner =>
+                async () => await coordinator.AdoptRestoreTieWinnerAsync(winner, lost.Winner.DatabaseKey, lost.Winner.Epoch, stopping),
+            EpochTieLost lost => () =>
+            {
+                coordinator.RequestCatchUp(lost.Winner.DatabaseKey);
+                return Task.CompletedTask;
+            },
+        };
+        if (work is not null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await work();
+                }
+                catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+                {
+                }
+            }, CancellationToken.None);
+        }
+    }
+
+    private static RestoreEpochInfo? ParseEpoch(string? payload)
     {
         if (string.IsNullOrEmpty(payload))
         {
@@ -163,13 +214,20 @@ public static class EngineTieringWiring
         {
             using var doc = JsonDocument.Parse(payload);
             var root = doc.RootElement;
-            return root.TryGetProperty("data", out var data)
-                && data.TryGetProperty("database_key", out var keyEl)
-                && keyEl.GetString() is { Length: > 0 } dbKey
-                && data.TryGetProperty("epoch", out var epochEl)
-                && epochEl.TryGetInt64(out var epoch)
-                    ? (dbKey, epoch)
-                    : null;
+            if (!root.TryGetProperty("data", out var data)
+                || !data.TryGetProperty("database_key", out var keyEl)
+                || keyEl.ValueKind != JsonValueKind.String
+                || keyEl.GetString() is not { Length: > 0 } dbKey
+                || !data.TryGetProperty("epoch", out var epochEl)
+                || !epochEl.TryGetInt64(out var epoch))
+            {
+                return null;
+            }
+
+            var hlc = data.TryGetProperty("restored_hlc", out var hlcEl) && hlcEl.TryGetInt64(out var parsedHlc) ? parsedHlc : 0;
+            var node = data.TryGetProperty("restored_by_node", out var nodeEl) && nodeEl.ValueKind == JsonValueKind.String ? nodeEl.GetString() : null;
+            var backupId = data.TryGetProperty("backup_id", out var backupEl) && backupEl.ValueKind == JsonValueKind.String ? backupEl.GetString() : null;
+            return new RestoreEpochInfo(dbKey, epoch, backupId, node, hlc, null);
         }
         catch (JsonException)
         {

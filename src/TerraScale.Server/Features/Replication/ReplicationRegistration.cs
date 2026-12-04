@@ -11,6 +11,7 @@ public static class ReplicationRegistration
             services.AddSingleton<PeerAuth>();
             services.AddSingleton<ReplicationWireMetrics>();
             services.AddSingleton<PeerDiscovery>();
+            services.AddSingleton<UnreplicatedWaitLimiter>();
             services.AddSingleton<PeerHttpClient>();
             services.AddSingleton<ReplicatedBlobSync>();
             services.AddSingleton<ReplicationCoordinator>();

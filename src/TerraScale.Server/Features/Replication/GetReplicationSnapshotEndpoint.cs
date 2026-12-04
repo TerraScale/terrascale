@@ -9,8 +9,10 @@ namespace TerraScale.Server.Features.Replication;
 public sealed class GetReplicationSnapshotEndpoint(
     PeerAuth peerAuth,
     DocumentEngine engine,
+    ReplicationCoordinator coordinator,
     ReplicationConfig config,
-    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
+    ReplicationWireMetrics metrics,
+    TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
 {
     public const string SnapshotSeqHeader = "X-TerraScale-Snapshot-Seq";
     public const string SnapshotHlcHeader = "X-TerraScale-Snapshot-Hlc";
@@ -24,6 +26,7 @@ public sealed class GetReplicationSnapshotEndpoint(
         Produces(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
         Produces<ReplicationError>(StatusCodes.Status404NotFound);
+        Produces<ReplicationError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -46,7 +49,18 @@ public sealed class GetReplicationSnapshotEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Database key is not replicable.");
         }
 
-        var destination = Path.Combine(config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid()}.export");
+        var readiness = await ColdOriginGuard.EnsureServableAsync(engine, coordinator, databaseKey, cancellationToken);
+        switch (readiness)
+        {
+            case OriginMissing missingOrigin:
+                return PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", $"Database '{missingOrigin.DatabaseKey}' not found.");
+            case OriginColdUnavailable cold:
+                return ColdOriginGuard.ColdResult(HttpContext, cold);
+            case OriginHot:
+                break;
+        }
+
+        var destination = Path.Combine(config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.export");
         try
         {
             var exported = await engine.ExportSnapshotAsync(databaseKey, destination, cancellationToken);

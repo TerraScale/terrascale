@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Net.Http.Headers;
-using System.Text;
 using System.Threading.Channels;
 using TerraScale.Engine;
 
@@ -18,9 +15,31 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     public const int MaxPruneBatchesPerPass = 20;
 
+    public const int MaxPerWebhookConcurrency = 2;
+
+    public const int BreakerThreshold = 5;
+
+    public const int MaxConcurrentPings = 4;
+
+    public const int MaxTrackedHooks = 10_000;
+
     public static readonly TimeSpan MaxBackoff = TimeSpan.FromDays(1);
 
     public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
+
+    public static readonly TimeSpan RetryAfterCap = TimeSpan.FromHours(1);
+
+    public static readonly TimeSpan TakeoverGrace = TimeSpan.FromMinutes(2);
+
+    public static readonly TimeSpan BreakerBaseCooldown = TimeSpan.FromSeconds(30);
+
+    public static readonly TimeSpan BreakerMaxCooldown = TimeSpan.FromMinutes(10);
+
+    public static readonly TimeSpan PingMinInterval = TimeSpan.FromSeconds(2);
+
+    public static readonly TimeSpan PingWaitTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly int[] RetryScheduleSeconds = [60, 300, 900, 3600, 10800, 21600, 43200];
 
     private readonly WebhookStore _store;
     private readonly WebhookSigner _signer;
@@ -31,6 +50,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly ILogger<WebhookDispatcher> _logger;
     private readonly HttpClient _client;
     private readonly SemaphoreSlim _concurrency;
+    private readonly SemaphoreSlim _pingGate = new(MaxConcurrentPings, MaxConcurrentPings);
+    private readonly CancellationTokenSource _deliveryCancellation = new();
     private readonly Channel<bool> _wakeup = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
@@ -38,6 +59,9 @@ public sealed partial class WebhookDispatcher : BackgroundService
     });
     private readonly Lock _inFlightGate = new();
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _inFlightPerHook = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BreakerState> _breakers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _lastPing = new(StringComparer.Ordinal);
     private readonly HashSet<Task> _dispatches = [];
     private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
 
@@ -65,6 +89,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     public string NodeId => _engine.NodeId;
 
+    public TimeSpan LeaseDuration => _config.Timeout + _config.Timeout + TimeSpan.FromSeconds(30);
+
     public int InFlightCount
     {
         get
@@ -76,25 +102,16 @@ public sealed partial class WebhookDispatcher : BackgroundService
         }
     }
 
-    public void Nudge() => _wakeup.Writer.TryWrite(true);
-
-    public TimeSpan BackoffFor(int attempt)
+    public int OpenBreakerCount
     {
-        var exponent = Math.Max(0, attempt - 1);
-        var seconds = _config.BaseRetryDelay.TotalSeconds * Math.Pow(5, exponent);
-        return seconds >= MaxBackoff.TotalSeconds ? MaxBackoff : TimeSpan.FromSeconds(seconds);
-    }
-
-    public async ValueTask<WebhookTestOutcome> SendTestPingAsync(string projectId, string webhookId, CancellationToken cancellationToken)
-    {
-        var hook = await _store.GetWebhookAsync(webhookId, cancellationToken);
-        return hook switch
+        get
         {
-            WebhookRecord record when string.Equals(record.ProjectId, projectId, StringComparison.Ordinal) => await PingAsync(record, cancellationToken),
-            WebhookRecord => new WebhookNotFound($"Webhook '{webhookId}' not found."),
-            WebhookNotFound missing => missing,
-            WebhookStorageFailure failure => failure,
-        };
+            var now = _time.GetUtcNow();
+            lock (_inFlightGate)
+            {
+                return _breakers.Values.Count(state => state.OpenUntil > now);
+            }
+        }
     }
 
     public int PendingDispatchCount
@@ -106,6 +123,29 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 return _dispatches.Count;
             }
         }
+    }
+
+    public void Nudge() => _wakeup.Writer.TryWrite(true);
+
+    public TimeSpan BackoffFor(int attempt)
+    {
+        var index = Math.Clamp(attempt - 1, 0, RetryScheduleSeconds.Length - 1);
+        var scale = _config.BaseRetryDelay.TotalSeconds / WebhookConfig.DefaultBaseRetrySeconds;
+        var jitter = 0.8 + (Random.Shared.NextDouble() * 0.4);
+        var seconds = RetryScheduleSeconds[index] * scale * jitter;
+        return seconds >= MaxBackoff.TotalSeconds ? MaxBackoff : TimeSpan.FromSeconds(Math.Max(1, seconds));
+    }
+
+    public async ValueTask<WebhookTestOutcome> SendTestPingAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var hook = await _store.GetWebhookAsync(webhookId, cancellationToken);
+        return hook switch
+        {
+            WebhookRecord record when string.Equals(record.ProjectId, projectId, StringComparison.Ordinal) => await PingLimitedAsync(record, cancellationToken),
+            WebhookRecord => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
     }
 
     public async ValueTask<WebhookPruneOutcome> PruneExpiredDeliveriesAsync(CancellationToken cancellationToken)
@@ -156,6 +196,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             LogStopTimedOut(_logger, PendingDispatchCount);
+            await _deliveryCancellation.CancelAsync();
         }
     }
 
@@ -167,10 +208,13 @@ public sealed partial class WebhookDispatcher : BackgroundService
             idle = _dispatches.Count == 0;
         }
 
+        _deliveryCancellation.Cancel();
         _client.Dispose();
         if (idle)
         {
             _concurrency.Dispose();
+            _pingGate.Dispose();
+            _deliveryCancellation.Dispose();
         }
 
         base.Dispose();
@@ -212,33 +256,92 @@ public sealed partial class WebhookDispatcher : BackgroundService
         }
     }
 
-    private async Task PumpAsync(CancellationToken cancellationToken)
+    private async Task PumpAsync(CancellationToken stoppingToken)
     {
-        var due = await _store.ListDueDeliveriesAsync(_engine.NodeId, _time.GetUtcNow(), MaxBatch, cancellationToken);
+        var now = _time.GetUtcNow();
+        var due = await _store.ListDueDeliveriesAsync(now, MaxBatch, stoppingToken);
         var deliveries = due switch
         {
             IReadOnlyList<WebhookDeliveryRecord> list => list,
             WebhookStorageFailure failure => LogStorageFailure(failure),
         };
-        foreach (var delivery in deliveries)
+        foreach (var delivery in FairOrder(deliveries, now))
         {
-            if (!TryBeginFlight(delivery.Id))
+            if (IsBreakerOpen(delivery.WebhookId, now) || !TryBeginFlight(delivery.Id, delivery.WebhookId))
             {
                 continue;
             }
 
             try
             {
-                await _concurrency.WaitAsync(cancellationToken);
+                await _concurrency.WaitAsync(stoppingToken);
             }
             catch
             {
-                EndFlight(delivery.Id);
+                EndFlight(delivery.Id, delivery.WebhookId);
                 throw;
             }
 
-            Track(Task.Run(() => RunAsync(delivery.Id, cancellationToken), CancellationToken.None));
+            var token = _deliveryCancellation.Token;
+            Track(Task.Run(() => RunAsync(delivery, token), CancellationToken.None));
         }
+    }
+
+    private List<WebhookDeliveryRecord> FairOrder(IReadOnlyList<WebhookDeliveryRecord> deliveries, DateTimeOffset now)
+    {
+        var queues = new Dictionary<string, Queue<WebhookDeliveryRecord>>(StringComparer.Ordinal);
+        var order = new List<string>();
+        foreach (var delivery in deliveries)
+        {
+            if (!CanTake(delivery, now))
+            {
+                continue;
+            }
+
+            if (!queues.TryGetValue(delivery.WebhookId, out var queue))
+            {
+                queue = new Queue<WebhookDeliveryRecord>();
+                queues[delivery.WebhookId] = queue;
+                order.Add(delivery.WebhookId);
+            }
+
+            queue.Enqueue(delivery);
+        }
+
+        var fair = new List<WebhookDeliveryRecord>(deliveries.Count);
+        var remaining = true;
+        while (remaining)
+        {
+            remaining = false;
+            foreach (var hookId in order)
+            {
+                if (queues[hookId].TryDequeue(out var next))
+                {
+                    fair.Add(next);
+                    remaining = true;
+                }
+            }
+        }
+
+        return fair;
+    }
+
+    private bool CanTake(WebhookDeliveryRecord delivery, DateTimeOffset now)
+    {
+        if (!WebhookDeliveryStatus.IsOpen(delivery.Status) || delivery.NextAttemptAt is { } next && next > now)
+        {
+            return false;
+        }
+
+        var self = _engine.NodeId;
+        if (delivery.LeaseOwner is { Length: > 0 } owner && !string.Equals(owner, self, StringComparison.Ordinal)
+            && delivery.LeaseUntil is { } leaseUntil && leaseUntil > now)
+        {
+            return false;
+        }
+
+        return string.Equals(delivery.OriginNode, self, StringComparison.Ordinal)
+            || (delivery.NextAttemptAt ?? delivery.CreatedAt) <= now - TakeoverGrace;
     }
 
     private async Task PruneIfDueAsync(CancellationToken cancellationToken)
@@ -291,283 +394,76 @@ public sealed partial class WebhookDispatcher : BackgroundService
         return [];
     }
 
-    private async Task RunAsync(string deliveryId, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var outcome = await DispatchAsync(deliveryId, cancellationToken);
-            var failure = outcome switch
-            {
-                WebhookDeliveryRecord => null,
-                WebhookNotFound => null,
-                WebhookStorageFailure storage => storage.Message,
-            };
-            if (failure is not null)
-            {
-                LogStorageFailed(_logger, failure);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogDispatchFailed(_logger, ex, deliveryId);
-        }
-        finally
-        {
-            _concurrency.Release();
-            EndFlight(deliveryId);
-        }
-    }
-
-    private async ValueTask<WebhookDeliveryOutcome> DispatchAsync(string deliveryId, CancellationToken cancellationToken)
-    {
-        var current = await _store.GetDeliveryAsync(deliveryId, cancellationToken);
-        return current switch
-        {
-            WebhookDeliveryRecord delivery when IsDue(delivery) => await AttemptAsync(delivery, cancellationToken),
-            WebhookDeliveryRecord delivery => delivery,
-            WebhookNotFound missing => missing,
-            WebhookStorageFailure failure => failure,
-        };
-    }
-
-    private async ValueTask<WebhookDeliveryOutcome> AttemptAsync(WebhookDeliveryRecord delivery, CancellationToken cancellationToken)
-    {
-        var hook = await _store.GetWebhookAsync(delivery.WebhookId, cancellationToken);
-        return hook switch
-        {
-            WebhookRecord record when !record.Enabled => await AbandonAsync(delivery, "Webhook is disabled."),
-            WebhookRecord record => await SendAndRecordAsync(delivery, record, cancellationToken),
-            WebhookNotFound => await AbandonAsync(delivery, "Webhook no longer exists."),
-            WebhookStorageFailure failure => failure,
-        };
-    }
-
-    private async ValueTask<WebhookTestOutcome> PingAsync(WebhookRecord hook, CancellationToken cancellationToken)
-    {
-        var now = _time.GetUtcNow();
-        var deliveryId = WebhookPayloads.NewDeliveryId();
-        var eventId = WebhookPayloads.NewEventId();
-        var payload = WebhookPayloads.Serialize(
-            eventId,
-            WebhookEventTypes.Ping,
-            hook.ProjectId,
-            now,
-            new PingEventData(hook.Id, "TerraScale webhook test ping."));
-        TryBeginFlight(deliveryId);
-        try
-        {
-            var inserted = await _store.InsertDeliveryAsync(
-                new NewWebhookDelivery(deliveryId, hook.Id, hook.ProjectId, _engine.NodeId, eventId, WebhookEventTypes.Ping, payload, PingMaxAttempts, now),
-                cancellationToken);
-            var sent = inserted switch
-            {
-                WebhookDeliveryRecord delivery => await SendAndRecordAsync(delivery, hook, cancellationToken),
-                WebhookNotFound missing => missing,
-                WebhookStorageFailure failure => failure,
-            };
-            return sent switch
-            {
-                WebhookDeliveryRecord delivery => delivery.ToInfo(),
-                WebhookNotFound missing => missing,
-                WebhookStorageFailure failure => failure,
-            };
-        }
-        finally
-        {
-            EndFlight(deliveryId);
-            Nudge();
-        }
-    }
-
-    private async ValueTask<WebhookDeliveryOutcome> SendAndRecordAsync(
-        WebhookDeliveryRecord delivery,
-        WebhookRecord hook,
-        CancellationToken cancellationToken)
-    {
-        var secret = _signer.Reveal(hook.SecretEnc);
-        return secret switch
-        {
-            string value => await RecordAsync(delivery, await SendAsync(hook.Url, delivery, value, cancellationToken)),
-            WebhookSecretUnavailable unavailable => await AbandonAsync(delivery, $"Webhook secret unavailable: {unavailable.Reason}"),
-        };
-    }
-
-    private ValueTask<WebhookDeliveryOutcome> RecordAsync(WebhookDeliveryRecord delivery, WebhookAttemptOutcome outcome)
-    {
-        var attempt = delivery.AttemptCount + 1;
-        var now = _time.GetUtcNow();
-        var update = outcome switch
-        {
-            WebhookAttemptDelivered ok => new WebhookAttemptUpdate(WebhookDeliveryStatus.Delivered, attempt, ok.StatusCode, null, ok.DurationMs, null, now),
-            WebhookAttemptRejected rejected => Retry(
-                delivery,
-                attempt,
-                rejected.StatusCode,
-                Truncate(string.Create(CultureInfo.InvariantCulture, $"HTTP {rejected.StatusCode}: {rejected.Body}")),
-                rejected.DurationMs,
-                now),
-            WebhookAttemptErrored errored => Retry(delivery, attempt, null, Truncate(errored.Error), errored.DurationMs, now),
-        };
-        LogAttempt(_logger, delivery.Id, delivery.EventType, attempt, update.Status, update.LastStatusCode ?? 0);
-        return _store.RecordAttemptAsync(delivery.Id, update, CancellationToken.None);
-    }
-
-    private WebhookAttemptUpdate Retry(
-        WebhookDeliveryRecord delivery,
-        int attempt,
-        int? statusCode,
-        string error,
-        long durationMs,
-        DateTimeOffset now)
-    {
-        var maxAttempts = delivery.MaxAttempts > 0 ? delivery.MaxAttempts : _config.MaxAttempts;
-        return attempt >= maxAttempts
-            ? new WebhookAttemptUpdate(WebhookDeliveryStatus.Failed, attempt, statusCode, error, durationMs, null, null)
-            : new WebhookAttemptUpdate(WebhookDeliveryStatus.Retrying, attempt, statusCode, error, durationMs, now + BackoffFor(attempt), null);
-    }
-
-    private ValueTask<WebhookDeliveryOutcome> AbandonAsync(WebhookDeliveryRecord delivery, string reason) =>
-        _store.RecordAttemptAsync(
-            delivery.Id,
-            new WebhookAttemptUpdate(WebhookDeliveryStatus.Failed, delivery.AttemptCount, null, Truncate(reason), 0, null, null),
-            CancellationToken.None);
-
-    private async ValueTask<WebhookAttemptOutcome> SendAsync(
-        string url,
-        WebhookDeliveryRecord delivery,
-        string secret,
-        CancellationToken cancellationToken)
-    {
-        var checkedUrl = _guard.ParseUrl(url);
-        return checkedUrl switch
-        {
-            SsrfBlocked blocked => new WebhookAttemptErrored($"{WebhookSsrfGuard.BlockedPrefix}: {blocked.Reason}", 0),
-            SsrfAllowed allowed => await PostAsync(allowed.Uri, delivery, secret, cancellationToken),
-        };
-    }
-
-    private async ValueTask<WebhookAttemptOutcome> PostAsync(
-        Uri url,
-        WebhookDeliveryRecord delivery,
-        string secret,
-        CancellationToken cancellationToken)
-    {
-        var body = Encoding.UTF8.GetBytes(delivery.Payload);
-        var timestamp = _time.GetUtcNow().ToUnixTimeSeconds();
-        using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        request.Content = new ByteArrayContent(body);
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        request.Headers.TryAddWithoutValidation(WebhookSigner.SignatureHeader, WebhookSigner.Sign(secret, timestamp, body));
-        request.Headers.TryAddWithoutValidation(WebhookSigner.EventHeader, delivery.EventType);
-        request.Headers.TryAddWithoutValidation(WebhookSigner.DeliveryHeader, delivery.Id);
-        request.Headers.TryAddWithoutValidation("User-Agent", WebhookSigner.UserAgent);
-        using var timeout = new CancellationTokenSource(_config.Timeout, _time);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var started = _time.GetTimestamp();
-        try
-        {
-            using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token);
-            var status = (int)response.StatusCode;
-            if (status is >= 200 and < 300)
-            {
-                return new WebhookAttemptDelivered(status, ElapsedMs(started));
-            }
-
-            if (status is >= 300 and < 400)
-            {
-                var location = response.Headers.Location?.ToString() ?? "none";
-                return new WebhookAttemptRejected(status, $"redirect not followed (Location: {location})", ElapsedMs(started));
-            }
-
-            return new WebhookAttemptRejected(status, await ReadPrefixAsync(response, linked.Token), ElapsedMs(started));
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new WebhookAttemptErrored(
-                string.Create(CultureInfo.InvariantCulture, $"Timed out after {_config.Timeout.TotalSeconds:0.#}s."),
-                ElapsedMs(started));
-        }
-        catch (HttpRequestException ex)
-        {
-            return new WebhookAttemptErrored(Describe(ex), ElapsedMs(started));
-        }
-        catch (IOException ex)
-        {
-            return new WebhookAttemptErrored(Describe(ex), ElapsedMs(started));
-        }
-    }
-
-    private static async ValueTask<string> ReadPrefixAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            var buffer = new byte[MaxErrorLength];
-            var total = 0;
-            while (total < buffer.Length)
-            {
-                var read = await stream.ReadAsync(buffer.AsMemory(total), cancellationToken);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                total += read;
-            }
-
-            return Encoding.UTF8.GetString(buffer, 0, total);
-        }
-        catch (IOException)
-        {
-            return string.Empty;
-        }
-        catch (HttpRequestException)
-        {
-            return string.Empty;
-        }
-    }
-
-    private static string Describe(Exception ex)
-    {
-        for (Exception? current = ex; current is not null; current = current.InnerException)
-        {
-            if (current.Message.Contains(WebhookSsrfGuard.BlockedPrefix, StringComparison.Ordinal))
-            {
-                return current.Message;
-            }
-        }
-
-        return ex.InnerException is { } inner ? $"{ex.Message} {inner.Message}" : ex.Message;
-    }
-
-    private static string Truncate(string value) =>
-        value.Length <= MaxErrorLength ? value : value[..MaxErrorLength];
-
-    private bool IsDue(WebhookDeliveryRecord delivery) =>
-        WebhookDeliveryStatus.IsOpen(delivery.Status)
-        && string.Equals(delivery.OriginNode, _engine.NodeId, StringComparison.Ordinal)
-        && (delivery.NextAttemptAt is not { } next || next <= _time.GetUtcNow());
-
-    private long ElapsedMs(long started) => (long)_time.GetElapsedTime(started).TotalMilliseconds;
-
-    private bool TryBeginFlight(string deliveryId)
+    private bool TryBeginFlight(string deliveryId, string webhookId)
     {
         lock (_inFlightGate)
         {
-            return _inFlight.Add(deliveryId);
+            var current = _inFlightPerHook.GetValueOrDefault(webhookId);
+            if (current >= MaxPerWebhookConcurrency || !_inFlight.Add(deliveryId))
+            {
+                return false;
+            }
+
+            _inFlightPerHook[webhookId] = current + 1;
+            return true;
         }
     }
 
-    private void EndFlight(string deliveryId)
+    private void EndFlight(string deliveryId, string webhookId)
     {
         lock (_inFlightGate)
         {
             _inFlight.Remove(deliveryId);
+            var current = _inFlightPerHook.GetValueOrDefault(webhookId);
+            if (current <= 1)
+            {
+                _inFlightPerHook.Remove(webhookId);
+            }
+            else
+            {
+                _inFlightPerHook[webhookId] = current - 1;
+            }
         }
     }
+
+    private bool IsBreakerOpen(string webhookId, DateTimeOffset now)
+    {
+        lock (_inFlightGate)
+        {
+            return _breakers.TryGetValue(webhookId, out var state) && state.OpenUntil > now;
+        }
+    }
+
+    private void RecordBreaker(string webhookId, bool healthy)
+    {
+        lock (_inFlightGate)
+        {
+            if (healthy)
+            {
+                _breakers.Remove(webhookId);
+                return;
+            }
+
+            if (_breakers.Count >= MaxTrackedHooks && !_breakers.ContainsKey(webhookId))
+            {
+                _breakers.Clear();
+            }
+
+            var failures = _breakers.TryGetValue(webhookId, out var state) ? state.ConsecutiveFailures + 1 : 1;
+            var openUntil = DateTimeOffset.MinValue;
+            if (failures >= BreakerThreshold)
+            {
+                var exponent = Math.Min(failures - BreakerThreshold, 5);
+                var cooldown = TimeSpan.FromTicks(Math.Min(BreakerMaxCooldown.Ticks, BreakerBaseCooldown.Ticks * (1L << exponent)));
+                openUntil = _time.GetUtcNow() + cooldown;
+                LogBreakerOpened(_logger, webhookId, failures, cooldown.TotalSeconds);
+            }
+
+            _breakers[webhookId] = new BreakerState(failures, openUntil);
+        }
+    }
+
+    private readonly record struct BreakerState(int ConsecutiveFailures, DateTimeOffset OpenUntil);
 
     [LoggerMessage(EventId = 7700, Level = LogLevel.Information, Message = "Webhook dispatcher started on node {NodeId} with concurrency {Concurrency} (loopback allowed: {AllowLoopback})")]
     private static partial void LogStarted(ILogger logger, string nodeId, int concurrency, bool allowLoopback);
@@ -589,4 +485,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     [LoggerMessage(EventId = 7706, Level = LogLevel.Warning, Message = "Webhook dispatcher stopped with {Pending} deliveries still in flight")]
     private static partial void LogStopTimedOut(ILogger logger, int pending);
+
+    [LoggerMessage(EventId = 7707, Level = LogLevel.Warning, Message = "Webhook {WebhookId} circuit opened after {Failures} consecutive failures for {CooldownSeconds}s")]
+    private static partial void LogBreakerOpened(ILogger logger, string webhookId, int failures, double cooldownSeconds);
 }

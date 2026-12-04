@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Primitives;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.ObjectStorage;
 using ZstdSharp;
 
 namespace TerraScale.Server.Features.Replication;
@@ -184,7 +185,7 @@ public static class ReplicationCompression
         new CompressionStream(destination, Level, StreamBufferBytes, leaveOpen: true);
 
     public static Stream CreateDecompressionStream(Stream source) =>
-        new DecompressionStream(source, StreamBufferBytes, checkEndOfStream: true, leaveOpen: true);
+        SqliteSnapshotCodec.CreateBoundedDecompressionStream(source, StreamBufferBytes, leaveOpen: true);
 
     public static async ValueTask<DecodePayloadOutcome> DecodeAsync(
         Stream source,

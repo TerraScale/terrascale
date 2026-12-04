@@ -19,7 +19,7 @@ public sealed record RestoreEpochCommitted(RestoreEpochInfo Epoch, BackupRestore
 
 public readonly union RestoreEpochApplyOutcome(RestoreEpochCommitted, BackupConflict, BackupCorrupt, BackupStorageFailure);
 
-public sealed class BackupStore(DocumentEngine engine) : IDisposable
+public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
 {
     public const string BackupsCollection = "backups";
 
@@ -65,6 +65,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
         string restoredByNode,
         Func<long, CancellationToken, ValueTask<BackupApplyOutcome>> apply,
         Func<BackupRestoreApplied, long> restoredHlc,
+        long localEpoch,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
@@ -82,7 +83,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
             var current = await GetRestoreEpochAsync(databaseKey, cancellationToken);
             return current switch
             {
-                RestoreEpochInfo info => await ApplyAndRecordAsync(info.Epoch + 1, databaseKey, backupId, restoredByNode, apply, restoredHlc, timeProvider, cancellationToken),
+                RestoreEpochInfo info => await ApplyAndRecordAsync(Math.Max(info.Epoch, localEpoch) + 1, databaseKey, backupId, restoredByNode, apply, restoredHlc, timeProvider, cancellationToken),
                 BackupStorageFailure failure => failure,
             };
         }
@@ -120,7 +121,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
         var written = await WriteEpochAsync(info, cancellationToken);
         return written switch
         {
-            RestoreEpochInfo epoch => new RestoreEpochCommitted(epoch, applied),
+            RestoreEpochInfo epoch => new RestoreEpochCommitted(RememberOwnRestore(epoch), applied),
             BackupStorageFailure failure => new BackupStorageFailure($"Database restored at epoch {info.Epoch} but the restore epoch was not recorded: {failure.Message}"),
         };
     }

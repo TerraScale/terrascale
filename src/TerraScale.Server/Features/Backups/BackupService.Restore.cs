@@ -35,6 +35,7 @@ public sealed partial class BackupService
         return fetched switch
         {
             FetchedBackup file => await InflateAndApplyAsync(info, file, cancellationToken),
+            BackupTooLarge tooLarge => tooLarge,
             BackupCorrupt corrupt => corrupt,
             BackupStorageFailure failure => failure,
         };
@@ -42,7 +43,7 @@ public sealed partial class BackupService
 
     private async ValueTask<BackupRestoreOutcome> InflateAndApplyAsync(BackupInfo info, FetchedBackup file, CancellationToken cancellationToken)
     {
-        var rawPath = Path.Combine(_config.WorkDirectory, $"{info.Id}.{Ulid.NewUlid()}.restore.sqlite");
+        var rawPath = Path.Combine(_config.WorkDirectory, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore.sqlite");
         try
         {
             var limit = info.RawBytes > 0 ? info.RawBytes : _config.MaxBytes;
@@ -65,12 +66,18 @@ public sealed partial class BackupService
     private async ValueTask<BackupRestoreOutcome> ApplyAsync(BackupInfo info, DecompressedSnapshotInfo raw, CancellationToken cancellationToken)
     {
         var applier = Volatile.Read(ref _restoreApplier);
+        var localEpoch = await _engine.GetRestoreEpochAsync(info.DatabaseKey, cancellationToken) switch
+        {
+            long epoch => epoch,
+            StorageFailure => 0L,
+        };
         var committed = await _store.ApplyWithNextEpochAsync(
             info.DatabaseKey,
             info.Id,
             _engine.NodeId,
             (nextEpoch, ct) => applier(info.DatabaseKey, raw.Path, nextEpoch, ct),
             applied => Math.Max(_engine.Clock.Current(), applied.MaxHlc),
+            localEpoch,
             _timeProvider,
             cancellationToken);
         return committed switch
@@ -102,7 +109,9 @@ public sealed partial class BackupService
             }
         }
 
-        return Restored(info, raw, committed.Applied, committed.Epoch, committed.Epoch.RestoredAt ?? _timeProvider.GetUtcNow());
+        var restoredAt = committed.Epoch.RestoredAt ?? _timeProvider.GetUtcNow();
+        _bus.Publish(new BackupRestoredEvent(info.ProjectId, info.DatabaseName, info.Id, committed.Epoch.Epoch, restoredAt));
+        return Restored(info, raw, committed.Applied, committed.Epoch, restoredAt);
     }
 
     private RestoreBackupResponse Restored(
@@ -142,10 +151,13 @@ public sealed partial class BackupService
         Func<CancellationToken, Task>? work = platformEvent switch
         {
             Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseId, token),
-            ProjectDeletedEvent project => token => PurgePrefixLoggedAsync(BackupObjectStorage.ProjectPrefix(project.ProjectId), token),
+            ProjectDeletedEvent project => token => PurgeProjectBackupsAsync(project.ProjectId, token),
             FileUploadedEvent => null,
             FileDeletedEvent => null,
             BackupCompletedEvent => null,
+            BackupFailedEvent => null,
+            BackupRestoredEvent => null,
+            BackupDeletedEvent => null,
             BillingUpdatedEvent => null,
         };
         if (work is not null)
@@ -178,10 +190,20 @@ public sealed partial class BackupService
         await _store.DeleteRestoreEpochAsync(databaseKey, cancellationToken);
     }
 
+    private async Task PurgeProjectBackupsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        await PurgePrefixLoggedAsync(BackupObjectStorage.ProjectPrefix(projectId), cancellationToken);
+        var removed = await _store.DeleteProjectEpochsAsync(projectId, cancellationToken);
+        if (removed is BackupStorageFailure failure)
+        {
+            LogPurgeFailed(_logger, projectId, failure.Message);
+        }
+    }
+
     private async Task PurgePrefixLoggedAsync(string prefix, CancellationToken cancellationToken)
     {
         var deleted = 0;
-        while (true)
+        for (var pages = 0; pages < MaxPurgePages; pages++)
         {
             var listed = await _storage.Client.ListObjectsAsync(prefix, PurgeListBatch, cancellationToken);
             var page = listed switch
@@ -189,22 +211,32 @@ public sealed partial class BackupService
                 S3ObjectList list => list,
                 S3Error error => LogListFailure(prefix, error),
             };
+            var deletedThisPage = 0;
             foreach (var summary in page.Objects)
             {
                 var removed = await _storage.Client.DeleteObjectAsync(summary.Key, cancellationToken);
-                deleted += removed switch
+                deletedThisPage += removed switch
                 {
                     S3Deleted => 1,
                     S3Error => 0,
                 };
             }
 
+            deleted += deletedThisPage;
             if (!page.IsTruncated || page.Objects.Count == 0)
             {
                 LogPurged(_logger, prefix, deleted);
                 return;
             }
+
+            if (deletedThisPage == 0)
+            {
+                LogPurgeFailed(_logger, prefix, $"no object on a {page.Objects.Count}-object page could be deleted; stopping after {deleted} deletions");
+                return;
+            }
         }
+
+        LogPurgeFailed(_logger, prefix, $"stopped after {MaxPurgePages} pages ({deleted} objects deleted)");
     }
 
     private S3ObjectList LogListFailure(string prefix, S3Error error)

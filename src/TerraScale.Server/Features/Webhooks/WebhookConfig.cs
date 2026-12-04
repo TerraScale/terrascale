@@ -16,7 +16,7 @@ public sealed record WebhookConfig(
 
     public const int DefaultTimeoutSeconds = 10;
 
-    public const int DefaultMaxAttempts = 5;
+    public const int DefaultMaxAttempts = 8;
 
     public const int DefaultBaseRetrySeconds = 5;
 

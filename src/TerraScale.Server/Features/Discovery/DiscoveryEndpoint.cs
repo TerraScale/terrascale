@@ -3,7 +3,7 @@ using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Features.Discovery;
 
-public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discovery) : EndpointWithoutRequest<DiscoveryResponse>
+public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discovery, IServiceProvider services) : EndpointWithoutRequest<DiscoveryDocument>
 {
     public override void Configure()
     {
@@ -12,8 +12,8 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
         Tags("Discovery");
     }
 
-    public override ValueTask<DiscoveryResponse> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(new DiscoveryResponse(
+    public override ValueTask<DiscoveryDocument> HandleAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult(new DiscoveryDocument(
             "terrascale",
             config.Region,
             config.Node,
@@ -29,5 +29,6 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
                 $"{config.PublicUrl}/discovery",
                 $"{config.PublicUrl}/regions",
                 $"{config.PublicUrl}/api/docs",
-                $"{config.PublicUrl}/openapi/terrascale.json")));
+                $"{config.PublicUrl}/openapi/terrascale.json"),
+            CapabilityReport.Build(config, services)));
 }

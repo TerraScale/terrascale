@@ -1,4 +1,3 @@
-using System.Globalization;
 using TerraScale.Server.Features.Billing;
 
 namespace TerraScale.Server.Features.Analytics;
@@ -13,12 +12,14 @@ public sealed partial class MetricsFlushWorker(
 {
     private const int MaxBillingAttempts = 5;
 
+    private const int BillingBatch = 500;
+
     private static readonly TimeSpan PruneInterval = TimeSpan.FromMinutes(10);
 
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
 
     private readonly SemaphoreSlim _flushGate = new(1, 1);
-    private readonly Dictionary<string, PendingBilling> _billingBacklog = new(StringComparer.Ordinal);
+    private readonly bool _billingQueue = store.EnableBillingQueue(billing is not null);
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
     private long _flushes;
     private long _billedRequests;
@@ -30,7 +31,7 @@ public sealed partial class MetricsFlushWorker(
 
     public long BillingFailures => Interlocked.Read(ref _billingFailures);
 
-    public bool BillingEnabled => billing is not null;
+    public bool BillingEnabled => _billingQueue;
 
     public async ValueTask<AnalyticsFlushOutcome> FlushNowAsync(CancellationToken cancellationToken)
     {
@@ -54,7 +55,7 @@ public sealed partial class MetricsFlushWorker(
     private async ValueTask AfterFlushAsync(AnalyticsFlushed flushed, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _flushes);
-        await MeterBillingAsync(flushed.ProjectRequests, cancellationToken);
+        await MeterBillingAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
         if (flushed.ProjectRequests.Count > 0)
         {
@@ -121,33 +122,24 @@ public sealed partial class MetricsFlushWorker(
         }
     }
 
-    private async ValueTask MeterBillingAsync(IReadOnlyDictionary<string, long> projectRequests, CancellationToken cancellationToken)
+    private async ValueTask MeterBillingAsync(CancellationToken cancellationToken)
     {
         if (billing is null)
         {
             return;
         }
 
-        foreach (var (projectId, requests) in projectRequests)
+        var listed = await store.ListPendingBillingAsync(BillingBatch, cancellationToken);
+        if (listed is AnalyticsStorageFailure listFailure)
         {
-            if (requests <= 0)
-            {
-                continue;
-            }
-
-            var pending = _billingBacklog.GetValueOrDefault(projectId);
-            _billingBacklog[projectId] = pending with { Requests = pending.Requests + requests };
-        }
-
-        if (_billingBacklog.Count == 0)
-        {
+            LogFlushFailed(logger, listFailure.Message);
             return;
         }
 
-        var period = timeProvider.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);
-        foreach (var (projectId, pending) in _billingBacklog.ToArray())
+        var pending = listed is IReadOnlyList<PendingBillingDelta> items ? items : [];
+        foreach (var delta in pending)
         {
-            var recorded = await billing.IncrementMonthlyRequestsAsync(projectId, period, pending.Requests, cancellationToken);
+            var recorded = await billing.IncrementMonthlyRequestsAsync(delta.ProjectId, delta.Period, delta.Requests, cancellationToken);
             var failure = recorded switch
             {
                 MonthlyRequestsRecorded => null,
@@ -155,28 +147,28 @@ public sealed partial class MetricsFlushWorker(
             };
             if (failure is null)
             {
-                _billingBacklog.Remove(projectId);
-                Interlocked.Add(ref _billedRequests, pending.Requests);
+                var completed = await store.CompleteBillingAsync(delta, cancellationToken);
+                if (completed is AnalyticsStorageFailure completeFailure)
+                {
+                    LogFlushFailed(logger, completeFailure.Message);
+                }
+
+                Interlocked.Add(ref _billedRequests, delta.Requests);
                 continue;
             }
 
             Interlocked.Increment(ref _billingFailures);
-            RetainOrDrop(projectId, pending, failure);
+            await store.DeferBillingAsync(delta, cancellationToken);
+            var attempts = delta.Attempts + 1;
+            if (attempts % MaxBillingAttempts == 0)
+            {
+                LogBillingDropped(logger, delta.ProjectId, delta.Requests, attempts, failure);
+            }
+            else
+            {
+                LogBillingDeferred(logger, delta.ProjectId, delta.Requests, attempts, failure);
+            }
         }
-    }
-
-    private void RetainOrDrop(string projectId, PendingBilling pending, string reason)
-    {
-        var attempts = pending.Attempts + 1;
-        if (attempts >= MaxBillingAttempts)
-        {
-            _billingBacklog.Remove(projectId);
-            LogBillingDropped(logger, projectId, pending.Requests, attempts, reason);
-            return;
-        }
-
-        _billingBacklog[projectId] = pending with { Attempts = attempts };
-        LogBillingDeferred(logger, projectId, pending.Requests, attempts, reason);
     }
 
     private async ValueTask PruneIfDueAsync(CancellationToken cancellationToken)
@@ -204,8 +196,6 @@ public sealed partial class MetricsFlushWorker(
         }
     }
 
-    private readonly record struct PendingBilling(long Requests, int Attempts);
-
     [LoggerMessage(EventId = 7600, Level = LogLevel.Information, Message = "Metrics flush worker started: interval {IntervalSeconds}s, store {Path}, billing metering {Billing}")]
     private static partial void LogStarted(ILogger logger, int intervalSeconds, string path, bool billing);
 
@@ -224,7 +214,7 @@ public sealed partial class MetricsFlushWorker(
     [LoggerMessage(EventId = 7605, Level = LogLevel.Warning, Message = "Billing request metering deferred for project {ProjectId} ({Requests} requests, attempt {Attempt}): {Reason}")]
     private static partial void LogBillingDeferred(ILogger logger, string projectId, long requests, int attempt, string reason);
 
-    [LoggerMessage(EventId = 7606, Level = LogLevel.Error, Message = "Billing request metering dropped for project {ProjectId} ({Requests} requests after {Attempt} attempts): {Reason}")]
+    [LoggerMessage(EventId = 7606, Level = LogLevel.Error, Message = "Billing request metering still failing for project {ProjectId} ({Requests} requests kept after {Attempt} attempts): {Reason}")]
     private static partial void LogBillingDropped(ILogger logger, string projectId, long requests, int attempt, string reason);
 
     [LoggerMessage(EventId = 7607, Level = LogLevel.Information, Message = "Metrics retention pruned {Rows} rollup rows")]
