@@ -1,0 +1,73 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { arr, equal, isObject, ok } from "../assert.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus } from "../http.ts";
+import type { Step } from "../runner.ts";
+
+const payload = "Hello from the TerraScale journey suite!\nSecond line with unicode: café ✓\n";
+
+export async function filesPhase(ctx: Context, step: Step): Promise<void> {
+  const { http } = ctx;
+  let token = "";
+  let bucketPath = "";
+  const objectPath = (): string => `${bucketPath}/objects/docs/hello.txt`;
+  const bytes = Buffer.from(payload, "utf8");
+
+  await step("bootstrap project A and API key", async () => {
+    const key = await ctx.ensureApiKey();
+    const { a } = await ctx.ensureProjects();
+    token = key.secret;
+    bucketPath = `/projects/${a.id}/buckets/uploads`;
+  });
+
+  await step("POST /projects/{projectA}/buckets creates uploads (201)", async () => {
+    const { a } = await ctx.ensureProjects();
+    const body = expectJson(await http.post(`/projects/${a.id}/buckets`, { name: "uploads" }, { token }), 201, "POST buckets");
+    equal(body["name"], "uploads", "bucket.name");
+    equal(body["projectId"], a.id, "bucket.projectId");
+  });
+
+  await step("PUT object docs/hello.txt stores bytes with size and sha256", async () => {
+    const res = await http.send("PUT", objectPath(), { token, body: bytes, contentType: "text/plain" });
+    const info = expectJson(res, 200, "PUT docs/hello.txt");
+    equal(info["key"], "docs/hello.txt", "object.key");
+    equal(info["sizeBytes"], bytes.byteLength, "object.sizeBytes");
+    equal(String(info["sha256"]).toLowerCase(), createHash("sha256").update(bytes).digest("hex"), "object.sha256");
+    ok(String(info["contentType"]).startsWith("text/plain"), `object.contentType was ${String(info["contentType"])}`);
+  });
+
+  await step("GET object returns the exact body", async () => {
+    const res = await http.get(objectPath(), { token });
+    expectStatus(res, 200, "GET docs/hello.txt");
+    equal(res.text, payload, "object body");
+    ok((res.headers.get("content-type") ?? "").startsWith("text/plain"), "GET object content-type must be text/plain");
+  });
+
+  await step("GET objects lists docs/hello.txt", async () => {
+    const body = expectJson(await http.get(`${bucketPath}/objects`, { token }), 200, "GET objects");
+    const items = arr(body["items"], "objects.items");
+    ok(items.some((item) => isObject(item) && item["key"] === "docs/hello.txt"), "listing must include docs/hello.txt");
+  });
+
+  await step("path traversal keys are rejected and nothing escapes the bucket", async () => {
+    const encoded = await http.raw("PUT", `${bucketPath}/objects/%2e%2e%5cescape.txt`, token, "escape attempt");
+    equal(expectJson(encoded, 400, "PUT %2e%2e%5cescape.txt")["code"], "invalid_key", "encoded traversal error code");
+    const empty = await http.raw("PUT", `${bucketPath}/objects/docs//escape.txt`, token, "escape attempt");
+    equal(expectJson(empty, 400, "PUT docs//escape.txt")["code"], "invalid_key", "empty segment error code");
+    const dotted = await http.raw("PUT", `${bucketPath}/objects/docs/../../../escape.txt`, token, "escape attempt");
+    ok(dotted.status >= 400 && dotted.status < 500, `raw ../ traversal must be rejected but got ${dotted.status}`);
+    const escaped = fs
+      .readdirSync(ctx.dataDir, { recursive: true, encoding: "utf8" })
+      .filter((entry) => path.basename(entry).includes("escape"));
+    equal(escaped, [], "files named escape* under the data directory");
+    const listing = expectJson(await http.get(`${bucketPath}/objects`, { token }), 200, "GET objects after traversal");
+    equal(arr(listing["items"], "objects.items").length, 1, "object count after traversal attempts");
+  });
+
+  await step("DELETE object removes it, then GET returns 404", async () => {
+    expectStatus(await http.delete(objectPath(), { token }), 200, "DELETE docs/hello.txt");
+    expectStatus(await http.get(objectPath(), { token }), 404, "GET docs/hello.txt after delete");
+  });
+}
