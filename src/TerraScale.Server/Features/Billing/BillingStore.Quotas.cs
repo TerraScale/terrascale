@@ -73,15 +73,18 @@ public sealed partial class BillingStore
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
-            PlanInfo info => Evaluate(
-                StorageResource,
-                info,
-                info.Limits.MaxStorageBytes,
-                await SumOwnerStorageAsync(ownerId, cancellationToken)),
+            PlanInfo info => EvaluateStorage(info, await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken), ReservedBytes(ownerId)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
     }
+
+    private static QuotaCheckOutcome EvaluateStorage(PlanInfo plan, StorageSumOutcome storage, long reserved) =>
+        storage switch
+        {
+            StorageBreakdownBytes bytes => Evaluate(StorageResource, plan, plan.Limits.MaxStorageBytes, bytes.Total + reserved),
+            BillingStorageError s => s,
+        };
 
     private async ValueTask<PlanLookupOutcome> ResolveEffectivePlanAsync(string userId, CancellationToken cancellationToken)
     {
@@ -97,50 +100,6 @@ public sealed partial class BillingStore
 
     private static bool GrantsPaidPlan(string status) =>
         status is ActiveStatus or TrialingStatus;
-
-    private async ValueTask<CountOutcome> SumOwnerStorageAsync(string ownerId, CancellationToken cancellationToken)
-    {
-        var projects = await ListAllIdsAsync(ProjectsCol, Eq("owner_id", ownerId), [], cancellationToken);
-        return projects switch
-        {
-            string[] { Length: 0 } => 0L,
-            string[] projectIds => await SumProjectsStorageAsync(projectIds, cancellationToken),
-            BillingStorageError s => s,
-        };
-    }
-
-    private async ValueTask<CountOutcome> SumProjectsStorageAsync(string[] projectIds, CancellationToken cancellationToken)
-    {
-        var buckets = await ListBucketIdsAsync(projectIds.Chunk(QueryLimits.MaxInValues).ToArray(), 0, [], cancellationToken);
-        return buckets switch
-        {
-            string[] { Length: 0 } => 0L,
-            string[] bucketIds => await SumBucketBytesAsync(bucketIds.Chunk(QueryLimits.MaxInValues).ToArray(), 0, 0L, cancellationToken),
-            BillingStorageError s => s,
-        };
-    }
-
-    private async ValueTask<IdListOutcome> ListBucketIdsAsync(
-        string[][] projectChunks,
-        int index,
-        List<string> collected,
-        CancellationToken cancellationToken)
-    {
-        if (index >= projectChunks.Length)
-        {
-            return collected.ToArray();
-        }
-        var page = await ListAllIdsAsync(
-            BucketsCol,
-            new FilterNode(FilterOperator.In, "project_id", StringArray(projectChunks[index])),
-            [],
-            cancellationToken);
-        return page switch
-        {
-            string[] ids => await ListBucketIdsAsync(projectChunks, index + 1, [.. collected, .. ids], cancellationToken),
-            BillingStorageError s => s,
-        };
-    }
 
     private async ValueTask<CountOutcome> SumBucketBytesAsync(
         string[][] bucketChunks,

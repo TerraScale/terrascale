@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billingStore, StripeAdapter stripe)
+public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billingStore, StripeAdapter stripe, ServerConfig config)
     : Endpoint<CreateCheckoutRequest, IResult>
 {
     public override void Configure()
@@ -16,6 +16,7 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
         Produces<ApiError>(StatusCodes.Status502BadGateway);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
@@ -34,17 +35,17 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
 
     private async ValueTask<IResult> ValidateAsync(AuthenticatedUser user, CreateCheckoutRequest request, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.PlanSlug))
+        if (request is null || request.PlanSlug is not { } planSlug || string.IsNullOrWhiteSpace(planSlug) || planSlug.Length > 64)
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "planSlug is required.");
         }
-        if (!BillingUrls.IsAbsoluteHttpUrl(request.SuccessUrl))
+        if (!BillingUrls.IsAllowedRedirect(request.SuccessUrl, config))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "successUrl must be an absolute https URL (http is allowed only for localhost, 127.0.0.1 or [::1]).");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"successUrl {BillingUrls.RedirectRule}");
         }
-        if (!BillingUrls.IsAbsoluteHttpUrl(request.CancelUrl))
+        if (!BillingUrls.IsAllowedRedirect(request.CancelUrl, config))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "cancelUrl must be an absolute https URL (http is allowed only for localhost, 127.0.0.1 or [::1]).");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"cancelUrl {BillingUrls.RedirectRule}");
         }
         return await LoadPlanAsync(user, request, cancellationToken);
     }
@@ -71,14 +72,23 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         string priceId,
         CancellationToken cancellationToken)
     {
+        await using var lease = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
         var subscription = await billingStore.GetOrCreateSubscriptionAsync(user.UserId, cancellationToken);
         return subscription switch
         {
+            SubscriptionInfo info when HasLiveSubscription(info) => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "subscription_exists",
+                "This account already has a Stripe subscription. Use the billing portal to change plans."),
             SubscriptionInfo info => await EnsureCustomerAsync(user, request, plan, priceId, info, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
+
+    private static bool HasLiveSubscription(SubscriptionInfo info) =>
+        info.StripeSubscriptionId is { Length: > 0 }
+        && info.Status is "active" or "trialing" or "past_due";
 
     private async ValueTask<IResult> EnsureCustomerAsync(
         AuthenticatedUser user,
