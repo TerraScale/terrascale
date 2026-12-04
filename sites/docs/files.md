@@ -29,7 +29,7 @@ Bucket names match `^[a-z][a-z0-9_]{0,62}$`. A duplicate name returns `409 confl
 
 ### Upload
 
-The request body is the raw file. `Content-Type` is stored with the object and defaults to `application/octet-stream`. A `PUT` to an existing key replaces it.
+The request body is the raw file. `Content-Type` is stored with the object and defaults to `application/octet-stream`. A `PUT` to an existing key replaces it. Bodies larger than `TS_MAX_OBJECT_BYTES` (default 100 MiB) are rejected with `413 object_too_large`.
 
 ```sh
 curl -s -X PUT "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.png" \
@@ -80,6 +80,18 @@ The server hashes the bytes while it streams them to disk and returns the digest
 sha256sum ada.png
 ```
 
+## Tiering, replication and events
+
+- With `TS_TIERED_BLOB_ENABLED=true`, objects idle for `TS_TIERED_BLOB_IDLE_SECONDS` move to object storage and are fetched back on the next download. See [Architecture](/architecture#tiered-storage).
+- Objects replicate to every peer region with the rest of the project.
+- Uploads and deletes fire the `file.uploaded` and `file.deleted` [webhooks](/webhooks).
+- Plan limits cap buckets per project and total storage. See [Plans](/auth-and-billing#plans).
+
+## SDKs
+
+- TypeScript: [`ts.files(projectId)`](/sdk-typescript#files)
+- .NET: [`client.Files(projectId)`](/sdk-dotnet#files)
+
 ## Key rules
 
 Keys are rejected with `400 invalid_key` when they:
@@ -97,7 +109,9 @@ Backslashes are normalized to `/` and a leading `/` is ignored. Path traversal i
 | --- | --- |
 | `400` | `invalid_key`, `validation_error` |
 | `401` | `unauthorized` |
+| `402` | `plan_limit_exceeded` |
 | `403` | `forbidden` |
 | `404` | `project_not_found`, `bucket_not_found`, `object_not_found` |
 | `409` | `conflict` |
+| `413` | `object_too_large` |
 | `500` | `storage_error` |

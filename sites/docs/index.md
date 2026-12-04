@@ -4,7 +4,7 @@ layout: home
 hero:
   name: TerraScale
   text: Documents and SQL in one database
-  tagline: Schemaless speed, real foreign keys, FTS5 search and ACID transactions, with auth, files and billing on one unified terrascale.tech platform.
+  tagline: Schemaless speed, real foreign keys, FTS5 search, ACID transactions and realtime streams, with auth, files, webhooks and billing in one binary on terrascale.tech.
   image:
     light: /logo-terrascale-black.svg
     dark: /logo-terrascale-white.svg
@@ -23,12 +23,12 @@ hero:
 features:
   - icon: 🧬
     title: Hybrid Document + SQL Engine
-    details: Every collection picks Schemaless, Schema or Hybrid mode. Typed fields become real SQLite columns, everything else stays flexible JSON.
+    details: Every collection picks Schemaless, Schema or Hybrid mode. Typed snake_case fields become real SQLite columns with min, max, length and allowed-value constraints; everything else stays flexible JSON.
     link: /data-model
     linkText: Data model
   - icon: 🔗
     title: Real Foreign Keys & Relations
-    details: Ref fields compile to SQLite FOREIGN KEY constraints with Restrict, Cascade or SetNull. Include belongsTo and hasMany relations in one query.
+    details: Ref fields compile to SQLite FOREIGN KEY constraints with Restrict, Cascade or SetNull. Add relations at any time and include belongsTo and hasMany in one query.
     link: /querying#relations
     linkText: Relations
   - icon: ⚡
@@ -36,9 +36,19 @@ features:
     details: BM25-ranked full-text search on every collection, plus multi-collection transactions that commit atomically or roll back entirely.
     link: /querying#full-text-search
     linkText: Search & transactions
+  - icon: 📡
+    title: Realtime & Webhooks
+    details: Stream inserts, updates and deletes over Server-Sent Events with resumable cursors, or receive HMAC-signed webhooks for documents, files, backups and billing.
+    link: /realtime
+    linkText: Realtime
+  - icon: 🌍
+    title: Multi-Region & Tiered Storage
+    details: Millions of SQLite databases per node, active-active replication with read-your-writes bookmarks, Zstd-compressed S3 cold tiering, backups and point-in-time restore.
+    link: /architecture
+    linkText: Architecture
   - icon: 🛡️
-    title: Auth + Files + Billing
-    details: Email and password sessions, project-scoped API keys, SHA-256 verified file buckets and Stripe billing, all on terrascale.tech.
+    title: Auth, Files, Billing & Analytics
+    details: Sessions, project API keys, OAuth/OIDC with consent, SHA-256 verified file buckets, per-project analytics and Stripe plans from $0 to $99/mo.
     link: /auth-and-billing
     linkText: Platform
 ---

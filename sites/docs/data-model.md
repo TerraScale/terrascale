@@ -56,7 +56,7 @@ Typed fields become real columns, so they are indexed, constrained and compared 
 
 | Property | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `name` | string | | Matches `^[a-z][a-z0-9_]{0,62}$`. `id`, `createdAt`, `updatedAt`, `_data` and `_extra` are reserved. |
+| `name` | string | | snake_case, matching `^[a-z][a-z0-9_]{0,62}$`. `id`, `createdAt`, `updatedAt`, `_data` and `_extra` are reserved. |
 | `type` | `FieldType` | | See table above. |
 | `required` | bool | `false` | Missing values fail with `400 validation_error`. |
 | `unique` | bool | `false` | Adds a `UNIQUE` constraint. Duplicates fail with `409 unique_violation`. |
@@ -64,6 +64,29 @@ Typed fields become real columns, so they are indexed, constrained and compared 
 | `onDelete` | `OnDeleteAction` | `Restrict` | `Restrict`, `Cascade` or `SetNull`. |
 | `defaultValue` | string | `null` | Applied when the key is missing. |
 | `searchable` | bool | `false` | Adds the field to the FTS5 index. `Text` fields are always searchable. |
+| `min`, `max` | number | `null` | Inclusive bounds. `Whole` and `Real` only. |
+| `minLength`, `maxLength` | int | `null` | Inclusive string length bounds. `Text` only. |
+| `allowedValues` | string[] | `null` | Restricts the value to a fixed set. `Text` only. |
+
+Every document also has the system fields `id`, `createdAt` and `updatedAt`, which are filterable and sortable like any other field.
+
+### Constraints
+
+Constraints are checked on every insert, update, upsert and transaction, and a violation returns `400 validation_error` with a precise message such as `Field 'rating' must be less than or equal to 5.`
+
+```json
+{
+  "name": "reviews",
+  "mode": "Schema",
+  "fields": [
+    { "name": "title", "type": "Text", "required": true, "minLength": 1, "maxLength": 200 },
+    { "name": "rating", "type": "Whole", "required": true, "min": 1, "max": 5 },
+    { "name": "status", "type": "Text", "allowedValues": ["draft", "published", "archived"] }
+  ]
+}
+```
+
+Declaring `min`/`max` on a non-numeric field, or `minLength`/`maxLength`/`allowedValues` on a non-`Text` field, fails collection creation with `400 validation_error`.
 
 ## Create a collection
 
@@ -137,9 +160,21 @@ Inserting a `Ref` value that points at a missing document also fails with `409 f
 
 Relations power `include` and the `Relation` filter in [Querying](/querying#relations). There are three ways to get one:
 
-1. **Explicit**: list it in `relations` with `name`, `targetCollection`, `localField`, `targetField` (default `id`) and `many` (default `false`).
+1. **Explicit**: list it in `relations` with `name`, `targetCollection`, `localField`, `targetField` (default `id`) and `many` (default `false`), or add it later with `POST .../collections/{collection}/relations`.
 2. **Inferred belongsTo**: a `Ref` field named `author_id` or `authorId` exposes a relation named `author`. The field name itself (`author_id`) also works.
 3. **Inferred hasMany**: from `authors`, use the child collection name (`posts`) when `posts` has a `Ref` field pointing at `authors`.
+
+### Add a relation
+
+`POST .../collections/{collection}/relations` returns `200` with the updated `CollectionDefinition`.
+
+```json
+{
+  "relation": { "name": "writer", "targetCollection": "authors", "localField": "author_id", "targetField": "id", "many": false }
+}
+```
+
+Relations are metadata only, so adding one never rewrites data. They replicate to every region like any other schema change.
 
 ## Indexes
 
@@ -201,6 +236,7 @@ Every error uses the same envelope:
 | --- | --- |
 | `400` | `validation_error` |
 | `401` | `unauthorized` |
+| `402` | `plan_limit_exceeded` |
 | `403` | `forbidden` |
 | `404` | `project_not_found`, `database_not_found`, `collection_not_found`, `document_not_found` |
 | `409` | `collection_exists`, `unique_violation`, `foreign_key_violation` |

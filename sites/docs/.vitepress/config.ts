@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   lang: 'en-US',
   title: 'TerraScale Docs',
-  description: 'Hybrid document and SQL database, auth, files and billing on terrascale.tech.',
+  description: 'Hybrid document and SQL database with realtime, webhooks, auth, files and billing on terrascale.tech.',
   appearance: 'dark',
   cleanUrls: true,
   lastUpdated: false,
@@ -35,6 +35,7 @@ export default defineConfig({
         ]
       },
       { text: 'Architecture', link: '/architecture' },
+      { text: 'API Reference', link: 'https://terrascale.tech/api/docs' },
       { text: 'Console', link: 'https://terrascale.tech/app' }
     ],
     sidebar: [
@@ -49,7 +50,8 @@ export default defineConfig({
         text: 'Database Engine',
         items: [
           { text: 'Data Model', link: '/data-model' },
-          { text: 'Querying', link: '/querying' }
+          { text: 'Querying', link: '/querying' },
+          { text: 'Realtime', link: '/realtime' }
         ]
       },
       {
@@ -63,13 +65,15 @@ export default defineConfig({
         text: 'Platform',
         items: [
           { text: 'Auth & Billing', link: '/auth-and-billing' },
-          { text: 'Files', link: '/files' }
+          { text: 'Files', link: '/files' },
+          { text: 'Webhooks', link: '/webhooks' },
+          { text: 'Operations', link: '/operations' }
         ]
       },
       {
         text: 'Architecture',
         items: [
-          { text: 'Unified Architecture', link: '/architecture' }
+          { text: 'Architecture & Configuration', link: '/architecture' }
         ]
       }
     ],

@@ -15,6 +15,8 @@ Every query, aggregation and search compiles to parameterized SQLite SQL against
 
 The examples use the `authors`, `posts` and `comments` collections from [Data Model](/data-model), where `posts.author_id` and `comments.post_id` are `Ref` fields.
 
+To stream changes instead of polling, see [Realtime](/realtime). Every route is also browsable in the interactive reference at `/api/docs`.
+
 ## QueryRequest
 
 ```json
