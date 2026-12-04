@@ -13,6 +13,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<CreatedApiKeyResponse>(StatusCodes.Status201Created);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
     }
 
     public override async ValueTask<IResult> HandleAsync(CreateApiKeyRequest request, CancellationToken cancellationToken)
@@ -21,19 +22,19 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            OwnerSessionGranted => await CreateAsync(projectId, request.Name, cancellationToken),
+            AccessDenied denied => OwnerSessionAccess.Denied(denied),
+            OwnerSessionGranted => await CreateAsync(projectId, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> CreateAsync(string projectId, string name, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(string projectId, CreateApiKeyRequest request, CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateApiKeyAsync(projectId, name, cancellationToken);
+        var res = await systemStore.CreateApiKeyAsync(projectId, request, cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse created => Results.Json(created, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }

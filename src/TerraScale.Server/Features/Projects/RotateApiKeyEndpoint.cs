@@ -1,0 +1,41 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Projects;
+
+public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/keys/{keyId}/rotate");
+        AuthenticateInHandler();
+        Tags("Projects");
+        Produces<CreatedApiKeyResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
+        var keyId = HttpContext.Request.RouteValues["keyId"]?.ToString() ?? string.Empty;
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => OwnerSessionAccess.Denied(denied),
+            OwnerSessionGranted => await RotateAsync(projectId, keyId, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> RotateAsync(string projectId, string keyId, CancellationToken cancellationToken)
+    {
+        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, cancellationToken);
+        return res switch
+        {
+            CreatedApiKeyResponse rotated => Results.Json(rotated, ServerJson.Options),
+            SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "key_not_found", nf.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+        };
+    }
+}

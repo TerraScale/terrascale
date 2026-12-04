@@ -44,9 +44,17 @@ public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTim
 
 public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items, string? NextCursor = null);
 
-public sealed record CreateApiKeyRequest(string Name);
+public sealed record CreateApiKeyRequest(string Name, IReadOnlyList<string>? Scopes = null, DateTimeOffset? ExpiresAt = null);
 
-public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string Prefix, DateTimeOffset CreatedAt);
+public sealed record ApiKeyInfo(
+    string Id,
+    string ProjectId,
+    string Name,
+    string Prefix,
+    DateTimeOffset CreatedAt,
+    IReadOnlyList<string>? Scopes = null,
+    DateTimeOffset? ExpiresAt = null,
+    DateTimeOffset? LastUsedAt = null);
 
 public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 

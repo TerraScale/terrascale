@@ -12,6 +12,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         AuthenticateInHandler();
         Tags("Projects");
         Produces<ProjectListResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
     }
 
@@ -20,19 +21,26 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await ListForOwnerAsync(user.UserId, cancellationToken),
+            AuthenticatedUser user => await ListForOwnerAsync(user.UserId, CursorPagination.Parse(HttpContext.Request), cancellationToken),
             AuthenticatedApiKey key => await SingleProjectForKeyAsync(key.ProjectId, cancellationToken),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
         };
     }
 
-    private async ValueTask<IResult> ListForOwnerAsync(string ownerId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListForOwnerAsync(string ownerId, PageRequestOutcome paging, CancellationToken cancellationToken) =>
+        paging switch
+        {
+            PageRequest page => await ListPageAsync(ownerId, page, cancellationToken),
+            PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+        };
+
+    private async ValueTask<IResult> ListPageAsync(string ownerId, PageRequest page, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListProjectsAsync(ownerId, cancellationToken);
+        var res = await systemStore.ListProjectsAsync(ownerId, page, cancellationToken);
         return res switch
         {
-            IReadOnlyList<ProjectInfo> items => Results.Json(new ProjectListResponse(items), ServerJson.Options),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            ItemPage<ProjectInfo> items => Results.Json(new ProjectListResponse(items.Items, items.NextCursor), ServerJson.Options),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
@@ -43,7 +51,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         {
             ProjectInfo p => Results.Json(new ProjectListResponse([p]), ServerJson.Options),
             SystemNotFound => Results.Json(new ProjectListResponse([]), ServerJson.Options),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 }
