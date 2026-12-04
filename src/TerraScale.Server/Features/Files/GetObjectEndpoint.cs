@@ -16,6 +16,9 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         AuthenticateInHandler();
         Tags("Files");
         Produces(StatusCodes.Status200OK);
+        Produces(StatusCodes.Status206PartialContent);
+        Produces(StatusCodes.Status304NotModified);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -27,44 +30,47 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ResolveAndReadAsync(projectId, bucketName, key, cancellationToken),
+            AuthorizedProjectAccess => await ObjectLookup.ResolveAsync(
+                systemStore,
+                projectId,
+                bucketName,
+                key,
+                (bucket, meta) => ReadAsync(projectId, bucket, meta, cancellationToken),
+                cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ResolveAndReadAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReadAsync(string projectId, BucketInfo bucket, ObjectInfo meta, CancellationToken cancellationToken)
     {
-        var bucket = await systemStore.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
-        return bucket switch
+        var contentType = ObjectContentTypes.Normalize(meta.ContentType);
+        if (ObjectHttp.IsNotModified(HttpContext.Request, meta))
         {
-            BucketInfo info => await ReadAsync(projectId, info, key, cancellationToken),
-            SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
-        };
-    }
+            ObjectHttp.SetValidators(HttpContext.Response, meta);
+            return Results.StatusCode(StatusCodes.Status304NotModified);
+        }
 
-    private async ValueTask<IResult> ReadAsync(string projectId, BucketInfo bucket, string key, CancellationToken cancellationToken)
-    {
-        var meta = await systemStore.GetObjectMetadataAsync(bucket.Id, key, cancellationToken);
-        var contentType = ObjectContentTypes.Normalize(meta?.ContentType);
-        var opened = await blobs.OpenReadAsync(projectId, bucket.Name, key, cancellationToken);
+        var opened = await blobs.OpenReadAsync(projectId, bucket.Name, meta.Key, cancellationToken);
         return opened switch
         {
-            Stream stream => Download(stream, contentType, key),
-            BlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{key}' not found."),
+            Stream stream => Download(stream, contentType, meta),
+            BlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{meta.Key}' not found."),
             BlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             BlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
     }
 
-    private IResult Download(Stream stream, string contentType, string key)
+    private IResult Download(Stream stream, string contentType, ObjectInfo meta)
     {
         try
         {
-            var headers = HttpContext.Response.Headers;
-            headers.XContentTypeOptions = "nosniff";
-            headers.ContentSecurityPolicy = "sandbox";
-            headers.ContentDisposition = $"attachment; filename=\"{SafeFileName(key)}\"";
-            return Results.File(stream, contentType);
+            ObjectHttp.SetSecurityHeaders(HttpContext.Response, meta, contentType, HttpContext.Request);
+            return Results.File(
+                stream,
+                contentType,
+                fileDownloadName: null,
+                lastModified: meta.UpdatedAt,
+                entityTag: ObjectHttp.EntityTag(meta),
+                enableRangeProcessing: true);
         }
         catch
         {
@@ -75,6 +81,7 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
 
     public static string SafeFileName(string key)
     {
+        ArgumentNullException.ThrowIfNull(key);
         var lastSlash = key.LastIndexOf('/');
         var name = lastSlash >= 0 ? key[(lastSlash + 1)..] : key;
         var builder = new StringBuilder(Math.Min(name.Length, MaxFileNameLength));

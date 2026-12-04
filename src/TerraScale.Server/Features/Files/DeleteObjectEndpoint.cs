@@ -10,6 +10,7 @@ public sealed class DeleteObjectEndpoint(
     RequestAuth auth,
     SystemStore systemStore,
     TieredBlobStore blobs,
+    FileBlobStore local,
     PlatformEventBus events,
     TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
 {
@@ -47,6 +48,12 @@ public sealed class DeleteObjectEndpoint(
 
     private async ValueTask<IResult> DeleteAsync(string projectId, BucketInfo bucket, string key, CancellationToken cancellationToken)
     {
+        if (key.Length == 0)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", "Object key is required.");
+        }
+
+        using var gate = await local.AcquireObjectGateAsync(projectId, bucket.Name, key, cancellationToken);
         var del = await systemStore.DeleteObjectMetadataAsync(bucket.Id, key, cancellationToken);
         return del switch
         {
@@ -58,7 +65,7 @@ public sealed class DeleteObjectEndpoint(
 
     private async ValueTask<IResult> RemoveBlobAndRespondAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
     {
-        var removed = await blobs.DeleteObjectAsync(projectId, bucketName, key, cancellationToken);
+        var removed = await blobs.DeleteObjectAsync(projectId, bucketName, key, CancellationToken.None);
         events.Publish(new FileDeletedEvent(projectId, bucketName, key, timeProvider.GetUtcNow()));
         return removed switch
         {
