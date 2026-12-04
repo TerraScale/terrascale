@@ -1,0 +1,26 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Billing;
+
+public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/billing/plans");
+        AllowAnonymous();
+        Tags("Billing");
+        Produces<PlanListResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var plans = await billingStore.ListPlansAsync(cancellationToken);
+        return plans switch
+        {
+            IReadOnlyList<PlanInfo> items => Results.Json(new PlanListResponse(items), BillingJsonContext.Default.PlanListResponse),
+            BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+}

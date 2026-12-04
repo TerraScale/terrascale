@@ -1,0 +1,68 @@
+using System.Text.Json;
+
+namespace TerraScale.Server.Features.Billing;
+
+public sealed record PlanLimits(
+    int MaxProjects,
+    int MaxDatabasesPerProject,
+    int MaxBucketsPerProject,
+    long MaxStorageBytes,
+    long MaxMonthlyRequests);
+
+public sealed record PlanInfo(
+    string Id,
+    string Slug,
+    string Name,
+    long MonthlyPriceCents,
+    string Currency,
+    string? StripePriceId,
+    PlanLimits Limits);
+
+public sealed record PlanListResponse(IReadOnlyList<PlanInfo> Items);
+
+public sealed record SubscriptionInfo(
+    string Id,
+    string UserId,
+    string PlanSlug,
+    string PlanName,
+    string Status,
+    string? StripeCustomerId,
+    string? StripeSubscriptionId,
+    DateTimeOffset? CurrentPeriodEnd,
+    bool CancelAtPeriodEnd,
+    PlanLimits Limits);
+
+public sealed record CreateCheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl);
+
+public sealed record CheckoutSessionResponse(string SessionId, string Url);
+
+public sealed record CreatePortalRequest(string ReturnUrl);
+
+public sealed record PortalSessionResponse(string Url);
+
+public sealed record WebhookReceiptResponse(bool Received, string EventId, string EventType, bool Duplicate);
+
+public sealed record ProjectUsageResponse(
+    string ProjectId,
+    string Period,
+    string PlanSlug,
+    int DatabasesCount,
+    int BucketsCount,
+    int ObjectsCount,
+    long StorageBytes,
+    int ApiKeysCount,
+    long MonthlyRequests,
+    PlanLimits Limits);
+
+public sealed record VerifiedStripeEvent(
+    string Id,
+    string Type,
+    JsonElement Payload,
+    string? CustomerId,
+    string? SubscriptionId,
+    string? UserId,
+    string? PlanSlug,
+    string? PriceId,
+    string? Status,
+    DateTimeOffset? CurrentPeriodEnd,
+    bool? CancelAtPeriodEnd);
