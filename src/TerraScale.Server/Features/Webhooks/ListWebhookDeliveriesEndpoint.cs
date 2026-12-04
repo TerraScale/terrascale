@@ -73,7 +73,8 @@ public sealed class ListWebhookDeliveriesEndpoint(RequestAuth auth, WebhookServi
     private async ValueTask<ListWebhookDeliveriesResult> ListAsync(WebhookService webhooks, string projectId, int limit, CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
-        var listed = await webhooks.ListDeliveriesAsync(projectId, webhookId, limit, cancellationToken);
+        var before = HttpContext.Request.Query.TryGetValue("before", out var cursor) && cursor.ToString() is { Length: > 0 } raw ? raw : null;
+        var listed = await webhooks.ListDeliveriesAsync(projectId, webhookId, limit, cancellationToken, before);
         return listed switch
         {
             WebhookDeliveryListResponse response => response,

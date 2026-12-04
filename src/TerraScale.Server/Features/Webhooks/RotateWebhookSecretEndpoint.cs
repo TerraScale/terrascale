@@ -1,0 +1,57 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Webhooks;
+
+public readonly union RotateWebhookSecretResult(
+    RotatedWebhookSecretResponse,
+    ApiUnauthorized,
+    ApiForbidden,
+    ApiNotFound,
+    ApiServiceUnavailable,
+    ApiInternalError);
+
+public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, WebhookService? webhooks = null)
+    : EndpointWithoutRequest<RotateWebhookSecretResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/webhooks/{webhookId}/rotate-secret");
+        AuthenticateInHandler();
+        Tags(WebhookEndpointSupport.Tag);
+    }
+
+    public override async ValueTask<RotateWebhookSecretResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        if (webhooks is null)
+        {
+            return WebhookEndpointSupport.Unavailable();
+        }
+
+        var projectId = WebhookEndpointSupport.RouteValue(HttpContext, "projectId");
+        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => WebhookEndpointSupport.From(denied) switch
+            {
+                ApiUnauthorized unauthorized => unauthorized,
+                ApiForbidden forbidden => forbidden,
+                ApiNotFound notFound => notFound,
+                ApiInternalError error => error,
+            },
+            AuthorizedProjectAccess project => await RotateAsync(webhooks, project.Project.Id, cancellationToken),
+        };
+    }
+
+    private async ValueTask<RotateWebhookSecretResult> RotateAsync(WebhookService webhooks, string projectId, CancellationToken cancellationToken)
+    {
+        var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
+        var rotated = await webhooks.RotateSecretAsync(projectId, webhookId, cancellationToken);
+        return rotated switch
+        {
+            RotatedWebhookSecretResponse response => response,
+            WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
+            WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
+        };
+    }
+}

@@ -38,6 +38,8 @@ public sealed partial class WebhookEventBridge(
 
     public const int MaxInlineDocumentBytes = 64 * 1024;
 
+    public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
+
     private const string ProjectDatabasePrefix = "p_";
 
     private readonly Channel<WebhookSource> _queue = Channel.CreateBounded<WebhookSource>(new BoundedChannelOptions(QueueCapacity)
@@ -74,6 +76,15 @@ public sealed partial class WebhookEventBridge(
     {
         ReleaseSubscriptions();
         _queue.Writer.TryComplete();
+        if (ExecuteTask is { IsCompleted: false } running)
+        {
+            await Task.WhenAny(running, Task.Delay(DrainTimeout, time, cancellationToken));
+            if (_queue.Reader.Count > 0)
+            {
+                LogDrainIncomplete(logger, _queue.Reader.Count);
+            }
+        }
+
         await base.StopAsync(cancellationToken);
     }
 
@@ -331,7 +342,10 @@ public sealed partial class WebhookEventBridge(
                 mapped.DocumentId,
                 include ? mapped.Snapshot?.Data : null,
                 !include);
-            var payload = WebhookPayloads.Serialize($"evt_{entry.OpId}", mapped.EventType, source.ProjectId, time.GetUtcNow(), data);
+            var occurredAt = DateTimeOffset.TryParse(entry.CreatedAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var committed)
+                ? committed
+                : time.GetUtcNow();
+            var payload = WebhookPayloads.Serialize($"evt_{entry.OpId}", mapped.EventType, source.ProjectId, occurredAt, data);
             queued += await QueueAsync(hooks, source.ProjectId, $"evt_{entry.OpId}", mapped.EventType, payload, cancellationToken);
         }
 
@@ -545,7 +559,7 @@ public sealed partial class WebhookEventBridge(
                 && string.Equals(created, updated, StringComparison.Ordinal))
             ? WebhookEventTypes.DocumentCreated
             : WebhookEventTypes.DocumentUpdated;
-        return new DocumentWebhookEvent(eventType, documentId, snapshot, entry.Payload.Length);
+        return new DocumentWebhookEvent(eventType, documentId, snapshot, System.Text.Encoding.UTF8.GetByteCount(entry.Payload));
     }
 
     private static DocumentSnapshotShape? ParseSnapshot(string payload)
@@ -583,6 +597,9 @@ public sealed partial class WebhookEventBridge(
 
     [LoggerMessage(EventId = 7612, Level = LogLevel.Warning, Message = "Webhook event queue is full ({Capacity}); dropped {Dropped} events so far")]
     private static partial void LogQueueFull(ILogger logger, int capacity, long dropped);
+
+    [LoggerMessage(EventId = 7614, Level = LogLevel.Warning, Message = "Webhook event bridge stopped with {Remaining} queued events undrained")]
+    private static partial void LogDrainIncomplete(ILogger logger, int remaining);
 
     [LoggerMessage(EventId = 7613, Level = LogLevel.Warning, Message = "Webhook event storage failure: {Detail}")]
     private static partial void LogStorageFailed(ILogger logger, string detail);

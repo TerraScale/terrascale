@@ -125,7 +125,12 @@ public sealed record WebhookDeliveryInfo(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset CreatedAt);
 
-public sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries);
+public sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries)
+{
+    public string? NextCursor { get; init; }
+}
+
+public sealed record RotatedWebhookSecretResponse(string Id, string Secret, string SecretPrefix, DateTimeOffset PreviousSecretExpiresAt);
 
 public sealed record WebhookEventEnvelope<TData>(string Id, string Type, string ProjectId, DateTimeOffset CreatedAt, TData Data);
 
@@ -163,6 +168,10 @@ public sealed record WebhookRecord(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
 {
+    public string? PreviousSecretEnc { get; init; }
+
+    public DateTimeOffset? PreviousSecretExpiresAt { get; init; }
+
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
 
     public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);
@@ -186,6 +195,10 @@ public sealed record WebhookDeliveryRecord(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset CreatedAt)
 {
+    public string? LeaseOwner { get; init; }
+
+    public DateTimeOffset? LeaseUntil { get; init; }
+
     public WebhookDeliveryInfo ToInfo() => new(
         Id,
         WebhookId,
@@ -241,9 +254,17 @@ public readonly record struct SsrfResolved(IReadOnlyList<IPAddress> Addresses);
 
 public readonly record struct WebhookAttemptDelivered(int StatusCode, long DurationMs);
 
-public readonly record struct WebhookAttemptRejected(int StatusCode, string Body, long DurationMs);
+public readonly record struct WebhookAttemptRejected(int StatusCode, string Body, long DurationMs)
+{
+    public TimeSpan? RetryAfter { get; init; }
+}
 
-public readonly record struct WebhookAttemptErrored(string Error, long DurationMs);
+public readonly record struct WebhookAttemptErrored(string Error, long DurationMs)
+{
+    public bool Permanent { get; init; }
+}
+
+public readonly record struct WebhookRateLimited(string Message, TimeSpan RetryAfter);
 
 public readonly union SsrfCheckOutcome(SsrfAllowed, SsrfBlocked);
 
@@ -261,7 +282,11 @@ public readonly union WebhookDeleteOutcome(DeletedResponse, WebhookNotFound, Web
 
 public readonly union WebhookDeliveryListOutcome(WebhookDeliveryListResponse, WebhookNotFound, WebhookStorageFailure);
 
-public readonly union WebhookTestOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookStorageFailure);
+public readonly union WebhookTestOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookRateLimited, WebhookStorageFailure);
+
+public readonly union WebhookRotateOutcome(RotatedWebhookSecretResponse, WebhookNotFound, WebhookStorageFailure);
+
+public readonly union WebhookRedeliverOutcome(WebhookDeliveryInfo, WebhookNotFound, WebhookInvalid, WebhookStorageFailure);
 
 public readonly union WebhookStoreInitOutcome(WebhookStoreReady, WebhookStorageFailure);
 

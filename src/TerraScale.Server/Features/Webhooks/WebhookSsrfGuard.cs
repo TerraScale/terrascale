@@ -245,15 +245,17 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
             return false;
         }
 
+        if (b[0] == 0x3F && b[1] == 0xFF && (b[2] & 0xF0) == 0x00)
+        {
+            return false;
+        }
+
         if (b[0] != 0x20 || b[1] != 0x01)
         {
             return true;
         }
 
-        return !(b[2] == 0x00 && b[3] == 0x00)
-            && !(b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00)
-            && !(b[2] == 0x00 && (b[3] & 0xF0) == 0x10)
-            && !(b[2] == 0x00 && (b[3] & 0xF0) == 0x20)
+        return (b[2] & 0xFE) != 0x00
             && !(b[2] == 0x0D && b[3] == 0xB8);
     }
 }

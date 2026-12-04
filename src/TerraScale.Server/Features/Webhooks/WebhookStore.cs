@@ -35,13 +35,15 @@ public sealed partial class WebhookStore(DocumentEngine engine)
 
     public async ValueTask<WebhookStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
-        var webhooks = await EnsureAsync(WebhooksDefinition(), cancellationToken);
+        var webhooks = await EnsureAsync(WebhooksDefinition(), cancellationToken)
+            ?? await EnsureFieldsAsync(WebhooksDefinition(), cancellationToken);
         if (webhooks is { } webhooksFailure)
         {
             return webhooksFailure;
         }
 
-        var deliveries = await EnsureAsync(DeliveriesDefinition(), cancellationToken);
+        var deliveries = await EnsureAsync(DeliveriesDefinition(), cancellationToken)
+            ?? await EnsureFieldsAsync(DeliveriesDefinition(), cancellationToken);
         if (deliveries is { } deliveriesFailure)
         {
             return deliveriesFailure;
@@ -278,6 +280,40 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         };
     }
 
+    private async ValueTask<WebhookStorageFailure?> EnsureFieldsAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, request.Name, cancellationToken);
+        if (existing is not CollectionDefinition definition)
+        {
+            return null;
+        }
+
+        foreach (var field in request.Fields ?? [])
+        {
+            if (definition.Fields.Any(candidate => string.Equals(candidate.Name, field.Name, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            var added = await engine.AddFieldAsync(SystemStore.SystemDb, request.Name, field with { Required = false }, cancellationToken);
+            var failure = added switch
+            {
+                CollectionDefinition => null,
+                CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => (WebhookStorageFailure?)new WebhookStorageFailure($"Adding {request.Name}.{field.Name} failed: {v.Message}"),
+                UniqueConstraintFailure u => new WebhookStorageFailure(u.Detail),
+                ForeignKeyFailure fk => new WebhookStorageFailure(fk.Detail),
+                StorageFailure s => new WebhookStorageFailure(s.Detail),
+            };
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+
+        return null;
+    }
+
     private async ValueTask<WebhookStorageFailure?> EnsureIndexAsync(string collection, IndexDefinition index, CancellationToken cancellationToken)
     {
         var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, collection, cancellationToken);
@@ -321,6 +357,8 @@ public sealed partial class WebhookStore(DocumentEngine engine)
             new FieldDefinition("events", FieldType.Json, Required: true),
             new FieldDefinition("enabled", FieldType.Bool, Required: true),
             new FieldDefinition("description", FieldType.Text, MaxLength: MaxDescriptionLength),
+            new FieldDefinition("previous_secret_enc", FieldType.Text),
+            new FieldDefinition("previous_secret_expires_at", FieldType.DateTime),
         ],
         [
             new IndexDefinition("webhooks_project", ["project_id"]),
@@ -354,6 +392,8 @@ public sealed partial class WebhookStore(DocumentEngine engine)
             new FieldDefinition("last_error", FieldType.Text),
             new FieldDefinition("last_duration_ms", FieldType.Whole),
             new FieldDefinition("delivered_at", FieldType.DateTime),
+            new FieldDefinition("lease_owner", FieldType.Text),
+            new FieldDefinition("lease_until", FieldType.DateTime),
         ],
         [
             new IndexDefinition("webhook_deliveries_webhook", ["webhook_id"]),
@@ -377,7 +417,11 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         ReadBool(document, "enabled"),
         SystemDocuments.ReadString(document, "description"),
         document.CreatedAt,
-        document.UpdatedAt);
+        document.UpdatedAt)
+    {
+        PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
+        PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
+    };
 
     private static string[] ReadEvents(StoredDocument document)
     {
