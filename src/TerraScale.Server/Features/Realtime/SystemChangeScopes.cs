@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Server.Features.Realtime;
 
@@ -12,20 +13,9 @@ public sealed class SystemChangeScopes
     private const string SubscriptionsCollection = "subscriptions";
     private const string PlansCollection = "plans";
 
-    private readonly Lock _gate = new();
-    private readonly Dictionary<string, SystemChangeScope> _known = new(StringComparer.Ordinal);
-    private readonly Queue<string> _order = new();
+    private readonly BoundedLruCache<SystemChangeScope> _known = new(Capacity);
 
-    public int Count
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _known.Count;
-            }
-        }
-    }
+    public int Count => _known.Count;
 
     public SystemChangeScope? Resolve(string collection, string documentId, string eventType, string payload)
     {
@@ -39,17 +29,18 @@ public sealed class SystemChangeScopes
         var key = $"{collection}\u001f{documentId}";
         if (string.Equals(eventType, RealtimeEventTypes.Delete, StringComparison.Ordinal))
         {
-            return Forget(key);
+            var forgotten = _known.TryGet(key, out var previous) ? previous : null;
+            _known.Remove(key);
+            return forgotten;
         }
 
-        var resolved = FromPayload(collection, documentId, payload);
-        if (resolved is not null)
+        if (FromPayload(collection, documentId, payload) is { } resolved)
         {
-            Remember(key, resolved);
+            _known.Set(key, resolved);
             return resolved;
         }
 
-        return Lookup(key);
+        return _known.TryGet(key, out var cached) ? cached : null;
     }
 
     private static SystemChangeScope? FromPayload(string collection, string documentId, string payload)
@@ -86,39 +77,4 @@ public sealed class SystemChangeScopes
         data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
             ? text
             : null;
-
-    private void Remember(string key, SystemChangeScope scope)
-    {
-        lock (_gate)
-        {
-            if (_known.TryAdd(key, scope))
-            {
-                _order.Enqueue(key);
-                while (_order.Count > Capacity && _order.TryDequeue(out var oldest))
-                {
-                    _known.Remove(oldest);
-                }
-
-                return;
-            }
-
-            _known[key] = scope;
-        }
-    }
-
-    private SystemChangeScope? Lookup(string key)
-    {
-        lock (_gate)
-        {
-            return _known.GetValueOrDefault(key);
-        }
-    }
-
-    private SystemChangeScope? Forget(string key)
-    {
-        lock (_gate)
-        {
-            return _known.Remove(key, out var scope) ? scope : null;
-        }
-    }
 }
