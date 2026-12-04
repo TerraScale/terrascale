@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -13,6 +13,12 @@ public readonly union BackupStoreInitOutcome(BackupStoreReady, BackupStorageFail
 
 public readonly union BackupInsertOutcome(BackupInfo, BackupStorageFailure);
 
+public readonly union RestoreEpochValueOutcome(long, BackupStorageFailure);
+
+public sealed record RestoreEpochCommitted(RestoreEpochInfo Epoch, BackupRestoreApplied Applied);
+
+public readonly union RestoreEpochApplyOutcome(RestoreEpochCommitted, BackupConflict, BackupCorrupt, BackupStorageFailure);
+
 public sealed class BackupStore(DocumentEngine engine) : IDisposable
 {
     public const string BackupsCollection = "backups";
@@ -21,18 +27,102 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
 
     public const int MaxListed = 1000;
 
-    private readonly SemaphoreSlim _epochGate = new(1, 1);
-    private readonly ConcurrentDictionary<string, long> _cachedEpochs = new(StringComparer.Ordinal);
+    public const int EpochCacheCapacity = BoundedLruCache<long>.DefaultCapacity;
 
-    public long GetCachedRestoreEpoch(string databaseKey) =>
-        _cachedEpochs.TryGetValue(databaseKey, out var epoch) ? epoch : 0L;
+    private readonly SemaphoreSlim _epochGate = new(1, 1);
+    private readonly BoundedLruCache<long> _cachedEpochs = new(EpochCacheCapacity);
+
+    public int CachedEpochCount => _cachedEpochs.Count;
+
+    public async ValueTask<RestoreEpochValueOutcome> GetAuthoritativeEpochAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_cachedEpochs.TryGet(databaseKey, out var cached))
+        {
+            return cached;
+        }
+
+        var current = await GetRestoreEpochAsync(databaseKey, cancellationToken);
+        return current switch
+        {
+            RestoreEpochInfo info => info.Epoch,
+            BackupStorageFailure failure => failure,
+        };
+    }
 
     public void UpdateCachedRestoreEpoch(string databaseKey, long epoch)
     {
         if (epoch > 0)
         {
-            _cachedEpochs.AddOrUpdate(databaseKey, epoch, (_, current) => Math.Max(current, epoch));
+            _cachedEpochs.Merge(databaseKey, epoch, static (current, next) => Math.Max(current, next));
         }
+    }
+
+    public void ForgetCachedRestoreEpoch(string databaseKey) => _cachedEpochs.Remove(databaseKey);
+
+    public async ValueTask<RestoreEpochApplyOutcome> ApplyWithNextEpochAsync(
+        string databaseKey,
+        string backupId,
+        string restoredByNode,
+        Func<long, CancellationToken, ValueTask<BackupApplyOutcome>> apply,
+        Func<BackupRestoreApplied, long> restoredHlc,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(apply);
+        ArgumentNullException.ThrowIfNull(restoredHlc);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        if (!Identifiers.IsValidDocumentId(databaseKey))
+        {
+            return new BackupStorageFailure($"Database key '{databaseKey}' cannot be stored as a restore-epoch id.");
+        }
+
+        await _epochGate.WaitAsync(cancellationToken);
+        try
+        {
+            var current = await GetRestoreEpochAsync(databaseKey, cancellationToken);
+            return current switch
+            {
+                RestoreEpochInfo info => await ApplyAndRecordAsync(info.Epoch + 1, databaseKey, backupId, restoredByNode, apply, restoredHlc, timeProvider, cancellationToken),
+                BackupStorageFailure failure => failure,
+            };
+        }
+        finally
+        {
+            _epochGate.Release();
+        }
+    }
+
+    private async ValueTask<RestoreEpochApplyOutcome> ApplyAndRecordAsync(
+        long nextEpoch,
+        string databaseKey,
+        string backupId,
+        string restoredByNode,
+        Func<long, CancellationToken, ValueTask<BackupApplyOutcome>> apply,
+        Func<BackupRestoreApplied, long> restoredHlc,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var applied = await apply(nextEpoch, cancellationToken);
+        return applied switch
+        {
+            BackupRestoreApplied done => await RecordAppliedEpochAsync(
+                new RestoreEpochInfo(databaseKey, nextEpoch, backupId, restoredByNode, restoredHlc(done), timeProvider.GetUtcNow()),
+                done,
+                cancellationToken),
+            BackupConflict conflict => conflict,
+            BackupCorrupt corrupt => corrupt,
+            BackupStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<RestoreEpochApplyOutcome> RecordAppliedEpochAsync(RestoreEpochInfo info, BackupRestoreApplied applied, CancellationToken cancellationToken)
+    {
+        var written = await WriteEpochAsync(info, cancellationToken);
+        return written switch
+        {
+            RestoreEpochInfo epoch => new RestoreEpochCommitted(epoch, applied),
+            BackupStorageFailure failure => new BackupStorageFailure($"Database restored at epoch {info.Epoch} but the restore epoch was not recorded: {failure.Message}"),
+        };
     }
 
     public async ValueTask<BackupStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
@@ -49,8 +139,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
             return epochsFailure;
         }
 
-        var loaded = await LoadCachedEpochsAsync(cancellationToken);
-        return loaded is { } loadFailure ? loadFailure : new BackupStoreReady(2);
+        return new BackupStoreReady(2);
     }
 
     public async ValueTask<BackupInsertOutcome> InsertAsync(BackupRecord record, CancellationToken cancellationToken)
@@ -165,43 +254,12 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, RestoreEpochsCollection, databaseKey, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document => ToEpoch(document),
-            DocumentNotFound => Unrestored(databaseKey),
+            StoredDocument document => CacheEpoch(ToEpoch(document)),
+            DocumentNotFound => CacheEpoch(Unrestored(databaseKey)),
             CollectionNotFound => Unrestored(databaseKey),
             EngineValidationFailure => Unrestored(databaseKey),
             StorageFailure s => new BackupStorageFailure(s.Detail),
         };
-    }
-
-    public async ValueTask<RestoreEpochOutcome> BumpRestoreEpochAsync(
-        string databaseKey,
-        string backupId,
-        string restoredByNode,
-        long restoredHlc,
-        DateTimeOffset restoredAt,
-        CancellationToken cancellationToken)
-    {
-        if (!Identifiers.IsValidDocumentId(databaseKey))
-        {
-            return new BackupStorageFailure($"Database key '{databaseKey}' cannot be stored as a restore-epoch id.");
-        }
-
-        await _epochGate.WaitAsync(cancellationToken);
-        try
-        {
-            var current = await GetRestoreEpochAsync(databaseKey, cancellationToken);
-            return current switch
-            {
-                RestoreEpochInfo info => await WriteEpochAsync(
-                    new RestoreEpochInfo(databaseKey, info.Epoch + 1, backupId, restoredByNode, restoredHlc, restoredAt),
-                    cancellationToken),
-                BackupStorageFailure failure => failure,
-            };
-        }
-        finally
-        {
-            _epochGate.Release();
-        }
     }
 
     public async ValueTask<BackupRecordOutcome> DeleteRestoreEpochAsync(string databaseKey, CancellationToken cancellationToken)
@@ -212,7 +270,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
         }
 
         var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, RestoreEpochsCollection, databaseKey, cancellationToken);
-        _cachedEpochs.TryRemove(databaseKey, out _);
+        _cachedEpochs.Remove(databaseKey);
         return deleted switch
         {
             DocumentDeleted => new BackupRemoved(databaseKey),
@@ -262,51 +320,8 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
 
     private RestoreEpochInfo CacheEpoch(RestoreEpochInfo info)
     {
-        if (info.Epoch > 0)
-        {
-            _cachedEpochs[info.DatabaseKey] = info.Epoch;
-        }
-
+        _cachedEpochs.Merge(info.DatabaseKey, info.Epoch, static (current, next) => Math.Max(current, next));
         return info;
-    }
-
-    private async ValueTask<BackupStorageFailure?> LoadCachedEpochsAsync(CancellationToken cancellationToken)
-    {
-        var offset = 0;
-        while (true)
-        {
-            var page = await engine.QueryAsync(
-                SystemStore.SystemDb,
-                RestoreEpochsCollection,
-                new QueryRequest(Limit: MaxListed, Offset: offset),
-                cancellationToken);
-            switch (page)
-            {
-                case QueryResponse result:
-                    foreach (var doc in result.Items)
-                    {
-                        var info = ToEpoch(doc);
-                        if (info.Epoch > 0)
-                        {
-                            _cachedEpochs[info.DatabaseKey] = info.Epoch;
-                        }
-                    }
-
-                    offset += result.Items.Count;
-                    if (result.Items.Count == 0 || offset >= result.Total)
-                    {
-                        return null;
-                    }
-
-                    break;
-                case CollectionNotFound:
-                    return null;
-                case EngineValidationFailure v:
-                    return new BackupStorageFailure(v.Message);
-                case StorageFailure s:
-                    return new BackupStorageFailure(s.Detail);
-            }
-        }
     }
 
     private async ValueTask<BackupStorageFailure?> EnsureAsync(CreateCollectionRequest request, CancellationToken cancellationToken)

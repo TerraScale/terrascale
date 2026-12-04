@@ -141,9 +141,10 @@ public sealed partial class DocumentEngine
         await using (conn)
         {
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
-                OpLogStats s => await BackupSnapshotAsync(conn, destinationFilePath, s, cancellationToken).ConfigureAwait(false),
+                OpLogStats s => await BackupSnapshotAsync(conn, destinationFilePath, s, epoch, cancellationToken).ConfigureAwait(false),
                 StorageFailure f => f,
             };
         }
@@ -153,12 +154,13 @@ public sealed partial class DocumentEngine
         SqliteConnection conn,
         string destinationFilePath,
         OpLogStats stats,
+        long restoreEpoch,
         CancellationToken cancellationToken)
     {
         var backup = await SqliteAdapter.BackupToFileAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false);
         return backup switch
         {
-            SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc),
+            SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc, restoreEpoch),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };

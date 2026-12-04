@@ -1,27 +1,44 @@
-using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
+
+public readonly record struct TierColdLocal(string DatabaseKey, long RestoreEpoch);
+
+public readonly record struct TierNotColdLocal(string DatabaseKey);
+
+public readonly union TierColdLookupOutcome(TierColdLocal, TierNotColdLocal, TierStorageFailure);
 
 public sealed class TieredStorageStore(DocumentEngine engine)
 {
     public const string Collection = "db_storage_state";
 
+    public const int CacheCapacity = BoundedLruCache<CachedTierState>.DefaultCapacity;
+
     private const int PageSize = 1000;
 
-    private readonly ConcurrentDictionary<string, byte> _cold = new(StringComparer.Ordinal);
+    private readonly BoundedLruCache<CachedTierState> _cache = new(CacheCapacity);
 
     public string NodeId => engine.NodeId;
 
-    public int ColdCount => _cold.Count;
+    public int CachedCount => _cache.Count;
 
-    public bool IsCold(string databaseKey) =>
-        !string.IsNullOrEmpty(databaseKey) && _cold.ContainsKey(databaseKey);
+    public async ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var state = await GetAsync(databaseKey, cancellationToken);
+        return state switch
+        {
+            DatabaseStorageState found when IsLocallyColdState(found) => new TierColdLocal(databaseKey, found.RestoreEpoch),
+            DatabaseStorageState => new TierNotColdLocal(databaseKey),
+            TierStateMissing => new TierNotColdLocal(databaseKey),
+            TierStorageFailure failure => failure,
+        };
+    }
 
-    public IReadOnlyList<string> ColdKeys() => [.. _cold.Keys.Order(StringComparer.Ordinal)];
+    public void Invalidate(string databaseKey) => _cache.Remove(databaseKey);
 
     public async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -38,7 +55,8 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             return initFailure;
         }
 
-        return await LoadColdKeysAsync(cancellationToken);
+        _cache.Clear();
+        return new TierStateSaved(Collection);
     }
 
     public async ValueTask<TierStateLookupOutcome> GetAsync(string databaseKey, CancellationToken cancellationToken)
@@ -48,21 +66,20 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             return new TierStateMissing(databaseKey);
         }
 
+        if (_cache.TryGet(databaseKey, out var cached))
+        {
+            return cached.State is { } hit ? hit : new TierStateMissing(databaseKey);
+        }
+
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, Collection, databaseKey, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document => ToState(document),
-            DocumentNotFound => new TierStateMissing(databaseKey),
-            CollectionNotFound => new TierStateMissing(databaseKey),
+            StoredDocument document => Remember(ToState(document)),
+            DocumentNotFound => RememberMissing(databaseKey),
+            CollectionNotFound => RememberMissing(databaseKey),
             EngineValidationFailure => new TierStateMissing(databaseKey),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };
-    }
-
-    public async ValueTask<TierStateListOutcome> ListByProjectAsync(string projectId, CancellationToken cancellationToken)
-    {
-        var filter = new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId));
-        return await QueryAllAsync(filter, cancellationToken);
     }
 
     public async ValueTask<TierStateWriteOutcome> SaveAsync(DatabaseStorageState state, CancellationToken cancellationToken)
@@ -101,7 +118,7 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             cancellationToken);
         var outcome = written switch
         {
-            StoredDocument => (TierStateWriteOutcome)new TierStateSaved(state.DatabaseKey),
+            StoredDocument document => (TierStateWriteOutcome)Saved(ToState(document)),
             CollectionNotFound nf => new TierStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             DocumentNotFound dnf => new TierStorageFailure($"Storage state '{dnf.Id}' vanished during write."),
             EngineValidationFailure v => new TierStorageFailure(v.Message),
@@ -109,17 +126,12 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             ForeignKeyFailure fk => new TierStorageFailure($"Project '{state.ProjectId}' does not exist: {fk.Detail}"),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };
-        if (outcome is TierStateSaved)
-        {
-            Track(state);
-        }
-
         return outcome;
     }
 
     public async ValueTask<TierStateWriteOutcome> MarkHotAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        _cold.TryRemove(databaseKey, out _);
+        _cache.Remove(databaseKey);
         var current = await GetAsync(databaseKey, cancellationToken);
         return current switch
         {
@@ -132,13 +144,14 @@ public sealed class TieredStorageStore(DocumentEngine engine)
 
     public async ValueTask<TierStateWriteOutcome> DeleteAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        _cold.TryRemove(databaseKey, out _);
+        _cache.Remove(databaseKey);
         if (!Identifiers.IsValidDocumentId(databaseKey))
         {
             return new TierStateSaved(databaseKey);
         }
 
         var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, databaseKey, cancellationToken);
+        _cache.Remove(databaseKey);
         return deleted switch
         {
             DocumentDeleted => new TierStateSaved(databaseKey),
@@ -149,18 +162,23 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         };
     }
 
-    public int ForgetPrefix(string databaseKeyPrefix)
-    {
-        var removed = 0;
-        foreach (var key in _cold.Keys)
-        {
-            if (key.StartsWith(databaseKeyPrefix, StringComparison.Ordinal) && _cold.TryRemove(key, out _))
-            {
-                removed++;
-            }
-        }
+    public int ForgetPrefix(string databaseKeyPrefix) => _cache.RemovePrefix(databaseKeyPrefix);
 
-        return removed;
+    public async ValueTask<TierStateListOutcome> ListPageByProjectAsync(string projectId, int limit, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId));
+        var page = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            Collection,
+            new QueryRequest(Where: filter, Limit: Math.Clamp(limit, 1, PageSize)),
+            cancellationToken);
+        return page switch
+        {
+            QueryResponse response => ToStates(response),
+            CollectionNotFound => (TierStateListOutcome)Array.Empty<DatabaseStorageState>(),
+            EngineValidationFailure v => new TierStorageFailure(v.Message),
+            StorageFailure s => new TierStorageFailure(s.Detail),
+        };
     }
 
     private static CreateCollectionRequest Definition() => new(
@@ -205,79 +223,37 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         SystemDocuments.ReadString(document, "last_evicted_node"),
         SystemDocuments.ReadLong(document, "restore_epoch"));
 
-    private void Track(DatabaseStorageState state)
+    private bool IsLocallyColdState(DatabaseStorageState state) =>
+        state.Tier == StorageTier.Cold && string.Equals(state.LastEvictedNode, engine.NodeId, StringComparison.Ordinal);
+
+    private DatabaseStorageState Remember(DatabaseStorageState state)
     {
-        if (state.Tier == StorageTier.Cold && string.Equals(state.LastEvictedNode, engine.NodeId, StringComparison.Ordinal))
-        {
-            _cold[state.DatabaseKey] = 0;
-        }
-        else
-        {
-            _cold.TryRemove(state.DatabaseKey, out _);
-        }
+        _cache.Set(state.DatabaseKey, new CachedTierState(state));
+        return state;
     }
 
-    private async ValueTask<TierStateWriteOutcome> LoadColdKeysAsync(CancellationToken cancellationToken)
+    private TierStateMissing RememberMissing(string databaseKey)
     {
-        var filter = new FilterNode(FilterOperator.Eq, "tier", SystemDocuments.ToElement(StorageTier.Cold));
-        var listed = await QueryAllAsync(filter, cancellationToken);
-        return listed switch
-        {
-            IReadOnlyList<DatabaseStorageState> states => ReplaceColdKeys(states),
-            TierStorageFailure failure => failure,
-        };
+        _cache.Set(databaseKey, new CachedTierState(null));
+        return new TierStateMissing(databaseKey);
     }
 
-    private TierStateSaved ReplaceColdKeys(IReadOnlyList<DatabaseStorageState> states)
+    private TierStateSaved Saved(DatabaseStorageState state)
     {
-        _cold.Clear();
-        foreach (var state in states)
-        {
-            Track(state);
-        }
-
-        return new TierStateSaved(Collection);
+        Remember(state);
+        return new TierStateSaved(state.DatabaseKey);
     }
 
-    private async ValueTask<TierStateListOutcome> QueryAllAsync(FilterNode filter, CancellationToken cancellationToken)
+    private static List<DatabaseStorageState> ToStates(QueryResponse response)
     {
-        var results = new List<DatabaseStorageState>();
-        var offset = 0;
-        while (true)
-        {
-            var page = await engine.QueryAsync(
-                SystemStore.SystemDb,
-                Collection,
-                new QueryRequest(Where: filter, Limit: PageSize, Offset: offset),
-                cancellationToken);
-            var failure = page switch
-            {
-                QueryResponse response => Append(results, response),
-                CollectionNotFound => null,
-                EngineValidationFailure v => new TierStorageFailure(v.Message),
-                StorageFailure s => new TierStorageFailure(s.Detail),
-            };
-            if (failure is { } listFailure)
-            {
-                return listFailure;
-            }
-
-            if (page is not QueryResponse { Items.Count: PageSize })
-            {
-                return results;
-            }
-
-            offset += PageSize;
-        }
-    }
-
-    private static TierStorageFailure? Append(List<DatabaseStorageState> results, QueryResponse response)
-    {
+        var states = new List<DatabaseStorageState>(response.Items.Count);
         foreach (var document in response.Items)
         {
-            results.Add(ToState(document));
+            states.Add(ToState(document));
         }
 
-        return null;
+        return states;
     }
 }
+
+public readonly record struct CachedTierState(DatabaseStorageState? State);

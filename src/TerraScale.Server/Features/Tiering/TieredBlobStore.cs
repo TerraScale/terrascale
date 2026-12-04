@@ -34,13 +34,24 @@ public sealed partial class TieredBlobStore(
         CancellationToken cancellationToken)
     {
         var written = await local.WriteAsync(projectId, bucket, key, content, cancellationToken);
-        if (IsEnabled && written is BlobWritten && TryResolveLocalPath(projectId, bucket, key, out var path))
+        var stored = written switch
+        {
+            BlobWritten => true,
+            BlobInvalidKey => false,
+            BlobIoFailure => false,
+        };
+        if (IsEnabled && stored && TryResolveLocalPath(projectId, bucket, key, out var path))
         {
             var remoteKey = ObjectKey(projectId, bucket, key);
             var uploaded = await s3.PutObjectAsync(remoteKey, path, S3Streams.DefaultContentType, null, cancellationToken);
-            if (uploaded is S3Error error)
+            var mirrorFailure = uploaded switch
             {
-                LogMirrorFailed(logger, remoteKey, $"{error.Code} {error.Detail}");
+                S3ObjectPut => null,
+                S3Error error => $"{error.Code} {error.Detail}",
+            };
+            if (mirrorFailure is { } reason)
+            {
+                LogMirrorFailed(logger, remoteKey, reason);
             }
         }
 
@@ -55,7 +66,14 @@ public sealed partial class TieredBlobStore(
         CancellationToken cancellationToken)
     {
         var opened = await local.OpenReadWithHeadAsync(projectId, bucket, key, headLength, cancellationToken);
-        if (opened is not BlobNotFound || !IsEnabled)
+        var missingLocally = opened switch
+        {
+            BlobNotFound => true,
+            OpenedBlob => false,
+            BlobInvalidKey => false,
+            BlobIoFailure => false,
+        };
+        if (!missingLocally || !IsEnabled)
         {
             Touch(projectId, bucket, key);
             return opened;
@@ -78,7 +96,14 @@ public sealed partial class TieredBlobStore(
         CancellationToken cancellationToken)
     {
         var opened = local.OpenRead(projectId, bucket, key);
-        if (opened is not BlobNotFound || !IsEnabled)
+        var missingLocally = opened switch
+        {
+            BlobNotFound => true,
+            Stream => false,
+            BlobInvalidKey => false,
+            BlobIoFailure => false,
+        };
+        if (!missingLocally || !IsEnabled)
         {
             Touch(projectId, bucket, key);
             return opened;
@@ -142,17 +167,32 @@ public sealed partial class TieredBlobStore(
         while (true)
         {
             var listed = await s3.ListObjectsAsync(prefix, DeleteListBatch, cancellationToken);
-            if (listed is S3Error listError)
+            var listFailure = listed switch
             {
-                return listError;
+                S3ObjectList => (S3Error?)null,
+                S3Error listError => listError,
+            };
+            if (listFailure is { } failedList)
+            {
+                return failedList;
             }
 
-            var page = listed is S3ObjectList list ? list : new S3ObjectList([], false);
+            var page = listed switch
+            {
+                S3ObjectList list => list,
+                S3Error => new S3ObjectList([], false),
+            };
             foreach (var summary in page.Objects)
             {
-                if (await s3.DeleteObjectAsync(summary.Key, cancellationToken) is S3Error deleteError)
+                var removed = await s3.DeleteObjectAsync(summary.Key, cancellationToken);
+                var deleteFailure = removed switch
                 {
-                    return deleteError;
+                    S3Deleted => (S3Error?)null,
+                    S3Error deleteError => deleteError,
+                };
+                if (deleteFailure is { } failedDelete)
+                {
+                    return failedDelete;
                 }
             }
 
@@ -183,9 +223,7 @@ public sealed partial class TieredBlobStore(
             }
 
             scanned++;
-            var info = new FileInfo(path);
-            var lastUsed = info.LastAccessTimeUtc > info.LastWriteTimeUtc ? info.LastAccessTimeUtc : info.LastWriteTimeUtc;
-            if (lastUsed > cutoff)
+            if (ReadFileStamp(path) is not { } before || before.LastUsedUtc > cutoff)
             {
                 continue;
             }
@@ -193,25 +231,45 @@ public sealed partial class TieredBlobStore(
             var head = await s3.HeadObjectAsync(ObjectKey(projectId, bucket, key), cancellationToken);
             var mirrored = head switch
             {
-                S3ObjectMeta meta => meta.SizeBytes == info.Length,
+                S3ObjectMeta meta => meta.SizeBytes == before.Length,
                 S3NotFound => false,
                 S3Error => false,
             };
-            if (!mirrored)
+            if (!mirrored || ReadFileStamp(path) is not { } after || after != before)
             {
                 continue;
             }
 
-            var length = info.Length;
             S3Streams.DeleteQuietly(path);
             if (!File.Exists(path))
             {
                 evicted++;
-                freed += length;
+                freed += before.Length;
             }
         }
 
         return new BlobEvictionPassResult(scanned, evicted, freed);
+    }
+
+    private readonly record struct FileStamp(long Length, DateTime LastWriteUtc, DateTime LastUsedUtc);
+
+    private static FileStamp? ReadFileStamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                return null;
+            }
+
+            var lastUsed = info.LastAccessTimeUtc > info.LastWriteTimeUtc ? info.LastAccessTimeUtc : info.LastWriteTimeUtc;
+            return new FileStamp(info.Length, info.LastWriteTimeUtc, lastUsed);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static string NormalizeKey(string key) => key.Replace('\\', '/').TrimStart('/');

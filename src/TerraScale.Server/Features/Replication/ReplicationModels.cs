@@ -20,7 +20,11 @@ public sealed record ReplicationStatusResponse(
     IReadOnlyList<DatabaseReplicationSummary> Databases)
 {
     public ReplicationCompressionSummary? Compression { get; init; }
+
+    public ReplicationWaiterSummary? Waiters { get; init; }
 }
+
+public sealed record ReplicationWaiterSummary(int Pulses, int PushCursors);
 
 public sealed record ReplicationPullResponse(
     string Node,

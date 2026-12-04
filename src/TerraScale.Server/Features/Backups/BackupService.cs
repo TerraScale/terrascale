@@ -24,7 +24,7 @@ public sealed partial class BackupService : IDisposable
     private readonly CleanupTracker _cleanup = new();
     private readonly Lock _subscriptionLock = new();
     private IDisposable? _subscription;
-    private Func<string, string, CancellationToken, ValueTask<BackupApplyOutcome>> _restoreApplier;
+    private Func<string, string, long, CancellationToken, ValueTask<BackupApplyOutcome>> _restoreApplier;
 
     public BackupService(
         BackupConfig config,
@@ -53,7 +53,7 @@ public sealed partial class BackupService : IDisposable
 
     public string StorageBackend => _storage.Backend;
 
-    public void UseRestoreApplier(Func<string, string, CancellationToken, ValueTask<BackupApplyOutcome>> applier)
+    public void UseRestoreApplier(Func<string, string, long, CancellationToken, ValueTask<BackupApplyOutcome>> applier)
     {
         ArgumentNullException.ThrowIfNull(applier);
         Volatile.Write(ref _restoreApplier, applier);
@@ -63,7 +63,12 @@ public sealed partial class BackupService : IDisposable
     {
         Directory.CreateDirectory(_config.WorkDirectory);
         var initialized = await _store.InitializeAsync(cancellationToken);
-        if (initialized is BackupStoreReady)
+        var ready = initialized switch
+        {
+            BackupStoreReady => true,
+            BackupStorageFailure => false,
+        };
+        if (ready)
         {
             lock (_subscriptionLock)
             {
@@ -241,9 +246,15 @@ public sealed partial class BackupService : IDisposable
     private async ValueTask RecordFailureAsync(BackupRecord record, CancellationToken cancellationToken)
     {
         var failed = record with { Status = BackupStatus.Failed, RawSha256 = null, CompressedSha256 = null };
-        if (await _store.InsertAsync(failed, cancellationToken) is BackupStorageFailure failure)
+        var inserted = await _store.InsertAsync(failed, cancellationToken);
+        var insertFailure = inserted switch
         {
-            LogRecordFailed(_logger, record.Id, failure.Message);
+            BackupInfo => null,
+            BackupStorageFailure failure => failure.Message,
+        };
+        if (insertFailure is { } message)
+        {
+            LogRecordFailed(_logger, record.Id, message);
         }
 
         await _storage.Client.DeleteObjectAsync(record.ObjectKey, cancellationToken);
@@ -313,7 +324,13 @@ public sealed partial class BackupService : IDisposable
             S3Error { Code: S3Error.TooLargeCode } => new BackupCorrupt("Backup object is larger than its recorded size."),
             S3Error error => (FetchOutcome)new BackupStorageFailure($"Downloading the backup failed: {error.Code} {error.Detail}"),
         };
-        if (outcome is not FetchedBackup)
+        var keep = outcome switch
+        {
+            FetchedBackup => true,
+            BackupCorrupt => false,
+            BackupStorageFailure => false,
+        };
+        if (!keep)
         {
             S3Streams.DeleteQuietly(path);
         }
@@ -337,9 +354,14 @@ public sealed partial class BackupService : IDisposable
     private async ValueTask<BackupDeleteOutcome> DeleteFoundAsync(BackupInfo info, CancellationToken cancellationToken)
     {
         var deleted = await _storage.Client.DeleteObjectAsync(info.ObjectKey, cancellationToken);
-        if (deleted is S3Error error)
+        var deleteFailure = deleted switch
         {
-            return new BackupStorageFailure($"Deleting {info.ObjectKey} failed: {error.Code} {error.Detail}");
+            S3Deleted => (BackupStorageFailure?)null,
+            S3Error error => new BackupStorageFailure($"Deleting {info.ObjectKey} failed: {error.Code} {error.Detail}"),
+        };
+        if (deleteFailure is { } failed)
+        {
+            return failed;
         }
 
         var removed = await _store.DeleteAsync(info.Id, cancellationToken);

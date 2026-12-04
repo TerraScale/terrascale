@@ -411,7 +411,7 @@ internal static partial class OpLogApplier
                 tx,
                 entry,
                 docId,
-                () => WriteSnapshotAsync(conn, tx, schema, entry, snapshot, now, cancellationToken),
+                () => WriteSnapshotAsync(conn, tx, schemas, schema, entry, snapshot, now, 0, cancellationToken),
                 now,
                 cancellationToken).ConfigureAwait(false),
         };
@@ -445,7 +445,7 @@ internal static partial class OpLogApplier
                 tx,
                 entry,
                 docId,
-                () => DeleteDocumentAsync(conn, tx, schema, entry, docId, now, cancellationToken),
+                () => DeleteDocumentAsync(conn, tx, schemas, schema, entry, docId, now, cancellationToken),
                 now,
                 cancellationToken).ConfigureAwait(false),
         };
@@ -478,10 +478,12 @@ internal static partial class OpLogApplier
     private static async ValueTask<ApplyRemoteOpOutcome> WriteSnapshotAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         DocumentSnapshotPayload snapshot,
         string now,
+        int replayDepth,
         CancellationToken cancellationToken)
     {
         if (!TryNormalizeTimestamp(snapshot.CreatedAt, out var createdAt) || !TryNormalizeTimestamp(snapshot.UpdatedAt, out var updatedAt))
@@ -498,13 +500,14 @@ internal static partial class OpLogApplier
         return prepared switch
         {
             DocumentValidationError err => Invalid(entry, err.Message),
-            PreparedDocument doc => await UpsertSnapshotAsync(conn, tx, schema, entry, doc, createdAt, updatedAt, now, cancellationToken).ConfigureAwait(false),
+            PreparedDocument doc => await UpsertSnapshotAsync(conn, tx, schemas, schema, entry, doc, createdAt, updatedAt, now, replayDepth, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> DeleteDocumentAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         string docId,
@@ -515,6 +518,7 @@ internal static partial class OpLogApplier
         var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
         var deleted = await DocumentEngine.RunWriteStepsAsync(
             [
+                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, docId, cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", docId)], cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {fts} WHERE doc_id = @id;", [("@id", docId)], cancellationToken),
                 () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, docId, entry.Hlc, entry.OriginNode, deleted: true, cancellationToken),

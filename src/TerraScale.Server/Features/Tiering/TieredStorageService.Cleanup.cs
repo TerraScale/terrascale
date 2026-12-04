@@ -8,6 +8,8 @@ public sealed partial class TieredStorageService
 {
     private const int PurgeListBatch = 1000;
 
+    private const int MaxStatePurgeRounds = 10_000;
+
     private readonly Lock _subscriptionLock = new();
     private readonly CleanupTracker _cleanup = new();
     private IDisposable? _subscription;
@@ -27,16 +29,20 @@ public sealed partial class TieredStorageService
             foreach (var key in new[] { ManifestKey(databaseKey), SnapshotKey(databaseKey) })
             {
                 var removed = await _s3.DeleteObjectAsync(key, cancellationToken);
-                if (removed is S3Error error)
+                var removeFailure = removed switch
                 {
-                    return new TierStorageFailure($"Deleting {key} failed: {error.Code} {error.Detail}");
+                    S3Deleted => (TierStorageFailure?)null,
+                    S3Error error => new TierStorageFailure($"Deleting {key} failed: {error.Code} {error.Detail}"),
+                };
+                if (removeFailure is { } failed)
+                {
+                    return failed;
                 }
 
                 deleted++;
             }
         }
 
-        _lastAccess.TryRemove(databaseKey, out _);
         var cleared = await _store.DeleteAsync(databaseKey, cancellationToken);
         return cleared switch
         {
@@ -57,33 +63,69 @@ public sealed partial class TieredStorageService
         if (_s3.IsEnabled)
         {
             var purged = await DeletePrefixAsync($"dbs/{keyPrefix}", cancellationToken);
-            if (purged is TierStorageFailure purgeFailure)
+            var purgeFailure = purged switch
             {
-                return purgeFailure;
+                TierPurged => (TierStorageFailure?)null,
+                TierStorageFailure failure => failure,
+            };
+            if (purgeFailure is { } failedPurge)
+            {
+                return failedPurge;
             }
 
-            deleted = purged is TierPurged done ? done.ObjectsDeleted : 0;
+            deleted = purged switch
+            {
+                TierPurged done => done.ObjectsDeleted,
+                TierStorageFailure => 0,
+            };
         }
 
         _store.ForgetPrefix(keyPrefix);
-        foreach (var key in _lastAccess.Keys)
+        var statesFailure = await PurgeProjectStatesAsync(projectId, cancellationToken);
+        return statesFailure is { } failedStates ? failedStates : new TierPurged(keyPrefix, deleted);
+    }
+
+    private async ValueTask<TierStorageFailure?> PurgeProjectStatesAsync(string projectId, CancellationToken cancellationToken)
+    {
+        for (var round = 0; round < MaxStatePurgeRounds; round++)
         {
-            if (key.StartsWith(keyPrefix, StringComparison.Ordinal))
+            var page = await _store.ListPageByProjectAsync(projectId, PurgeListBatch, cancellationToken);
+            var states = page switch
             {
-                _lastAccess.TryRemove(key, out _);
+                IReadOnlyList<DatabaseStorageState> found => found,
+                TierStorageFailure => null,
+            };
+            var pageFailure = page switch
+            {
+                IReadOnlyList<DatabaseStorageState> => (TierStorageFailure?)null,
+                TierStorageFailure failure => failure,
+            };
+            if (pageFailure is { } failedPage)
+            {
+                return failedPage;
+            }
+
+            if (states is not { Count: > 0 })
+            {
+                return null;
+            }
+
+            foreach (var state in states)
+            {
+                var removed = await _store.DeleteAsync(state.DatabaseKey, cancellationToken);
+                var removeFailure = removed switch
+                {
+                    TierStateSaved => (TierStorageFailure?)null,
+                    TierStorageFailure failure => failure,
+                };
+                if (removeFailure is { } failedRemove)
+                {
+                    return failedRemove;
+                }
             }
         }
 
-        var states = await _store.ListByProjectAsync(projectId, cancellationToken);
-        if (states is IReadOnlyList<DatabaseStorageState> remaining)
-        {
-            foreach (var state in remaining)
-            {
-                await _store.DeleteAsync(state.DatabaseKey, cancellationToken);
-            }
-        }
-
-        return new TierPurged(keyPrefix, deleted);
+        return null;
     }
 
     private async ValueTask<TierPurgeOutcome> DeletePrefixAsync(string prefix, CancellationToken cancellationToken)
@@ -92,21 +134,35 @@ public sealed partial class TieredStorageService
         while (true)
         {
             var listed = await _s3.ListObjectsAsync(prefix, PurgeListBatch, cancellationToken);
-            if (listed is S3Error listError)
+            var listFailure = listed switch
             {
-                return new TierStorageFailure($"Listing {prefix} failed: {listError.Code} {listError.Detail}");
+                S3ObjectList => (TierStorageFailure?)null,
+                S3Error listError => new TierStorageFailure($"Listing {prefix} failed: {listError.Code} {listError.Detail}"),
+            };
+            if (listFailure is { } failedList)
+            {
+                return failedList;
             }
 
-            var page = listed is S3ObjectList list ? list : new S3ObjectList([], false);
+            var page = listed switch
+            {
+                S3ObjectList list => list,
+                S3Error => new S3ObjectList([], false),
+            };
             var ordered = page.Objects
                 .OrderBy(static o => o.Key.EndsWith("/manifest.json", StringComparison.Ordinal) ? 0 : 1)
                 .ThenBy(static o => o.Key, StringComparer.Ordinal);
             foreach (var summary in ordered)
             {
                 var removed = await _s3.DeleteObjectAsync(summary.Key, cancellationToken);
-                if (removed is S3Error error)
+                var removeFailure = removed switch
                 {
-                    return new TierStorageFailure($"Deleting {summary.Key} failed: {error.Code} {error.Detail}");
+                    S3Deleted => (TierStorageFailure?)null,
+                    S3Error error => new TierStorageFailure($"Deleting {summary.Key} failed: {error.Code} {error.Detail}"),
+                };
+                if (removeFailure is { } failedRemove)
+                {
+                    return failedRemove;
                 }
 
                 deleted++;

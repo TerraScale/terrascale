@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -53,12 +52,12 @@ public sealed partial class DocumentEngine
             }
 
             var result = tally.ToResult();
-            return failure switch
+            if (failure is not { } failed)
             {
-                null => result,
-                { } failed when result.AppliedEntries.Count > 0 => new ApplyRemoteBatchPartial(result, failed),
-                { } failed => failed,
-            };
+                return result;
+            }
+
+            return result.AppliedEntries.Count > 0 ? new ApplyRemoteBatchPartial(result, failed) : failed;
         }
     }
 
@@ -69,12 +68,10 @@ public sealed partial class DocumentEngine
         IReadOnlyList<OpLogSkip> skipped,
         RemoteBatchTally tally,
         PeerCursorAdvance cursorAdvance,
-        CancellationToken cancellationToken) => cursorAdvance switch
-        {
-            PeerCursorAdvance.ToLastProcessed => tally.LastProcessedSourceSeq,
-            PeerCursorAdvance.WhenContiguous => await ContiguousCursorAsync(conn, sourcePeerNode, entries, skipped, tally.ProcessedCount, cancellationToken).ConfigureAwait(false),
-            _ => throw new UnreachableException(),
-        };
+        CancellationToken cancellationToken) =>
+        cursorAdvance == PeerCursorAdvance.WhenContiguous
+            ? await ContiguousCursorAsync(conn, sourcePeerNode, entries, skipped, tally.ProcessedCount, cancellationToken).ConfigureAwait(false)
+            : tally.LastProcessedSourceSeq;
 
     private static async ValueTask<PeerCursorOutcome> ContiguousCursorAsync(
         SqliteConnection conn,
@@ -85,11 +82,22 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var current = await ReadPeerCursorAsync(conn, sourcePeerNode, cancellationToken).ConfigureAwait(false);
-        if (current is not long cursor)
+        return current switch
         {
-            return current;
-        }
+            long cursor => await ContiguousFromCursorAsync(conn, sourcePeerNode, entries, skipped, processedCount, cursor, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
+        };
+    }
 
+    private static async ValueTask<PeerCursorOutcome> ContiguousFromCursorAsync(
+        SqliteConnection conn,
+        string sourcePeerNode,
+        IReadOnlyList<OpLogEntry> entries,
+        IReadOnlyList<OpLogSkip> skipped,
+        int processedCount,
+        long cursor,
+        CancellationToken cancellationToken)
+    {
         var covered = new HashSet<long>();
         var entrySeqs = new HashSet<long>();
         var seenOpIds = new HashSet<string>(StringComparer.Ordinal);

@@ -52,18 +52,6 @@ public sealed partial class TieredStorageService
         return FileLength(path) + FileLength($"{path}-wal") + FileLength($"{path}-shm");
     }
 
-    public DateTimeOffset LastActivity(string databaseKey)
-    {
-        var path = LocalDatabasePath(databaseKey);
-        var latest = Math.Max(FileWriteMillis(path), FileWriteMillis($"{path}-wal"));
-        if (_lastAccess.TryGetValue(databaseKey, out var accessed))
-        {
-            latest = Math.Max(latest, accessed);
-        }
-
-        return DateTimeOffset.FromUnixTimeMilliseconds(latest);
-    }
-
     public ValueTask<TierEvictOutcome> EvictDatabaseNowAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
         EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, cancellationToken);
 
@@ -71,19 +59,39 @@ public sealed partial class TieredStorageService
     {
         var databaseKey = SystemStore.ProjectDbKey(projectId, databaseName);
         var state = await _store.GetAsync(databaseKey, cancellationToken);
-        if (state is TierStorageFailure stateFailure)
+        var stateFailure = state switch
         {
-            return stateFailure;
+            DatabaseStorageState => (TierStorageFailure?)null,
+            TierStateMissing => null,
+            TierStorageFailure failure => failure,
+        };
+        if (stateFailure is { } failedState)
+        {
+            return failedState;
         }
 
-        var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        if (epoch is BackupStorageFailure epochFailure)
+        var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
+        var epochFailure = epoch switch
         {
-            return new TierStorageFailure(epochFailure.Message);
+            long => (TierStorageFailure?)null,
+            TierStorageFailure failure => failure,
+        };
+        if (epochFailure is { } failedEpoch)
+        {
+            return failedEpoch;
         }
 
-        var restoreEpoch = epoch is RestoreEpochInfo info ? info.Epoch : 0;
-        var known = state is DatabaseStorageState found ? found : null;
+        var restoreEpoch = epoch switch
+        {
+            long value => value,
+            TierStorageFailure => 0L,
+        };
+        var known = state switch
+        {
+            DatabaseStorageState found => found,
+            TierStateMissing => null,
+            TierStorageFailure => null,
+        };
         if (!File.Exists(LocalDatabasePath(databaseKey)))
         {
             var tier = known is { Tier: StorageTier.Cold } ? StorageTier.Cold : StorageTier.Hot;
@@ -106,22 +114,17 @@ public sealed partial class TieredStorageService
             return new TierEvictionPassResult(0, 0, 0, 0, 0, []);
         }
 
-        var now = _timeProvider.GetUtcNow();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
         var candidates = new List<EvictionCandidate>();
         foreach (var hot in _engine.ListHotDatabases())
         {
-            if (seen.Add(hot.DatabaseKey) && TryParseDatabaseKey(hot.DatabaseKey, out var projectId, out var databaseName))
+            if (TryParseDatabaseKey(hot.DatabaseKey, out var projectId, out var databaseName))
             {
-                candidates.Add(new EvictionCandidate(hot.DatabaseKey, projectId, databaseName, LocalBytes(hot.DatabaseKey), LastActivity(hot.DatabaseKey)));
-            }
-        }
-
-        foreach (var key in _lastAccess.Keys)
-        {
-            if (seen.Add(key) && File.Exists(LocalDatabasePath(key)) && TryParseDatabaseKey(key, out var projectId, out var databaseName))
-            {
-                candidates.Add(new EvictionCandidate(key, projectId, databaseName, LocalBytes(key), LastActivity(key)));
+                candidates.Add(new EvictionCandidate(
+                    hot.DatabaseKey,
+                    projectId,
+                    databaseName,
+                    Math.Max(hot.DiskBytes, LocalBytes(hot.DatabaseKey)),
+                    hot.LastAccessTimestamp));
             }
         }
 
@@ -129,10 +132,10 @@ public sealed partial class TieredStorageService
         var hotBytes = hotBefore;
         var evicted = new List<string>();
         var failed = 0;
-        candidates.Sort(static (a, b) => a.LastActivity.CompareTo(b.LastActivity));
+        candidates.Sort(static (a, b) => a.LastAccessTimestamp.CompareTo(b.LastAccessTimestamp));
         foreach (var candidate in candidates)
         {
-            var idle = now - candidate.LastActivity >= _config.IdleAfter;
+            var idle = _timeProvider.GetElapsedTime(candidate.LastAccessTimestamp) >= _config.IdleAfter;
             var overBudget = hotBytes > _config.HotMaxBytes;
             if (!idle && !overBudget)
             {
@@ -140,7 +143,16 @@ public sealed partial class TieredStorageService
             }
 
             var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, cancellationToken);
-            if (outcome is EvictDatabaseResponse)
+            var succeeded = outcome switch
+            {
+                EvictDatabaseResponse => true,
+                TierNotFound => false,
+                TierEvictConflict => false,
+                TierInvalidDatabase => false,
+                TierDisabled => false,
+                TierStorageFailure => false,
+            };
+            if (succeeded)
             {
                 evicted.Add(candidate.DatabaseKey);
                 hotBytes -= candidate.Bytes;
@@ -187,13 +199,22 @@ public sealed partial class TieredStorageService
             return await EvictWithCustomEvictorAsync(databaseKey, projectId, databaseName, customEvictor, cancellationToken);
         }
 
-        var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        if (epoch is BackupStorageFailure epochFailure)
+        var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
+        var epochFailure = epoch switch
         {
-            return new TierStorageFailure($"Reading the restore epoch failed: {epochFailure.Message}");
+            long => (TierStorageFailure?)null,
+            TierStorageFailure failure => failure,
+        };
+        if (epochFailure is { } failedEpoch)
+        {
+            return failedEpoch;
         }
 
-        var restoreEpoch = epoch is RestoreEpochInfo info ? info.Epoch : 0;
+        var restoreEpoch = epoch switch
+        {
+            long value => value,
+            TierStorageFailure => 0L,
+        };
         EvictDatabaseResponse? response = null;
         TierEvictOutcome? uploadFailure = null;
         var evicted = await _engine.EvictDatabaseAsync(
@@ -201,8 +222,17 @@ public sealed partial class TieredStorageService
             async (rawPath, meta, ct) =>
             {
                 var uploaded = await UploadSnapshotForEvictionAsync(
-                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, restoreEpoch, ct);
-                if (uploaded is EvictDatabaseResponse ok)
+                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, Math.Max(restoreEpoch, meta.RestoreEpoch), ct);
+                var ok = uploaded switch
+                {
+                    EvictDatabaseResponse done => done,
+                    TierNotFound => null,
+                    TierEvictConflict => null,
+                    TierInvalidDatabase => null,
+                    TierDisabled => null,
+                    TierStorageFailure => null,
+                };
+                if (ok is not null)
                 {
                     response = ok;
                     return new EvictUploadVerified(ok.S3Key, ok.CompressedBytes);
@@ -218,10 +248,31 @@ public sealed partial class TieredStorageService
             DatabaseEvicted when response is not null => FinishEviction(databaseKey, response),
             DatabaseEvicted => new TierStorageFailure("Eviction succeeded without recording snapshot metadata."),
             EvictBusy busy => new TierEvictConflict(databaseKey, $"Database has {busy.ActiveReaders} active reader(s); retry eviction."),
-            EvictSkipped => _store.IsCold(databaseKey)
-                ? new TierEvictConflict(databaseKey, "Database is already cold.")
-                : new TierNotFound(databaseKey, "Database has no local data to evict."),
+            EvictSkipped => await DescribeMissingLocalAsync(databaseKey, cancellationToken),
             StorageFailure failure => await RevertIfUploadedAsync(databaseKey, response is not null, uploadFailure ?? new TierStorageFailure(failure.Detail), cancellationToken),
+        };
+    }
+
+    private async ValueTask<TierEvictOutcome> DescribeMissingLocalAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var cold = await _store.GetLocalColdAsync(databaseKey, cancellationToken);
+        return cold switch
+        {
+            TierColdLocal => new TierEvictConflict(databaseKey, "Database is already cold."),
+            TierNotColdLocal => new TierNotFound(databaseKey, "Database has no local data to evict."),
+            TierStorageFailure failure => failure,
+        };
+    }
+
+    private readonly union RestoreEpochReadOutcome(long, TierStorageFailure);
+
+    private async ValueTask<RestoreEpochReadOutcome> ReadRestoreEpochAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
+        return epoch switch
+        {
+            RestoreEpochInfo info => info.Epoch,
+            BackupStorageFailure failure => new TierStorageFailure($"Reading the restore epoch failed: {failure.Message}"),
         };
     }
 
@@ -256,24 +307,31 @@ public sealed partial class TieredStorageService
         {
             if (!File.Exists(LocalDatabasePath(databaseKey)))
             {
-                return _store.IsCold(databaseKey)
-                    ? new TierEvictConflict(databaseKey, "Database is already cold.")
-                    : new TierNotFound(databaseKey, "Database has no local data to evict.");
+                return await DescribeMissingLocalAsync(databaseKey, cancellationToken);
             }
 
-            var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
-            if (epoch is BackupStorageFailure epochFailure)
+            var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
+            var epochFailure = epoch switch
             {
-                return new TierStorageFailure($"Reading the restore epoch failed: {epochFailure.Message}");
+                long => (TierStorageFailure?)null,
+                TierStorageFailure failure => failure,
+            };
+            if (epochFailure is { } failedEpoch)
+            {
+                return failedEpoch;
             }
 
-            var restoreEpoch = epoch is RestoreEpochInfo info ? info.Epoch : 0;
+            var restoreEpoch = epoch switch
+            {
+                long value => value,
+                TierStorageFailure => 0L,
+            };
             Directory.CreateDirectory(WorkDirectory);
             var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, cancellationToken);
             return exported switch
             {
                 SnapshotExported snapshot => await UploadAndDropLocalAsync(
-                    databaseKey, projectId, databaseName, snapshot, restoreEpoch, evictor, cancellationToken),
+                    databaseKey, projectId, databaseName, snapshot, Math.Max(restoreEpoch, snapshot.RestoreEpoch), evictor, cancellationToken),
                 SnapshotNotFound => new TierNotFound(databaseKey, "Database has no local data to evict."),
                 StorageFailure failure => new TierStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
             };
@@ -296,7 +354,16 @@ public sealed partial class TieredStorageService
     {
         var uploaded = await UploadSnapshotForEvictionAsync(
             databaseKey, projectId, databaseName, snapshot.FilePath, snapshot.LastSeq, snapshot.MaxHlc, restoreEpoch, cancellationToken);
-        if (uploaded is not EvictDatabaseResponse response)
+        var response = uploaded switch
+        {
+            EvictDatabaseResponse done => done,
+            TierNotFound => null,
+            TierEvictConflict => null,
+            TierInvalidDatabase => null,
+            TierDisabled => null,
+            TierStorageFailure => null,
+        };
+        if (response is null)
         {
             return uploaded;
         }
@@ -315,7 +382,7 @@ public sealed partial class TieredStorageService
 
     private EvictDatabaseResponse FinishEviction(string databaseKey, EvictDatabaseResponse response)
     {
-        _lastAccess.TryRemove(databaseKey, out _);
+        Volatile.Read(ref _evictedListener)?.Invoke(databaseKey);
         return response;
     }
 
@@ -364,19 +431,6 @@ public sealed partial class TieredStorageService
         }
     }
 
-    private static long FileWriteMillis(string path)
-    {
-        try
-        {
-            var info = new FileInfo(path);
-            return info.Exists ? new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds() : 0;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
-    }
-
     [LoggerMessage(EventId = 7410, Level = LogLevel.Information, Message = "Evicted {DatabaseKey} to cold storage ({Reason}, {Bytes} local bytes)")]
     private static partial void LogEvicted(ILogger logger, string databaseKey, string reason, long bytes);
 
@@ -388,5 +442,5 @@ public sealed partial class TieredStorageService
         string ProjectId,
         string DatabaseName,
         long Bytes,
-        DateTimeOffset LastActivity);
+        long LastAccessTimestamp);
 }

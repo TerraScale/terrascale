@@ -169,7 +169,7 @@ public readonly union PeerCursorOutcome(long, StorageFailure);
 
 public readonly union DatabaseSummaryOutcome(DatabaseReplicationSummary, StorageFailure);
 
-public readonly record struct SnapshotExported(string FilePath, long SizeBytes, long LastSeq, long MaxHlc);
+public readonly record struct SnapshotExported(string FilePath, long SizeBytes, long LastSeq, long MaxHlc, long RestoreEpoch = 0);
 
 public readonly record struct SnapshotNotFound(string DatabaseKey);
 

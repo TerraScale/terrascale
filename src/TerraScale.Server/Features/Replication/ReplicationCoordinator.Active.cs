@@ -11,16 +11,14 @@ public sealed partial class ReplicationCoordinator
 
     public int BootstrapGateCount => _bootstrapGates.Count;
 
-    public void SetColdDatabaseChecker(Func<string, bool>? checker) =>
+    public void SetColdDatabaseChecker(Func<string, CancellationToken, ValueTask<LocalColdOutcome>>? checker) =>
         Volatile.Write(ref _coldChecker, checker);
 
-    public void SetRestoreEpochChecker(Func<string, long>? checker) =>
+    public void SetRestoreEpochChecker(Func<string, CancellationToken, ValueTask<PeerCursorOutcome>>? checker) =>
         Volatile.Write(ref _restoreEpochChecker, checker);
 
-    public bool IsLocallyCold(string databaseKey) =>
-        !_engine.IsLocalHot(databaseKey)
-        && Volatile.Read(ref _coldChecker) is { } checker
-        && checker(databaseKey);
+    public void SetRestoreAdoptedListener(Func<string, CancellationToken, ValueTask>? listener) =>
+        Volatile.Write(ref _restoreAdoptedListener, listener);
 
     public bool ShouldWaitForBookmark(string databaseKey, CausalBookmark bookmark) =>
         IsReplicableDatabaseKey(databaseKey)
@@ -28,19 +26,71 @@ public sealed partial class ReplicationCoordinator
             || _discovery.Find(bookmark.OriginNode) is not null
             || _engine.DatabaseExists(databaseKey));
 
-    public async ValueTask<long> LocalRestoreEpochAsync(string databaseKey, CancellationToken cancellationToken)
+    public bool AdmitsUnreplicatedCaller(CausalBookmark bookmark)
     {
-        var authoritative = Volatile.Read(ref _restoreEpochChecker) is { } checker ? checker(databaseKey) : 0L;
-        if (IsLocallyCold(databaseKey))
+        if (bookmark.Hlc <= 0
+            || string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
+            || _discovery.Find(bookmark.OriginNode) is null)
         {
-            return authoritative;
+            return false;
         }
 
-        var local = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        return local switch
+        var bookmarkMs = bookmark.Hlc >> HlcLogicalBits;
+        var horizonMs = _timeProvider.GetUtcNow().Add(MaxBookmarkSkew).ToUnixTimeMilliseconds();
+        return bookmarkMs <= horizonMs;
+    }
+
+    public void RequestCatchUp(string databaseKey)
+    {
+        if (IsReplicableDatabaseKey(databaseKey))
         {
-            long epoch => Math.Max(epoch, authoritative),
-            StorageFailure => authoritative,
+            _active.RequestCatchUp(databaseKey);
+        }
+    }
+
+    public void ForgetDatabase(string databaseKey)
+    {
+        _active.Remove(databaseKey);
+        ForgetPushCursors([databaseKey]);
+    }
+
+    public async ValueTask<RestoreEpochViewOutcome> ReadRestoreEpochViewAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var authoritative = Volatile.Read(ref _restoreEpochChecker) is { } checker
+            ? await checker(databaseKey, cancellationToken)
+            : 0L;
+        var authoritativeEpoch = authoritative switch
+        {
+            long epoch => epoch,
+            StorageFailure => -1L,
+        };
+        if (authoritativeEpoch < 0)
+        {
+            return authoritative switch
+            {
+                long => new StorageFailure($"Authoritative restore epoch of {databaseKey} is unavailable."),
+                StorageFailure failure => failure,
+            };
+        }
+
+        if (_engine.DatabaseExists(databaseKey))
+        {
+            var local = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
+            return local switch
+            {
+                long epoch => new RestoreEpochView(databaseKey, epoch, authoritativeEpoch, LocallyCold: false),
+                StorageFailure failure => failure,
+            };
+        }
+
+        var cold = Volatile.Read(ref _coldChecker) is { } coldChecker
+            ? await coldChecker(databaseKey, cancellationToken)
+            : new LocalNotCold(databaseKey);
+        return cold switch
+        {
+            LocalColdDatabase found => new RestoreEpochView(databaseKey, found.RestoreEpoch, authoritativeEpoch, LocallyCold: true),
+            LocalNotCold => new RestoreEpochView(databaseKey, 0, authoritativeEpoch, LocallyCold: false),
+            StorageFailure failure => failure,
         };
     }
 
@@ -71,12 +121,7 @@ public sealed partial class ReplicationCoordinator
 
     private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
     {
-        _active.Remove(deleted.DatabaseKey);
-        lock (_pushedLock)
-        {
-            _lastPushedSeq.Remove(deleted.DatabaseKey);
-        }
-
+        ForgetDatabase(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
     }
 
@@ -122,18 +167,25 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask SyncDatabaseFromPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary remote, CancellationToken cancellationToken)
     {
         var databaseKey = remote.DatabaseKey;
-        if (IsLocallyCold(databaseKey))
+        var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
+        var epochs = view switch
+        {
+            RestoreEpochView found => found,
+            StorageFailure failure => RecordEpochFailure(peer, failure),
+        };
+        if (epochs is not { } current || remote.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
         {
             return;
         }
 
-        var localEpoch = await LocalRestoreEpochAsync(databaseKey, cancellationToken);
-        if (remote.RestoreEpoch < localEpoch)
+        if (remote.RestoreEpoch > current.LocalApplied)
         {
-            return;
+            if (!await AdoptPeerRestoreAsync(peer, databaseKey, remote.RestoreEpoch, current.LocallyCold, cancellationToken))
+            {
+                return;
+            }
         }
-
-        if (remote.RestoreEpoch > localEpoch && !await AdoptPeerRestoreAsync(peer, databaseKey, remote.RestoreEpoch, cancellationToken))
+        else if (current.LocallyCold)
         {
             return;
         }
@@ -141,9 +193,31 @@ public sealed partial class ReplicationCoordinator
         await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
     }
 
-    private async ValueTask<bool> AdoptPeerRestoreAsync(PeerDescriptor peer, string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
+    private RestoreEpochView? RecordEpochFailure(PeerDescriptor peer, StorageFailure failure)
+    {
+        _discovery.Record(peer.Node, failure.Detail);
+        return null;
+    }
+
+    private async ValueTask<bool> AdoptPeerRestoreAsync(
+        PeerDescriptor peer,
+        string databaseKey,
+        long restoreEpoch,
+        bool locallyCold,
+        CancellationToken cancellationToken)
     {
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
+        var recheck = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
+        var alreadyAdopted = recheck switch
+        {
+            RestoreEpochView view => view.LocalApplied >= restoreEpoch && !view.LocallyCold,
+            StorageFailure => false,
+        };
+        if (alreadyAdopted)
+        {
+            return true;
+        }
+
         var tempPath = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid()}.restore");
         var downloaded = await _client.DownloadSnapshotAsync(peer, databaseKey, tempPath, cancellationToken);
         try
@@ -163,7 +237,13 @@ public sealed partial class ReplicationCoordinator
             if (error is not null)
             {
                 _discovery.Record(peer.Node, error);
+                _active.RequestCatchUp(databaseKey);
                 return false;
+            }
+
+            if (locallyCold && Volatile.Read(ref _restoreAdoptedListener) is { } adopted)
+            {
+                await adopted(databaseKey, cancellationToken);
             }
 
             _active.Touch(databaseKey);

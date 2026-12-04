@@ -65,35 +65,44 @@ public sealed partial class BackupService
     private async ValueTask<BackupRestoreOutcome> ApplyAsync(BackupInfo info, DecompressedSnapshotInfo raw, CancellationToken cancellationToken)
     {
         var applier = Volatile.Read(ref _restoreApplier);
-        var applied = await applier(info.DatabaseKey, raw.Path, cancellationToken);
-        return applied switch
+        var committed = await _store.ApplyWithNextEpochAsync(
+            info.DatabaseKey,
+            info.Id,
+            _engine.NodeId,
+            (nextEpoch, ct) => applier(info.DatabaseKey, raw.Path, nextEpoch, ct),
+            applied => Math.Max(_engine.Clock.Current(), applied.MaxHlc),
+            _timeProvider,
+            cancellationToken);
+        return committed switch
         {
-            BackupRestoreApplied done => await CommitRestoreAsync(info, raw, done, cancellationToken),
+            RestoreEpochCommitted done => await CompleteRestoreAsync(info, raw, done, cancellationToken),
             BackupConflict conflict => conflict,
             BackupCorrupt corrupt => corrupt,
             BackupStorageFailure failure => failure,
         };
     }
 
-    private async ValueTask<BackupRestoreOutcome> CommitRestoreAsync(
+    private async ValueTask<BackupRestoreOutcome> CompleteRestoreAsync(
         BackupInfo info,
         DecompressedSnapshotInfo raw,
-        BackupRestoreApplied applied,
+        RestoreEpochCommitted committed,
         CancellationToken cancellationToken)
     {
-        var restoredAt = _timeProvider.GetUtcNow();
-        var hlc = Math.Max(_engine.Clock.Current(), applied.MaxHlc);
-        var bumped = await _store.BumpRestoreEpochAsync(info.DatabaseKey, info.Id, _engine.NodeId, hlc, restoredAt, cancellationToken);
-        if (_tiering is not null && await _tiering.MarkHotAsync(info.DatabaseKey, cancellationToken) is TierStorageFailure tierFailure)
+        if (_tiering is not null)
         {
-            LogTierResetFailed(_logger, info.DatabaseKey, tierFailure.Message);
+            var marked = await _tiering.MarkHotAsync(info.DatabaseKey, cancellationToken);
+            var markFailure = marked switch
+            {
+                TierStateSaved => null,
+                TierStorageFailure failure => failure.Message,
+            };
+            if (markFailure is { } reason)
+            {
+                LogTierResetFailed(_logger, info.DatabaseKey, reason);
+            }
         }
 
-        return bumped switch
-        {
-            RestoreEpochInfo epoch => Restored(info, raw, applied, epoch, restoredAt),
-            BackupStorageFailure failure => new BackupStorageFailure($"Database restored but the restore epoch was not recorded: {failure.Message}"),
-        };
+        return Restored(info, raw, committed.Applied, committed.Epoch, committed.Epoch.RestoredAt ?? _timeProvider.GetUtcNow());
     }
 
     private RestoreBackupResponse Restored(
@@ -117,57 +126,15 @@ public sealed partial class BackupService
             restoredAt);
     }
 
-    private async ValueTask<BackupApplyOutcome> DefaultApplyAsync(string databaseKey, string rawSnapshotPath, CancellationToken cancellationToken)
+    private async ValueTask<BackupApplyOutcome> DefaultApplyAsync(string databaseKey, string rawSnapshotPath, long restoreEpoch, CancellationToken cancellationToken)
     {
-        var safetyPath = Path.Combine(_config.WorkDirectory, $"{databaseKey}.{Ulid.NewUlid()}.pre-restore.sqlite");
-        try
+        var outcome = await _engine.RestoreFromBackupAsync(databaseKey, rawSnapshotPath, restoreEpoch, cancellationToken);
+        return outcome switch
         {
-            var safety = await _engine.ExportSnapshotAsync(databaseKey, safetyPath, cancellationToken);
-            var hasSafetyCopy = safety switch
-            {
-                SnapshotExported => (bool?)true,
-                SnapshotNotFound => false,
-                StorageFailure => null,
-            };
-            if (hasSafetyCopy is not { } keepSafety)
-            {
-                return new BackupStorageFailure("Could not snapshot the current database before restoring.");
-            }
-
-            await _engine.DeleteDatabaseAsync(databaseKey, cancellationToken);
-            var imported = await _engine.ImportSnapshotAsync(databaseKey, rawSnapshotPath, null, cancellationToken);
-            return imported switch
-            {
-                SnapshotImported done => new BackupRestoreApplied(done.DatabaseKey, done.LastSeq, done.MaxHlc),
-                SnapshotImportRejected => await RollBackAsync(
-                    databaseKey, keepSafety ? safetyPath : null, new BackupConflict("The database was written to during restore; retry."), cancellationToken),
-                StorageFailure failure => await RollBackAsync(
-                    databaseKey, keepSafety ? safetyPath : null, new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"), cancellationToken),
-            };
-        }
-        finally
-        {
-            S3Streams.DeleteQuietly(safetyPath);
-        }
-    }
-
-    private async ValueTask<BackupApplyOutcome> RollBackAsync(
-        string databaseKey,
-        string? safetyPath,
-        BackupApplyOutcome reason,
-        CancellationToken cancellationToken)
-    {
-        await _engine.DeleteDatabaseAsync(databaseKey, cancellationToken);
-        if (safetyPath is not null)
-        {
-            var reverted = await _engine.ImportSnapshotAsync(databaseKey, safetyPath, null, cancellationToken);
-            if (reverted is not SnapshotImported)
-            {
-                LogRollbackFailed(_logger, databaseKey);
-            }
-        }
-
-        return reason;
+            DatabaseRestored restored => new BackupRestoreApplied(restored.DatabaseKey, restored.LastSeq, restored.MaxHlc),
+            RestoreBusy busy => new BackupConflict($"Database '{busy.DatabaseKey}' has {busy.ActiveReaders} active reader(s); retry restore."),
+            StorageFailure failure => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
+        };
     }
 
     private void OnPlatformEvent(PlatformEvent platformEvent)
@@ -197,12 +164,15 @@ public sealed partial class BackupService
         }
 
         await PurgePrefixLoggedAsync(BackupObjectStorage.DatabasePrefix(projectId, databaseName), cancellationToken);
-        if (await _store.ListAsync(projectId, databaseName, cancellationToken) is BackupListResponse listed)
+        var listed = await _store.ListAsync(projectId, databaseName, cancellationToken);
+        IReadOnlyList<BackupInfo> items = listed switch
         {
-            foreach (var backup in listed.Items)
-            {
-                await _store.DeleteAsync(backup.Id, cancellationToken);
-            }
+            BackupListResponse response => response.Items,
+            BackupStorageFailure => [],
+        };
+        foreach (var backup in items)
+        {
+            await _store.DeleteAsync(backup.Id, cancellationToken);
         }
 
         await _store.DeleteRestoreEpochAsync(databaseKey, cancellationToken);
@@ -221,10 +191,12 @@ public sealed partial class BackupService
             };
             foreach (var summary in page.Objects)
             {
-                if (await _storage.Client.DeleteObjectAsync(summary.Key, cancellationToken) is S3Deleted)
+                var removed = await _storage.Client.DeleteObjectAsync(summary.Key, cancellationToken);
+                deleted += removed switch
                 {
-                    deleted++;
-                }
+                    S3Deleted => 1,
+                    S3Error => 0,
+                };
             }
 
             if (!page.IsTruncated || page.Objects.Count == 0)
@@ -243,9 +215,6 @@ public sealed partial class BackupService
 
     [LoggerMessage(EventId = 7510, Level = LogLevel.Information, Message = "Restored backup {BackupId} into {DatabaseKey} (restore epoch {Epoch})")]
     private static partial void LogRestored(ILogger logger, string backupId, string databaseKey, long epoch);
-
-    [LoggerMessage(EventId = 7511, Level = LogLevel.Error, Message = "Rolling back a failed restore of {DatabaseKey} could not re-import the safety snapshot")]
-    private static partial void LogRollbackFailed(ILogger logger, string databaseKey);
 
     [LoggerMessage(EventId = 7512, Level = LogLevel.Warning, Message = "Resetting the storage tier of {DatabaseKey} after restore failed: {Reason}")]
     private static partial void LogTierResetFailed(ILogger logger, string databaseKey, string reason);

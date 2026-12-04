@@ -55,7 +55,22 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
-        var tombstoneHlc = isSystem ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        PeerCursorOutcome tombstoneRead = isSystem ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var tombstoneFailure = tombstoneRead switch
+        {
+            long => (StorageFailure?)null,
+            StorageFailure f => f,
+        };
+        if (tombstoneFailure is { } readFailure)
+        {
+            return readFailure;
+        }
+
+        var tombstoneHlc = tombstoneRead switch
+        {
+            long hlc => hlc,
+            StorageFailure => 0L,
+        };
         if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc) && !File.Exists(DatabasePath(databaseKey)))
         {
             return TombstonedResult(entries, tombstoneHlc);
@@ -290,15 +305,30 @@ public sealed partial class DocumentEngine
         string? sourcePeerNode,
         CancellationToken cancellationToken)
     {
-        var targetPath = DatabasePath(databaseKey);
-        ForgetHot(databaseKey);
-        if (EnsureParentDirectory(targetPath) is { } directoryFailure)
+        var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!exclusive.Acquired)
         {
-            return new StorageFailure(directoryFailure.Detail);
+            return new StorageFailure($"Database '{databaseKey}' has {exclusive.ActiveReaders} active reader(s); snapshot import deferred.");
         }
 
-        var restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, targetPath, cancellationToken).ConfigureAwait(false);
-        ForgetHot(databaseKey);
+        SqliteRestoreOutcome restored;
+        try
+        {
+            var targetPath = DatabasePath(databaseKey);
+            ForgetHot(databaseKey);
+            if (EnsureParentDirectory(targetPath) is { } directoryFailure)
+            {
+                return new StorageFailure(directoryFailure.Detail);
+            }
+
+            restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, targetPath, cancellationToken).ConfigureAwait(false);
+            ForgetHot(databaseKey);
+        }
+        finally
+        {
+            EndExclusive(exclusive);
+        }
+
         return restored switch
         {
             SqliteRestoreCompleted => await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),

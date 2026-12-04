@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
@@ -28,8 +27,8 @@ public sealed partial class TieredStorageService : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<TieredStorageService> _logger;
     private readonly KeyedGatePool _gates = new();
-    private readonly ConcurrentDictionary<string, long> _lastAccess = new(StringComparer.Ordinal);
     private Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>>? _localEvictor;
+    private Action<string>? _evictedListener;
 
     public TieredStorageService(
         TieredStorageConfig config,
@@ -67,7 +66,15 @@ public sealed partial class TieredStorageService : IDisposable
 
     public static string ManifestKey(string databaseKey) => $"dbs/{databaseKey}/manifest.json";
 
-    public bool IsCold(string databaseKey) => _store.IsCold(databaseKey);
+    public ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
+        _store.GetLocalColdAsync(databaseKey, cancellationToken);
+
+    public ValueTask<TierStateLookupOutcome> GetStateAsync(string databaseKey, CancellationToken cancellationToken) =>
+        _store.GetAsync(databaseKey, cancellationToken);
+
+    public void InvalidateState(string databaseKey) => _store.Invalidate(databaseKey);
+
+    public void SetEvictedListener(Action<string>? listener) => Volatile.Write(ref _evictedListener, listener);
 
     public string LocalDatabasePath(string databaseKey) => _engine.ResolveDatabasePath(databaseKey);
 
@@ -80,27 +87,29 @@ public sealed partial class TieredStorageService : IDisposable
         Volatile.Write(ref _localEvictor, evictor);
     }
 
-    public void NoteAccess(string databaseKey)
-    {
-        if (!string.IsNullOrEmpty(databaseKey))
-        {
-            _lastAccess[databaseKey] = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        }
-    }
-
     public async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
         var epochs = await _backups.InitializeAsync(cancellationToken);
-        if (epochs is BackupStorageFailure epochFailure)
+        var epochFailure = epochs switch
         {
-            return new TierStorageFailure(epochFailure.Message);
+            BackupStoreReady => (TierStorageFailure?)null,
+            BackupStorageFailure failure => new TierStorageFailure(failure.Message),
+        };
+        if (epochFailure is { } failed)
+        {
+            return failed;
         }
 
         var initialized = await _store.InitializeAsync(cancellationToken);
-        if (initialized is TierStateSaved)
+        var ready = initialized switch
+        {
+            TierStateSaved => true,
+            TierStorageFailure => false,
+        };
+        if (ready)
         {
             SubscribeToPlatformEvents();
-            LogInitialized(_logger, IsEnabled, _store.ColdCount);
+            LogInitialized(_logger, IsEnabled, TieredStorageStore.CacheCapacity);
         }
 
         return initialized;
@@ -145,21 +154,6 @@ public sealed partial class TieredStorageService : IDisposable
         }
     }
 
-    public async ValueTask<TierHydrateOutcome> HydrateToFileAsync(
-        string databaseKey,
-        string destinationDbPath,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(destinationDbPath);
-        if (!IsEnabled)
-        {
-            return new TierDisabled("Tiered storage is disabled.");
-        }
-
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken);
-        return await HydrateUnlockedAsync(databaseKey, destinationDbPath, markHot: true, cancellationToken);
-    }
-
     public ValueTask<TierHydrateOutcome> HydrateUnderEngineLockAsync(
         string databaseKey,
         string destinationDbPath,
@@ -171,7 +165,7 @@ public sealed partial class TieredStorageService : IDisposable
             return ValueTask.FromResult<TierHydrateOutcome>(new TierDisabled("Tiered storage is disabled."));
         }
 
-        return HydrateUnlockedAsync(databaseKey, destinationDbPath, markHot: true, cancellationToken);
+        return HydrateUnlockedAsync(databaseKey, destinationDbPath, cancellationToken);
     }
 
     public async ValueTask<TierHydrateOutcome> HydrateDatabaseAsync(string databaseKey, CancellationToken cancellationToken)
@@ -181,32 +175,19 @@ public sealed partial class TieredStorageService : IDisposable
             return new TierDisabled("Tiered storage is disabled.");
         }
 
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken);
-        var stagingPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid()}.hydrate.sqlite");
-        try
+        if (ValidateDatabaseKey(databaseKey) is { } invalid)
         {
-            var localPath = LocalDatabasePath(databaseKey);
-            if (File.Exists(localPath))
-            {
-                return new TierAlreadyHot(databaseKey, localPath);
-            }
+            return new TierNotInColdStore(invalid.DatabaseKey);
+        }
 
-            var staged = await HydrateUnlockedAsync(databaseKey, stagingPath, markHot: false, cancellationToken);
-            return staged switch
-            {
-                TierHydrated hydrated => await ImportHydratedAsync(hydrated, localPath, cancellationToken),
-                TierNotInColdStore missing => missing,
-                TierAlreadyHot hot => hot,
-                TierSnapshotCorrupt corrupt => corrupt,
-                TierSnapshotStale stale => stale,
-                TierDisabled disabled => disabled,
-                TierStorageFailure failure => failure,
-            };
-        }
-        finally
+        var ensured = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
+        return ensured switch
         {
-            S3Streams.DeleteQuietly(stagingPath);
-        }
+            DbHydrated hydrated => new TierHydrated(hydrated.DatabaseKey, LocalDatabasePath(databaseKey), hydrated.SizeBytes, 0, string.Empty, 0, 0, 0),
+            DbAlreadyLocal local => new TierAlreadyHot(local.DatabaseKey, LocalDatabasePath(databaseKey)),
+            DbNotInColdStore missing => new TierNotInColdStore(missing.DatabaseKey),
+            StorageFailure failure => new TierStorageFailure($"Hydrating {databaseKey} failed: {failure.Detail}"),
+        };
     }
 
     public void Dispose()
@@ -242,9 +223,14 @@ public sealed partial class TieredStorageService : IDisposable
     {
         var snapshotKey = SnapshotKey(databaseKey);
         var put = await _s3.PutObjectAsync(snapshotKey, info.Path, SnapshotContentType, null, cancellationToken);
-        if (put is S3Error putError)
+        var putFailure = put switch
         {
-            return new TierStorageFailure($"Uploading {snapshotKey} failed: {putError.Code} {putError.Detail}");
+            S3ObjectPut => (TierStorageFailure?)null,
+            S3Error putError => new TierStorageFailure($"Uploading {snapshotKey} failed: {putError.Code} {putError.Detail}"),
+        };
+        if (putFailure is { } failedPut)
+        {
+            return failedPut;
         }
 
         var head = await _s3.HeadObjectAsync(snapshotKey, cancellationToken);
@@ -275,9 +261,14 @@ public sealed partial class TieredStorageService : IDisposable
             evictedAt);
         var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, ServerJson.Options);
         var manifestPut = await _s3.PutBytesAsync(ManifestKey(databaseKey), manifestBytes, ManifestContentType, cancellationToken);
-        if (manifestPut is S3Error manifestError)
+        var manifestFailure = manifestPut switch
         {
-            return new TierStorageFailure($"Writing the tier manifest failed: {manifestError.Code} {manifestError.Detail}");
+            S3ObjectPut => (TierStorageFailure?)null,
+            S3Error manifestError => new TierStorageFailure($"Writing the tier manifest failed: {manifestError.Code} {manifestError.Detail}"),
+        };
+        if (manifestFailure is { } failedManifest)
+        {
+            return failedManifest;
         }
 
         var state = new DatabaseStorageState(
@@ -317,7 +308,6 @@ public sealed partial class TieredStorageService : IDisposable
     private async ValueTask<TierHydrateOutcome> HydrateUnlockedAsync(
         string databaseKey,
         string destinationDbPath,
-        bool markHot,
         CancellationToken cancellationToken)
     {
         if (ValidateDatabaseKey(databaseKey) is { } invalid)
@@ -334,7 +324,7 @@ public sealed partial class TieredStorageService : IDisposable
         var manifestRead = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
         return manifestRead switch
         {
-            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, markHot, cancellationToken),
+            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, cancellationToken),
             S3NotFound => new TierNotInColdStore(databaseKey),
             S3Error error => new TierStorageFailure($"Reading the tier manifest failed: {error.Code} {error.Detail}"),
         };
@@ -344,7 +334,6 @@ public sealed partial class TieredStorageService : IDisposable
         string databaseKey,
         string destination,
         byte[] manifestBytes,
-        bool markHot,
         CancellationToken cancellationToken)
     {
         if (ParseManifest(databaseKey, manifestBytes) is not { } manifest)
@@ -353,14 +342,15 @@ public sealed partial class TieredStorageService : IDisposable
         }
 
         var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        if (epoch is BackupStorageFailure epochFailure)
+        TierHydrateOutcome? rejected = epoch switch
         {
-            return new TierStorageFailure($"Reading the restore epoch failed: {epochFailure.Message}");
-        }
-
-        if (epoch is RestoreEpochInfo current && current.Epoch > manifest.RestoreEpoch)
+            RestoreEpochInfo current when current.Epoch > manifest.RestoreEpoch => new TierSnapshotStale(databaseKey, manifest.RestoreEpoch, current.Epoch),
+            RestoreEpochInfo => null,
+            BackupStorageFailure epochFailure => new TierStorageFailure($"Reading the restore epoch failed: {epochFailure.Message}"),
+        };
+        if (rejected is { } stop)
         {
-            return new TierSnapshotStale(databaseKey, manifest.RestoreEpoch, current.Epoch);
+            return stop;
         }
 
         Directory.CreateDirectory(WorkDirectory);
@@ -371,7 +361,7 @@ public sealed partial class TieredStorageService : IDisposable
             var downloaded = await _s3.GetObjectToFileAsync(SnapshotKey(databaseKey), zstPath, limit, cancellationToken);
             return downloaded switch
             {
-                S3ObjectDownloaded file => await VerifyAndInflateAsync(manifest, file, destination, markHot, cancellationToken),
+                S3ObjectDownloaded file => await VerifyAndInflateAsync(manifest, file, destination, cancellationToken),
                 S3NotFound => new TierSnapshotCorrupt(databaseKey, "The tier manifest exists but the snapshot object is missing."),
                 S3Error { Code: S3Error.TooLargeCode } => new TierSnapshotCorrupt(databaseKey, "The snapshot object is larger than its manifest."),
                 S3Error error => new TierStorageFailure($"Downloading the snapshot failed: {error.Code} {error.Detail}"),
@@ -387,7 +377,6 @@ public sealed partial class TieredStorageService : IDisposable
         TieredManifest manifest,
         S3ObjectDownloaded file,
         string destination,
-        bool markHot,
         CancellationToken cancellationToken)
     {
         if (file.SizeBytes != manifest.CompressedBytes)
@@ -410,7 +399,7 @@ public sealed partial class TieredStorageService : IDisposable
         return inflated switch
         {
             DecompressedSnapshotInfo info when info.RawBytes == manifest.RawBytes =>
-                await CompleteHydrationAsync(manifest, info, markHot, cancellationToken),
+                CompleteHydration(manifest, info),
             DecompressedSnapshotInfo info => RejectInflated(manifest, info),
             SnapshotCorrupt corrupt => new TierSnapshotCorrupt(manifest.DatabaseKey, corrupt.Reason),
         };
@@ -424,18 +413,8 @@ public sealed partial class TieredStorageService : IDisposable
             $"Decompressed snapshot is {info.RawBytes} bytes; manifest expects {manifest.RawBytes}.");
     }
 
-    private async ValueTask<TierHydrateOutcome> CompleteHydrationAsync(
-        TieredManifest manifest,
-        DecompressedSnapshotInfo info,
-        bool markHot,
-        CancellationToken cancellationToken)
+    private TierHydrated CompleteHydration(TieredManifest manifest, DecompressedSnapshotInfo info)
     {
-        if (markHot)
-        {
-            await MarkHotLoggedAsync(manifest.DatabaseKey, cancellationToken);
-        }
-
-        NoteAccess(manifest.DatabaseKey);
         LogHydrated(_logger, manifest.DatabaseKey, info.RawBytes, manifest.CompressedBytes);
         return new TierHydrated(
             manifest.DatabaseKey,
@@ -448,37 +427,22 @@ public sealed partial class TieredStorageService : IDisposable
             manifest.RestoreEpoch);
     }
 
-    private async ValueTask<TierHydrateOutcome> ImportHydratedAsync(
-        TierHydrated hydrated,
-        string localPath,
-        CancellationToken cancellationToken)
-    {
-        var imported = await _engine.ImportSnapshotAsync(hydrated.DatabaseKey, hydrated.Path, null, cancellationToken);
-        return imported switch
-        {
-            SnapshotImported => await MarkImportedHotAsync(hydrated, localPath, cancellationToken),
-            SnapshotImportRejected rejected => new TierAlreadyHot(rejected.DatabaseKey, localPath),
-            StorageFailure failure => new TierStorageFailure($"Importing the hydrated snapshot failed: {failure.Detail}"),
-        };
-    }
-
-    private async ValueTask<TierHydrateOutcome> MarkImportedHotAsync(
-        TierHydrated hydrated,
-        string localPath,
-        CancellationToken cancellationToken)
-    {
-        await MarkHotLoggedAsync(hydrated.DatabaseKey, cancellationToken);
-        return hydrated with { Path = localPath };
-    }
-
     private async ValueTask MarkHotLoggedAsync(string databaseKey, CancellationToken cancellationToken)
     {
         var marked = await _store.MarkHotAsync(databaseKey, cancellationToken);
-        if (marked is TierStorageFailure failure)
+        var failure = marked switch
         {
-            LogStateWriteFailed(_logger, databaseKey, failure.Message);
+            TierStateSaved => null,
+            TierStorageFailure stateFailure => stateFailure.Message,
+        };
+        if (failure is { } reason)
+        {
+            LogStateWriteFailed(_logger, databaseKey, reason);
         }
     }
+
+    public ValueTask MarkHydratedHotAsync(string databaseKey, CancellationToken cancellationToken) =>
+        MarkHotLoggedAsync(databaseKey, cancellationToken);
 
     private static TieredManifest? ParseManifest(string databaseKey, byte[] bytes)
     {
@@ -501,8 +465,8 @@ public sealed partial class TieredStorageService : IDisposable
         }
     }
 
-    [LoggerMessage(EventId = 7400, Level = LogLevel.Information, Message = "Tiered storage initialized (enabled: {Enabled}, cold databases on this node: {ColdCount})")]
-    private static partial void LogInitialized(ILogger logger, bool enabled, int coldCount);
+    [LoggerMessage(EventId = 7400, Level = LogLevel.Information, Message = "Tiered storage initialized (enabled: {Enabled}, storage-state cache capacity: {CacheCapacity})")]
+    private static partial void LogInitialized(ILogger logger, bool enabled, int cacheCapacity);
 
     [LoggerMessage(EventId = 7401, Level = LogLevel.Information, Message = "Hydrated {DatabaseKey} from cold storage ({RawBytes} raw bytes, {CompressedBytes} compressed)")]
     private static partial void LogHydrated(ILogger logger, string databaseKey, long rawBytes, long compressedBytes);

@@ -145,7 +145,7 @@ public sealed partial class DocumentEngine
         return await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapLockedAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<SqliteOpenOutcome> OpenAndBootstrapLockedAsync(string databaseKey, CancellationToken cancellationToken, bool hydratedHint = false)
     {
         if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
@@ -153,7 +153,7 @@ public sealed partial class DocumentEngine
         }
 
         var path = DatabasePath(databaseKey);
-        var hydrated = false;
+        var hydrated = hydratedHint;
         if (!File.Exists(path) && Volatile.Read(ref _coldHydrator) is { } hydrator)
         {
             var outcome = await HydrateLockedAsync(databaseKey, path, hydrator, cancellationToken).ConfigureAwait(false);
@@ -168,7 +168,12 @@ public sealed partial class DocumentEngine
                 return failed;
             }
 
-            hydrated = outcome is DbHydrated;
+            hydrated = outcome switch
+            {
+                DbHydrated => true,
+                DbNotInColdStore => false,
+                StorageFailure => false,
+            };
         }
 
         if (EnsureParentDirectory(path) is { } directoryFailure)
@@ -252,13 +257,61 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> AdmitHotAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
-        var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-        var evicted = new List<DbLeaseSlot>();
-        var slot = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
-        slot.Track(conn);
-        ReleaseEvicted(evicted);
-        RaiseDatabaseOpened(new DatabaseOpenedEvent(admission.DatabaseKey, admission.Hydrated));
-        return conn;
+        DbLeaseSlot? admitted = null;
+        var tracked = false;
+        try
+        {
+            var epoch = await ReadMetaLongAsync(conn, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            var evicted = new List<DbLeaseSlot>();
+            admitted = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
+            admitted.Track(conn);
+            tracked = true;
+            ReleaseEvicted(evicted);
+            RaiseDatabaseOpened(new DatabaseOpenedEvent(admission.DatabaseKey, admission.Hydrated));
+            return conn;
+        }
+        catch
+        {
+            if (admitted is not null && !tracked)
+            {
+                admitted.ExitReader();
+            }
+
+            await conn.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private const int ExclusiveRetryAttempts = 100;
+
+    private static readonly TimeSpan ExclusiveRetryDelay = TimeSpan.FromMilliseconds(20);
+
+    private readonly record struct ExclusiveSlot(bool Acquired, DbLeaseSlot? Slot, int ActiveReaders);
+
+    private async ValueTask<ExclusiveSlot> BeginExclusiveAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            if (_hot.TryBeginEvict(databaseKey, out var slot))
+            {
+                return new ExclusiveSlot(true, slot, 0);
+            }
+
+            if (attempt >= ExclusiveRetryAttempts)
+            {
+                return new ExclusiveSlot(false, null, slot?.ActiveReaders ?? 0);
+            }
+
+            await Task.Delay(ExclusiveRetryDelay, timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void EndExclusive(ExclusiveSlot exclusive)
+    {
+        if (exclusive.Slot is { } slot)
+        {
+            _hot.CancelEvict(slot);
+        }
     }
 
     private static void ReleaseEvicted(List<DbLeaseSlot> evicted)

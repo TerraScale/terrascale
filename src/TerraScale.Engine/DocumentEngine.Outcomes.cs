@@ -19,6 +19,10 @@ public readonly record struct StorageFailure(string Detail);
 
 public readonly record struct DatabaseDeleted(string DatabaseKey);
 
+public readonly record struct DatabaseBusy(string DatabaseKey, int ActiveReaders);
+
+public readonly union DeleteDatabaseOutcome(DatabaseDeleted, DatabaseBusy, StorageFailure);
+
 public readonly record struct CollectionDeleted(string Name);
 
 public readonly record struct IndexDeleted(string Collection, string Name);

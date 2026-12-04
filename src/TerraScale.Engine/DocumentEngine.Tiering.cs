@@ -12,6 +12,10 @@ public readonly record struct DbNotInColdStore(string DatabaseKey);
 
 public readonly union HydrateDbOutcome(DbHydrated, DbNotInColdStore, StorageFailure);
 
+public readonly record struct DbAlreadyLocal(string DatabaseKey);
+
+public readonly union EnsureLocalOutcome(DbAlreadyLocal, DbHydrated, DbNotInColdStore, StorageFailure);
+
 public readonly record struct EvictUploadVerified(string ObjectKey, long SizeBytes);
 
 public readonly union EvictUploadOutcome(EvictUploadVerified, StorageFailure);
@@ -41,11 +45,57 @@ public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, Stor
 public sealed partial class DocumentEngine
 {
     private Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>>? _coldHydrator;
+    private Func<DbHydrated, CancellationToken, ValueTask>? _hydrationInstalled;
 
     private string TieringTempDirectory => Path.Combine(_dataDirectory, ".tiering-tmp");
 
-    public void SetColdHydrator(Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>>? hydrator) =>
+    public void SetColdHydrator(
+        Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>>? hydrator,
+        Func<DbHydrated, CancellationToken, ValueTask>? installed = null)
+    {
+        Volatile.Write(ref _hydrationInstalled, installed);
         Volatile.Write(ref _coldHydrator, hydrator);
+    }
+
+    public async ValueTask<EnsureLocalOutcome> EnsureLocalAsync(string databaseKey, CancellationToken cancellationToken = default)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var path = DatabasePath(databaseKey);
+        if (_hot.IsHot(databaseKey) || File.Exists(path))
+        {
+            return new DbAlreadyLocal(databaseKey);
+        }
+
+        if (Volatile.Read(ref _coldHydrator) is not { } hydrator)
+        {
+            return new DbNotInColdStore(databaseKey);
+        }
+
+        var hydrated = await HydrateLockedAsync(databaseKey, path, hydrator, cancellationToken).ConfigureAwait(false);
+        return hydrated switch
+        {
+            DbHydrated done => await AdmitEnsuredAsync(done, cancellationToken).ConfigureAwait(false),
+            DbNotInColdStore missing => missing,
+            StorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<EnsureLocalOutcome> AdmitEnsuredAsync(DbHydrated hydrated, CancellationToken cancellationToken)
+    {
+        var openOutcome = await OpenAndBootstrapLockedAsync(hydrated.DatabaseKey, cancellationToken, hydratedHint: true).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await DisposeEnsuredAsync(conn, hydrated).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<EnsureLocalOutcome> DisposeEnsuredAsync(SqliteConnection conn, DbHydrated hydrated)
+    {
+        await conn.DisposeAsync().ConfigureAwait(false);
+        return hydrated;
+    }
 
     public bool IsLocalHot(string databaseKey) => _hot.IsHot(databaseKey);
 
@@ -102,13 +152,26 @@ public sealed partial class DocumentEngine
             return new EvictBusy(databaseKey, slot?.ActiveReaders ?? 0);
         }
 
-        var outcome = await EvictLockedAsync(databaseKey, path, upload, cancellationToken).ConfigureAwait(false);
-        if (slot is not null && outcome is not DatabaseEvicted)
+        var evicted = false;
+        try
         {
-            _hot.CancelEvict(slot);
+            var outcome = await EvictLockedAsync(databaseKey, path, upload, cancellationToken).ConfigureAwait(false);
+            evicted = outcome switch
+            {
+                DatabaseEvicted => true,
+                EvictSkipped => false,
+                EvictBusy => false,
+                StorageFailure => false,
+            };
+            return outcome;
         }
-
-        return outcome;
+        finally
+        {
+            if (!evicted && slot is not null)
+            {
+                _hot.CancelEvict(slot);
+            }
+        }
     }
 
     public async ValueTask<RestoreDatabaseOutcome> RestoreFromBackupAsync(
@@ -118,19 +181,30 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (!_hot.TryBeginEvict(databaseKey, out var slot))
+        var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!exclusive.Acquired)
         {
-            return new RestoreBusy(databaseKey, slot?.ActiveReaders ?? 0);
+            return new RestoreBusy(databaseKey, exclusive.ActiveReaders);
         }
 
-        var targetPath = DatabasePath(databaseKey);
-        ForgetHot(databaseKey);
-        if (EnsureParentDirectory(targetPath) is { } directoryFailure)
+        SqliteRestoreOutcome restored;
+        try
         {
-            return new StorageFailure(directoryFailure.Detail);
+            var targetPath = DatabasePath(databaseKey);
+            ForgetHot(databaseKey);
+            if (EnsureParentDirectory(targetPath) is { } directoryFailure)
+            {
+                return new StorageFailure(directoryFailure.Detail);
+            }
+
+            restored = await SqliteAdapter.RestoreFromFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
+            ForgetHot(databaseKey);
+        }
+        finally
+        {
+            EndExclusive(exclusive);
         }
 
-        var restored = await SqliteAdapter.RestoreFromFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
         return restored switch
         {
             SqliteRestoreCompleted => await FinishRestoreAsync(databaseKey, restoreEpoch, cancellationToken).ConfigureAwait(false),
@@ -335,7 +409,7 @@ public sealed partial class DocumentEngine
             var fetched = await hydrator(databaseKey, tempPath, cancellationToken).ConfigureAwait(false);
             return fetched switch
             {
-                DbHydrated hydrated => await InstallHydratedAsync(path, tempPath, hydrated, cancellationToken).ConfigureAwait(false),
+                DbHydrated hydrated => await InstallAndNotifyAsync(path, tempPath, hydrated, cancellationToken).ConfigureAwait(false),
                 DbNotInColdStore missing => missing,
                 StorageFailure f => f,
             };
@@ -344,6 +418,23 @@ public sealed partial class DocumentEngine
         {
             DeleteQuietly(tempPath);
         }
+    }
+
+    private async ValueTask<HydrateDbOutcome> InstallAndNotifyAsync(string path, string tempPath, DbHydrated hydrated, CancellationToken cancellationToken)
+    {
+        var installed = await InstallHydratedAsync(path, tempPath, hydrated, cancellationToken).ConfigureAwait(false);
+        var succeeded = installed switch
+        {
+            DbHydrated => true,
+            DbNotInColdStore => false,
+            StorageFailure => false,
+        };
+        if (succeeded && Volatile.Read(ref _hydrationInstalled) is { } notify)
+        {
+            await notify(hydrated, cancellationToken).ConfigureAwait(false);
+        }
+
+        return installed;
     }
 
     private static async ValueTask<HydrateDbOutcome> InstallHydratedAsync(string path, string tempPath, DbHydrated hydrated, CancellationToken cancellationToken)

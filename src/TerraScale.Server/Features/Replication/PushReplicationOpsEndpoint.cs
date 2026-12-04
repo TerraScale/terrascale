@@ -67,12 +67,31 @@ public sealed class PushReplicationOpsEndpoint(
             return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
         }
 
-        var localEpoch = await coordinator.LocalRestoreEpochAsync(request.DatabaseKey, cancellationToken);
-        if (request.RestoreEpoch < localEpoch)
+        var view = await coordinator.ReadRestoreEpochViewAsync(request.DatabaseKey, cancellationToken);
+        return view switch
         {
-            return PeerAuth.ErrorResult(StatusCodes.Status409Conflict, "stale_restore_epoch", $"Push carries restore epoch {request.RestoreEpoch}; local epoch is {localEpoch}.");
+            RestoreEpochView epochs when request.RestoreEpoch != epochs.LocalApplied || epochs.AwaitingAdoption => RejectEpoch(request, epochs),
+            RestoreEpochView => await ApplyMatchingEpochAsync(request, entries, cancellationToken),
+            StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
+        };
+    }
+
+    private IResult RejectEpoch(ReplicationPushRequest request, RestoreEpochView epochs)
+    {
+        if (request.RestoreEpoch > epochs.LocalApplied || epochs.AwaitingAdoption)
+        {
+            coordinator.RequestCatchUp(request.DatabaseKey);
         }
 
+        var code = request.RestoreEpoch < epochs.LocalApplied ? "stale_restore_epoch" : "restore_epoch_mismatch";
+        return PeerAuth.ErrorResult(
+            StatusCodes.Status409Conflict,
+            code,
+            $"Push carries restore epoch {request.RestoreEpoch}; local applied epoch is {epochs.LocalApplied} (authoritative {epochs.Authoritative}).");
+    }
+
+    private async ValueTask<IResult> ApplyMatchingEpochAsync(ReplicationPushRequest request, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    {
         var applied = await coordinator.ApplyIncomingBatchAsync(
             request.DatabaseKey,
             entries,

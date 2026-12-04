@@ -10,6 +10,12 @@ internal readonly record struct UniqueConflictNone;
 
 internal readonly union UniqueConflictLookupOutcome(UniqueConflictRow, UniqueConflictNone, StorageFailure);
 
+internal readonly record struct UniqueRowEvicted(string LoserId, DisplacedRow Displaced);
+
+internal readonly record struct UniqueIncomingLost(long WinnerHlc, string WinnerOrigin);
+
+internal readonly union UniqueResolution(UniqueRowEvicted, UniqueIncomingLost, RemoteOpDeferred, RemoteOpInvalid, StorageFailure);
+
 internal static partial class OpLogApplier
 {
     private const int MaxUniqueEvictionsPerOp = 8;
@@ -39,27 +45,83 @@ internal static partial class OpLogApplier
     private static async ValueTask<ApplyRemoteOpOutcome> UpsertSnapshotAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         PreparedDocument prepared,
         string createdAt,
         string updatedAt,
         string now,
+        int replayDepth,
         CancellationToken cancellationToken)
     {
         var row = BuildSnapshotRow(schema, prepared, createdAt, updatedAt);
+        var resolving = false;
+        List<DisplacedRow>? displaced = null;
         for (var attempt = 0; ; attempt++)
         {
             var written = await SqliteAdapter.ExecuteAsync(conn, tx, row.UpsertSql, row.Parameters, cancellationToken).ConfigureAwait(false);
-            if (written is SqliteUniqueViolation && attempt < MaxUniqueEvictionsPerOp)
+            var collided = written switch
             {
-                var resolved = await ResolveUniqueCollisionAsync(conn, tx, schema, entry, prepared.Id, row, now, cancellationToken).ConfigureAwait(false);
-                if (resolved is { } terminal)
+                SqliteUniqueViolation => attempt < MaxUniqueEvictionsPerOp,
+                int => false,
+                SqliteForeignKeyViolation => false,
+                SqliteConstraintViolation => false,
+                SqliteBusy => false,
+                SqliteStorageFailure => false,
+            };
+            if (collided)
+            {
+                if (!resolving)
                 {
-                    return terminal;
+                    var opened = await SqliteAdapter.ExecuteAsync(conn, tx, "SAVEPOINT ts_unique_resolve;", [], cancellationToken).ConfigureAwait(false);
+                    if (MapSavepointFailure(entry, opened) is { } savepointFailure)
+                    {
+                        return savepointFailure;
+                    }
+
+                    resolving = true;
                 }
 
-                continue;
+                var resolution = await ResolveUniqueCollisionAsync(conn, tx, schemas, schema, entry, prepared.Id, row, cancellationToken).ConfigureAwait(false);
+                var evictedRow = resolution switch
+                {
+                    UniqueRowEvicted evicted => evicted.Displaced,
+                    UniqueIncomingLost => null,
+                    RemoteOpDeferred => null,
+                    RemoteOpInvalid => null,
+                    StorageFailure => null,
+                };
+                if (evictedRow is { } displacedRow)
+                {
+                    (displaced ??= []).Add(displacedRow);
+                    continue;
+                }
+
+                var rolledBack = await RollbackResolveAsync(conn, tx, entry, cancellationToken).ConfigureAwait(false);
+                if (rolledBack is { } rollbackFailure)
+                {
+                    return rollbackFailure;
+                }
+
+                return resolution switch
+                {
+                    UniqueIncomingLost lost when replayDepth > 0 => new RemoteOpSuperseded(entry.OpId, entry.Seq, lost.WinnerHlc, lost.WinnerOrigin),
+                    UniqueIncomingLost lost => await RecordSupersededAsync(conn, tx, entry, lost.WinnerHlc, lost.WinnerOrigin, now, cancellationToken).ConfigureAwait(false),
+                    RemoteOpDeferred deferred => deferred,
+                    RemoteOpInvalid invalid => invalid,
+                    StorageFailure failure => failure,
+                    UniqueRowEvicted => Invalid(entry, "Unique conflict resolution ended in an inconsistent state."),
+                };
+            }
+
+            if (resolving)
+            {
+                var released = await SqliteAdapter.ExecuteAsync(conn, tx, "RELEASE SAVEPOINT ts_unique_resolve;", [], cancellationToken).ConfigureAwait(false);
+                if (MapSavepointFailure(entry, released) is { } releaseFailure)
+                {
+                    return releaseFailure;
+                }
             }
 
             return await CompleteAsync(
@@ -73,9 +135,34 @@ internal static partial class OpLogApplier
                             () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken),
                         ],
                         0).ConfigureAwait(false),
-                    () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
+                    () => FinishUpsertAsync(conn, tx, schemas, schema, entry, prepared.Id, displaced, replayDepth, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
         }
     }
+
+    private static async ValueTask<ApplyRemoteOpOutcome?> RollbackResolveAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        CancellationToken cancellationToken)
+    {
+        var rolledBack = await SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            "ROLLBACK TO SAVEPOINT ts_unique_resolve; RELEASE SAVEPOINT ts_unique_resolve;",
+            [],
+            cancellationToken).ConfigureAwait(false);
+        return MapSavepointFailure(entry, rolledBack);
+    }
+
+    private static ApplyRemoteOpOutcome? MapSavepointFailure(OpLogEntry entry, SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => null,
+        SqliteUniqueViolation u => Invalid(entry, u.Detail),
+        SqliteForeignKeyViolation fk => new RemoteOpDeferred(entry.OpId, fk.Detail),
+        SqliteConstraintViolation c => Invalid(entry, c.Detail),
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
 
     private static SnapshotRow BuildSnapshotRow(CollectionDefinition schema, PreparedDocument prepared, string createdAt, string updatedAt)
     {
@@ -116,65 +203,84 @@ internal static partial class OpLogApplier
         return new SnapshotRow(table, columns, values, parameters);
     }
 
-    private static async ValueTask<ApplyRemoteOpOutcome?> ResolveUniqueCollisionAsync(
+    private static async ValueTask<UniqueResolution> ResolveUniqueCollisionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         string incomingId,
         SnapshotRow row,
-        string now,
         CancellationToken cancellationToken)
     {
         var conflict = await FindUniqueConflictAsync(conn, tx, schema, row, cancellationToken).ConfigureAwait(false);
         return conflict switch
         {
-            UniqueConflictRow existing => await ArbitrateAsync(conn, tx, schema, entry, incomingId, existing.Id, now, cancellationToken).ConfigureAwait(false),
+            UniqueConflictRow existing => await ArbitrateAsync(conn, tx, schemas, schema, entry, incomingId, existing.Id, cancellationToken).ConfigureAwait(false),
             UniqueConflictNone => Invalid(entry, "Unique constraint violated but no conflicting row could be resolved."),
             StorageFailure f => f,
         };
     }
 
-    private static async ValueTask<ApplyRemoteOpOutcome?> ArbitrateAsync(
+    private static async ValueTask<UniqueResolution> ArbitrateAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         string incomingId,
         string existingId,
-        string now,
         CancellationToken cancellationToken)
     {
         var version = await ReadDocVersionAsync(conn, tx, entry.Collection, existingId, cancellationToken).ConfigureAwait(false);
         return version switch
         {
-            DocVersionRecord record => await DecideAsync(conn, tx, schema, entry, incomingId, existingId, record, now, cancellationToken).ConfigureAwait(false),
-            DocVersionMissing => await DecideAsync(conn, tx, schema, entry, incomingId, existingId, new DocVersionRecord(0, string.Empty), now, cancellationToken).ConfigureAwait(false),
-            StorageFailure f => (ApplyRemoteOpOutcome?)f,
+            DocVersionRecord record => await DecideAsync(conn, tx, schemas, schema, entry, incomingId, existingId, record, cancellationToken).ConfigureAwait(false),
+            DocVersionMissing => await DecideAsync(conn, tx, schemas, schema, entry, incomingId, existingId, new DocVersionRecord(0, string.Empty), cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
         };
     }
 
-    private static async ValueTask<ApplyRemoteOpOutcome?> DecideAsync(
+    private static async ValueTask<UniqueResolution> DecideAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         string incomingId,
         string existingId,
         DocVersionRecord current,
-        string now,
         CancellationToken cancellationToken)
     {
         if (!IncomingBeats(entry.Hlc, entry.OriginNode, incomingId, current.Hlc, current.OriginNode, existingId))
         {
-            return await RecordSupersededAsync(conn, tx, entry, current.Hlc, current.OriginNode, now, cancellationToken).ConfigureAwait(false);
+            return new UniqueIncomingLost(current.Hlc, current.OriginNode);
         }
 
-        var evicted = await EvictLosingRowAsync(conn, tx, schema, entry, existingId, cancellationToken).ConfigureAwait(false);
+        var displacedRead = await ReadDisplacedAsync(conn, tx, schema, existingId, cancellationToken).ConfigureAwait(false);
+        return displacedRead switch
+        {
+            DisplacedRow displaced => await EvictAndReportAsync(conn, tx, schemas, schema, entry, existingId, current, displaced, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<UniqueResolution> EvictAndReportAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        string existingId,
+        DocVersionRecord current,
+        DisplacedRow displaced,
+        CancellationToken cancellationToken)
+    {
+        var evicted = await EvictLosingRowAsync(conn, tx, schemas, schema, entry, existingId, current, cancellationToken).ConfigureAwait(false);
         return evicted switch
         {
-            int => null,
-            SqliteForeignKeyViolation => await RecordSupersededAsync(conn, tx, entry, current.Hlc, current.OriginNode, now, cancellationToken).ConfigureAwait(false),
+            int => new UniqueRowEvicted(existingId, displaced),
+            SqliteForeignKeyViolation fk => new RemoteOpDeferred(entry.OpId, $"Evicting unique loser '{existingId}' is blocked by a restricting reference: {fk.Detail}"),
             SqliteUniqueViolation u => Invalid(entry, u.Detail),
             SqliteConstraintViolation c => Invalid(entry, c.Detail),
             SqliteBusy b => new StorageFailure(b.Detail),
@@ -185,24 +291,23 @@ internal static partial class OpLogApplier
     private static async ValueTask<SqliteWriteOutcome> EvictLosingRowAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         OpLogEntry entry,
         string loserId,
+        DocVersionRecord loserVersion,
         CancellationToken cancellationToken)
     {
-        await SqliteAdapter.ExecuteAsync(conn, tx, "SAVEPOINT ts_unique_evict;", [], cancellationToken).ConfigureAwait(false);
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
-        var removed = await DocumentEngine.RunWriteStepsAsync(
+        return await DocumentEngine.RunWriteStepsAsync(
             [
+                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, loserId, cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", loserId)], cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {fts} WHERE doc_id = @id;", [("@id", loserId)], cancellationToken),
-                () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, loserId, entry.Hlc, entry.OriginNode, deleted: true, cancellationToken),
+                () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, loserId, loserVersion.Hlc, loserVersion.OriginNode, deleted: true, cancellationToken),
             ],
             0).ConfigureAwait(false);
-        var closing = removed is int ? "RELEASE SAVEPOINT ts_unique_evict;" : "ROLLBACK TO SAVEPOINT ts_unique_evict; RELEASE SAVEPOINT ts_unique_evict;";
-        await SqliteAdapter.ExecuteAsync(conn, tx, closing, [], cancellationToken).ConfigureAwait(false);
-        return removed;
     }
 
     private static async ValueTask<UniqueConflictLookupOutcome> FindUniqueConflictAsync(

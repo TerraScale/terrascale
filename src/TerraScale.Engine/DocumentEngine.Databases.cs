@@ -7,17 +7,48 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    public async ValueTask<DatabaseDeleted> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
+    public async ValueTask<DeleteDatabaseOutcome> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
+        long hlc;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
-        }
+            var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            if (!exclusive.Acquired)
+            {
+                return new DatabaseBusy(databaseKey, exclusive.ActiveReaders);
+            }
 
-        var hlc = 0L;
-        if (!string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
-        {
-            hlc = await RecordDatabaseTombstoneAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var removed = false;
+            try
+            {
+                var recorded = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+                    ? 0L
+                    : await RecordDatabaseTombstoneAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                var failure = recorded switch
+                {
+                    long => (StorageFailure?)null,
+                    StorageFailure f => f,
+                };
+                if (failure is { } tombstoneFailure)
+                {
+                    return tombstoneFailure;
+                }
+
+                hlc = recorded switch
+                {
+                    long value => value,
+                    StorageFailure => 0L,
+                };
+                RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
+                removed = true;
+            }
+            finally
+            {
+                if (!removed)
+                {
+                    EndExclusive(exclusive);
+                }
+            }
         }
 
         RaiseDatabaseDeleted(new DatabaseDeletedEvent(databaseKey, hlc, Remote: false));
@@ -61,19 +92,19 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<long> RecordDatabaseTombstoneAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<PeerCursorOutcome> RecordDatabaseTombstoneAsync(string databaseKey, CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenAndBootstrapLockedAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             SqliteConnection conn => await WriteTombstoneOpAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
-            SqliteBusy => 0L,
-            SqliteStorageFailure => 0L,
+            SqliteBusy b => new StorageFailure($"Recording the deletion tombstone for '{databaseKey}' failed: {b.Detail}"),
+            SqliteStorageFailure f => new StorageFailure($"Recording the deletion tombstone for '{databaseKey}' failed: {f.Detail}"),
         };
     }
 
-    private async ValueTask<long> WriteTombstoneOpAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<PeerCursorOutcome> WriteTombstoneOpAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
     {
         await using (conn)
         {
@@ -93,37 +124,54 @@ public sealed partial class DocumentEngine
                 ReplicationSchema.UpsertTombstoneSql,
                 [("@key", databaseKey), ("@hlc", entry.Hlc), ("@origin", nodeId), ("@at", now)],
                 cancellationToken).ConfigureAwait(false);
-            if (MapReplicationWriteFailure(tombstone) is not null)
+            if (MapReplicationWriteFailure(tombstone) is { } tombstoneFailure)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return 0L;
+                return tombstoneFailure;
             }
 
             var appended = await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            var appendFailure = appended switch
+            {
+                OpLogEntry => (StorageFailure?)null,
+                SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+                SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+            if (appendFailure is { } failedAppend)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failedAppend;
+            }
+
             var recorded = appended switch
             {
                 OpLogEntry written => written,
-                SqliteUniqueViolation => null,
-                SqliteForeignKeyViolation => null,
-                SqliteConstraintViolation => null,
-                SqliteBusy => null,
-                SqliteStorageFailure => (OpLogEntry?)null,
+                SqliteUniqueViolation => entry,
+                SqliteForeignKeyViolation => entry,
+                SqliteConstraintViolation => entry,
+                SqliteBusy => entry,
+                SqliteStorageFailure => entry,
             };
-            if (recorded is null)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return 0L;
-            }
-
             var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
             return commit switch
             {
-                int rows => RaiseLocalCommit(SystemDatabaseKey, [recorded], rows) is int ? recorded.Hlc : 0L,
-                SqliteUniqueViolation => 0L,
-                SqliteForeignKeyViolation => 0L,
-                SqliteConstraintViolation => 0L,
-                SqliteBusy => 0L,
-                SqliteStorageFailure => 0L,
+                int rows => RaiseLocalCommit(SystemDatabaseKey, [recorded], rows) switch
+                {
+                    int => recorded.Hlc,
+                    SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                    SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+                    SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                    SqliteBusy b => new StorageFailure(b.Detail),
+                    SqliteStorageFailure f => new StorageFailure(f.Detail),
+                },
+                SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+                SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
     }
@@ -156,18 +204,29 @@ public sealed partial class DocumentEngine
         var deleted = false;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            if (!File.Exists(DatabasePath(databaseKey)))
-            {
-                RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
-                deleted = true;
-            }
-            else
-            {
-                var newest = await ReadLocalMaxHlcLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-                if (newest is long maxHlc && maxHlc <= tombstoneHlc)
+            var eligible = !File.Exists(DatabasePath(databaseKey))
+                || await ReadLocalMaxHlcLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false) switch
                 {
-                    RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
-                    deleted = true;
+                    long maxHlc => maxHlc <= tombstoneHlc,
+                    StorageFailure => false,
+                };
+            if (eligible)
+            {
+                var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                if (exclusive.Acquired)
+                {
+                    try
+                    {
+                        RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
+                        deleted = true;
+                    }
+                    finally
+                    {
+                        if (!deleted)
+                        {
+                            EndExclusive(exclusive);
+                        }
+                    }
                 }
             }
         }
@@ -202,14 +261,14 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<long> ReadTombstoneHlcAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<PeerCursorOutcome> ReadTombstoneHlcAsync(string databaseKey, CancellationToken cancellationToken)
     {
         var tombstone = await GetDatabaseTombstoneAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return tombstone switch
         {
             DatabaseTombstone found => found.Hlc,
             DatabaseTombstoneMissing => 0L,
-            StorageFailure => 0L,
+            StorageFailure failure => failure,
         };
     }
 }

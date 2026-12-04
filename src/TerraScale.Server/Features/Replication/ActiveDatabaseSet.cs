@@ -69,7 +69,9 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
         }
     }
 
-    public IReadOnlyList<string> Snapshot()
+    public IReadOnlyList<string> Snapshot() => Snapshot(null);
+
+    public IReadOnlyList<string> Snapshot(List<string>? expiredSink)
     {
         var now = timeProvider.GetTimestamp();
         lock (_lock)
@@ -93,6 +95,8 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
                 {
                     _touched.Remove(expired[i]);
                 }
+
+                expiredSink?.AddRange(expired);
             }
 
             keys.Sort(StringComparer.Ordinal);
