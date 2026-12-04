@@ -1,0 +1,220 @@
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+
+namespace TerraScale.Server.Features.Billing;
+
+public sealed partial class BillingStore
+{
+    private const string LastEventCreatedField = "last_stripe_event_created";
+    private const string CompactedField = "compacted";
+
+    private sealed record PlanSeed(string Slug, string Name, long MonthlyPriceCents, string? StripePriceId, PlanLimits Limits);
+
+    public async ValueTask InitializeAsync(CancellationToken cancellationToken)
+    {
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            PlansCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("slug", FieldType.Text, Required: true, Unique: true),
+                new FieldDefinition("name", FieldType.Text, Required: true),
+                new FieldDefinition("monthly_price_cents", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition("currency", FieldType.Text, Required: true),
+                new FieldDefinition("stripe_price_id", FieldType.Text),
+                new FieldDefinition("max_projects", FieldType.Whole, Required: true, Min: 1),
+                new FieldDefinition("max_databases_per_project", FieldType.Whole, Required: true, Min: 1),
+                new FieldDefinition("max_buckets_per_project", FieldType.Whole, Required: true, Min: 1),
+                new FieldDefinition("max_storage_bytes", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition("max_monthly_requests", FieldType.Whole, Required: true, Min: 0),
+            ]), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            SubscriptionsCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("user_id", FieldType.Ref, Required: true, Unique: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("plan_id", FieldType.Ref, Required: true, RefCollection: PlansCol, OnDelete: OnDeleteAction.Restrict),
+                new FieldDefinition(
+                    "status",
+                    FieldType.Text,
+                    Required: true,
+                    AllowedValues: [ActiveStatus, TrialingStatus, PastDueStatus, CanceledStatus, IncompleteStatus]),
+                new FieldDefinition("stripe_customer_id", FieldType.Text),
+                new FieldDefinition("stripe_subscription_id", FieldType.Text),
+                new FieldDefinition("current_period_end", FieldType.DateTime),
+                new FieldDefinition("cancel_at_period_end", FieldType.Bool, Required: true),
+                new FieldDefinition(LastEventCreatedField, FieldType.Whole),
+            ]), cancellationToken);
+        await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventCreatedField, FieldType.Whole), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            BillingEventsCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("stripe_event_id", FieldType.Text, Required: true, Unique: true),
+                new FieldDefinition("event_type", FieldType.Text, Required: true),
+                new FieldDefinition("payload", FieldType.Json, Required: true),
+                new FieldDefinition("processed_at", FieldType.DateTime, Required: true),
+                new FieldDefinition(CompactedField, FieldType.Bool),
+            ]), cancellationToken);
+        await EnsureFieldAsync(BillingEventsCol, new FieldDefinition(CompactedField, FieldType.Bool), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            UsageCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("period", FieldType.Text, Required: true),
+                new FieldDefinition("requests_count", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition("storage_bytes", FieldType.Whole, Required: true, Min: 0),
+            ],
+            [
+                new IndexDefinition("project_period", ["project_id", "period"], Unique: true),
+            ]), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            UsageRequestsCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("period", FieldType.Text, Required: true),
+                new FieldDefinition("node_id", FieldType.Text, Required: true),
+                new FieldDefinition("requests_count", FieldType.Whole, Required: true, Min: 0),
+            ],
+            [
+                new IndexDefinition("usage_requests_project_period", ["project_id", "period"]),
+            ]), cancellationToken);
+
+        var seeds = DefaultPlans();
+        for (var i = 0; i < seeds.Length; i++)
+        {
+            await SeedPlanAsync(seeds[i], cancellationToken);
+        }
+    }
+
+    private PlanSeed[] DefaultPlans() =>
+    [
+        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(3, 3, 3, 1_073_741_824L, 100_000L)),
+        new PlanSeed("pro", "Pro", 2900, NullIfEmpty(config.Stripe.ProPriceId), new PlanLimits(20, 20, 20, 53_687_091_200L, 5_000_000L)),
+        new PlanSeed("scale", "Scale", 9900, NullIfEmpty(config.Stripe.ScalePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L)),
+    ];
+
+    private async ValueTask EnsureCollectionAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
+    {
+        var outcome = await engine.CreateCollectionAsync(Db, request, cancellationToken);
+        var failure = outcome switch
+        {
+            CollectionDefinition => null,
+            CollectionAlreadyExists => null,
+            EngineValidationFailure v => v.Message,
+            StorageFailure s => s.Detail,
+        };
+        if (failure is { } message)
+        {
+            throw new InvalidOperationException($"Billing collection '{request.Name}' setup failed: {message}");
+        }
+    }
+
+    private async ValueTask EnsureFieldAsync(string collection, FieldDefinition field, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(Db, collection, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Any(candidate => candidate.Name == field.Name),
+            CollectionNotFound nf => throw new InvalidOperationException($"Billing collection '{nf.Name}' is missing."),
+            StorageFailure s => throw new InvalidOperationException($"Billing storage failed: {s.Detail}"),
+        };
+        if (present)
+        {
+            return;
+        }
+
+        var added = await engine.AddFieldAsync(Db, collection, field, cancellationToken);
+        var failure = added switch
+        {
+            CollectionDefinition => null,
+            CollectionNotFound nf => $"collection '{nf.Name}' is missing",
+            EngineValidationFailure v => v.Message,
+            UniqueConstraintFailure u => u.Detail,
+            ForeignKeyFailure fk => fk.Detail,
+            StorageFailure s => s.Detail,
+        };
+        if (failure is { } message)
+        {
+            throw new InvalidOperationException($"Billing field '{collection}.{field.Name}' setup failed: {message}");
+        }
+    }
+
+    private async ValueTask SeedPlanAsync(PlanSeed seed, CancellationToken cancellationToken)
+    {
+        var existing = await GetPlanBySlugAsync(seed.Slug, cancellationToken);
+        var failure = existing switch
+        {
+            PlanInfo plan => await SyncPlanAsync(plan, seed, cancellationToken),
+            BillingNotFound => await InsertPlanAsync(seed, cancellationToken),
+            BillingStorageError s => s.Message,
+        };
+        if (failure is { } message)
+        {
+            throw new InvalidOperationException($"Billing plan '{seed.Slug}' seed failed: {message}");
+        }
+    }
+
+    private static void WritePlanFields(System.Text.Json.Utf8JsonWriter writer, PlanSeed seed)
+    {
+        writer.WriteString("name", seed.Name);
+        writer.WriteNumber("monthly_price_cents", seed.MonthlyPriceCents);
+        writer.WriteString("currency", "usd");
+        writer.WriteString("stripe_price_id", seed.StripePriceId);
+        writer.WriteNumber("max_projects", seed.Limits.MaxProjects);
+        writer.WriteNumber("max_databases_per_project", seed.Limits.MaxDatabasesPerProject);
+        writer.WriteNumber("max_buckets_per_project", seed.Limits.MaxBucketsPerProject);
+        writer.WriteNumber("max_storage_bytes", seed.Limits.MaxStorageBytes);
+        writer.WriteNumber("max_monthly_requests", seed.Limits.MaxMonthlyRequests);
+    }
+
+    private async ValueTask<string?> InsertPlanAsync(PlanSeed seed, CancellationToken cancellationToken)
+    {
+        var payload = BuildObject(writer =>
+        {
+            writer.WriteString("slug", seed.Slug);
+            WritePlanFields(writer, seed);
+        });
+        var inserted = await engine.InsertDocumentAsync(Db, PlansCol, payload, cancellationToken: cancellationToken);
+        return inserted switch
+        {
+            StoredDocument => null,
+            UniqueConstraintFailure => null,
+            CollectionNotFound nf => Failed(nf).Message,
+            DocumentNotFound dnf => Failed(dnf).Message,
+            EngineValidationFailure v => v.Message,
+            ForeignKeyFailure fk => fk.Detail,
+            StorageFailure s => s.Detail,
+        };
+    }
+
+    private async ValueTask<string?> SyncPlanAsync(PlanInfo plan, PlanSeed seed, CancellationToken cancellationToken)
+    {
+        if (plan.Name == seed.Name
+            && plan.MonthlyPriceCents == seed.MonthlyPriceCents
+            && plan.Currency == "usd"
+            && plan.StripePriceId == seed.StripePriceId
+            && plan.Limits == seed.Limits)
+        {
+            return null;
+        }
+        var payload = BuildObject(writer => WritePlanFields(writer, seed));
+        var updated = await engine.UpdateDocumentAsync(Db, PlansCol, plan.Id, payload, partial: true, cancellationToken: cancellationToken);
+        return updated switch
+        {
+            StoredDocument => null,
+            CollectionNotFound nf => Failed(nf).Message,
+            DocumentNotFound dnf => Failed(dnf).Message,
+            EngineValidationFailure v => v.Message,
+            UniqueConstraintFailure u => u.Detail,
+            ForeignKeyFailure fk => fk.Detail,
+            StorageFailure s => s.Detail,
+        };
+    }
+}

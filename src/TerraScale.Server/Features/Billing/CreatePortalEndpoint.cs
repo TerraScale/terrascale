@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingStore, StripeAdapter stripe)
+public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingStore, StripeAdapter stripe, ServerConfig config)
     : Endpoint<CreatePortalRequest, IResult>
 {
     public override void Configure()
@@ -35,9 +35,9 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
 
     private async ValueTask<IResult> ValidateAsync(string userId, CreatePortalRequest request, CancellationToken cancellationToken)
     {
-        if (!BillingUrls.IsAbsoluteHttpUrl(request.ReturnUrl))
+        if (request is null || !BillingUrls.IsAllowedRedirect(request.ReturnUrl, config))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "returnUrl must be an absolute https URL (http is allowed only for localhost, 127.0.0.1 or [::1]).");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"returnUrl {BillingUrls.RedirectRule}");
         }
         var subscription = await billingStore.GetOrCreateSubscriptionAsync(userId, cancellationToken);
         return subscription switch
