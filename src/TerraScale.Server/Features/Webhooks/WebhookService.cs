@@ -1,0 +1,317 @@
+namespace TerraScale.Server.Features.Webhooks;
+
+public readonly union WebhookEventsOutcome(string[], WebhookInvalid);
+
+public readonly union WebhookDescriptionOutcome(string, WebhookInvalid);
+
+public sealed class WebhookService(
+    WebhookStore store,
+    WebhookSsrfGuard guard,
+    WebhookSigner signer,
+    WebhookDispatcher dispatcher,
+    WebhookConfig config) : IDisposable
+{
+    private readonly SemaphoreSlim _createGate = new(1, 1);
+
+    public async ValueTask<WebhookCreateOutcome> CreateAsync(string projectId, CreateWebhookRequest? request, CancellationToken cancellationToken)
+    {
+        if (request is null)
+        {
+            return new WebhookInvalid("Request body is required.");
+        }
+
+        var events = NormalizeEvents(request.Events);
+        return events switch
+        {
+            string[] types => await CreateWithEventsAsync(projectId, request, types, cancellationToken),
+            WebhookInvalid invalid => invalid,
+        };
+    }
+
+    private async ValueTask<WebhookCreateOutcome> CreateWithEventsAsync(
+        string projectId,
+        CreateWebhookRequest request,
+        string[] events,
+        CancellationToken cancellationToken)
+    {
+        var description = NormalizeDescription(request.Description);
+        return description switch
+        {
+            string text => await CreateCheckedAsync(projectId, request.Url, events, text, request.Enabled, cancellationToken),
+            WebhookInvalid invalid => invalid,
+        };
+    }
+
+    public async ValueTask<WebhookListOutcome> ListAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var listed = await store.ListWebhookRecordsAsync(projectId, cancellationToken);
+        return listed switch
+        {
+            IReadOnlyList<WebhookRecord> records => new WebhookListResponse([.. records.Select(static record => record.ToInfo())]),
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookLookupOutcome> GetAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var found = await FindAsync(projectId, webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record => record.ToInfo(),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookUpdateOutcome> UpdateAsync(
+        string projectId,
+        string webhookId,
+        UpdateWebhookRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null)
+        {
+            return new WebhookInvalid("Request body is required.");
+        }
+
+        var found = await FindAsync(projectId, webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record => await ApplyUpdateAsync(record, request, cancellationToken),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookDeleteOutcome> DeleteAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var found = await FindAsync(projectId, webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record => await store.DeleteWebhookAsync(record.ProjectId, record.Id, cancellationToken),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<WebhookDeliveryListOutcome> ListDeliveriesAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var found = await FindAsync(projectId, webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record => await ListRecordDeliveriesAsync(record, cancellationToken),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public ValueTask<WebhookTestOutcome> TestAsync(string projectId, string webhookId, CancellationToken cancellationToken) =>
+        dispatcher.SendTestPingAsync(projectId, webhookId, cancellationToken);
+
+    public void Dispose() => _createGate.Dispose();
+
+    public static WebhookEventsOutcome NormalizeEvents(IReadOnlyList<string>? events)
+    {
+        if (events is null || events.Count == 0)
+        {
+            return new WebhookInvalid($"At least one event is required. Allowed events: {string.Join(", ", WebhookEventTypes.Subscribable)}.");
+        }
+
+        var normalized = new List<string>(events.Count);
+        foreach (var raw in events)
+        {
+            var eventType = raw?.Trim() ?? string.Empty;
+            if (!WebhookEventTypes.IsSubscribable(eventType))
+            {
+                return new WebhookInvalid($"Unknown webhook event '{eventType}'. Allowed events: {string.Join(", ", WebhookEventTypes.Subscribable)}.");
+            }
+
+            if (!normalized.Contains(eventType, StringComparer.Ordinal))
+            {
+                normalized.Add(eventType);
+            }
+        }
+
+        return normalized.ToArray();
+    }
+
+    public static WebhookDescriptionOutcome NormalizeDescription(string? description)
+    {
+        var trimmed = description?.Trim() ?? string.Empty;
+        return trimmed.Length > WebhookStore.MaxDescriptionLength
+            ? new WebhookInvalid($"Description must be at most {WebhookStore.MaxDescriptionLength} characters.")
+            : trimmed;
+    }
+
+    private async ValueTask<WebhookCreateOutcome> CreateCheckedAsync(
+        string projectId,
+        string? url,
+        string[] events,
+        string description,
+        bool enabled,
+        CancellationToken cancellationToken)
+    {
+        var checkedUrl = await guard.ValidateUrlAsync(url, cancellationToken);
+        return checkedUrl switch
+        {
+            SsrfAllowed allowed => await InsertAsync(projectId, allowed.Uri.AbsoluteUri, events, description, enabled, cancellationToken),
+            SsrfBlocked blocked => new WebhookInvalid(blocked.Reason),
+        };
+    }
+
+    private async ValueTask<WebhookCreateOutcome> InsertAsync(
+        string projectId,
+        string url,
+        string[] events,
+        string description,
+        bool enabled,
+        CancellationToken cancellationToken)
+    {
+        await _createGate.WaitAsync(cancellationToken);
+        try
+        {
+            var counted = await store.CountWebhooksAsync(projectId, cancellationToken);
+            return counted switch
+            {
+                long count when count >= config.MaxPerProject =>
+                    new WebhookLimitExceeded($"Project already has the maximum of {config.MaxPerProject} webhooks."),
+                long => await InsertRecordAsync(projectId, url, events, description, enabled, cancellationToken),
+                WebhookStorageFailure failure => failure,
+            };
+        }
+        finally
+        {
+            _createGate.Release();
+        }
+    }
+
+    private async ValueTask<WebhookCreateOutcome> InsertRecordAsync(
+        string projectId,
+        string url,
+        string[] events,
+        string description,
+        bool enabled,
+        CancellationToken cancellationToken)
+    {
+        var secret = signer.CreateSecret();
+        var inserted = await store.InsertWebhookAsync(
+            projectId,
+            url,
+            secret,
+            events,
+            enabled,
+            description.Length == 0 ? null : description,
+            cancellationToken);
+        return inserted switch
+        {
+            WebhookRecord record => new CreatedWebhookResponse(
+                record.Id,
+                record.ProjectId,
+                record.Url,
+                secret.Value,
+                record.SecretPrefix,
+                record.Events,
+                record.Enabled,
+                record.Description,
+                record.CreatedAt,
+                record.UpdatedAt),
+            WebhookNotFound missing => new WebhookStorageFailure(missing.Message),
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<WebhookUpdateOutcome> ApplyUpdateAsync(
+        WebhookRecord record,
+        UpdateWebhookRequest request,
+        CancellationToken cancellationToken)
+    {
+        var changes = new Dictionary<string, object?>();
+        if (request.Events is not null)
+        {
+            var events = NormalizeEvents(request.Events);
+            var invalidEvents = events switch
+            {
+                string[] types => Record(changes, "events", types),
+                WebhookInvalid invalid => invalid.Message,
+            };
+            if (invalidEvents is not null)
+            {
+                return new WebhookInvalid(invalidEvents);
+            }
+        }
+
+        if (request.Description is not null)
+        {
+            var description = NormalizeDescription(request.Description);
+            var invalidDescription = description switch
+            {
+                string text => Record(changes, "description", text.Length == 0 ? null : text),
+                WebhookInvalid invalid => invalid.Message,
+            };
+            if (invalidDescription is not null)
+            {
+                return new WebhookInvalid(invalidDescription);
+            }
+        }
+
+        if (request.Enabled is { } enabled)
+        {
+            changes["enabled"] = enabled;
+        }
+
+        if (request.Url is not null)
+        {
+            var checkedUrl = await guard.ValidateUrlAsync(request.Url, cancellationToken);
+            var invalidUrl = checkedUrl switch
+            {
+                SsrfAllowed allowed => Record(changes, "url", allowed.Uri.AbsoluteUri),
+                SsrfBlocked blocked => blocked.Reason,
+            };
+            if (invalidUrl is not null)
+            {
+                return new WebhookInvalid(invalidUrl);
+            }
+        }
+
+        if (changes.Count == 0)
+        {
+            return record.ToInfo();
+        }
+
+        var updated = await store.UpdateWebhookAsync(record.ProjectId, record.Id, changes, cancellationToken);
+        return updated switch
+        {
+            WebhookRecord next => next.ToInfo(),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<WebhookDeliveryListOutcome> ListRecordDeliveriesAsync(WebhookRecord record, CancellationToken cancellationToken)
+    {
+        var listed = await store.ListWebhookDeliveriesAsync(record.Id, cancellationToken);
+        return listed switch
+        {
+            IReadOnlyList<WebhookDeliveryRecord> deliveries => new WebhookDeliveryListResponse([.. deliveries.Select(static delivery => delivery.ToInfo())]),
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<WebhookRecordOutcome> FindAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    {
+        var found = await store.GetWebhookAsync(webhookId, cancellationToken);
+        return found switch
+        {
+            WebhookRecord record when string.Equals(record.ProjectId, projectId, StringComparison.Ordinal) => record,
+            WebhookRecord => new WebhookNotFound($"Webhook '{webhookId}' not found."),
+            WebhookNotFound missing => missing,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private static string? Record(Dictionary<string, object?> changes, string field, object? value)
+    {
+        changes[field] = value;
+        return null;
+    }
+}
