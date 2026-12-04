@@ -1,15 +1,57 @@
-import { CollectionHandle, type CollectionContext } from './collection.js';
+import { CollectionHandle, type CollectionContext, type CreateIndexOptions } from './collection.js';
+import { toDownloadedObject, type DownloadedObject } from './files.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
-import type { SdkResult } from './result.js';
-import { isCollectionDef, toCreateRequest, type AnyCollectionDef, type ShapeOf, type UntypedShape } from './schema.js';
+import { ok, type SdkResult } from './result.js';
+import {
+  isCollectionDef,
+  toCreateRequest,
+  toFieldDefinition,
+  toRelationDefinition,
+  type AnyCollectionDef,
+  type FieldSpec,
+  type RelationSpec,
+  type ShapeOf,
+  type UntypedShape,
+} from './schema.js';
 import { TransactionBuilder } from './transaction.js';
 import type {
+  BackupDeletedResponse,
+  BackupInfo,
   CollectionDefinition,
   CreateCollectionRequest,
+  DatabaseStorageStatus,
   DeletedResponse,
+  EvictDatabaseResponse,
+  RestoreBackupResponse,
   TransactionRequest,
   TransactionResponse,
 } from './types.js';
+
+export interface DownloadedBackup extends DownloadedObject {
+  readonly backupId: string;
+  readonly sha256: string | null;
+  readonly fileName: string | null;
+}
+
+export interface CreateBackupOptions extends RequestOptions {
+  readonly label?: string;
+}
+
+function fileNameOf(disposition: string | null): string | null {
+  if (disposition === null) {
+    return null;
+  }
+  const star = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(disposition);
+  if (star?.[1] !== undefined) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      return star[1].trim();
+    }
+  }
+  const plain = /filename=("?)([^";]+)\1/i.exec(disposition);
+  return plain?.[2] ?? null;
+}
 
 export class DatabaseClient {
   readonly projectId: string;
@@ -53,6 +95,95 @@ export class DatabaseClient {
 
   dropCollection(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: this.#path('collections', name), options });
+  }
+
+  addField(collection: string, name: string, spec: FieldSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#transport.json<CollectionDefinition>({
+      method: 'POST',
+      path: this.#path('collections', collection, 'fields'),
+      json: { field: toFieldDefinition(name, spec) },
+      options,
+    });
+  }
+
+  addRelation(collection: string, name: string, spec: RelationSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#transport.json<CollectionDefinition>({
+      method: 'POST',
+      path: this.#path('collections', collection, 'relations'),
+      json: { relation: toRelationDefinition(name, spec) },
+      options,
+    });
+  }
+
+  createIndex(
+    collection: string,
+    name: string,
+    fields: readonly string[],
+    options?: CreateIndexOptions,
+  ): Promise<SdkResult<CollectionDefinition>> {
+    return this.#transport.json<CollectionDefinition>({
+      method: 'POST',
+      path: this.#path('collections', collection, 'indexes'),
+      json: { name, fields: [...fields], unique: options?.unique ?? false },
+      options,
+    });
+  }
+
+  dropIndex(collection: string, index: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
+    return this.#transport.json<DeletedResponse>({
+      method: 'DELETE',
+      path: this.#path('collections', collection, 'indexes', index),
+      options,
+    });
+  }
+
+  getStorage(options?: RequestOptions): Promise<SdkResult<DatabaseStorageStatus>> {
+    return this.#transport.json<DatabaseStorageStatus>({ method: 'GET', path: this.#path('storage'), options });
+  }
+
+  evict(options?: RequestOptions): Promise<SdkResult<EvictDatabaseResponse>> {
+    return this.#transport.json<EvictDatabaseResponse>({ method: 'POST', path: this.#path('evict'), options });
+  }
+
+  createBackup(options?: CreateBackupOptions): Promise<SdkResult<BackupInfo>> {
+    return this.#transport.json<BackupInfo>({
+      method: 'POST',
+      path: this.#path('backups'),
+      json: options?.label === undefined ? {} : { label: options.label },
+      options,
+    });
+  }
+
+  listBackups(options?: RequestOptions): Promise<SdkResult<BackupInfo[]>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#path('backups'), options })
+      .then((result) => unwrapItems<BackupInfo>(result));
+  }
+
+  async downloadBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<DownloadedBackup>> {
+    const opened = await this.#transport.stream({ method: 'GET', path: this.#path('backups', backupId, 'download'), options });
+    if (!opened.ok) {
+      return opened;
+    }
+    const headers = opened.data.response.headers;
+    const download = Object.assign(toDownloadedObject(backupId, opened.data), {
+      backupId,
+      sha256: headers.get('x-terrascale-sha256'),
+      fileName: fileNameOf(headers.get('content-disposition')),
+    });
+    return ok(download);
+  }
+
+  restoreBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<RestoreBackupResponse>> {
+    return this.#transport.json<RestoreBackupResponse>({
+      method: 'POST',
+      path: this.#path('backups', backupId, 'restore'),
+      options,
+    });
+  }
+
+  deleteBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<BackupDeletedResponse>> {
+    return this.#transport.json<BackupDeletedResponse>({ method: 'DELETE', path: this.#path('backups', backupId), options });
   }
 
   beginTransaction(): TransactionBuilder {

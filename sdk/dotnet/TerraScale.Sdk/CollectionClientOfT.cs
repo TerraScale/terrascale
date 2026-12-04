@@ -1,221 +1,8 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
-
-public readonly union InsertTypedDocumentOutcome<T>(
-    TypedDocument<T>,
-    CollectionNotFound,
-    ValidationFailed,
-    UniqueViolation,
-    ForeignKeyViolation,
-    DatabaseNotFound,
-    ProjectNotFound,
-    Unauthorized,
-    Forbidden,
-    ServerFailure,
-    TransportFailure,
-    RequestTimedOut,
-    UnexpectedResponse) : ISdkOutcome<InsertTypedDocumentOutcome<T>>
-{
-    static InsertTypedDocumentOutcome<T> ISdkOutcome<InsertTypedDocumentOutcome<T>>.FromError(SdkErrorReply error) => error.Code switch
-    {
-        "collection_not_found" => new CollectionNotFound(error.Message),
-        "validation_error" => new ValidationFailed(error.Message),
-        "unique_violation" => new UniqueViolation(error.Message),
-        "foreign_key_violation" => new ForeignKeyViolation(error.Message),
-        "database_not_found" => new DatabaseNotFound(error.Message),
-        "project_not_found" => new ProjectNotFound(error.Message),
-        "unauthorized" => new Unauthorized(error.Message),
-        "forbidden" => new Forbidden(error.Message),
-        _ => error.Unexpected(),
-    };
-
-    static InsertTypedDocumentOutcome<T> ISdkOutcome<InsertTypedDocumentOutcome<T>>.FromServerFailure(ServerFailure failure) => failure;
-
-    static InsertTypedDocumentOutcome<T> ISdkOutcome<InsertTypedDocumentOutcome<T>>.FromTransportFailure(TransportFailure failure) => failure;
-
-    static InsertTypedDocumentOutcome<T> ISdkOutcome<InsertTypedDocumentOutcome<T>>.FromTimeout(RequestTimedOut timeout) => timeout;
-
-    static InsertTypedDocumentOutcome<T> ISdkOutcome<InsertTypedDocumentOutcome<T>>.FromUnexpected(UnexpectedResponse response) => response;
-}
-
-public readonly union GetTypedDocumentOutcome<T>(
-    TypedDocument<T>,
-    CollectionNotFound,
-    DocumentNotFound,
-    ValidationFailed,
-    DatabaseNotFound,
-    ProjectNotFound,
-    Unauthorized,
-    Forbidden,
-    ServerFailure,
-    TransportFailure,
-    RequestTimedOut,
-    UnexpectedResponse) : ISdkOutcome<GetTypedDocumentOutcome<T>>
-{
-    static GetTypedDocumentOutcome<T> ISdkOutcome<GetTypedDocumentOutcome<T>>.FromError(SdkErrorReply error) => error.Code switch
-    {
-        "collection_not_found" => new CollectionNotFound(error.Message),
-        "document_not_found" => new DocumentNotFound(error.Message),
-        "validation_error" => new ValidationFailed(error.Message),
-        "database_not_found" => new DatabaseNotFound(error.Message),
-        "project_not_found" => new ProjectNotFound(error.Message),
-        "unauthorized" => new Unauthorized(error.Message),
-        "forbidden" => new Forbidden(error.Message),
-        _ => error.Unexpected(),
-    };
-
-    static GetTypedDocumentOutcome<T> ISdkOutcome<GetTypedDocumentOutcome<T>>.FromServerFailure(ServerFailure failure) => failure;
-
-    static GetTypedDocumentOutcome<T> ISdkOutcome<GetTypedDocumentOutcome<T>>.FromTransportFailure(TransportFailure failure) => failure;
-
-    static GetTypedDocumentOutcome<T> ISdkOutcome<GetTypedDocumentOutcome<T>>.FromTimeout(RequestTimedOut timeout) => timeout;
-
-    static GetTypedDocumentOutcome<T> ISdkOutcome<GetTypedDocumentOutcome<T>>.FromUnexpected(UnexpectedResponse response) => response;
-}
-
-public readonly union UpdateTypedDocumentOutcome<T>(
-    TypedDocument<T>,
-    CollectionNotFound,
-    DocumentNotFound,
-    ValidationFailed,
-    UniqueViolation,
-    ForeignKeyViolation,
-    DatabaseNotFound,
-    ProjectNotFound,
-    Unauthorized,
-    Forbidden,
-    ServerFailure,
-    TransportFailure,
-    RequestTimedOut,
-    UnexpectedResponse) : ISdkOutcome<UpdateTypedDocumentOutcome<T>>
-{
-    static UpdateTypedDocumentOutcome<T> ISdkOutcome<UpdateTypedDocumentOutcome<T>>.FromError(SdkErrorReply error) => error.Code switch
-    {
-        "collection_not_found" => new CollectionNotFound(error.Message),
-        "document_not_found" => new DocumentNotFound(error.Message),
-        "validation_error" => new ValidationFailed(error.Message),
-        "unique_violation" => new UniqueViolation(error.Message),
-        "foreign_key_violation" => new ForeignKeyViolation(error.Message),
-        "database_not_found" => new DatabaseNotFound(error.Message),
-        "project_not_found" => new ProjectNotFound(error.Message),
-        "unauthorized" => new Unauthorized(error.Message),
-        "forbidden" => new Forbidden(error.Message),
-        _ => error.Unexpected(),
-    };
-
-    static UpdateTypedDocumentOutcome<T> ISdkOutcome<UpdateTypedDocumentOutcome<T>>.FromServerFailure(ServerFailure failure) => failure;
-
-    static UpdateTypedDocumentOutcome<T> ISdkOutcome<UpdateTypedDocumentOutcome<T>>.FromTransportFailure(TransportFailure failure) => failure;
-
-    static UpdateTypedDocumentOutcome<T> ISdkOutcome<UpdateTypedDocumentOutcome<T>>.FromTimeout(RequestTimedOut timeout) => timeout;
-
-    static UpdateTypedDocumentOutcome<T> ISdkOutcome<UpdateTypedDocumentOutcome<T>>.FromUnexpected(UnexpectedResponse response) => response;
-}
-
-public readonly union UpsertTypedDocumentOutcome<T>(
-    TypedDocument<T>,
-    CollectionNotFound,
-    ValidationFailed,
-    UniqueViolation,
-    ForeignKeyViolation,
-    DatabaseNotFound,
-    ProjectNotFound,
-    Unauthorized,
-    Forbidden,
-    ServerFailure,
-    TransportFailure,
-    RequestTimedOut,
-    UnexpectedResponse) : ISdkOutcome<UpsertTypedDocumentOutcome<T>>
-{
-    static UpsertTypedDocumentOutcome<T> ISdkOutcome<UpsertTypedDocumentOutcome<T>>.FromError(SdkErrorReply error) => error.Code switch
-    {
-        "collection_not_found" => new CollectionNotFound(error.Message),
-        "validation_error" => new ValidationFailed(error.Message),
-        "unique_violation" => new UniqueViolation(error.Message),
-        "foreign_key_violation" => new ForeignKeyViolation(error.Message),
-        "database_not_found" => new DatabaseNotFound(error.Message),
-        "project_not_found" => new ProjectNotFound(error.Message),
-        "unauthorized" => new Unauthorized(error.Message),
-        "forbidden" => new Forbidden(error.Message),
-        _ => error.Unexpected(),
-    };
-
-    static UpsertTypedDocumentOutcome<T> ISdkOutcome<UpsertTypedDocumentOutcome<T>>.FromServerFailure(ServerFailure failure) => failure;
-
-    static UpsertTypedDocumentOutcome<T> ISdkOutcome<UpsertTypedDocumentOutcome<T>>.FromTransportFailure(TransportFailure failure) => failure;
-
-    static UpsertTypedDocumentOutcome<T> ISdkOutcome<UpsertTypedDocumentOutcome<T>>.FromTimeout(RequestTimedOut timeout) => timeout;
-
-    static UpsertTypedDocumentOutcome<T> ISdkOutcome<UpsertTypedDocumentOutcome<T>>.FromUnexpected(UnexpectedResponse response) => response;
-}
-
-public readonly union QueryTypedDocumentsOutcome<T>(
-    TypedQueryPage<T>,
-    CollectionNotFound,
-    ValidationFailed,
-    DatabaseNotFound,
-    ProjectNotFound,
-    Unauthorized,
-    Forbidden,
-    ServerFailure,
-    TransportFailure,
-    RequestTimedOut,
-    UnexpectedResponse) : ISdkOutcome<QueryTypedDocumentsOutcome<T>>
-{
-    static QueryTypedDocumentsOutcome<T> ISdkOutcome<QueryTypedDocumentsOutcome<T>>.FromError(SdkErrorReply error) => error.Code switch
-    {
-        "collection_not_found" => new CollectionNotFound(error.Message),
-        "validation_error" => new ValidationFailed(error.Message),
-        "database_not_found" => new DatabaseNotFound(error.Message),
-        "project_not_found" => new ProjectNotFound(error.Message),
-        "unauthorized" => new Unauthorized(error.Message),
-        "forbidden" => new Forbidden(error.Message),
-        _ => error.Unexpected(),
-    };
-
-    static QueryTypedDocumentsOutcome<T> ISdkOutcome<QueryTypedDocumentsOutcome<T>>.FromServerFailure(ServerFailure failure) => failure;
-
-    static QueryTypedDocumentsOutcome<T> ISdkOutcome<QueryTypedDocumentsOutcome<T>>.FromTransportFailure(TransportFailure failure) => failure;
-
-    static QueryTypedDocumentsOutcome<T> ISdkOutcome<QueryTypedDocumentsOutcome<T>>.FromTimeout(RequestTimedOut timeout) => timeout;
-
-    static QueryTypedDocumentsOutcome<T> ISdkOutcome<QueryTypedDocumentsOutcome<T>>.FromUnexpected(UnexpectedResponse response) => response;
-}
-
-public readonly union SearchTypedDocumentsOutcome<T>(
-    TypedQueryPage<T>,
-    CollectionNotFound,
-    ValidationFailed,
-    DatabaseNotFound,
-    ProjectNotFound,
-    Unauthorized,
-    Forbidden,
-    ServerFailure,
-    TransportFailure,
-    RequestTimedOut,
-    UnexpectedResponse) : ISdkOutcome<SearchTypedDocumentsOutcome<T>>
-{
-    static SearchTypedDocumentsOutcome<T> ISdkOutcome<SearchTypedDocumentsOutcome<T>>.FromError(SdkErrorReply error) => error.Code switch
-    {
-        "collection_not_found" => new CollectionNotFound(error.Message),
-        "validation_error" => new ValidationFailed(error.Message),
-        "database_not_found" => new DatabaseNotFound(error.Message),
-        "project_not_found" => new ProjectNotFound(error.Message),
-        "unauthorized" => new Unauthorized(error.Message),
-        "forbidden" => new Forbidden(error.Message),
-        _ => error.Unexpected(),
-    };
-
-    static SearchTypedDocumentsOutcome<T> ISdkOutcome<SearchTypedDocumentsOutcome<T>>.FromServerFailure(ServerFailure failure) => failure;
-
-    static SearchTypedDocumentsOutcome<T> ISdkOutcome<SearchTypedDocumentsOutcome<T>>.FromTransportFailure(TransportFailure failure) => failure;
-
-    static SearchTypedDocumentsOutcome<T> ISdkOutcome<SearchTypedDocumentsOutcome<T>>.FromTimeout(RequestTimedOut timeout) => timeout;
-
-    static SearchTypedDocumentsOutcome<T> ISdkOutcome<SearchTypedDocumentsOutcome<T>>.FromUnexpected(UnexpectedResponse response) => response;
-}
 
 public sealed class CollectionClient<T>
 {
@@ -251,6 +38,9 @@ public sealed class CollectionClient<T>
     public Task<AddFieldOutcome> AddFieldAsync(FieldDefinition field, CancellationToken cancellationToken = default) =>
         Untyped.AddFieldAsync(field, cancellationToken);
 
+    public Task<AddRelationOutcome> AddRelationAsync(RelationDefinition relation, CancellationToken cancellationToken = default) =>
+        Untyped.AddRelationAsync(relation, cancellationToken);
+
     public Task<CreateIndexOutcome> CreateIndexAsync(CreateIndexRequest request, CancellationToken cancellationToken = default) =>
         Untyped.CreateIndexAsync(request, cancellationToken);
 
@@ -270,7 +60,7 @@ public sealed class CollectionClient<T>
             Untyped.DocumentsPath,
             SdkTransport.Json(document, _typeInfo),
             SdkJson.TypeInfo<StoredDocument>(),
-            stored => SdkTransport.ReadTypedDocument<T, InsertTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
+            stored => ReadDocument<InsertTypedDocumentOutcome<T>>(stored, static typed => typed),
             cancellationToken);
 
     public Task<GetTypedDocumentOutcome<T>> GetAsync(string id, CancellationToken cancellationToken = default) =>
@@ -280,12 +70,9 @@ public sealed class CollectionClient<T>
         string id,
         IEnumerable<string> include,
         CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<StoredDocument, GetTypedDocumentOutcome<T>>(
-            HttpMethod.Get,
+        Transport.GetAsync<StoredDocument, GetTypedDocumentOutcome<T>>(
             Untyped.DocumentPath(id, include),
-            null,
-            SdkJson.TypeInfo<StoredDocument>(),
-            stored => SdkTransport.ReadTypedDocument<T, GetTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
+            stored => ReadDocument<GetTypedDocumentOutcome<T>>(stored, static typed => typed),
             cancellationToken);
 
     public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(string id, T document, CancellationToken cancellationToken = default) =>
@@ -297,13 +84,19 @@ public sealed class CollectionClient<T>
         return SendUpdateAsync(id, SdkTransport.Json(changes, SdkJson.TypeInfo<JsonObject>()), cancellationToken);
     }
 
+    public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(
+        string id,
+        IReadOnlyDictionary<string, object?> changes,
+        CancellationToken cancellationToken = default) =>
+        SendUpdateAsync(id, CollectionClient.ElementContent(CollectionClient.ToElement(changes)), cancellationToken);
+
     public Task<UpsertTypedDocumentOutcome<T>> UpsertAsync(string id, T document, CancellationToken cancellationToken = default) =>
         Transport.SendJsonAsync<StoredDocument, UpsertTypedDocumentOutcome<T>>(
             HttpMethod.Put,
             Untyped.DocumentPath(id),
             SdkTransport.Json(document, _typeInfo),
             SdkJson.TypeInfo<StoredDocument>(),
-            stored => SdkTransport.ReadTypedDocument<T, UpsertTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
+            stored => ReadDocument<UpsertTypedDocumentOutcome<T>>(stored, static typed => typed),
             cancellationToken);
 
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
@@ -314,12 +107,11 @@ public sealed class CollectionClient<T>
     public Task<QueryTypedDocumentsOutcome<T>> QueryAsync(QueryRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return Transport.SendJsonAsync<QueryResponse, QueryTypedDocumentsOutcome<T>>(
+        return Transport.SendBodyAsync<QueryRequest, QueryResponse, QueryTypedDocumentsOutcome<T>>(
             HttpMethod.Post,
             Untyped.QueryPath,
-            SdkTransport.Json(request, SdkJson.TypeInfo<QueryRequest>()),
-            SdkJson.TypeInfo<QueryResponse>(),
-            response => SdkTransport.ReadTypedQuery<T, QueryTypedDocumentsOutcome<T>>(response, _typeInfo, static result => result),
+            request,
+            response => ReadPage<QueryTypedDocumentsOutcome<T>>(response, static page => page),
             cancellationToken);
     }
 
@@ -338,8 +130,20 @@ public sealed class CollectionClient<T>
             Untyped.SearchPath,
             CollectionClient.SearchContent(query, limit, offset),
             SdkJson.TypeInfo<QueryResponse>(),
-            response => SdkTransport.ReadTypedQuery<T, SearchTypedDocumentsOutcome<T>>(response, _typeInfo, static result => result),
+            response => ReadPage<SearchTypedDocumentsOutcome<T>>(response, static page => page),
             cancellationToken);
+
+    public async Task<SubscribeTypedCollectionOutcome<T>> SubscribeAsync(
+        SubscribeOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var subscribed = await Untyped.SubscribeAsync(options, cancellationToken).ConfigureAwait(false);
+        return subscribed switch
+        {
+            CollectionSubscription subscription => new CollectionSubscription<T>(subscription, _typeInfo),
+            ApiFailure failure => failure,
+        };
+    }
 
     private Task<UpdateTypedDocumentOutcome<T>> SendUpdateAsync(string id, HttpContent content, CancellationToken cancellationToken) =>
         Transport.SendJsonAsync<StoredDocument, UpdateTypedDocumentOutcome<T>>(
@@ -347,6 +151,58 @@ public sealed class CollectionClient<T>
             Untyped.DocumentPath(id),
             content,
             SdkJson.TypeInfo<StoredDocument>(),
-            stored => SdkTransport.ReadTypedDocument<T, UpdateTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
+            stored => ReadDocument<UpdateTypedDocumentOutcome<T>>(stored, static typed => typed),
             cancellationToken);
+
+    private TOutcome ReadDocument<TOutcome>(StoredDocument document, Func<TypedDocument<T>, TOutcome> onSuccess)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        TypedDocument<T>? typed;
+        try
+        {
+            typed = ToTyped(document);
+        }
+        catch (JsonException ex)
+        {
+            return TOutcome.FromFailure(InvalidDocument(document, ex.Message));
+        }
+        return typed is { } value
+            ? onSuccess(value)
+            : TOutcome.FromFailure(InvalidDocument(document, "Document data deserialized to null."));
+    }
+
+    private TOutcome ReadPage<TOutcome>(QueryResponse response, Func<TypedQueryPage<T>, TOutcome> onSuccess)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        var items = new List<TypedDocument<T>>(response.Items.Count);
+        foreach (var document in response.Items)
+        {
+            TypedDocument<T>? typed;
+            try
+            {
+                typed = ToTyped(document);
+            }
+            catch (JsonException ex)
+            {
+                return TOutcome.FromFailure(InvalidDocument(document, ex.Message));
+            }
+            if (typed is not { } value)
+            {
+                return TOutcome.FromFailure(InvalidDocument(document, "Document data deserialized to null."));
+            }
+            items.Add(value);
+        }
+        return onSuccess(new TypedQueryPage<T>(items, response.Total, response.Limit, response.Offset));
+    }
+
+    private TypedDocument<T>? ToTyped(StoredDocument document)
+    {
+        var element = JsonSerializer.SerializeToElement(document.Data, SdkJson.TypeInfo<IReadOnlyDictionary<string, JsonElement>>());
+        return element.Deserialize(_typeInfo) is { } value
+            ? new TypedDocument<T>(document.Id, document.CreatedAt, document.UpdatedAt, value, document.Data)
+            : null;
+    }
+
+    private static UnexpectedResponse InvalidDocument(StoredDocument document, string detail) =>
+        new(200, ApiErrorCodes.InvalidDocument, $"Document '{document.Id}' does not match the requested type: {detail}");
 }

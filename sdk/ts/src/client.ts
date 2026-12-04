@@ -1,10 +1,13 @@
+import { AnalyticsClient } from './analytics.js';
 import { AuthClient } from './auth.js';
 import { BillingClient } from './billing.js';
 import { DatabaseClient } from './database.js';
 import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
 import { Transport, type FetchLike, type TransportConfig } from './http.js';
+import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
+import { WebhooksClient } from './webhooks.js';
 
 export interface ClientOptions {
   readonly url: string;
@@ -14,21 +17,27 @@ export interface ClientOptions {
   readonly headers?: HeadersInit;
   readonly credentials?: RequestCredentials;
   readonly timeoutMs?: number;
+  readonly bookmark?: string | null;
+  readonly forwardBookmarks?: boolean;
 }
 
 export class TerraScaleClient {
   readonly auth: AuthClient;
   readonly projects: ProjectsClient;
+  readonly oauthClients: OAuthClientsClient;
   readonly billing: BillingClient;
   readonly discovery: DiscoveryClient;
+  readonly analytics: AnalyticsClient;
   readonly #transport: Transport;
 
   constructor(transport: Transport) {
     this.#transport = transport;
     this.auth = new AuthClient(transport);
     this.projects = new ProjectsClient(transport);
+    this.oauthClients = new OAuthClientsClient(transport);
     this.billing = new BillingClient(transport);
     this.discovery = new DiscoveryClient(transport);
+    this.analytics = new AnalyticsClient(transport);
   }
 
   get url(): string {
@@ -39,12 +48,29 @@ export class TerraScaleClient {
     return this.#transport.token;
   }
 
+  get bookmark(): string | null {
+    return this.#transport.bookmark;
+  }
+
+  getBookmark(): string | null {
+    return this.#transport.bookmark;
+  }
+
+  setBookmark(bookmark: string | null): this {
+    this.#transport.setBookmark(bookmark);
+    return this;
+  }
+
   db(projectId: string, database: string): DatabaseClient {
     return new DatabaseClient(this.#transport, projectId, database);
   }
 
   files(projectId: string): FilesClient {
     return new FilesClient(this.#transport, projectId);
+  }
+
+  webhooks(projectId: string): WebhooksClient {
+    return new WebhooksClient(this.#transport, projectId);
   }
 
   setToken(token: string | null): this {
@@ -55,6 +81,10 @@ export class TerraScaleClient {
   withToken(token: string | null): TerraScaleClient {
     return new TerraScaleClient(this.#transport.withToken(token));
   }
+
+  withHeaders(headers: HeadersInit): TerraScaleClient {
+    return new TerraScaleClient(this.#transport.withHeaders(headers));
+  }
 }
 
 export function createClient(options: ClientOptions): TerraScaleClient {
@@ -64,8 +94,9 @@ export function createClient(options: ClientOptions): TerraScaleClient {
     headers: options.headers,
     credentials: options.credentials,
     timeoutMs: options.timeoutMs,
+    forwardBookmarks: options.forwardBookmarks,
   };
   return new TerraScaleClient(
-    new Transport(config, { token: options.token ?? null, apiKey: options.apiKey ?? null }),
+    new Transport(config, { token: options.token ?? null, apiKey: options.apiKey ?? null, bookmark: options.bookmark ?? null }),
   );
 }

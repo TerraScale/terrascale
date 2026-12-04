@@ -20,11 +20,56 @@ export interface TransportConfig {
   readonly headers: HeadersInit | undefined;
   readonly credentials: RequestCredentials | undefined;
   readonly timeoutMs: number | undefined;
+  readonly forwardBookmarks?: boolean | undefined;
 }
 
-export interface AuthState {
+export interface SessionState {
   token: string | null;
   readonly apiKey: string | null;
+  bookmark: string | null;
+}
+
+export type AuthState = SessionState;
+
+export const BOOKMARK_HEADER = 'x-terrascale-bookmark';
+
+export const BOOKMARK_STATUS_HEADER = 'x-terrascale-bookmark-status';
+
+export const REQUEST_ID_HEADER = 'x-request-id';
+
+export interface ParsedBookmark {
+  readonly originNode: string;
+  readonly seq: bigint;
+  readonly hlc: bigint;
+}
+
+export function parseBookmark(raw: string | null | undefined): ParsedBookmark | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const text = raw.trim();
+  const hlcSeparator = text.lastIndexOf(':');
+  if (hlcSeparator <= 0) {
+    return null;
+  }
+  const seqSeparator = text.lastIndexOf(':', hlcSeparator - 1);
+  if (seqSeparator <= 0) {
+    return null;
+  }
+  const originNode = text.slice(0, seqSeparator);
+  const seqText = text.slice(seqSeparator + 1, hlcSeparator);
+  const hlcText = text.slice(hlcSeparator + 1);
+  if (originNode.trim() === '' || !/^[0-9]+$/.test(seqText) || !/^[0-9]+$/.test(hlcText)) {
+    return null;
+  }
+  return { originNode, seq: BigInt(seqText), hlc: BigInt(hlcText) };
+}
+
+export function isNewerBookmark(candidate: ParsedBookmark, current: ParsedBookmark | null): boolean {
+  if (current === null) {
+    return true;
+  }
+  return candidate.hlc > current.hlc || (candidate.hlc === current.hlc && candidate.seq > current.seq);
 }
 
 export interface CallSpec {
@@ -34,6 +79,7 @@ export interface CallSpec {
   readonly json?: unknown;
   readonly body?: UploadBody | undefined;
   readonly contentType?: string | undefined;
+  readonly accept?: string | undefined;
   readonly options?: RequestOptions | undefined;
 }
 
@@ -54,11 +100,27 @@ const ANY_MEDIA_TYPE = ['*', '*'].join('/');
 
 export class Transport {
   readonly #config: TransportConfig;
-  readonly #auth: AuthState;
+  readonly #auth: SessionState;
 
-  constructor(config: TransportConfig, auth: AuthState) {
+  constructor(config: TransportConfig, auth: SessionState) {
     this.#config = config;
     this.#auth = auth;
+    this.#auth.bookmark = parseBookmark(auth.bookmark) === null ? null : (auth.bookmark?.trim() ?? null);
+  }
+
+  get bookmark(): string | null {
+    return this.#auth.bookmark;
+  }
+
+  setBookmark(bookmark: string | null): void {
+    this.#auth.bookmark = bookmark === null || parseBookmark(bookmark) === null ? null : bookmark.trim();
+  }
+
+  observeBookmark(raw: string | null): void {
+    const candidate = parseBookmark(raw);
+    if (candidate !== null && raw !== null && isNewerBookmark(candidate, parseBookmark(this.#auth.bookmark))) {
+      this.#auth.bookmark = raw.trim();
+    }
   }
 
   get baseUrl(): string {
@@ -74,7 +136,18 @@ export class Transport {
   }
 
   withToken(token: string | null): Transport {
-    return new Transport(this.#config, { token, apiKey: this.#auth.apiKey });
+    return new Transport(this.#config, { token, apiKey: this.#auth.apiKey, bookmark: this.#auth.bookmark });
+  }
+
+  withHeaders(headers: HeadersInit): Transport {
+    const merged = new Headers(this.#config.headers);
+    new Headers(headers).forEach((value, key) => {
+      merged.set(key, value);
+    });
+    return new Transport(
+      { ...this.#config, headers: merged },
+      { token: this.#auth.token, apiKey: this.#auth.apiKey, bookmark: this.#auth.bookmark },
+    );
   }
 
   async json<T>(spec: CallSpec): Promise<SdkResult<T>> {
@@ -95,7 +168,7 @@ export class Transport {
   }
 
   async stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> {
-    const opened = await this.#open(spec, ANY_MEDIA_TYPE);
+    const opened = await this.#open(spec, spec.accept ?? ANY_MEDIA_TYPE);
     if (!opened.ok) {
       return opened;
     }
@@ -153,6 +226,7 @@ export class Transport {
     const fetchFn: FetchLike = this.#config.fetch ?? ((input, init) => globalThis.fetch(input, init));
     try {
       const response = await fetchFn(prepared.data.url, { ...prepared.data.init, signal: controller.signal });
+      this.observeBookmark(response.headers.get(BOOKMARK_HEADER));
       if (response.ok && accept !== 'application/json') {
         stopTimer();
       }
@@ -172,6 +246,9 @@ export class Transport {
       const bearer = this.#auth.token ?? this.#auth.apiKey;
       if (bearer !== null && bearer !== '') {
         headers.set('authorization', `Bearer ${bearer}`);
+      }
+      if (this.#config.forwardBookmarks !== false && this.#auth.bookmark !== null && !headers.has(BOOKMARK_HEADER)) {
+        headers.set(BOOKMARK_HEADER, this.#auth.bookmark);
       }
       if (spec.options?.headers !== undefined) {
         new Headers(spec.options.headers).forEach((value, key) => {
@@ -301,15 +378,36 @@ function fallbackCode(status: number): string {
       return 'bad_request';
     case 401:
       return 'unauthorized';
+    case 402:
+      return 'plan_limit_exceeded';
     case 403:
       return 'forbidden';
     case 404:
       return 'not_found';
     case 409:
       return 'conflict';
+    case 413:
+      return 'payload_too_large';
+    case 429:
+      return 'rate_limited';
+    case 503:
+      return 'service_unavailable';
     default:
       return status >= 500 ? 'server_error' : 'http_error';
   }
+}
+
+function retryAfterSeconds(response: Response): number | undefined {
+  const raw = response.headers.get('retry-after');
+  if (raw === null || raw.trim() === '') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (/^[0-9]+$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - Date.now()) / 1000));
 }
 
 function pickString(body: Record<string, unknown> | null, ...keys: readonly string[]): string | undefined {
@@ -334,7 +432,11 @@ function httpError(response: Response, text: string): SdkError {
     pickString(body, 'message', 'detail', 'title') ??
     (body === null && trimmed !== '' ? trimmed.slice(0, MAX_MESSAGE_LENGTH) : undefined) ??
     (response.statusText !== '' ? response.statusText : `Request failed with status ${response.status}.`);
-  return createSdkError('http', code, message, response.status, parsed);
+  const requestId = pickString(body, 'requestId') ?? response.headers.get(REQUEST_ID_HEADER) ?? undefined;
+  return createSdkError('http', code, message, response.status, parsed, {
+    requestId,
+    retryAfterSeconds: retryAfterSeconds(response),
+  });
 }
 
 function timeoutError(timeoutMs: number, cause: unknown): SdkError {

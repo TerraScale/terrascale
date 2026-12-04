@@ -1,6 +1,7 @@
 import { DatabaseClient } from './database.js';
 import { FilesClient } from './files.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
+import { WebhooksClient } from './webhooks.js';
 import type { SdkResult } from './result.js';
 import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
 
@@ -81,5 +82,9 @@ export class ProjectsClient {
 
   files(projectId: string): FilesClient {
     return new FilesClient(this.#transport, projectId);
+  }
+
+  webhooks(projectId: string): WebhooksClient {
+    return new WebhooksClient(this.#transport, projectId);
   }
 }

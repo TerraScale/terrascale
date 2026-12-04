@@ -94,12 +94,13 @@ public static class Filter
     internal static FilterNode Combine(FilterOperator op, FilterNode? current, FilterNode next)
     {
         ArgumentNullException.ThrowIfNull(next);
-        return current switch
+        if (current is null)
         {
-            null => next,
-            { Children: { } children } when current.Op == op => current with { Children = [.. children, next] },
-            _ => new FilterNode(op, Children: [current, next]),
-        };
+            return next;
+        }
+        return current.Op == op && current.Children is { } children
+            ? current with { Children = [.. children, next] }
+            : new FilterNode(op, Children: [current, next]);
     }
 
     private static FilterNode Compare(FilterOperator op, string field, FilterValue value)

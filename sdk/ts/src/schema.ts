@@ -19,10 +19,16 @@ export interface FieldSpec {
   readonly type: FieldType;
   readonly required?: boolean;
   readonly unique?: boolean;
+  readonly ref?: string;
   readonly refCollection?: string;
   readonly onDelete?: OnDeleteAction;
   readonly defaultValue?: string;
   readonly searchable?: boolean;
+  readonly min?: number;
+  readonly max?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly allowedValues?: readonly string[];
 }
 
 export interface RelationSpec {
@@ -192,17 +198,44 @@ export function defineCollection<
 }
 
 export function toFieldDefinition(name: string, spec: FieldSpec): FieldDefinition {
+  const refCollection = spec.refCollection ?? spec.ref;
   return {
     name,
     type: fieldTypeToWire[spec.type],
     ...(spec.required === undefined ? {} : { required: spec.required }),
     ...(spec.unique === undefined ? {} : { unique: spec.unique }),
-    ...(spec.refCollection === undefined ? {} : { refCollection: spec.refCollection }),
+    ...(refCollection === undefined ? {} : { refCollection }),
     ...(spec.onDelete === undefined ? {} : { onDelete: onDeleteToWire[spec.onDelete] }),
     ...(spec.defaultValue === undefined ? {} : { defaultValue: spec.defaultValue }),
     ...(spec.searchable === undefined ? {} : { searchable: spec.searchable }),
+    ...(spec.min === undefined ? {} : { min: spec.min }),
+    ...(spec.max === undefined ? {} : { max: spec.max }),
+    ...(spec.minLength === undefined ? {} : { minLength: spec.minLength }),
+    ...(spec.maxLength === undefined ? {} : { maxLength: spec.maxLength }),
+    ...(spec.allowedValues === undefined ? {} : { allowedValues: [...spec.allowedValues] }),
   };
 }
+
+type FieldOptions = Omit<FieldSpec, 'type'>;
+
+type RefOptions = Omit<FieldSpec, 'type' | 'ref' | 'refCollection'>;
+
+export const field = {
+  text: <const O extends FieldOptions = {}>(options?: O): { readonly type: 'text' } & O =>
+    ({ ...(options ?? ({} as O)), type: 'text' }),
+  whole: <const O extends FieldOptions = {}>(options?: O): { readonly type: 'whole' } & O =>
+    ({ ...(options ?? ({} as O)), type: 'whole' }),
+  real: <const O extends FieldOptions = {}>(options?: O): { readonly type: 'real' } & O =>
+    ({ ...(options ?? ({} as O)), type: 'real' }),
+  bool: <const O extends FieldOptions = {}>(options?: O): { readonly type: 'bool' } & O =>
+    ({ ...(options ?? ({} as O)), type: 'bool' }),
+  datetime: <const O extends FieldOptions = {}>(options?: O): { readonly type: 'datetime' } & O =>
+    ({ ...(options ?? ({} as O)), type: 'datetime' }),
+  json: <const O extends FieldOptions = {}>(options?: O): { readonly type: 'json' } & O =>
+    ({ ...(options ?? ({} as O)), type: 'json' }),
+  ref: <const O extends RefOptions = {}>(collection: string, options?: O): { readonly type: 'ref'; readonly refCollection: string } & O =>
+    ({ ...(options ?? ({} as O)), type: 'ref', refCollection: collection }),
+} as const;
 
 export function toRelationDefinition(name: string, spec: RelationSpec): RelationDefinition {
   return {

@@ -2,13 +2,16 @@ import { aggregateFunctionToWire, collectionModeToWire, type AggregateFunction }
 import { resolveFilter, type FilterInput } from './filter.js';
 import { pathOf, type RequestOptions, type Transport } from './http.js';
 import { QueryBuilder } from './query.js';
+import { CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import type { SdkResult } from './result.js';
 import {
   toCreateRequest,
   toFieldDefinition,
+  toRelationDefinition,
   type AnyCollectionDef,
   type CollectionShape,
   type FieldSpec,
+  type RelationSpec,
 } from './schema.js';
 import type {
   AggregateRequest,
@@ -102,6 +105,33 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       json: { field: toFieldDefinition(name, spec) },
       options,
     });
+  }
+
+  addRelation(name: string, spec: RelationSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
+    return this.#ctx.transport.json<CollectionDefinition>({
+      method: 'POST',
+      path: this.#path('relations'),
+      json: { relation: toRelationDefinition(name, spec) },
+      options,
+    });
+  }
+
+  subscribe(options: SubscribeOptions = {}): CollectionSubscription<TShape['data']> {
+    return new CollectionSubscription<TShape['data']>((lastEventId, signal) => {
+      const headers = new Headers(options.headers);
+      if (lastEventId !== undefined && lastEventId !== '') {
+        headers.set('last-event-id', lastEventId);
+      }
+      const afterSeq =
+        (lastEventId === undefined || lastEventId === '') && options.afterSeq !== undefined ? String(options.afterSeq) : undefined;
+      return this.#ctx.transport.stream({
+        method: 'GET',
+        path: this.#path('events'),
+        query: { afterSeq },
+        accept: 'text/event-stream',
+        options: { signal, headers },
+      });
+    }, options);
   }
 
   createIndex(
