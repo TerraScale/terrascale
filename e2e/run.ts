@@ -3,11 +3,15 @@ import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { billingPhase } from "./src/phases/billing.ts";
+import { dashboardPhase } from "./src/phases/dashboard.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesPhase } from "./src/phases/files.ts";
 import { oauthPhase } from "./src/phases/oauth.ts";
 import { platformPhase } from "./src/phases/platform.ts";
+import { realtimeOpsPhase } from "./src/phases/realtime-analytics-webhooks.ts";
+import { sdksPhase } from "./src/phases/sdks.ts";
 import { securityPhase } from "./src/phases/security.ts";
+import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { webuiPhase } from "./src/phases/webui.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess } from "./src/server.ts";
@@ -21,6 +25,10 @@ const phases = {
   billing: billingPhase,
   oauth: oauthPhase,
   security: securityPhase,
+  tiering: tieringBackupsPhase,
+  realtime_ops: realtimeOpsPhase,
+  dashboard: dashboardPhase,
+  sdks: sdksPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -52,7 +60,7 @@ async function main(): Promise<number> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  console.log(`server  ${binary}\nruntime ${server.dotnetRoot ?? process.env["DOTNET_ROOT"] ?? "default"}\nurl     ${server.baseUrl}\ndata    ${server.dataDir}\nphases  ${selected.join(", ")}`);
+  console.log(`server  ${binary}\nruntime ${server.dotnetRoot ?? process.env["DOTNET_ROOT"] ?? "default"}\nurl     ${server.baseUrl}\ndata    ${server.dataDir}\ns3      ${server.s3Dir}\nphases  ${selected.join(", ")}`);
   const started = Date.now();
   try {
     server.start();
@@ -79,7 +87,7 @@ async function main(): Promise<number> {
     return 0;
   } finally {
     await server.stop();
-    console.log(`server stopped, removed ${server.dataDir}`);
+    console.log(`server stopped, removed ${server.dataDir} and ${server.s3Dir}`);
   }
 }
 

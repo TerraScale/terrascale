@@ -76,8 +76,23 @@ public sealed class ReplicationBookmarkMiddleware(RequestDelegate next, Replicat
             return true;
         }
 
-        return string.Equals(targetDatabase, SystemStore.SystemDb, StringComparison.Ordinal)
-            && coordinator.AdmitsUnreplicatedCaller(bookmark);
+        if (!coordinator.AdmitsUnreplicatedCaller(bookmark))
+        {
+            return false;
+        }
+
+        if (string.Equals(targetDatabase, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var systemCaughtUp = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken) switch
+        {
+            BookmarkReached => true,
+            BookmarkTimedOut => false,
+            StorageFailure => false,
+        };
+        return systemCaughtUp && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken);
     }
 
     public static bool IsWellFormedToken(string? token)

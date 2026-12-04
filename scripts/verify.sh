@@ -105,6 +105,69 @@ if [[ -n "$leaks" ]]; then
 fi
 echo "ok"
 
+max_lines=800
+source_roots=()
+for root in src sdk; do
+  if [[ -d "$root" ]]; then
+    source_roots+=("$root")
+  fi
+done
+size_roots=("${source_roots[@]}")
+if [[ -d e2e ]]; then
+  size_roots+=(e2e)
+fi
+
+step "file size check (<= $max_lines lines)"
+oversized=()
+if ((${#size_roots[@]} > 0)); then
+  while IFS= read -r -d '' file; do
+    lines="$(wc -l < "$file")"
+    if ((lines > max_lines)); then
+      oversized+=("$file: $lines lines")
+    fi
+  done < <(
+    find "${size_roots[@]}" \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist \) -prune \
+      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.ts' -o -name '*.mjs' \) -print0
+  )
+fi
+if ((${#oversized[@]} > 0)); then
+  printf '%s\n' "${oversized[@]}" >&2
+  echo "verify: ${#oversized[@]} file(s) exceed $max_lines lines" >&2
+  exit 1
+fi
+echo "ok"
+
+step "forbidden file check"
+forbidden=""
+if ((${#source_roots[@]} > 0)); then
+  forbidden="$(
+    find "${source_roots[@]}" \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist \) -prune \
+      -o -type f \( -name '*JsonContext*' -o -name '*Template*.cs' -o -name 'WebAssetBundle*' -o -name 'OAuthClientStore.cs' \) -print
+  )"
+fi
+if [[ -n "$forbidden" ]]; then
+  printf '%s\n' "$forbidden" >&2
+  echo "verify: forbidden files found (source-generated JSON contexts, C# HTML templates, asset bundles or OAuthClientStore)" >&2
+  exit 1
+fi
+echo "ok"
+
+step "dashboard dependency check"
+dashboard_project=src/TerraScale.Dashboard/TerraScale.Dashboard.csproj
+if [[ ! -f "$dashboard_project" ]]; then
+  echo "verify: $dashboard_project is missing" >&2
+  exit 1
+fi
+dashboard_leaks="$(grep -nE 'TerraScale\.(Engine|Server)' "$dashboard_project" || true)"
+if [[ -n "$dashboard_leaks" ]]; then
+  printf '%s\n' "$dashboard_leaks" >&2
+  echo "verify: $dashboard_project must reference TerraScale.Sdk only, never TerraScale.Engine or TerraScale.Server" >&2
+  exit 1
+fi
+echo "ok"
+
 npm_install() {
   if [[ ! -d "$1/node_modules" ]]; then
     if [[ -f "$1/package-lock.json" ]]; then

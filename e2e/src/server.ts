@@ -18,6 +18,12 @@ export const serverLimits = {
   stripeWebhookSecret: "whsec_terrascale_e2e_webhook_secret",
 } as const;
 
+export const serverFeatures = {
+  tieredEnabled: "true",
+  metricsFlushIntervalSeconds: 1,
+  webhooksAllowLoopback: "true",
+} as const;
+
 export class LogBuffer {
   readonly #lines: string[] = [];
   readonly #capacity: number;
@@ -147,6 +153,7 @@ export class ServerProcess {
   readonly baseUrl: string;
   readonly port: number;
   readonly dataDir: string;
+  readonly s3Dir: string;
   readonly binary: string;
   readonly logs = new LogBuffer(400);
   #child: ChildProcess | undefined;
@@ -155,23 +162,30 @@ export class ServerProcess {
 
   readonly dotnetRoot: string | undefined;
 
-  private constructor(binary: string, port: number, dataDir: string, dotnetRoot: string | undefined) {
+  private constructor(binary: string, port: number, dataDir: string, s3Dir: string, dotnetRoot: string | undefined) {
     this.binary = binary;
     this.dotnetRoot = dotnetRoot;
     this.port = port;
     this.dataDir = dataDir;
+    this.s3Dir = s3Dir;
     this.baseUrl = `http://127.0.0.1:${port}`;
   }
 
   static async create(binary: string): Promise<ServerProcess> {
     const port = await freePort();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
-    return new ServerProcess(binary, port, dataDir, resolveDotnetRoot());
+    const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
+    return new ServerProcess(binary, port, dataDir, s3Dir, resolveDotnetRoot());
   }
 
   start(): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS", "TS_STRIPE_SECRET_KEY"]) {
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("TS_S3_") || key.startsWith("TS_TIERED_") || key.startsWith("TS_WEBHOOKS_") || key.startsWith("TS_METRICS_")) {
+        delete env[key];
+      }
+    }
+    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS", "TS_STRIPE_SECRET_KEY", "TS_BACKUPS_DIR"]) {
       delete env[key];
     }
     Object.assign(env, {
@@ -183,6 +197,10 @@ export class ServerProcess {
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),
       TS_MAX_OBJECT_BYTES: String(serverLimits.maxObjectBytes),
       TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+      TS_S3_LOCAL_DIR: this.s3Dir,
+      TS_TIERED_ENABLED: serverFeatures.tieredEnabled,
+      TS_METRICS_FLUSH_INTERVAL_SECONDS: String(serverFeatures.metricsFlushIntervalSeconds),
+      TS_WEBHOOKS_ALLOW_LOOPBACK: serverFeatures.webhooksAllowLoopback,
       DOTNET_NOLOGO: "1",
     });
     if (this.dotnetRoot !== undefined) {
@@ -245,6 +263,7 @@ export class ServerProcess {
       }
     } finally {
       fs.rmSync(this.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      fs.rmSync(this.s3Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 }

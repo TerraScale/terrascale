@@ -8,6 +8,12 @@ export type HttpResponse = {
   readonly body: unknown;
 };
 
+export type BinaryResponse = {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly bytes: Buffer;
+};
+
 export type RequestOptions = {
   readonly token?: string | undefined;
   readonly json?: unknown;
@@ -62,6 +68,14 @@ export class HttpClient {
       text,
       body: parseBody(text, response.headers.get("content-type")),
     };
+  }
+
+  async binary(path: string, token: string): Promise<BinaryResponse> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };
   }
 
   get(path: string, options?: RequestOptions): Promise<HttpResponse> {
