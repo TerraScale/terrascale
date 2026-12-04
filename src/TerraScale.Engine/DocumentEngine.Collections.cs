@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 
@@ -45,7 +46,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunCreateCollectionAsync(conn, request, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunCreateCollectionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -69,7 +70,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunAddFieldAsync(conn, collectionName, field, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunAddFieldAsync(conn, databaseKey, collectionName, field, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -93,7 +94,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunAddRelationAsync(conn, collectionName, relation, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunAddRelationAsync(conn, databaseKey, collectionName, relation, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -117,7 +118,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunCreateIndexAsync(conn, collectionName, request, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunCreateIndexAsync(conn, databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -146,7 +147,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunDropIndexAsync(conn, collectionName, indexName, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunDropIndexAsync(conn, databaseKey, collectionName, indexName, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -169,7 +170,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunDropCollectionAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunDropCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -214,6 +215,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<CreateCollectionOutcome> RunCreateCollectionAsync(
         SqliteConnection conn,
+        string databaseKey,
         CreateCollectionRequest request,
         CancellationToken cancellationToken)
     {
@@ -223,13 +225,14 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteCreateCollectionAsync(conn, request, existing, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> existing => await ExecuteCreateCollectionAsync(conn, databaseKey, request, existing, cancellationToken).ConfigureAwait(false),
             };
         }
     }
 
     private async ValueTask<CreateCollectionOutcome> ExecuteCreateCollectionAsync(
         SqliteConnection conn,
+        string databaseKey,
         CreateCollectionRequest request,
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
@@ -243,95 +246,32 @@ public sealed partial class DocumentEngine
         return validated switch
         {
             SchemaValidationError err => new EngineValidationFailure(err.Message),
-            CollectionDefinition schema => await CommitCreateCollectionAsync(conn, schema, cancellationToken).ConfigureAwait(false),
+            CollectionDefinition schema => await CommitCreateCollectionAsync(conn, databaseKey, schema, cancellationToken).ConfigureAwait(false),
         };
-    }
-
-    private readonly union CollectionDdlOutcome(IReadOnlyList<string>, SchemaValidationError);
-
-    private static CollectionDdlOutcome BuildCollectionDdl(CollectionDefinition schema)
-    {
-        var statements = new List<string>(schema.Indexes.Count + 2);
-        var tableError = SchemaCompiler.BuildCreateTableSql(schema) switch
-        {
-            DdlSql ddl => AddStatement(statements, ddl.Sql),
-            SchemaValidationError err => err,
-        };
-        if (tableError is { } failedTable)
-        {
-            return failedTable;
-        }
-
-        statements.Add(SchemaCompiler.BuildCreateFtsSql(schema.Name));
-
-        for (var i = 0; i < schema.Indexes.Count; i++)
-        {
-            var indexError = SchemaCompiler.BuildCreateIndexSql(schema, schema.Indexes[i]) switch
-            {
-                DdlSql ddl => AddStatement(statements, ddl.Sql),
-                SchemaValidationError err => err,
-            };
-            if (indexError is { } failedIndex)
-            {
-                return failedIndex;
-            }
-        }
-
-        return statements;
-    }
-
-    private static SchemaValidationError? AddStatement(List<string> statements, string sql)
-    {
-        statements.Add(sql);
-        return null;
     }
 
     private async ValueTask<CreateCollectionOutcome> CommitCreateCollectionAsync(
         SqliteConnection conn,
+        string databaseKey,
         CollectionDefinition schema,
-        CancellationToken cancellationToken)
-    {
-        var ddlOutcome = BuildCollectionDdl(schema);
-        return ddlOutcome switch
-        {
-            SchemaValidationError err => new EngineValidationFailure(err.Message),
-            IReadOnlyList<string> statements => await CommitCreateCollectionStatementsAsync(conn, schema, statements, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<CreateCollectionOutcome> CommitCreateCollectionStatementsAsync(
-        SqliteConnection conn,
-        CollectionDefinition schema,
-        IReadOnlyList<string> statements,
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
 
-        for (var i = 0; i < statements.Count; i++)
-        {
-            var executed = await SqliteAdapter.ExecuteAsync(conn, tx, statements[i], [], cancellationToken).ConfigureAwait(false);
-            if (MapCreateCollectionError(executed) is { } ddlErr)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return ddlErr;
-            }
-        }
-
-        var json = EngineJson.SerializeSchema(schema);
-        var insertMeta = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            "INSERT INTO _ts_collections (name, definition, created_at, updated_at) VALUES (@name, @def, @now, @now);",
-            [("@name", schema.Name), ("@def", json), ("@now", now)],
-            cancellationToken).ConfigureAwait(false);
-        if (MapCreateCollectionError(insertMeta) is { } metaErr)
+        var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, cancellationToken).ConfigureAwait(false);
+        if (MapCreateCollectionError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return metaErr;
+            return ddlErr;
         }
 
-        var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+        var commit = await CommitWithOpLogAsync(
+            conn,
+            tx,
+            databaseKey,
+            [new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, EngineJson.SerializeSchema(schema))],
+            cancellationToken).ConfigureAwait(false);
         return commit switch
         {
             int => schema,
@@ -345,6 +285,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<AlterCollectionOutcome> RunAddFieldAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         FieldDefinition field,
         CancellationToken cancellationToken)
@@ -355,13 +296,14 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteAddFieldAsync(conn, collectionName, field, existing, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> existing => await ExecuteAddFieldAsync(conn, databaseKey, collectionName, field, existing, cancellationToken).ConfigureAwait(false),
             };
         }
     }
 
     private async ValueTask<AlterCollectionOutcome> ExecuteAddFieldAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         FieldDefinition field,
         Dictionary<string, CollectionDefinition> existing,
@@ -395,117 +337,46 @@ public sealed partial class DocumentEngine
         return validated switch
         {
             SchemaValidationError err => new EngineValidationFailure(err.Message),
-            CollectionDefinition updated => await CommitAddFieldAsync(conn, updated, field, cancellationToken).ConfigureAwait(false),
+            CollectionDefinition updated => await CommitAddFieldAsync(conn, databaseKey, updated, field, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<AlterCollectionOutcome> CommitAddFieldAsync(
         SqliteConnection conn,
+        string databaseKey,
         CollectionDefinition updated,
         FieldDefinition field,
-        CancellationToken cancellationToken)
-    {
-        var alterOutcome = SchemaCompiler.BuildAddColumnSql(updated.Name, field);
-        return alterOutcome switch
-        {
-            SchemaValidationError err => new EngineValidationFailure(err.Message),
-            DdlSql alter => await CommitAddFieldStatementsAsync(conn, updated, field, alter.Sql, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<AlterCollectionOutcome> CommitAddFieldStatementsAsync(
-        SqliteConnection conn,
-        CollectionDefinition updated,
-        FieldDefinition field,
-        string alterSql,
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
-
-        var alter = await SqliteAdapter.ExecuteAsync(conn, tx, alterSql, [], cancellationToken).ConfigureAwait(false);
-        if (MapAlterError(alter) is { } alterErr)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return alterErr;
-        }
-
-        if (updated.Mode == CollectionMode.Hybrid)
-        {
-            var backfill = await BackfillHybridFieldAsync(conn, tx, updated.Name, field, cancellationToken).ConfigureAwait(false);
-            if (backfill is { } backfillErr)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return backfillErr;
-            }
-        }
-
-        if (field.Unique)
-        {
-            var uniqueIndex = await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildUniqueFieldIndexSql(updated.Name, field), [], cancellationToken).ConfigureAwait(false);
-            if (MapAlterError(uniqueIndex) is { } uniqueErr)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return uniqueErr;
-            }
-        }
-
-        return await CommitSchemaMetaAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async ValueTask<AlterCollectionOutcome?> BackfillHybridFieldAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string collectionName,
-        FieldDefinition field,
-        CancellationToken cancellationToken)
-    {
-        IReadOnlyList<(string Name, object? Value)> pathParam = [("@path", $"$.{field.Name}")];
-        var typeCheck = await SqliteAdapter.ScalarAsync(
+        var ddl = await ApplyAddFieldDdlAsync(conn, tx, updated, field, now, cancellationToken).ConfigureAwait(false);
+        return await CommitSchemaChangeAsync(
             conn,
             tx,
-            SchemaCompiler.BuildHybridBackfillTypeCheckSql(collectionName, field),
-            pathParam,
+            databaseKey,
+            updated,
+            ddl,
+            new PendingOp(OpLogKinds.CollectionAddField, updated.Name, null, EngineJson.SerializeCollectionAddField(new CollectionAddFieldPayload(updated.Name, field))),
             cancellationToken).ConfigureAwait(false);
-
-        return typeCheck switch
-        {
-            SqliteScalarValue sv when ToInt64(sv.Value) > 0 => (AlterCollectionOutcome?)new EngineValidationFailure(
-                $"{ToInt64(sv.Value)} existing document(s) store '{field.Name}' with a value incompatible with type {field.Type}."),
-            SqliteScalarValue => MapAlterError(await SqliteAdapter.ExecuteAsync(
-                conn,
-                tx,
-                SchemaCompiler.BuildHybridBackfillSql(collectionName, field),
-                pathParam,
-                cancellationToken).ConfigureAwait(false)),
-            SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-            SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
     }
 
-    private static async ValueTask<AlterCollectionOutcome> CommitSchemaMetaAsync(
+    private async ValueTask<AlterCollectionOutcome> CommitSchemaChangeAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        string databaseKey,
         CollectionDefinition updated,
-        string now,
+        SchemaDdlOutcome ddl,
+        PendingOp op,
         CancellationToken cancellationToken)
     {
-        var updateMeta = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            "UPDATE _ts_collections SET definition = @def, updated_at = @now WHERE name = @name;",
-            [("@name", updated.Name), ("@def", EngineJson.SerializeSchema(updated)), ("@now", now)],
-            cancellationToken).ConfigureAwait(false);
-        if (MapAlterError(updateMeta) is { } metaErr)
+        if (MapAlterError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return metaErr;
+            return ddlErr;
         }
 
-        var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+        var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [op], cancellationToken).ConfigureAwait(false);
         return commit switch
         {
             int => updated,
@@ -519,6 +390,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<AlterCollectionOutcome> RunAddRelationAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         RelationDefinition relation,
         CancellationToken cancellationToken)
@@ -529,13 +401,14 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteAddRelationAsync(conn, collectionName, relation, existing, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> existing => await ExecuteAddRelationAsync(conn, databaseKey, collectionName, relation, existing, cancellationToken).ConfigureAwait(false),
             };
         }
     }
 
     private async ValueTask<AlterCollectionOutcome> ExecuteAddRelationAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         RelationDefinition relation,
         Dictionary<string, CollectionDefinition> existing,
@@ -561,22 +434,33 @@ public sealed partial class DocumentEngine
         return validated switch
         {
             SchemaValidationError err => new EngineValidationFailure(err.Message),
-            CollectionDefinition updated => await CommitRelationAsync(conn, updated, cancellationToken).ConfigureAwait(false),
+            CollectionDefinition updated => await CommitRelationAsync(conn, databaseKey, updated, relation, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<AlterCollectionOutcome> CommitRelationAsync(
         SqliteConnection conn,
+        string databaseKey,
         CollectionDefinition updated,
+        RelationDefinition relation,
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
-        return await CommitSchemaMetaAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyAddRelationDdlAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
+        return await CommitSchemaChangeAsync(
+            conn,
+            tx,
+            databaseKey,
+            updated,
+            ddl,
+            new PendingOp(OpLogKinds.CollectionAddRelation, updated.Name, null, EngineJson.SerializeCollectionAddRelation(new CollectionAddRelationPayload(updated.Name, relation))),
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<AlterCollectionOutcome> RunCreateIndexAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         CreateIndexRequest request,
         CancellationToken cancellationToken)
@@ -587,13 +471,14 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteCreateIndexAsync(conn, collectionName, request, existing, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> existing => await ExecuteCreateIndexAsync(conn, databaseKey, collectionName, request, existing, cancellationToken).ConfigureAwait(false),
             };
         }
     }
 
     private async ValueTask<AlterCollectionOutcome> ExecuteCreateIndexAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         CreateIndexRequest request,
         Dictionary<string, CollectionDefinition> existing,
@@ -616,45 +501,33 @@ public sealed partial class DocumentEngine
         return validated switch
         {
             SchemaValidationError err => new EngineValidationFailure(err.Message),
-            CollectionDefinition updated => await CommitCreateIndexAsync(conn, updated, nextIndex, cancellationToken).ConfigureAwait(false),
+            CollectionDefinition updated => await CommitCreateIndexAsync(conn, databaseKey, updated, nextIndex, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<AlterCollectionOutcome> CommitCreateIndexAsync(
         SqliteConnection conn,
+        string databaseKey,
         CollectionDefinition updated,
         IndexDefinition index,
         CancellationToken cancellationToken)
     {
-        var indexOutcome = SchemaCompiler.BuildCreateIndexSql(updated, index);
-        return indexOutcome switch
-        {
-            SchemaValidationError err => new EngineValidationFailure(err.Message),
-            DdlSql ddl => await CommitCreateIndexStatementAsync(conn, updated, ddl.Sql, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<AlterCollectionOutcome> CommitCreateIndexStatementAsync(
-        SqliteConnection conn,
-        CollectionDefinition updated,
-        string indexSql,
-        CancellationToken cancellationToken)
-    {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
-
-        var createIdx = await SqliteAdapter.ExecuteAsync(conn, tx, indexSql, [], cancellationToken).ConfigureAwait(false);
-        if (MapAlterError(createIdx) is { } idxErr)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return idxErr;
-        }
-
-        return await CommitSchemaMetaAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyCreateIndexDdlAsync(conn, tx, updated, index, now, cancellationToken).ConfigureAwait(false);
+        return await CommitSchemaChangeAsync(
+            conn,
+            tx,
+            databaseKey,
+            updated,
+            ddl,
+            new PendingOp(OpLogKinds.IndexCreate, updated.Name, null, EngineJson.SerializeIndexCreate(new IndexCreatePayload(updated.Name, index))),
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<DropIndexOutcome> RunDropIndexAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         string indexName,
         CancellationToken cancellationToken)
@@ -665,13 +538,14 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteDropIndexAsync(conn, collectionName, indexName, existing, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> existing => await ExecuteDropIndexAsync(conn, databaseKey, collectionName, indexName, existing, cancellationToken).ConfigureAwait(false),
             };
         }
     }
 
     private async ValueTask<DropIndexOutcome> ExecuteDropIndexAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         string indexName,
         Dictionary<string, CollectionDefinition> existing,
@@ -692,26 +566,19 @@ public sealed partial class DocumentEngine
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
 
-        var drop = await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropIndexSql(collectionName, indexName), [], cancellationToken).ConfigureAwait(false);
-        if (drop is not int)
+        var ddl = await ApplyDropIndexDdlAsync(conn, tx, updated, indexName, now, cancellationToken).ConfigureAwait(false);
+        if (MapDropIndexError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new StorageFailure("Failed to drop index.");
+            return ddlErr;
         }
 
-        var updateMeta = await SqliteAdapter.ExecuteAsync(
+        var commit = await CommitWithOpLogAsync(
             conn,
             tx,
-            "UPDATE _ts_collections SET definition = @def, updated_at = @now WHERE name = @name;",
-            [("@name", updated.Name), ("@def", EngineJson.SerializeSchema(updated)), ("@now", now)],
+            databaseKey,
+            [new PendingOp(OpLogKinds.IndexDrop, collectionName, null, EngineJson.SerializeIndexDrop(new IndexDropPayload(collectionName, indexName)))],
             cancellationToken).ConfigureAwait(false);
-        if (updateMeta is not int)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new StorageFailure("Failed to update collection schema.");
-        }
-
-        var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
             int => new IndexDeleted(collectionName, indexName),
@@ -723,8 +590,9 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<DropCollectionOutcome> RunDropCollectionAsync(
+    private async ValueTask<DropCollectionOutcome> RunDropCollectionAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         CancellationToken cancellationToken)
     {
@@ -734,13 +602,14 @@ public sealed partial class DocumentEngine
             return loaded switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> existing => await ExecuteDropCollectionAsync(conn, collectionName, existing, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> existing => await ExecuteDropCollectionAsync(conn, databaseKey, collectionName, existing, cancellationToken).ConfigureAwait(false),
             };
         }
     }
 
-    private static async ValueTask<DropCollectionOutcome> ExecuteDropCollectionAsync(
+    private async ValueTask<DropCollectionOutcome> ExecuteDropCollectionAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
@@ -768,52 +637,34 @@ public sealed partial class DocumentEngine
 
         await using var tx = conn.BeginTransaction();
 
-        var dropTable = await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropTableSql(collectionName), [], cancellationToken).ConfigureAwait(false);
-        if (dropTable is SqliteForeignKeyViolation fk)
+        var ddl = await ApplyDropCollectionDdlAsync(conn, tx, collectionName, cancellationToken).ConfigureAwait(false);
+        if (MapDropCollectionError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new ForeignKeyFailure(fk.Detail);
-        }
-        if (dropTable is not int)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new StorageFailure("Failed to drop collection table.");
+            return ddlErr;
         }
 
-        var dropFts = await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(collectionName), [], cancellationToken).ConfigureAwait(false);
-        if (dropFts is not int)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new StorageFailure("Failed to drop search index.");
-        }
-
-        var delMeta = await SqliteAdapter.ExecuteAsync(
+        var commit = await CommitWithOpLogAsync(
             conn,
             tx,
-            "DELETE FROM _ts_collections WHERE name = @name;",
-            [("@name", collectionName)],
+            databaseKey,
+            [new PendingOp(OpLogKinds.CollectionDrop, collectionName, null, EngineJson.SerializeCollectionDrop(new CollectionDropPayload(collectionName)))],
             cancellationToken).ConfigureAwait(false);
-        if (delMeta is not int)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new StorageFailure("Failed to remove collection metadata.");
-        }
-
-        var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
             int => new CollectionDeleted(collectionName),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
-            SqliteForeignKeyViolation fk2 => new ForeignKeyFailure(fk2.Detail),
+            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    private static CreateCollectionOutcome? MapCreateCollectionError(SqliteWriteOutcome outcome) => outcome switch
+    private static CreateCollectionOutcome? MapCreateCollectionError(SchemaDdlOutcome outcome) => outcome switch
     {
         int => null,
+        SchemaValidationError err => new EngineValidationFailure(err.Message),
         SqliteUniqueViolation u => new EngineValidationFailure(u.Detail),
         SqliteForeignKeyViolation fk => new EngineValidationFailure(fk.Detail),
         SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
@@ -821,12 +672,33 @@ public sealed partial class DocumentEngine
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
-    private static AlterCollectionOutcome? MapAlterError(SqliteWriteOutcome outcome) => outcome switch
+    private static AlterCollectionOutcome? MapAlterError(SchemaDdlOutcome outcome) => outcome switch
     {
         int => null,
+        SchemaValidationError err => new EngineValidationFailure(err.Message),
         SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
         SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
         SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
+
+    private static DropIndexOutcome? MapDropIndexError(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => null,
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
+
+    private static DropCollectionOutcome? MapDropCollectionError(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => null,
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
         SqliteBusy b => new StorageFailure(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };

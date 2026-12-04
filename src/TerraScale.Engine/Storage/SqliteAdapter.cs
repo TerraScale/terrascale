@@ -40,6 +40,20 @@ public readonly union SqliteOpenOutcome(
     SqliteBusy,
     SqliteStorageFailure);
 
+public readonly record struct SqliteBackupCompleted(string FilePath, long SizeBytes);
+
+public readonly union SqliteBackupOutcome(
+    SqliteBackupCompleted,
+    SqliteBusy,
+    SqliteStorageFailure);
+
+public readonly record struct SqliteRestoreCompleted(string TargetPath);
+
+public readonly union SqliteRestoreOutcome(
+    SqliteRestoreCompleted,
+    SqliteBusy,
+    SqliteStorageFailure);
+
 internal static class SqliteAdapter
 {
     private const int SqliteBusyCode = 5;
@@ -180,6 +194,106 @@ internal static class SqliteAdapter
         {
         }
         catch (InvalidOperationException)
+        {
+        }
+    }
+
+    public static async ValueTask<SqliteBackupOutcome> BackupToFileAsync(
+        SqliteConnection source,
+        string destinationPath,
+        CancellationToken cancellationToken)
+    {
+        var fullPath = Path.GetFullPath(destinationPath);
+        var tempPath = $"{fullPath}.tmp";
+        try
+        {
+            if (Path.GetDirectoryName(fullPath) is { Length: > 0 } directory)
+            {
+                Directory.CreateDirectory(directory);
+            }
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+
+            await using (var destination = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate)))
+            {
+                await destination.OpenAsync(cancellationToken).ConfigureAwait(false);
+                source.BackupDatabase(destination);
+                using var pragma = destination.CreateCommand();
+                pragma.CommandText = "PRAGMA journal_mode = DELETE;";
+                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(tempPath, fullPath, overwrite: true);
+            return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            DeleteQuietly(tempPath);
+            return new SqliteBusy(ex.Message);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            DeleteQuietly(tempPath);
+            return new SqliteStorageFailure(ex.Message);
+        }
+    }
+
+    public static async ValueTask<SqliteRestoreOutcome> RestoreFromFileAsync(
+        string sourceSnapshotPath,
+        string targetDbPath,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(sourceSnapshotPath))
+        {
+            return new SqliteStorageFailure($"Snapshot file '{sourceSnapshotPath}' does not exist.");
+        }
+
+        try
+        {
+            SqliteConnection.ClearAllPools();
+            await using (var source = new SqliteConnection(BuildDirectConnectionString(sourceSnapshotPath, SqliteOpenMode.ReadOnly)))
+            {
+                await using var target = new SqliteConnection(BuildDirectConnectionString(targetDbPath, SqliteOpenMode.ReadWriteCreate));
+                await source.OpenAsync(cancellationToken).ConfigureAwait(false);
+                await target.OpenAsync(cancellationToken).ConfigureAwait(false);
+                using var pragma = target.CreateCommand();
+                pragma.CommandText = "PRAGMA busy_timeout = 5000;";
+                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                source.BackupDatabase(target);
+            }
+            SqliteConnection.ClearAllPools();
+            return new SqliteRestoreCompleted(targetDbPath);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            return new SqliteBusy(ex.Message);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+    }
+
+    private static string BuildDirectConnectionString(string path, SqliteOpenMode mode) =>
+        new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = mode,
+            Pooling = false,
+        }.ToString();
+
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
         {
         }
     }

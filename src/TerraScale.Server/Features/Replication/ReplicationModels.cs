@@ -1,0 +1,47 @@
+using TerraScale.Engine.Replication;
+
+namespace TerraScale.Server.Features.Replication;
+
+public sealed record PeerDescriptor(string Node, string Region, string Url);
+
+public sealed record PeerSyncState(
+    string Node,
+    string Region,
+    string Url,
+    bool Reachable,
+    DateTimeOffset? LastSuccessAt,
+    string? LastError);
+
+public sealed record ReplicationStatusResponse(
+    string Node,
+    string Region,
+    long CurrentHlc,
+    IReadOnlyList<PeerSyncState> Peers,
+    IReadOnlyList<DatabaseReplicationSummary> Databases);
+
+public sealed record ReplicationPullResponse(
+    string Node,
+    string DatabaseKey,
+    long HighWaterSeq,
+    long MaxHlc,
+    bool HasMore,
+    IReadOnlyList<OpLogEntry> Entries);
+
+public sealed record ReplicationPushRequest(
+    string SourceNode,
+    string DatabaseKey,
+    IReadOnlyList<OpLogEntry> Entries);
+
+public sealed record ReplicationPushResponse(
+    string Node,
+    string DatabaseKey,
+    int Applied,
+    int Duplicates,
+    int Superseded,
+    int Deferred,
+    long LocalHighWaterSeq,
+    long MaxHlc);
+
+public sealed record PeersFileDocument(IReadOnlyList<PeerDescriptor>? Peers);
+
+public sealed record ReplicationError(string Code, string Message);

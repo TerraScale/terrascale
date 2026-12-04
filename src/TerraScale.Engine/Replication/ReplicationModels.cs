@@ -1,0 +1,154 @@
+using System.Globalization;
+using System.Text.Json;
+using TerraScale.Engine.Schema;
+
+namespace TerraScale.Engine.Replication;
+
+public static class OpLogKinds
+{
+    public const string CollectionCreate = "col_create";
+    public const string CollectionAddField = "col_add_field";
+    public const string CollectionAddRelation = "col_add_relation";
+    public const string IndexCreate = "idx_create";
+    public const string IndexDrop = "idx_drop";
+    public const string CollectionDrop = "col_drop";
+    public const string DocumentInsert = "doc_insert";
+    public const string DocumentUpdate = "doc_update";
+    public const string DocumentUpsert = "doc_upsert";
+    public const string DocumentDelete = "doc_delete";
+}
+
+public sealed record OpLogEntry(
+    long Seq,
+    string OpId,
+    string OriginNode,
+    long Hlc,
+    string Kind,
+    string Collection,
+    string? DocId,
+    string Payload,
+    string CreatedAt);
+
+public sealed record CommittedOpBatch(
+    string DatabaseKey,
+    IReadOnlyList<OpLogEntry> Entries);
+
+public sealed record PeerCursor(
+    string PeerNode,
+    long LastSeq,
+    string UpdatedAt);
+
+public sealed record DatabaseReplicationSummary(
+    string DatabaseKey,
+    long LastSeq,
+    long MaxHlc,
+    IReadOnlyList<PeerCursor> PeerCursors);
+
+public sealed record DocumentSnapshotPayload(
+    string Id,
+    string CreatedAt,
+    string UpdatedAt,
+    IReadOnlyDictionary<string, JsonElement> Data);
+
+public sealed record CollectionAddFieldPayload(string Collection, FieldDefinition Field);
+
+public sealed record CollectionAddRelationPayload(string Collection, RelationDefinition Relation);
+
+public sealed record IndexCreatePayload(string Collection, IndexDefinition Index);
+
+public sealed record IndexDropPayload(string Collection, string IndexName);
+
+public sealed record CollectionDropPayload(string Collection);
+
+public sealed record DocumentDeletePayload(string Id);
+
+public readonly record struct CausalBookmark(string OriginNode, long Seq, long Hlc)
+{
+    public string Format() => $"{OriginNode}:{Seq}:{Hlc}";
+
+    public static bool TryParse(string? raw, out CausalBookmark bookmark)
+    {
+        bookmark = default;
+        if (string.IsNullOrEmpty(raw))
+        {
+            return false;
+        }
+
+        var hlcSeparator = raw.LastIndexOf(':');
+        if (hlcSeparator <= 0)
+        {
+            return false;
+        }
+
+        var seqSeparator = raw.LastIndexOf(':', hlcSeparator - 1);
+        if (seqSeparator <= 0)
+        {
+            return false;
+        }
+
+        var origin = raw[..seqSeparator];
+        if (string.IsNullOrWhiteSpace(origin))
+        {
+            return false;
+        }
+
+        if (!long.TryParse(raw.AsSpan(seqSeparator + 1, hlcSeparator - seqSeparator - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var seq) || seq < 0)
+        {
+            return false;
+        }
+
+        if (!long.TryParse(raw.AsSpan(hlcSeparator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var hlc) || hlc < 0)
+        {
+            return false;
+        }
+
+        bookmark = new CausalBookmark(origin, seq, hlc);
+        return true;
+    }
+}
+
+public readonly record struct RemoteOpApplied(string OpId, long LocalSeq, long Hlc);
+
+public readonly record struct RemoteOpDuplicate(string OpId);
+
+public readonly record struct RemoteOpSuperseded(string OpId, long LocalSeq, long ExistingHlc, string ExistingOrigin);
+
+public readonly record struct RemoteOpDeferred(string OpId, string Reason);
+
+public readonly record struct RemoteOpInvalid(string OpId, string Reason);
+
+public readonly union ApplyRemoteOpOutcome(
+    RemoteOpApplied,
+    RemoteOpDuplicate,
+    RemoteOpSuperseded,
+    RemoteOpDeferred,
+    RemoteOpInvalid,
+    StorageFailure);
+
+public sealed record ApplyRemoteBatchResult(
+    int AppliedCount,
+    int DuplicateCount,
+    int SupersededCount,
+    int DeferredCount,
+    long LastProcessedSourceSeq,
+    IReadOnlyList<OpLogEntry> AppliedEntries);
+
+public readonly union ApplyRemoteBatchOutcome(ApplyRemoteBatchResult, StorageFailure);
+
+public readonly union ReadOpLogOutcome(IReadOnlyList<OpLogEntry>, StorageFailure);
+
+public readonly union PeerCursorOutcome(long, StorageFailure);
+
+public readonly union DatabaseSummaryOutcome(DatabaseReplicationSummary, StorageFailure);
+
+public readonly record struct SnapshotExported(string FilePath, long SizeBytes, long LastSeq, long MaxHlc);
+
+public readonly record struct SnapshotNotFound(string DatabaseKey);
+
+public readonly union ExportSnapshotOutcome(SnapshotExported, SnapshotNotFound, StorageFailure);
+
+public readonly record struct SnapshotImported(string DatabaseKey, long LastSeq, long MaxHlc);
+
+public readonly union ImportSnapshotOutcome(SnapshotImported, StorageFailure);
+
+public readonly union CheckWatermarkOutcome(bool, StorageFailure);

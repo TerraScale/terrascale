@@ -5,6 +5,7 @@ using TerraScale.Server;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 var config = ServerConfig.FromEnvironment();
@@ -23,7 +24,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 builder.Services.AddSingleton(config);
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node));
 builder.Services.AddSingleton<CryptoService>();
 builder.Services.AddSingleton<SystemStore>();
 builder.Services.AddSingleton<FileBlobStore>();
@@ -36,6 +37,7 @@ builder.Services.AddSingleton<BillingStore>();
 builder.Services.AddSingleton<StripeAdapter>();
 
 builder.Services.AddHttpClient();
+builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleEndpoints(options =>
 {
     options.Title = "TerraScale";
@@ -62,6 +64,7 @@ if (InitializeFailure(oidcKeyOutcome) is { } oidcKeyFailure)
 
 await app.Services.GetRequiredService<BillingStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
+app.UseTerraScaleReplication();
 app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();
 

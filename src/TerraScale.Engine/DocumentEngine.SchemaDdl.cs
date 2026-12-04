@@ -1,0 +1,289 @@
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public sealed partial class DocumentEngine
+{
+    internal readonly union SchemaDdlOutcome(
+        int,
+        SchemaValidationError,
+        SqliteUniqueViolation,
+        SqliteForeignKeyViolation,
+        SqliteConstraintViolation,
+        SqliteBusy,
+        SqliteStorageFailure);
+
+    internal readonly union CollectionDdlOutcome(IReadOnlyList<string>, SchemaValidationError);
+
+    internal static CollectionDdlOutcome BuildCollectionDdl(CollectionDefinition schema)
+    {
+        var statements = new List<string>(schema.Indexes.Count + 2);
+        var tableError = SchemaCompiler.BuildCreateTableSql(schema) switch
+        {
+            DdlSql ddl => AddStatement(statements, ddl.Sql),
+            SchemaValidationError err => err,
+        };
+        if (tableError is { } failedTable)
+        {
+            return failedTable;
+        }
+
+        statements.Add(SchemaCompiler.BuildCreateFtsSql(schema.Name));
+
+        for (var i = 0; i < schema.Indexes.Count; i++)
+        {
+            var indexError = SchemaCompiler.BuildCreateIndexSql(schema, schema.Indexes[i]) switch
+            {
+                DdlSql ddl => AddStatement(statements, ddl.Sql),
+                SchemaValidationError err => err,
+            };
+            if (indexError is { } failedIndex)
+            {
+                return failedIndex;
+            }
+        }
+
+        return statements;
+    }
+
+    private static SchemaValidationError? AddStatement(List<string> statements, string sql)
+    {
+        statements.Add(sql);
+        return null;
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyCreateCollectionDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var ddl = BuildCollectionDdl(schema);
+        return ddl switch
+        {
+            SchemaValidationError err => err,
+            IReadOnlyList<string> statements => FromWrite(await RunWriteStepsAsync(
+                [
+                    .. statements.Select(sql => (Func<ValueTask<SqliteWriteOutcome>>)(() => SqliteAdapter.ExecuteAsync(conn, tx, sql, [], cancellationToken))),
+                    () => SqliteAdapter.ExecuteAsync(
+                        conn,
+                        tx,
+                        "INSERT INTO _ts_collections (name, definition, created_at, updated_at) VALUES (@name, @def, @now, @now);",
+                        [("@name", schema.Name), ("@def", EngineJson.SerializeSchema(schema)), ("@now", now)],
+                        cancellationToken),
+                ],
+                0).ConfigureAwait(false)),
+        };
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyAddFieldDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        FieldDefinition field,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var alterOutcome = SchemaCompiler.BuildAddColumnSql(updated.Name, field);
+        return alterOutcome switch
+        {
+            SchemaValidationError err => err,
+            DdlSql alter => await ApplyAddFieldStatementsAsync(conn, tx, updated, field, alter.Sql, now, cancellationToken).ConfigureAwait(false),
+        };
+    }
+
+    private static async ValueTask<SchemaDdlOutcome> ApplyAddFieldStatementsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        FieldDefinition field,
+        string alterSql,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var altered = await SqliteAdapter.ExecuteAsync(conn, tx, alterSql, [], cancellationToken).ConfigureAwait(false);
+        return altered switch
+        {
+            int => await BackfillAndFinishAddFieldAsync(conn, tx, updated, field, now, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<SchemaDdlOutcome> BackfillAndFinishAddFieldAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        FieldDefinition field,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var backfilled = updated.Mode == CollectionMode.Hybrid
+            ? await BackfillHybridFieldAsync(conn, tx, updated.Name, field, cancellationToken).ConfigureAwait(false)
+            : 0;
+        return backfilled switch
+        {
+            int => FromWrite(await RunWriteStepsAsync(
+                field.Unique
+                    ?
+                    [
+                        () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildUniqueFieldIndexSql(updated.Name, field), [], cancellationToken),
+                        () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
+                    ]
+                    : [() => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken)],
+                0).ConfigureAwait(false)),
+            SchemaValidationError err => err,
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<SchemaDdlOutcome> BackfillHybridFieldAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string collectionName,
+        FieldDefinition field,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<(string Name, object? Value)> pathParam = [("@path", $"$.{field.Name}")];
+        var typeCheck = await SqliteAdapter.ScalarAsync(
+            conn,
+            tx,
+            SchemaCompiler.BuildHybridBackfillTypeCheckSql(collectionName, field),
+            pathParam,
+            cancellationToken).ConfigureAwait(false);
+
+        return typeCheck switch
+        {
+            SqliteScalarValue sv when ToInt64(sv.Value) > 0 => new SchemaValidationError(
+                $"{ToInt64(sv.Value)} existing document(s) store '{field.Name}' with a value incompatible with type {field.Type}."),
+            SqliteScalarValue => FromWrite(await SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                SchemaCompiler.BuildHybridBackfillSql(collectionName, field),
+                pathParam,
+                cancellationToken).ConfigureAwait(false)),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyAddRelationDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        string now,
+        CancellationToken cancellationToken) =>
+        FromWrite(await UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false));
+
+    internal static async ValueTask<SchemaDdlOutcome> ApplyCreateIndexDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        IndexDefinition index,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var indexOutcome = SchemaCompiler.BuildCreateIndexSql(updated, index);
+        return indexOutcome switch
+        {
+            SchemaValidationError err => err,
+            DdlSql ddl => FromWrite(await RunWriteStepsAsync(
+                [
+                    () => SqliteAdapter.ExecuteAsync(conn, tx, ddl.Sql, [], cancellationToken),
+                    () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
+                ],
+                0).ConfigureAwait(false)),
+        };
+    }
+
+    internal static ValueTask<SqliteWriteOutcome> ApplyDropIndexDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        string indexName,
+        string now,
+        CancellationToken cancellationToken) =>
+        RunWriteStepsAsync(
+            [
+                () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropIndexSql(updated.Name, indexName), [], cancellationToken),
+                () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
+            ],
+            0);
+
+    internal static ValueTask<SqliteWriteOutcome> ApplyDropCollectionDdlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string collectionName,
+        CancellationToken cancellationToken) =>
+        RunWriteStepsAsync(
+            [
+                () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropTableSql(collectionName), [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(collectionName), [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(
+                    conn,
+                    tx,
+                    "DELETE FROM _ts_collections WHERE name = @name;",
+                    [("@name", collectionName)],
+                    cancellationToken),
+                () => OpLogWriter.ClearDocVersionsAsync(conn, tx, collectionName, cancellationToken),
+            ],
+            0);
+
+    internal static async ValueTask<SqliteWriteOutcome> RunWriteStepsAsync(
+        IReadOnlyList<Func<ValueTask<SqliteWriteOutcome>>> steps,
+        int index)
+    {
+        if (index >= steps.Count)
+        {
+            return 0;
+        }
+
+        var outcome = await steps[index]().ConfigureAwait(false);
+        return outcome switch
+        {
+            int => await RunWriteStepsAsync(steps, index + 1).ConfigureAwait(false),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private static ValueTask<SqliteWriteOutcome> UpdateCollectionMetaAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        string now,
+        CancellationToken cancellationToken) =>
+        SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            "UPDATE _ts_collections SET definition = @def, updated_at = @now WHERE name = @name;",
+            [("@name", updated.Name), ("@def", EngineJson.SerializeSchema(updated)), ("@now", now)],
+            cancellationToken);
+
+    private static SchemaDdlOutcome FromWrite(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int rows => rows,
+        SqliteUniqueViolation u => u,
+        SqliteForeignKeyViolation fk => fk,
+        SqliteConstraintViolation c => c,
+        SqliteBusy b => b,
+        SqliteStorageFailure f => f,
+    };
+}
