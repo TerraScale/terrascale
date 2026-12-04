@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -10,11 +12,43 @@ namespace TerraScale.Endpoints;
 
 internal static class EndpointJson
 {
+    private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> Fallbacks = [];
+
     internal static JsonTypeInfo<TRequest> GetRequestTypeInfo<TRequest>(IServiceProvider services) =>
         GetTypeInfo<TRequest>(services);
 
     internal static JsonTypeInfo<T> GetTypeInfo<T>(IServiceProvider services) =>
-        GetSerializerOptions(services).GetTypeInfo<T>();
+        (JsonTypeInfo<T>)GetTypeInfo(GetSerializerOptions(services), typeof(T));
+
+    internal static JsonTypeInfo GetTypeInfo(JsonSerializerOptions options, Type type) =>
+        options.TryGetTypeInfo(type, out var registered) ? registered : WithReflection(options).GetTypeInfo(type);
+
+    internal static JsonSerializerOptions GetSerializerOptions(IServiceProvider services) =>
+        services.GetRequiredService<IOptions<JsonOptions>>().Value.SerializerOptions;
+
+    internal static void EnsureResolvers(JsonSerializerOptions options)
+    {
+        var chain = options.TypeInfoResolverChain;
+        if (!chain.Contains(ProblemJsonContext.Default))
+        {
+            chain.Add(ProblemJsonContext.Default);
+        }
+
+        if (!chain.Any(static resolver => resolver is DefaultJsonTypeInfoResolver))
+        {
+            chain.Add(CreateReflectionResolver());
+        }
+    }
+
+    private static JsonSerializerOptions WithReflection(JsonSerializerOptions options) =>
+        Fallbacks.GetValue(options, static source => new JsonSerializerOptions(source)
+        {
+            TypeInfoResolver = JsonTypeInfoResolver.Combine(source.TypeInfoResolver, CreateReflectionResolver()),
+        });
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Reflection metadata only serves types no registered JsonTypeInfo resolver supplies; TerraScale hosts run on the JIT runtime.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Reflection metadata only serves types no registered JsonTypeInfo resolver supplies; Native AOT hosts register every contract.")]
+    private static DefaultJsonTypeInfoResolver CreateReflectionResolver() => new();
 
     internal static (JsonTypeInfo<TResponse>? TypeInfo, IUnionResponseWriter<TResponse>? UnionWriter, IReadOnlyList<(Type? Type, int StatusCode, string? ContentType)>? UnionProduces)
         ResolveResponse<TResponse>(IServiceProvider services)
@@ -110,15 +144,24 @@ internal static class EndpointJson
             return unionWriter.WriteAsync(context, response);
         }
 
-        return response switch
+        if (response is IResult result)
         {
-            IResult result => result.ExecuteAsync(context),
-            string text => WriteTextAsync(context, text),
-            null when typeInfo is null => throw new InvalidOperationException("An endpoint returning IResult or string must not return null."),
-            _ => typeInfo is not null
-                ? context.Response.WriteAsJsonAsync(response, typeInfo, contentType: null)
-                : throw new InvalidOperationException("No response serializer is available for this endpoint."),
-        };
+            return result.ExecuteAsync(context);
+        }
+
+        if (response is string text)
+        {
+            return WriteTextAsync(context, text);
+        }
+
+        if (typeInfo is null)
+        {
+            throw new InvalidOperationException(response is null
+                ? "An endpoint returning IResult or string must not return null."
+                : "No response serializer is available for this endpoint.");
+        }
+
+        return context.Response.WriteAsJsonAsync(response, typeInfo, contentType: null);
     }
 
     internal static Task WriteTextAsync(HttpContext context, string text)
@@ -126,11 +169,9 @@ internal static class EndpointJson
         context.Response.ContentType ??= "text/plain; charset=utf-8";
         return context.Response.WriteAsync(text);
     }
-
-    private static JsonSerializerOptions GetSerializerOptions(IServiceProvider services) =>
-        services.GetRequiredService<IOptions<JsonOptions>>().Value.SerializerOptions;
 }
 
 [JsonSerializable(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails))]
 [JsonSerializable(typeof(HttpValidationProblemDetails))]
+[JsonSerializable(typeof(ApiErrorBody))]
 internal sealed partial class ProblemJsonContext : JsonSerializerContext;

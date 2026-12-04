@@ -18,7 +18,7 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor UnsupportedUnion = new(
         id: "TSE003",
         title: "Partial union cannot receive generated forwarding",
-        messageFormat: "Partial union '{0}' must be a non-generic, top-level, public or internal union with at least one case to receive generated forwarding",
+        messageFormat: "Partial union '{0}' must be a top-level, public or internal union with at least one case, and a generic union needs distinct named case types, to receive generated forwarding",
         category: "TerraScale.Endpoints",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -68,12 +68,16 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
             return null;
         }
 
+        var caseTypes = UnionSymbols.CaseTypes(type);
         var cases = UnionSymbols.Cases(type);
         var supported = type.ContainingType is null
-            && type.TypeParameters.Length == 0
             && type.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal
-            && !cases.IsEmpty;
+            && !cases.IsEmpty
+            && (type.TypeParameters.Length == 0 || CannotUnify(caseTypes));
         var name = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var typeParameters = type.TypeParameters.Length == 0
+            ? string.Empty
+            : "<" + string.Join(", ", type.TypeParameters.Select(static parameter => parameter.Name)) + ">";
         return new UnionModel(
             type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : null,
             type.Name,
@@ -81,7 +85,23 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
             type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal",
             cases,
             type.ToDisplayString(),
-            supported ? null : LocationInfo.From(syntax.Node.GetLocation()));
+            supported ? null : LocationInfo.From(syntax.Node.GetLocation()),
+            typeParameters,
+            type.MetadataName.Replace('`', '_'));
+    }
+
+    private static bool CannotUnify(ImmutableArray<ITypeSymbol> caseTypes)
+    {
+        var definitions = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var caseType in caseTypes)
+        {
+            if (caseType is not INamedTypeSymbol named || !definitions.Add(named.OriginalDefinition))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string Emit(UnionModel union)
@@ -89,13 +109,14 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         var source = new StringBuilder();
         var self = union.FullyQualifiedName;
         var cases = union.Cases;
+        var generic = union.TypeParameters.Length > 0;
         source.Append("#nullable enable\n\n");
         if (union.Namespace is { } ns)
         {
             source.Append("namespace ").Append(ns).Append("\n{\n");
         }
 
-        source.Append("readonly partial union ").Append(union.Name).Append(" :");
+        source.Append("readonly partial union ").Append(union.Name).Append(union.TypeParameters).Append(" :");
         for (var c = 0; c < cases.Length; c++)
         {
             source.Append(c == 0 ? "\n    " : ",\n    ").Append(UnionFrom).Append(self).Append(", ").Append(cases[c]).Append('>');
@@ -108,12 +129,33 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
                 .Append(">.FromCase(").Append(item).Append(" value) => new(value);\n");
         }
 
-        source.Append("}\n\n[global::System.CodeDom.Compiler.GeneratedCode(\"TerraScale.Endpoints.Generators\", \"3.0.0\")]\n")
-            .Append(union.Accessibility).Append(" static class ").Append(union.Name).Append("Forwarding\n{\n")
-            .Append("    extension(").Append(self).Append(" source)\n    {\n")
-            .Append("        public TDest Forward<TDest>()\n");
+        if (generic)
+        {
+            AppendMembers(source, cases, "this");
+            source.Append("}\n");
+        }
+        else
+        {
+            source.Append("}\n\n[global::System.CodeDom.Compiler.GeneratedCode(\"TerraScale.Endpoints.Generators\", \"4.0.0\")]\n")
+                .Append(union.Accessibility).Append(" static class ").Append(union.Name).Append("Forwarding\n{\n")
+                .Append("    extension(").Append(self).Append(" source)\n    {\n");
+            AppendMembers(source, cases, "source");
+            source.Append("    }\n}\n");
+        }
+
+        if (union.Namespace is not null)
+        {
+            source.Append("}\n");
+        }
+
+        return source.ToString();
+    }
+
+    private static void AppendMembers(StringBuilder source, ImmutableArray<string> cases, string receiver)
+    {
+        source.Append("\n        public TDest Forward<TDest>()\n");
         AppendConstraints(source, cases, -1);
-        source.Append("            => source switch\n            {\n");
+        source.Append("            => ").Append(receiver).Append(" switch\n            {\n");
         for (var c = 0; c < cases.Length; c++)
         {
             AppendPick(source, cases[c], false);
@@ -125,21 +167,13 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         {
             source.Append("\n        public TDest Map<TDest>(global::System.Func<").Append(cases[mapped]).Append(", TDest> map)\n");
             AppendConstraints(source, cases, mapped);
-            AppendMapBody(source, cases, mapped, false);
+            AppendMapBody(source, cases, mapped, false, receiver);
 
             source.Append("\n        public ").Append(ValueTaskOf).Append("TDest> MapAsync<TDest>(global::System.Func<")
                 .Append(cases[mapped]).Append(", ").Append(ValueTaskOf).Append("TDest>> map)\n");
             AppendConstraints(source, cases, mapped);
-            AppendMapBody(source, cases, mapped, true);
+            AppendMapBody(source, cases, mapped, true, receiver);
         }
-
-        source.Append("    }\n}\n");
-        if (union.Namespace is not null)
-        {
-            source.Append("}\n");
-        }
-
-        return source.ToString();
     }
 
     private static void AppendConstraints(StringBuilder source, ImmutableArray<string> cases, int skipped)
@@ -159,9 +193,9 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         source.Append('\n');
     }
 
-    private static void AppendMapBody(StringBuilder source, ImmutableArray<string> cases, int mapped, bool async)
+    private static void AppendMapBody(StringBuilder source, ImmutableArray<string> cases, int mapped, bool async, string receiver)
     {
-        source.Append("        {\n            global::System.ArgumentNullException.ThrowIfNull(map);\n            return source switch\n            {\n");
+        source.Append("        {\n            global::System.ArgumentNullException.ThrowIfNull(map);\n            return ").Append(receiver).Append(" switch\n            {\n");
         for (var c = 0; c < cases.Length; c++)
         {
             if (c == mapped)
@@ -196,9 +230,11 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
         string Accessibility,
         ImmutableArray<string> Cases,
         string DisplayName,
-        LocationInfo? Problem)
+        LocationInfo? Problem,
+        string TypeParameters,
+        string MetadataName)
     {
-        public string HintName => FullyQualifiedName.Replace("global::", string.Empty) + ".UnionForward.g.cs";
+        public string HintName => (Namespace is null ? string.Empty : Namespace + ".") + MetadataName + ".UnionForward.g.cs";
 
         public bool Equals(UnionModel? other) =>
             other is not null
@@ -208,7 +244,9 @@ public sealed class UnionForwardingGenerator : IIncrementalGenerator
             && string.Equals(Accessibility, other.Accessibility, StringComparison.Ordinal)
             && string.Equals(DisplayName, other.DisplayName, StringComparison.Ordinal)
             && Cases.SequenceEqual(other.Cases, StringComparer.Ordinal)
-            && Equals(Problem, other.Problem);
+            && Equals(Problem, other.Problem)
+            && string.Equals(TypeParameters, other.TypeParameters, StringComparison.Ordinal)
+            && string.Equals(MetadataName, other.MetadataName, StringComparison.Ordinal);
 
         public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(FullyQualifiedName);
     }
@@ -223,9 +261,12 @@ internal static class UnionSymbols
             attr.AttributeClass is { Name: "UnionAttribute" } cls
             && cls.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");
 
-    public static ImmutableArray<string> Cases(INamedTypeSymbol union)
+    public static ImmutableArray<string> Cases(INamedTypeSymbol union) =>
+        CaseTypes(union).Select(static caseType => caseType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).ToImmutableArray();
+
+    public static ImmutableArray<ITypeSymbol> CaseTypes(INamedTypeSymbol union)
     {
-        var cases = ImmutableArray.CreateBuilder<string>();
+        var cases = ImmutableArray.CreateBuilder<ITypeSymbol>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var ctor in union.InstanceConstructors)
         {
@@ -236,10 +277,10 @@ internal static class UnionSymbols
                 continue;
             }
 
-            var formatted = ctor.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            if (seen.Add(formatted))
+            var caseType = ctor.Parameters[0].Type;
+            if (seen.Add(caseType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)))
             {
-                cases.Add(formatted);
+                cases.Add(caseType);
             }
         }
 

@@ -11,6 +11,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
 {
     private const string EndpointInterface = "TerraScale.Endpoints.IEndpoint";
     private const string RegistrationType = "TerraScale.Endpoints.EndpointRegistration";
+    private const string EndpointResponseInterface = "IEndpointResponse`1";
 
     private static readonly DiagnosticDescriptor InaccessibleEndpoint = new(
         id: "TSE001",
@@ -50,7 +51,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
             }
 
             var endpoints = new SortedSet<string>(StringComparer.Ordinal);
-            var unions = new SortedDictionary<string, ImmutableArray<string>>(StringComparer.Ordinal);
+            var unions = new SortedDictionary<string, UnionResponseInfo>(StringComparer.Ordinal);
             foreach (var candidate in found)
             {
                 if (candidate.Problem is { } problem)
@@ -62,7 +63,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
                     endpoints.Add(candidate.FullyQualifiedName);
                     if (candidate.UnionResponse is { } union)
                     {
-                        unions[union.FullyQualifiedName] = union.CaseTypes;
+                        unions[union.FullyQualifiedName] = union;
                     }
                 }
             }
@@ -114,29 +115,64 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
                 continue;
             }
 
-            ITypeSymbol? responseType = current.MetadataName switch
-            {
-                "Endpoint`2" when current.TypeArguments.Length == 2 => current.TypeArguments[1],
-                "EndpointWithoutRequest`1" when current.TypeArguments.Length == 1 => current.TypeArguments[0],
-                _ => null,
-            };
-
-            if (responseType is not INamedTypeSymbol named || !UnionSymbols.IsUnion(named))
+            var responseType = ResponseTypeOf(current);
+            if (responseType is not INamedTypeSymbol named)
             {
                 return null;
             }
 
-            var cases = UnionSymbols.Cases(named);
-            if (cases.IsEmpty)
+            if (!UnionSymbols.IsUnion(named))
+            {
+                if (!IsEndpointResponse(named))
+                {
+                    return null;
+                }
+
+                var direct = named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                return new UnionResponseInfo(direct, ImmutableArray.Create(direct), ImmutableArray.Create(true), Direct: true);
+            }
+
+            var caseTypes = UnionSymbols.CaseTypes(named);
+            if (caseTypes.IsEmpty)
             {
                 return null;
             }
 
-            return new UnionResponseInfo(named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), cases);
+            var names = ImmutableArray.CreateBuilder<string>(caseTypes.Length);
+            var typed = ImmutableArray.CreateBuilder<bool>(caseTypes.Length);
+            foreach (var caseType in caseTypes)
+            {
+                names.Add(caseType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                typed.Add(IsEndpointResponse(caseType));
+            }
+
+            return new UnionResponseInfo(named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), names.MoveToImmutable(), typed.MoveToImmutable(), Direct: false);
         }
 
         return null;
     }
+
+    private static ITypeSymbol? ResponseTypeOf(INamedTypeSymbol endpointBase)
+    {
+        if (endpointBase.MetadataName == "Endpoint`2" && endpointBase.TypeArguments.Length == 2)
+        {
+            return endpointBase.TypeArguments[1];
+        }
+
+        if (endpointBase.MetadataName == "EndpointWithoutRequest`1" && endpointBase.TypeArguments.Length == 1)
+        {
+            return endpointBase.TypeArguments[0];
+        }
+
+        return null;
+    }
+
+    private static bool IsEndpointResponse(ITypeSymbol caseType) =>
+        caseType.AllInterfaces.Any(candidate =>
+            candidate.MetadataName == EndpointResponseInterface
+            && candidate.ContainingNamespace?.ToDisplayString() == "TerraScale.Endpoints"
+            && candidate.TypeArguments.Length == 1
+            && SymbolEqualityComparer.Default.Equals(candidate.TypeArguments[0], caseType));
 
     private static bool IsGeneric(INamedTypeSymbol type)
     {
@@ -164,7 +200,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
         return true;
     }
 
-    private static string Emit(IEnumerable<string> endpoints, SortedDictionary<string, ImmutableArray<string>> unions)
+    private static string Emit(IEnumerable<string> endpoints, SortedDictionary<string, UnionResponseInfo> unions)
     {
         var source = new StringBuilder();
         source.Append("""
@@ -173,7 +209,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
 
             namespace TerraScale.Endpoints
             {
-                [global::System.CodeDom.Compiler.GeneratedCode("TerraScale.Endpoints.Generators", "3.0.0")]
+                [global::System.CodeDom.Compiler.GeneratedCode("TerraScale.Endpoints.Generators", "4.0.0")]
                 internal static class GeneratedEndpoints
                 {
                     public static global::System.Collections.Generic.IReadOnlyList<global::TerraScale.Endpoints.EndpointRegistration> All { get; } =
@@ -214,7 +250,8 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
         foreach (var entry in unions)
         {
             var unionName = entry.Key;
-            var cases = entry.Value;
+            var cases = entry.Value.CaseTypes;
+            var typed = entry.Value.TypedCases;
             source.Append("\n        private sealed class UnionWriterFactory_")
                 .Append(index)
                 .Append(" : global::TerraScale.Endpoints.IUnionResponseWriterFactory<")
@@ -229,7 +266,7 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
                 .Append("                new Writer(\n");
             for (var c = 0; c < cases.Length; c++)
             {
-                source.Append("                    registry.Resolve<").Append(cases[c]).Append(">(services, addProduces)");
+                source.Append(typed[c] ? "                    registry.ResolveResponse<" : "                    registry.Resolve<").Append(cases[c]).Append(">(services, addProduces)");
                 source.Append(c + 1 < cases.Length ? ",\n" : ");\n\n");
             }
 
@@ -246,8 +283,15 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
             source.Append(unionName).Append(">\n            {\n")
                 .Append("                public global::System.Threading.Tasks.Task WriteAsync(global::Microsoft.AspNetCore.Http.HttpContext context, ")
                 .Append(unionName)
-                .Append(" response) =>\n")
-                .Append("                    response switch\n")
+                .Append(" response) =>\n");
+            if (entry.Value.Direct)
+            {
+                source.Append("                    w0(context, response);\n            }\n        }\n");
+                index++;
+                continue;
+            }
+
+            source.Append("                    response switch\n")
                 .Append("                    {\n");
             for (var c = 0; c < cases.Length; c++)
             {
@@ -270,12 +314,14 @@ public sealed class EndpointRegistrationGenerator : IIncrementalGenerator
         return source.ToString();
     }
 
-    private sealed record UnionResponseInfo(string FullyQualifiedName, ImmutableArray<string> CaseTypes)
+    private sealed record UnionResponseInfo(string FullyQualifiedName, ImmutableArray<string> CaseTypes, ImmutableArray<bool> TypedCases, bool Direct)
     {
         public bool Equals(UnionResponseInfo? other) =>
             other is not null
             && string.Equals(FullyQualifiedName, other.FullyQualifiedName, StringComparison.Ordinal)
-            && CaseTypes.SequenceEqual(other.CaseTypes, StringComparer.Ordinal);
+            && CaseTypes.SequenceEqual(other.CaseTypes, StringComparer.Ordinal)
+            && TypedCases.SequenceEqual(other.TypedCases)
+            && Direct == other.Direct;
 
         public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(FullyQualifiedName);
     }

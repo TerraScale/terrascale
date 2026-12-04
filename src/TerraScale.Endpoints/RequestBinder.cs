@@ -1,31 +1,28 @@
 using System.Buffers;
 using System.ComponentModel.DataAnnotations;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
-using Microsoft.Extensions.Primitives;
 using Microsoft.Extensions.Validation;
 using TerraScale.Endpoints.Binding;
 
 namespace TerraScale.Endpoints;
 
 internal sealed class RequestBinder<TRequest>
+    where TRequest : notnull
 {
     private readonly JsonTypeInfo<TRequest> typeInfo;
     private readonly JsonPropertyInfo[]? properties;
-    private readonly Dictionary<string, JsonPropertyInfo>? exact;
-    private readonly Dictionary<string, JsonPropertyInfo>? folded;
+    private readonly Dictionary<string, ParameterPlan>? exact;
+    private readonly Dictionary<string, ParameterPlan>? folded;
     private readonly HashSet<string>? memberNames;
-    private readonly JsonPropertyInfo[] queryOnly = [];
+    private readonly ParameterPlan[] plans = [];
+    private readonly ParameterPlan[] queryOnly = [];
     private readonly IValidatableTypeInfo? validator;
     private readonly ValidationOptions? validationOptions;
 
@@ -47,8 +44,7 @@ internal sealed class RequestBinder<TRequest>
                     $"{typeof(TRequest).Name}.{unbound.Name} is [QueryOnly] but has no setter, constructor parameter or populated getter to bind it.");
             }
 
-            queryOnly = [.. properties.Where(RequestValues.IsQueryOnly)];
-            if (queryOnly.FirstOrDefault(static property => !RequestValues.CanBindFromString(property)) is { } unbindable)
+            if (properties.FirstOrDefault(static property => RequestValues.IsQueryOnly(property) && !RequestValues.CanBindFromString(property)) is { } unbindable)
             {
                 throw new InvalidOperationException(
                     $"{typeof(TRequest).Name}.{unbindable.Name} is [QueryOnly] but its type {unbindable.PropertyType.Name} cannot bind from a query string.");
@@ -63,12 +59,14 @@ internal sealed class RequestBinder<TRequest>
                 .Select(static group => group.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var property in properties.Where(RequestValues.CanBindFromString))
+            plans = [.. properties.Where(RequestValues.CanBindFromString).Select(static (property, index) => new ParameterPlan(index, property))];
+            queryOnly = [.. plans.Where(static plan => plan.QueryOnly)];
+            foreach (var plan in plans)
             {
-                exact.TryAdd(property.Name, property);
-                if (!ambiguous.Contains(property.Name))
+                exact.TryAdd(plan.Name, plan);
+                if (!ambiguous.Contains(plan.Name))
                 {
-                    folded.TryAdd(property.Name, property);
+                    folded.TryAdd(plan.Name, plan);
                 }
             }
         }
@@ -108,7 +106,7 @@ internal sealed class RequestBinder<TRequest>
         var parameters = CollectParameters(request);
         return hasJson && queryOnly.Length == 0 && parameters is null
             ? EndpointJson.ReadJsonAsync(context, typeInfo, cancellationToken)
-            : MergeAsync(request, hasJson, parameters ?? RequestParameters.Empty, cancellationToken);
+            : MergeAsync(request, hasJson, parameters, cancellationToken);
     }
 
     private async ValueTask<Bound<TRequest>> BindEmptyOrUnsupportedAsync(HttpRequest request, CancellationToken cancellationToken)
@@ -119,7 +117,7 @@ internal sealed class RequestBinder<TRequest>
             return new UnsupportedMediaType("Expected a JSON request body.");
         }
 
-        return await MergeAsync(request, hasJson: false, CollectParameters(request) ?? RequestParameters.Empty, cancellationToken).ConfigureAwait(false);
+        return await MergeAsync(request, hasJson: false, CollectParameters(request), cancellationToken).ConfigureAwait(false);
     }
 
     internal async ValueTask<bool> ValidateAsync(
@@ -190,7 +188,7 @@ internal sealed class RequestBinder<TRequest>
         messages.Add(message);
     }
 
-    private async ValueTask<Bound<TRequest>> MergeAsync(HttpRequest request, bool hasJson, RequestParameters parameters, CancellationToken cancellationToken)
+    private async ValueTask<Bound<TRequest>> MergeAsync(HttpRequest request, bool hasJson, ParameterValues? parameters, CancellationToken cancellationToken)
     {
         var options = typeInfo.Options;
         if (hasJson)
@@ -200,7 +198,6 @@ internal sealed class RequestBinder<TRequest>
             {
                 Validation invalid => invalid,
                 UnsupportedMediaType unsupported => unsupported,
-                null => throw new UnreachableException(),
                 JsonDocument parsed => MergeJson(parsed, parameters, options),
             };
         }
@@ -208,7 +205,7 @@ internal sealed class RequestBinder<TRequest>
         return MergeJson(null, parameters, options);
     }
 
-    private Bound<TRequest> MergeJson(JsonDocument? parsedBody, RequestParameters parameters, JsonSerializerOptions options)
+    private Bound<TRequest> MergeJson(JsonDocument? parsedBody, ParameterValues? parameters, JsonSerializerOptions options)
     {
         var comparison = options.PropertyNameCaseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var buffer = new ArrayBufferWriter<byte>();
@@ -226,23 +223,26 @@ internal sealed class RequestBinder<TRequest>
 
                     foreach (var member in parsedBody.RootElement.EnumerateObject())
                     {
-                        if (!Names(parameters.Route.Keys, member.Name, comparison) && !Names(queryOnly, member.Name, comparison))
+                        if (parameters?.IsRouteBound(member.Name, comparison) != true && !Names(queryOnly, member.Name, comparison))
                         {
                             member.WriteTo(writer);
                         }
                     }
                 }
 
-                foreach (var (property, value) in parameters.Route)
+                if (parameters is not null)
                 {
-                    Write(writer, property, value);
-                }
-
-                foreach (var (property, value) in parameters.Query)
-                {
-                    if (!parameters.Route.ContainsKey(property) && (queryOnly.Contains(property) || !InBody(parsedBody, property.Name, comparison)))
+                    for (var position = 0; position < parameters.Count; position++)
                     {
-                        Write(writer, property, value);
+                        var plan = parameters[position];
+                        if (position < parameters.RouteCount)
+                        {
+                            plan.Write(writer, parameters.ValueOf(plan), fromRoute: true);
+                        }
+                        else if (plan.QueryOnly || !InBody(parsedBody, plan.Name, comparison))
+                        {
+                            plan.Write(writer, parameters.ValueOf(plan), fromRoute: false);
+                        }
                     }
                 }
 
@@ -268,64 +268,32 @@ internal sealed class RequestBinder<TRequest>
         }
     }
 
-    private RequestParameters? CollectParameters(HttpRequest request)
+    private ParameterValues? CollectParameters(HttpRequest request)
     {
-        Dictionary<JsonPropertyInfo, List<string>>? queried = null;
-        if (request.QueryString.HasValue)
-        {
-            foreach (var pair in new QueryStringEnumerable(request.QueryString.Value))
-            {
-                if (TryFind(pair.DecodeName().Span, out var property))
-                {
-                    queried ??= new(ReferenceEqualityComparer.Instance);
-                    if (!queried.TryGetValue(property, out var values))
-                    {
-                        queried[property] = values = [];
-                    }
-
-                    values.Add(pair.DecodeValue().ToString());
-                }
-            }
-        }
-
-        Dictionary<JsonPropertyInfo, JsonNode?>? route = null;
+        ParameterValues? collected = null;
         if (request.HttpContext.Features.Get<IRouteValuesFeature>()?.RouteValues is { Count: > 0 } routeValues)
         {
             foreach (var (key, value) in routeValues)
             {
-                if (TryFind(key, out var property) && !queryOnly.Contains(property))
+                if (TryFind(key, out var plan) && !plan.QueryOnly)
                 {
-                    route ??= new(ReferenceEqualityComparer.Instance);
-                    route[property] = RequestValues.ToJson(property, Convert.ToString(value, CultureInfo.InvariantCulture), fromRoute: true);
+                    (collected ??= new ParameterValues(plans.Length)).SetRoute(plan, Convert.ToString(value, CultureInfo.InvariantCulture));
                 }
             }
         }
 
-        if (queried is null)
+        if (request.QueryString.HasValue)
         {
-            return route is null ? null : new RequestParameters(route, RequestParameters.None);
+            foreach (var pair in new QueryStringEnumerable(request.QueryString.Value))
+            {
+                if (TryFind(pair.DecodeName().Span, out var plan))
+                {
+                    (collected ??= new ParameterValues(plans.Length)).AddQuery(plan, pair.DecodeValue().ToString());
+                }
+            }
         }
 
-        var query = new Dictionary<JsonPropertyInfo, JsonNode?>(queried.Count, ReferenceEqualityComparer.Instance);
-        foreach (var (property, values) in queried)
-        {
-            query[property] = RequestValues.ToJson(property, new StringValues([.. values]), fromRoute: false);
-        }
-
-        return new RequestParameters(route ?? RequestParameters.None, query);
-    }
-
-    private static void Write(Utf8JsonWriter writer, JsonPropertyInfo property, JsonNode? value)
-    {
-        writer.WritePropertyName(property.Name);
-        if (value is null)
-        {
-            writer.WriteNullValue();
-        }
-        else
-        {
-            value.WriteTo(writer);
-        }
+        return collected;
     }
 
     private static bool InBody(JsonDocument? document, string name, StringComparison comparison)
@@ -365,11 +333,11 @@ internal sealed class RequestBinder<TRequest>
         return null;
     }
 
-    private static bool Names(IEnumerable<JsonPropertyInfo> properties, string name, StringComparison comparison)
+    private static bool Names(ParameterPlan[] candidates, string name, StringComparison comparison)
     {
-        foreach (var property in properties)
+        foreach (var plan in candidates)
         {
-            if (string.Equals(property.Name, name, comparison))
+            if (string.Equals(plan.Name, name, comparison))
             {
                 return true;
             }
@@ -458,244 +426,39 @@ internal sealed class RequestBinder<TRequest>
                     || generic == typeof(System.Collections.Concurrent.ConcurrentStack<>)));
     }
 
-    private bool TryFind(string key, [NotNullWhen(true)] out JsonPropertyInfo? property)
+    private bool TryFind(string key, [NotNullWhen(true)] out ParameterPlan? plan)
     {
-        if (exact is not null && exact.TryGetValue(key, out property))
+        if (exact is not null && exact.TryGetValue(key, out plan))
         {
             return true;
         }
 
-        if (folded is not null && folded.TryGetValue(key, out property))
+        if (folded is not null && folded.TryGetValue(key, out plan))
         {
             return true;
         }
 
-        property = null;
+        plan = null;
         return false;
     }
 
-    private bool TryFind(ReadOnlySpan<char> key, [NotNullWhen(true)] out JsonPropertyInfo? property)
+    private bool TryFind(ReadOnlySpan<char> key, [NotNullWhen(true)] out ParameterPlan? plan)
     {
-        if (exact is not null && exact.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(key, out property))
+        if (exact is not null && exact.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(key, out plan))
         {
             return true;
         }
 
-        if (folded is not null && folded.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(key, out property))
+        if (folded is not null && folded.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(key, out plan))
         {
             return true;
         }
 
-        property = null;
+        plan = null;
         return false;
     }
 
     private static bool HasBody(HttpContext context) =>
         context.Request.ContentLength > 0
         || context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true;
-}
-
-internal sealed record RequestParameters(IReadOnlyDictionary<JsonPropertyInfo, JsonNode?> Route, IReadOnlyDictionary<JsonPropertyInfo, JsonNode?> Query)
-{
-    internal static readonly IReadOnlyDictionary<JsonPropertyInfo, JsonNode?> None = new Dictionary<JsonPropertyInfo, JsonNode?>(ReferenceEqualityComparer.Instance);
-
-    internal static readonly RequestParameters Empty = new(None, None);
-}
-
-internal static class RequestValues
-{
-    internal static bool IsQueryOnly(JsonPropertyInfo property) =>
-        property.AttributeProvider?.IsDefined(typeof(QueryOnlyAttribute), inherit: true) == true
-        || property.AssociatedParameter?.AttributeProvider?.IsDefined(typeof(QueryOnlyAttribute), inherit: true) == true;
-
-    internal static bool CanBindFromString(JsonPropertyInfo property)
-    {
-        var options = property.Options;
-        if (property.CustomConverter is not null)
-        {
-            return true;
-        }
-
-        if (IsStructuredNode(property.PropertyType))
-        {
-            return false;
-        }
-
-        if (!options.TryGetTypeInfo(property.PropertyType, out var info))
-        {
-            return true;
-        }
-
-        return info.Kind == JsonTypeInfoKind.None
-            || (info.Kind == JsonTypeInfoKind.Enumerable
-                && info.ElementType is { } elementType
-                && !IsStructuredNode(elementType)
-                && (!options.TryGetTypeInfo(elementType, out var element) || element.Kind == JsonTypeInfoKind.None));
-    }
-
-    private static bool IsStructuredNode(Type type) => type == typeof(JsonObject) || type == typeof(JsonArray);
-
-    internal static JsonNode? ToJson(JsonPropertyInfo property, StringValues values, bool fromRoute)
-    {
-        var type = property.PropertyType;
-        var options = property.Options;
-        var last = values.Count == 0 ? null : values[^1];
-
-        if (property.CustomConverter is { } custom)
-        {
-            return ToScalar(last, type, IsBuiltIn(custom), options, custom);
-        }
-
-        if (!options.TryGetTypeInfo(type, out var info))
-        {
-            return ToScalar(last, type, builtIn: false, options);
-        }
-
-        if (info.Kind != JsonTypeInfoKind.Enumerable || type == typeof(string) || !IsBuiltIn(info.Converter) || info.ElementType is not { } elementType)
-        {
-            return ToScalar(last, type, IsBuiltIn(options, type, info.Converter), options);
-        }
-
-        if (fromRoute && values.Count == 1 && values[0] is { } segment)
-        {
-            values = segment.Split(',');
-        }
-
-        var elementBuiltIn = options.TryGetTypeInfo(elementType, out var element) && IsBuiltIn(options, elementType, element.Converter);
-        var array = new JsonArray();
-        foreach (var value in values)
-        {
-            array.Add((JsonNode?)ToScalar(value, elementType, elementBuiltIn, options));
-        }
-
-        return array;
-    }
-
-    private static bool IsBuiltIn(JsonSerializerOptions options, Type type, JsonConverter converter) =>
-        IsBuiltIn(converter)
-        && (Nullable.GetUnderlyingType(type) is not { } underlying
-            || (options.TryGetTypeInfo(underlying, out var underlyingInfo) && IsBuiltIn(underlyingInfo.Converter)));
-
-    private static bool IsBuiltIn(JsonConverter converter) => converter.GetType().Assembly == typeof(JsonSerializer).Assembly;
-
-    private static JsonValue? ToScalar(string? raw, Type type, bool builtIn, JsonSerializerOptions options, JsonConverter? propertyConverter = null)
-    {
-        if (raw is null)
-        {
-            return null;
-        }
-
-        if (!builtIn)
-        {
-            return JsonValue.Create(raw);
-        }
-
-        var underlying = Nullable.GetUnderlyingType(type);
-        if (underlying is not null && string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
-
-        var target = underlying ?? type;
-        if (target == typeof(bool) && bool.TryParse(raw, out var flag))
-        {
-            return JsonValue.Create(flag);
-        }
-
-        if (target == typeof(Guid) && Guid.TryParse(raw, out var guid))
-        {
-            return JsonValue.Create(guid);
-        }
-
-        if (target.IsEnum)
-        {
-            return ToEnum(raw, target, options, propertyConverter);
-        }
-
-        return ToNumber(raw, target) ?? JsonValue.Create(raw);
-    }
-
-    private static JsonValue ToEnum(string raw, Type type, JsonSerializerOptions options, JsonConverter? propertyConverter)
-    {
-        if (ReadsEnumNames(type, options, propertyConverter))
-        {
-            return JsonValue.Create(raw);
-        }
-
-        if (ToNumber(raw, type) is { } number)
-        {
-            return number;
-        }
-
-        if (!Enum.TryParse(type, raw, ignoreCase: true, out var named))
-        {
-            return JsonValue.Create(raw);
-        }
-
-        var culture = CultureInfo.InvariantCulture;
-        var value = Type.GetTypeCode(type) == TypeCode.UInt64
-            ? Convert.ToUInt64(named, culture).ToString(culture)
-            : Convert.ToInt64(named, culture).ToString(culture);
-        return JsonNode.Parse(value) as JsonValue ?? throw new UnreachableException();
-    }
-
-    private static readonly ConditionalWeakTable<JsonTypeInfo, StrongBox<bool>> EnumContracts = [];
-
-    private static bool ReadsEnumNames(Type type, JsonSerializerOptions options, JsonConverter? propertyConverter)
-    {
-        if (propertyConverter is not null)
-        {
-            for (var converterType = propertyConverter.GetType(); converterType is not null; converterType = converterType.BaseType)
-            {
-                if (converterType == typeof(JsonStringEnumConverter)
-                    || (converterType.IsGenericType && converterType.GetGenericTypeDefinition() == typeof(JsonStringEnumConverter<>)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        if (!options.TryGetTypeInfo(type, out var info) || Enum.GetNames(type) is not [var first, ..])
-        {
-            return false;
-        }
-
-        if (!EnumContracts.TryGetValue(info, out var known))
-        {
-            known = new StrongBox<bool>(JsonSerializer.Serialize(Enum.Parse(type, first), info).StartsWith('"'));
-            EnumContracts.AddOrUpdate(info, known);
-        }
-
-        return known.Value;
-    }
-
-    private static JsonValue? ToNumber(string raw, Type type)
-    {
-        var culture = CultureInfo.InvariantCulture;
-        switch (Type.GetTypeCode(type))
-        {
-            case >= TypeCode.SByte and <= TypeCode.UInt64:
-                return BigInteger.TryParse(raw, NumberStyles.Integer, culture, out var integer) ? Parse(integer.ToString(culture)) : null;
-            case TypeCode.Decimal:
-                return decimal.TryParse(raw, NumberStyles.Float, culture, out var money) ? JsonValue.Create(money) : null;
-            case TypeCode.Single or TypeCode.Double:
-                return double.TryParse(raw, NumberStyles.Float, culture, out var real) && double.IsFinite(real) ? JsonValue.Create(real) : null;
-        }
-
-        if (type == typeof(Int128) || type == typeof(UInt128))
-        {
-            return BigInteger.TryParse(raw, NumberStyles.Integer, culture, out var wide) ? Parse(wide.ToString(culture)) : null;
-        }
-
-        if (type == typeof(Half))
-        {
-            return double.TryParse(raw, NumberStyles.Float, culture, out var half) && double.IsFinite(half) ? JsonValue.Create(half) : null;
-        }
-
-        return null;
-
-        static JsonValue Parse(string canonical) => JsonNode.Parse(canonical) as JsonValue ?? throw new UnreachableException();
-    }
 }

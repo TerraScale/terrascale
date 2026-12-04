@@ -5,7 +5,7 @@ using TerraScale.Endpoints.Binding;
 
 namespace TerraScale.Endpoints;
 
-[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicMethods)]
+[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.NonPublicMethods | DynamicallyAccessedMemberTypes.PublicConstructors)]
 public abstract class EndpointBase : IEndpoint
 {
     private EndpointDefinition? definition;
@@ -71,10 +71,10 @@ public abstract class EndpointBase : IEndpoint
                 $"Endpoint '{endpointType.FullName}' is not registered. Register it with AddTerraScaleEndpoints() before mapping.");
         }
 
-        return MapCore(routes, configured, endpointType);
+        return MapCore(routes, configured, new EndpointActivator(endpointType));
     }
 
-    private protected abstract RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, Type endpointType);
+    private protected abstract RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, EndpointActivator activator);
 
     private protected static Task Reject(HttpContext context, Validation invalid) =>
         TypedResults.Problem(invalid.Message, statusCode: StatusCodes.Status400BadRequest).ExecuteAsync(context);
@@ -85,11 +85,44 @@ public abstract class EndpointBase : IEndpoint
     private protected bool UsesDefaultBinding(Type bindingBase) =>
         GetType().GetMethod("BindAsync", BindingFlags.Instance | BindingFlags.NonPublic, [typeof(CancellationToken)])?.DeclaringType == bindingBase;
 
-    private protected static TEndpoint Activate<TEndpoint>(HttpContext context, Type endpointType)
+    internal void Attach(HttpContext context) => httpContext = context;
+}
+
+internal sealed class EndpointActivator
+{
+    private readonly ObjectFactory? factory;
+    private readonly Type endpointType;
+    private readonly bool disposable;
+    private readonly bool asyncDisposable;
+
+    internal EndpointActivator([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type endpointType)
+    {
+        this.endpointType = endpointType;
+        factory = endpointType.GetConstructors() is [_] ? ActivatorUtilities.CreateFactory(endpointType, Type.EmptyTypes) : null;
+        asyncDisposable = typeof(IAsyncDisposable).IsAssignableFrom(endpointType);
+        disposable = !asyncDisposable && typeof(IDisposable).IsAssignableFrom(endpointType);
+    }
+
+    internal TEndpoint Activate<TEndpoint>(HttpContext context)
         where TEndpoint : EndpointBase
     {
-        var endpoint = (TEndpoint)context.RequestServices.GetRequiredService(endpointType);
-        endpoint.httpContext = context;
+        var endpoint = (TEndpoint)(factory is null ? context.RequestServices.GetRequiredService(endpointType) : Create(context));
+        endpoint.Attach(context);
         return endpoint;
+    }
+
+    private object Create(HttpContext context)
+    {
+        var instance = factory!(context.RequestServices, null);
+        if (asyncDisposable)
+        {
+            context.Response.RegisterForDisposeAsync((IAsyncDisposable)instance);
+        }
+        else if (disposable)
+        {
+            context.Response.RegisterForDispose((IDisposable)instance);
+        }
+
+        return instance;
     }
 }
