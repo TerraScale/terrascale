@@ -70,8 +70,15 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
             return true;
         }
 
+        var requiresHttps = _publicOrigin is { Scheme: "https" };
+        if (requiresHttps && uri.Scheme != "https")
+        {
+            return false;
+        }
+
+        var scheme = requiresHttps ? "https" : request.Scheme;
         return request.Host.HasValue
-            && Uri.TryCreate($"{request.Scheme}://{request.Host.Value}", UriKind.Absolute, out var requestOrigin)
+            && Uri.TryCreate($"{scheme}://{request.Host.Value}", UriKind.Absolute, out var requestOrigin)
             && SameOrigin(uri, requestOrigin);
     }
 

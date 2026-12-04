@@ -6,6 +6,8 @@ namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class SystemStore
 {
+    private const int ProjectDatabasePageSize = 500;
+
     public async ValueTask<ProjectCreateOutcome> CreateProjectAsync(string ownerId, string name, CancellationToken cancellationToken)
     {
         var trimmed = name.Trim();
@@ -71,13 +73,10 @@ public sealed partial class SystemStore
             return bucketFailure;
         }
 
-        var dbs = await ListDatabasesAsync(projectId, cancellationToken);
-        if (dbs is IReadOnlyList<DatabaseInfo> dbList)
+        var dbs = await DeleteProjectDatabaseFilesAsync(projectId, 0, cancellationToken);
+        if (dbs is SystemStorageError databaseFailure)
         {
-            for (var i = 0; i < dbList.Count; i++)
-            {
-                await engine.DeleteDatabaseAsync(ProjectDbKey(projectId, dbList[i].Name), cancellationToken);
-            }
+            return databaseFailure;
         }
         var del = await engine.DeleteDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken);
         return del switch
@@ -241,6 +240,44 @@ public sealed partial class SystemStore
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    private async ValueTask<DeleteRecordOutcome> DeleteProjectDatabaseFilesAsync(string projectId, int offset, CancellationToken cancellationToken)
+    {
+        var res = await engine.QueryAsync(
+            SystemDb,
+            DatabasesCol,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
+                Limit: ProjectDatabasePageSize,
+                Offset: offset),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => await DeleteDatabasePageAsync(projectId, offset, r, cancellationToken),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<DeleteRecordOutcome> DeleteDatabasePageAsync(
+        string projectId,
+        int offset,
+        QueryResponse page,
+        CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < page.Items.Count; i++)
+        {
+            await engine.DeleteDatabaseAsync(ProjectDbKey(projectId, ToDatabaseInfo(page.Items[i]).Name), cancellationToken);
+        }
+
+        var next = offset + page.Items.Count;
+        if (page.Items.Count < ProjectDatabasePageSize || next >= page.Total)
+        {
+            return true;
+        }
+        return await DeleteProjectDatabaseFilesAsync(projectId, next, cancellationToken);
     }
 
     private DeleteRecordOutcome CompleteProjectDeletion(string projectId, BucketListOutcome buckets)

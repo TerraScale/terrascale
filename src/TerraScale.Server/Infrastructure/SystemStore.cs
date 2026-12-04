@@ -168,7 +168,13 @@ public sealed partial class SystemStore(
 
     public async ValueTask<bool> RevokeSessionAsync(string token, CancellationToken cancellationToken)
     {
-        var tokenHash = crypto.HashToken(token);
+        var revoked = await RevokeSessionByHashAsync(crypto.HashToken(token), cancellationToken);
+        var legacyRevoked = await RevokeSessionByHashAsync(crypto.LegacyHashToken(token), cancellationToken);
+        return revoked || legacyRevoked;
+    }
+
+    private async ValueTask<bool> RevokeSessionByHashAsync(string tokenHash, CancellationToken cancellationToken)
+    {
         var found = await engine.QueryAsync(
             SystemDb,
             SessionsCol,

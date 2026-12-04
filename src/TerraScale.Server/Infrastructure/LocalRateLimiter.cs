@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -12,18 +14,21 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
 {
     public const int MaxTrackedClients = 50_000;
 
-    private const string OverflowKey = "\u0000overflow";
     private const string UnknownClientKey = "unknown";
+    private const int Ipv6PrefixBytes = 8;
 
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(30);
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LinkedListNode<Bucket>> _buckets = new(StringComparer.Ordinal);
+    private readonly LinkedList<Bucket> _recency = new();
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
 
-    private sealed class Bucket(DateTimeOffset windowStart)
+    private sealed class Bucket(string key, DateTimeOffset windowStart)
     {
+        public string Key { get; } = key;
+
         public DateTimeOffset WindowStart { get; set; } = windowStart;
 
         public int Count { get; set; }
@@ -53,13 +58,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
                 _nextSweep = now + SweepInterval;
             }
 
-            var key = _buckets.ContainsKey(clientKey) || _buckets.Count < MaxTrackedClients ? clientKey : OverflowKey;
-            if (!_buckets.TryGetValue(key, out var bucket))
-            {
-                bucket = new Bucket(now);
-                _buckets[key] = bucket;
-            }
-
+            var bucket = ResolveBucket(clientKey, now);
             if (now - bucket.WindowStart >= Window)
             {
                 bucket.WindowStart = now;
@@ -86,13 +85,67 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
             return next(context);
         }
 
-        var clientKey = context.Connection.RemoteIpAddress?.ToString() ?? UnknownClientKey;
-        var decision = Acquire(clientKey);
+        var decision = Acquire(ClientKey(context.Connection.RemoteIpAddress));
         return decision switch
         {
             RateLimitAllowed => next(context),
             RateLimitExceeded exceeded => RejectAsync(context, exceeded),
         };
+    }
+
+    public static string ClientKey(IPAddress? address)
+    {
+        if (address is null)
+        {
+            return UnknownClientKey;
+        }
+
+        var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        if (normalized.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return normalized.ToString();
+        }
+
+        Span<byte> bytes = stackalloc byte[16];
+        normalized.TryWriteBytes(bytes, out _);
+        bytes[Ipv6PrefixBytes..].Clear();
+        return $"{new IPAddress(bytes)}/64";
+    }
+
+    private Bucket ResolveBucket(string clientKey, DateTimeOffset now)
+    {
+        if (_buckets.TryGetValue(clientKey, out var existing))
+        {
+            _recency.Remove(existing);
+            _recency.AddLast(existing);
+            return existing.Value;
+        }
+
+        while (_buckets.Count >= MaxTrackedClients && _recency.First is { } oldest)
+        {
+            _recency.RemoveFirst();
+            _buckets.Remove(oldest.Value.Key);
+        }
+
+        var created = _recency.AddLast(new Bucket(clientKey, now));
+        _buckets[clientKey] = created;
+        return created.Value;
+    }
+
+    private void SweepStale(DateTimeOffset now)
+    {
+        var node = _recency.First;
+        while (node is not null)
+        {
+            var next = node.Next;
+            if (now - node.Value.WindowStart >= Window)
+            {
+                _recency.Remove(node);
+                _buckets.Remove(node.Value.Key);
+            }
+
+            node = next;
+        }
     }
 
     public static bool IsLimitedRoute(HttpRequest request)
@@ -110,33 +163,13 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         if (HttpMethods.IsGet(request.Method))
         {
             return PathIs(path, "/oauth/authorize")
+                || PathIs(path, "/oauth/consent")
                 || (path.StartsWith("/auth/social/", StringComparison.OrdinalIgnoreCase)
-                    && path.EndsWith("/start", StringComparison.OrdinalIgnoreCase));
+                    && (path.EndsWith("/start", StringComparison.OrdinalIgnoreCase)
+                        || path.EndsWith("/callback", StringComparison.OrdinalIgnoreCase)));
         }
 
         return false;
-    }
-
-    private void SweepStale(DateTimeOffset now)
-    {
-        List<string>? stale = null;
-        foreach (var (key, bucket) in _buckets)
-        {
-            if (now - bucket.WindowStart >= Window)
-            {
-                (stale ??= []).Add(key);
-            }
-        }
-
-        if (stale is null)
-        {
-            return;
-        }
-
-        foreach (var key in stale)
-        {
-            _buckets.Remove(key);
-        }
     }
 
     private static bool PathIs(string path, string expected) =>

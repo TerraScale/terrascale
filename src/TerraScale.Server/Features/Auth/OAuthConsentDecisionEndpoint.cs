@@ -55,6 +55,10 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
         {
             OAuthConsentPayload when !consentTokens.VerifyCsrf(submitted.RequestToken, sessionToken, submitted.CsrfToken) =>
                 RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "csrf_invalid", "The consent form CSRF token is missing or invalid."),
+            OAuthConsentPayload when submitted.Decision is not (ApproveDecision or DenyDecision) =>
+                Invalid("invalid_request", "decision must be 'approve' or 'deny'."),
+            OAuthConsentPayload payload when !consentTokens.TryConsume(payload) =>
+                Invalid("invalid_request", "The consent request was already used. Start the sign-in again from the application."),
             OAuthConsentPayload payload => await ApplyDecisionAsync(payload, submitted.Decision, cancellationToken),
             OAuthConsentInvalid invalid => Invalid("invalid_request", invalid.Reason),
         };
@@ -62,11 +66,6 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
 
     private async ValueTask<IResult> ApplyDecisionAsync(OAuthConsentPayload payload, string decision, CancellationToken cancellationToken)
     {
-        if (decision is not (ApproveDecision or DenyDecision))
-        {
-            return Invalid("invalid_request", "decision must be 'approve' or 'deny'.");
-        }
-
         var lookup = await authStore.GetOAuthClientByClientIdAsync(payload.ClientId, cancellationToken);
         return lookup switch
         {

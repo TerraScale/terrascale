@@ -1,11 +1,12 @@
 using System.Text;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore, FileBlobStore blobs) : EndpointWithoutRequest<IResult>
+public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore, TieredBlobStore blobs) : EndpointWithoutRequest<IResult>
 {
     private const int MaxFileNameLength = 120;
 
@@ -44,8 +45,8 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
     private async ValueTask<IResult> ReadAsync(string projectId, BucketInfo bucket, string key, CancellationToken cancellationToken)
     {
         var meta = await systemStore.GetObjectMetadataAsync(bucket.Id, key, cancellationToken);
-        var contentType = meta?.ContentType ?? "application/octet-stream";
-        var opened = blobs.OpenRead(projectId, bucket.Name, key);
+        var contentType = ObjectContentTypes.Normalize(meta?.ContentType);
+        var opened = await blobs.OpenReadAsync(projectId, bucket.Name, key, cancellationToken);
         return opened switch
         {
             Stream stream => Download(stream, contentType, key),
@@ -57,11 +58,19 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
 
     private IResult Download(Stream stream, string contentType, string key)
     {
-        var headers = HttpContext.Response.Headers;
-        headers.XContentTypeOptions = "nosniff";
-        headers.ContentSecurityPolicy = "sandbox";
-        headers.ContentDisposition = $"attachment; filename=\"{SafeFileName(key)}\"";
-        return Results.File(stream, contentType);
+        try
+        {
+            var headers = HttpContext.Response.Headers;
+            headers.XContentTypeOptions = "nosniff";
+            headers.ContentSecurityPolicy = "sandbox";
+            headers.ContentDisposition = $"attachment; filename=\"{SafeFileName(key)}\"";
+            return Results.File(stream, contentType);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     public static string SafeFileName(string key)

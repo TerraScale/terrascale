@@ -1,13 +1,15 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Files;
 
 public sealed class DeleteObjectEndpoint(
     RequestAuth auth,
     SystemStore systemStore,
-    FileBlobStore blobs,
+    TieredBlobStore blobs,
     PlatformEventBus events,
     TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
 {
@@ -48,16 +50,23 @@ public sealed class DeleteObjectEndpoint(
         var del = await systemStore.DeleteObjectMetadataAsync(bucket.Id, key, cancellationToken);
         return del switch
         {
-            bool => RemoveDiskAndRespond(projectId, bucket.Name, key),
+            bool => await RemoveBlobAndRespondAsync(projectId, bucket.Name, key, cancellationToken),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", nf.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private IResult RemoveDiskAndRespond(string projectId, string bucketName, string key)
+    private async ValueTask<IResult> RemoveBlobAndRespondAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
     {
-        blobs.DeleteObject(projectId, bucketName, key);
+        var removed = await blobs.DeleteObjectAsync(projectId, bucketName, key, cancellationToken);
         events.Publish(new FileDeletedEvent(projectId, bucketName, key, timeProvider.GetUtcNow()));
-        return Results.Json(new DeletedResponse(key), ServerJson.Options);
+        return removed switch
+        {
+            S3Deleted => Results.Json(new DeletedResponse(key), ServerJson.Options),
+            S3Error error => RequestAuth.ErrorResult(
+                StatusCodes.Status502BadGateway,
+                "object_storage_error",
+                $"Object metadata was deleted but removing the mirrored blob failed: {error.Code}."),
+        };
     }
 }

@@ -33,7 +33,13 @@ public readonly union OAuthConsentVerifyOutcome(OAuthConsentPayload, OAuthConsen
 
 public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config, TimeProvider timeProvider)
 {
+    public const int MaxConsumedTracked = 100_000;
+
     private const int MaxTokenLength = 8192;
+
+    private readonly Lock _consumedGate = new();
+    private readonly Dictionary<string, long> _consumed = new(StringComparer.Ordinal);
+    private readonly PriorityQueue<string, long> _consumedExpiry = new();
 
     public string Issue(OAuthConsentRequestParameters request, string userId, string sessionToken)
     {
@@ -90,8 +96,63 @@ public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config
         {
             return new OAuthConsentInvalid("The consent request belongs to a different session.");
         }
+        if (IsConsumed(payload.Jti))
+        {
+            return new OAuthConsentInvalid("The consent request was already used. Start the sign-in again from the application.");
+        }
 
         return payload;
+    }
+
+    public bool TryConsume(OAuthConsentPayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
+        lock (_consumedGate)
+        {
+            PruneConsumed(now);
+            if (_consumed.ContainsKey(payload.Jti))
+            {
+                return false;
+            }
+
+            while (_consumed.Count >= MaxConsumedTracked && _consumedExpiry.TryDequeue(out var evicted, out _))
+            {
+                _consumed.Remove(evicted);
+            }
+
+            _consumed[payload.Jti] = payload.ExpiresAt;
+            _consumedExpiry.Enqueue(payload.Jti, payload.ExpiresAt);
+            return true;
+        }
+    }
+
+    public int ConsumedTracked
+    {
+        get
+        {
+            lock (_consumedGate)
+            {
+                return _consumed.Count;
+            }
+        }
+    }
+
+    private bool IsConsumed(string jti)
+    {
+        lock (_consumedGate)
+        {
+            return _consumed.TryGetValue(jti, out var expiresAt) && expiresAt > timeProvider.GetUtcNow().ToUnixTimeSeconds();
+        }
+    }
+
+    private void PruneConsumed(long now)
+    {
+        while (_consumedExpiry.TryPeek(out var jti, out var expiresAt) && expiresAt <= now)
+        {
+            _consumedExpiry.Dequeue();
+            _consumed.Remove(jti);
+        }
     }
 
     public string CsrfToken(string consentToken, string sessionToken) =>
