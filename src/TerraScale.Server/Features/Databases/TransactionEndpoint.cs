@@ -1,0 +1,42 @@
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<TransactionRequest, IResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/databases/{database}/transactions");
+        AuthenticateInHandler();
+        Tags("Transactions");
+        Produces<TransactionResponse>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(TransactionRequest request, CancellationToken cancellationToken)
+    {
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await ExecuteAsync(db.EngineKey, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> ExecuteAsync(string dbKey, TransactionRequest request, CancellationToken cancellationToken)
+    {
+        var res = await engine.ExecuteTransactionAsync(dbKey, request, cancellationToken);
+        return res switch
+        {
+            TransactionResponse resp => Results.Json(resp, ServerJsonContext.Default.TransactionResponse),
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+    }
+}

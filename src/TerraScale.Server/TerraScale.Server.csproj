@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>TerraScale.Server</RootNamespace>
+    <AssemblyName>terrascale</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Microsoft.AspNetCore.OpenApi.Generated</InterceptorsNamespaces>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
+    <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../TerraScale.Logging/TerraScale.Logging.csproj" />
+    <ProjectReference Include="../TerraScale.Engine/TerraScale.Engine.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Geralt" />
+    <PackageReference Include="libsodium" />
+    <PackageReference Include="Ulid" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../assets/logos/logo-icon-blue.svg" LogicalName="TerraScale.Server.Assets.logo-icon-blue.svg" />
+    <EmbeddedResource Include="../../assets/logos/logo-terrascale-white.svg" LogicalName="TerraScale.Server.Assets.logo-terrascale-white.svg" />
+  </ItemGroup>
+</Project>

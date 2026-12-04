@@ -1,0 +1,40 @@
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<AggregateRequest, IResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/databases/{database}/collections/{collection}/aggregate");
+        AuthenticateInHandler();
+        Tags("Documents");
+        Produces<AggregateResponse>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(AggregateRequest request, CancellationToken cancellationToken)
+    {
+        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await AggregateAsync(db.EngineKey, collection, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> AggregateAsync(string dbKey, string collection, AggregateRequest request, CancellationToken cancellationToken)
+    {
+        var res = await engine.AggregateAsync(dbKey, collection, request, cancellationToken);
+        return res switch
+        {
+            AggregateResponse resp => Results.Json(resp, ServerJsonContext.Default.AggregateResponse),
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+    }
+}

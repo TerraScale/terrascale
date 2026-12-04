@@ -1,0 +1,42 @@
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Engine.Schema;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<CreateIndexRequest, IResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/databases/{database}/collections/{collection}/indexes");
+        AuthenticateInHandler();
+        Tags("Collections");
+        Produces<CollectionDefinition>(StatusCodes.Status201Created);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CreateIndexRequest request, CancellationToken cancellationToken)
+    {
+        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await CreateAsync(db.EngineKey, collection, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> CreateAsync(string dbKey, string collection, CreateIndexRequest request, CancellationToken cancellationToken)
+    {
+        var res = await engine.CreateIndexAsync(dbKey, collection, request, cancellationToken);
+        return res switch
+        {
+            CollectionDefinition def => Results.Json(def, ServerJsonContext.Default.CollectionDefinition, statusCode: StatusCodes.Status201Created),
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+    }
+}

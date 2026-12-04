@@ -1,0 +1,126 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace TerraScale.Engine.Query;
+
+[JsonConverter(typeof(JsonStringEnumConverter<FilterOperator>))]
+public enum FilterOperator
+{
+    Eq,
+    Neq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    In,
+    Contains,
+    StartsWith,
+    EndsWith,
+    IsNull,
+    And,
+    Or,
+    Not,
+    Relation,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<SortDirection>))]
+public enum SortDirection
+{
+    Asc,
+    Desc,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<AggregateFunction>))]
+public enum AggregateFunction
+{
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+}
+
+public sealed record FilterNode(
+    FilterOperator Op,
+    string? Field = null,
+    JsonElement? Value = null,
+    IReadOnlyList<FilterNode>? Children = null,
+    string? RelationName = null,
+    FilterNode? RelationFilter = null);
+
+public sealed record SortSpec(
+    string Field,
+    SortDirection Direction = SortDirection.Asc);
+
+public sealed record IncludeSpec(
+    string Relation,
+    string? As = null,
+    FilterNode? Where = null,
+    IReadOnlyList<SortSpec>? Sort = null,
+    int? Limit = null,
+    IReadOnlyList<IncludeSpec>? Include = null);
+
+public sealed record QueryRequest(
+    FilterNode? Where = null,
+    IReadOnlyList<SortSpec>? Sort = null,
+    IReadOnlyList<IncludeSpec>? Include = null,
+    IReadOnlyList<string>? Select = null,
+    int Limit = 50,
+    int Offset = 0);
+
+public sealed record AggregateMetric(
+    string As,
+    AggregateFunction Function,
+    string? Field = null);
+
+public sealed record AggregateRequest(
+    FilterNode? Where = null,
+    IReadOnlyList<string>? GroupBy = null,
+    IReadOnlyList<AggregateMetric>? Metrics = null);
+
+public sealed record SearchRequest(
+    string Query,
+    int Limit = 20,
+    int Offset = 0);
+
+[JsonConverter(typeof(JsonStringEnumConverter<TransactionOpKind>))]
+public enum TransactionOpKind
+{
+    Create,
+    Update,
+    Upsert,
+    Delete,
+}
+
+public sealed record TransactionOperation(
+    TransactionOpKind Op,
+    string Collection,
+    string? Id = null,
+    JsonElement? Data = null);
+
+public sealed record TransactionRequest(
+    IReadOnlyList<TransactionOperation> Operations);
+
+public sealed record StoredDocument(
+    string Id,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    IReadOnlyDictionary<string, JsonElement> Data);
+
+public sealed record QueryResponse(
+    IReadOnlyList<StoredDocument> Items,
+    long Total,
+    int Limit,
+    int Offset);
+
+public sealed record AggregateResponse(
+    IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows);
+
+public sealed record TransactionResultItem(
+    TransactionOpKind Op,
+    string Collection,
+    string Id,
+    StoredDocument? Document);
+
+public sealed record TransactionResponse(
+    IReadOnlyList<TransactionResultItem> Results);

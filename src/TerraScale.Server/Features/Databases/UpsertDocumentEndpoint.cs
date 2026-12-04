@@ -1,0 +1,45 @@
+using System.Text.Json;
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<JsonElement, IResult>
+{
+    public override void Configure()
+    {
+        Put("/projects/{projectId}/databases/{database}/collections/{collection}/documents/{id}");
+        AuthenticateInHandler();
+        Tags("Documents");
+        Produces<StoredDocument>(StatusCodes.Status200OK);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(JsonElement request, CancellationToken cancellationToken)
+    {
+        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
+        var id = DatabaseAccess.RouteValue(HttpContext, "id");
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await UpsertAsync(db.EngineKey, collection, id, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> UpsertAsync(string dbKey, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
+    {
+        var res = await engine.UpsertDocumentAsync(dbKey, collection, id, payload, cancellationToken);
+        return res switch
+        {
+            StoredDocument doc => Results.Json(doc, ServerJsonContext.Default.StoredDocument),
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+    }
+}

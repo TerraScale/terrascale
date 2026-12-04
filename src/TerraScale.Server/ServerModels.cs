@@ -1,0 +1,85 @@
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+
+namespace TerraScale.Server;
+
+public sealed record ApiError(string Code, string Message);
+
+public sealed record HealthResponse(string Status, string Region, string Node);
+
+public sealed record DiscoveryResponse(
+    string Service,
+    string Region,
+    string Node,
+    string PublicUrl,
+    IReadOnlyList<RegionPeer> Regions,
+    DiscoveryEndpoints Endpoints);
+
+public sealed record DiscoveryEndpoints(
+    string Auth,
+    string Projects,
+    string Discovery,
+    string Docs,
+    string Dashboard);
+
+public sealed record RegisterRequest(string Email, string Password, string Name);
+
+public sealed record LoginRequest(string Email, string Password);
+
+public sealed record UserInfo(string Id, string Email, string Name, DateTimeOffset CreatedAt);
+
+public sealed record AuthResponse(string Token, UserInfo User);
+
+public sealed record LogoutResponse(bool SignedOut);
+
+public sealed record CreateProjectRequest(string Name);
+
+public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt);
+
+public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items);
+
+public sealed record CreateApiKeyRequest(string Name);
+
+public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string Prefix, DateTimeOffset CreatedAt);
+
+public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
+
+public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items);
+
+public sealed record CreateDatabaseRequest(string Name);
+
+public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
+
+public sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items);
+
+public sealed record CollectionListResponse(IReadOnlyList<CollectionDefinition> Items);
+
+public sealed record CreateBucketRequest(string Name);
+
+public sealed record BucketInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
+
+public sealed record BucketListResponse(IReadOnlyList<BucketInfo> Items);
+
+public sealed record ObjectInfo(
+    string Id,
+    string BucketId,
+    string Key,
+    string ContentType,
+    long SizeBytes,
+    string Sha256,
+    DateTimeOffset UpdatedAt);
+
+public sealed record ObjectListResponse(IReadOnlyList<ObjectInfo> Items);
+
+public sealed record DeletedResponse(string Id, bool Deleted = true);
+
+public sealed record DocumentEnvelope(JsonElement Data);
+
+public readonly record struct AuthenticatedUser(string UserId, string Email, string Name);
+
+public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name);
+
+public readonly record struct UnauthorizedCaller(string Reason);
+
+public readonly union CallerIdentity(AuthenticatedUser, AuthenticatedApiKey, UnauthorizedCaller);
