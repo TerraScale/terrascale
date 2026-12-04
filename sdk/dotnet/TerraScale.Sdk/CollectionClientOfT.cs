@@ -269,7 +269,7 @@ public sealed class CollectionClient<T>
             HttpMethod.Post,
             Untyped.DocumentsPath,
             SdkTransport.Json(document, _typeInfo),
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             stored => SdkTransport.ReadTypedDocument<T, InsertTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
             cancellationToken);
 
@@ -284,7 +284,7 @@ public sealed class CollectionClient<T>
             HttpMethod.Get,
             Untyped.DocumentPath(id, include),
             null,
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             stored => SdkTransport.ReadTypedDocument<T, GetTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
             cancellationToken);
 
@@ -294,7 +294,7 @@ public sealed class CollectionClient<T>
     public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        return SendUpdateAsync(id, SdkTransport.Json(changes, SdkJsonContext.Default.JsonObject), cancellationToken);
+        return SendUpdateAsync(id, SdkTransport.Json(changes, SdkJson.TypeInfo<JsonObject>()), cancellationToken);
     }
 
     public Task<UpsertTypedDocumentOutcome<T>> UpsertAsync(string id, T document, CancellationToken cancellationToken = default) =>
@@ -302,7 +302,7 @@ public sealed class CollectionClient<T>
             HttpMethod.Put,
             Untyped.DocumentPath(id),
             SdkTransport.Json(document, _typeInfo),
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             stored => SdkTransport.ReadTypedDocument<T, UpsertTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
             cancellationToken);
 
@@ -317,8 +317,8 @@ public sealed class CollectionClient<T>
         return Transport.SendJsonAsync<QueryResponse, QueryTypedDocumentsOutcome<T>>(
             HttpMethod.Post,
             Untyped.QueryPath,
-            SdkTransport.Json(request, SdkJsonContext.Default.QueryRequest),
-            SdkJsonContext.Default.QueryResponse,
+            SdkTransport.Json(request, SdkJson.TypeInfo<QueryRequest>()),
+            SdkJson.TypeInfo<QueryResponse>(),
             response => SdkTransport.ReadTypedQuery<T, QueryTypedDocumentsOutcome<T>>(response, _typeInfo, static result => result),
             cancellationToken);
     }
@@ -337,7 +337,7 @@ public sealed class CollectionClient<T>
             HttpMethod.Post,
             Untyped.SearchPath,
             CollectionClient.SearchContent(query, limit, offset),
-            SdkJsonContext.Default.QueryResponse,
+            SdkJson.TypeInfo<QueryResponse>(),
             response => SdkTransport.ReadTypedQuery<T, SearchTypedDocumentsOutcome<T>>(response, _typeInfo, static result => result),
             cancellationToken);
 
@@ -346,7 +346,7 @@ public sealed class CollectionClient<T>
             HttpMethod.Patch,
             Untyped.DocumentPath(id),
             content,
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             stored => SdkTransport.ReadTypedDocument<T, UpdateTypedDocumentOutcome<T>>(stored, _typeInfo, static typed => typed),
             cancellationToken);
 }

@@ -65,7 +65,6 @@ public static class ExplorerHelper
         {
             JsonDocument document => CloneRoot(document),
             InvalidSignalPayload invalid => invalid,
-            null => new InvalidSignalPayload("Missing signals payload."),
         };
     }
 
@@ -81,7 +80,6 @@ public static class ExplorerHelper
         {
             AuthenticatedUser => await AuthorizeAsync(auth, systemStore, context, request, cancellationToken),
             UnauthorizedCaller unauthorized => new ExplorerSignInRequired(unauthorized.Reason),
-            null => new ExplorerSignInRequired("Missing session."),
         };
     }
 
@@ -124,7 +122,6 @@ public static class ExplorerHelper
             SearchRequest search => await RunSearchAsync(engine, scope, search, started, cancellationToken),
             AggregateRequest aggregate => await RunAggregateAsync(engine, scope, aggregate, started, cancellationToken),
             ExplorerInputInvalid invalid => new ExplorerRunFailed(invalid.Message),
-            null => new ExplorerRunFailed("No query to run."),
         };
     }
 
@@ -139,7 +136,6 @@ public static class ExplorerHelper
         ExplorerRunFailed failed => DatastarSse.PatchToastAsync(sse, "error", failed.Message, cancellationToken),
         ExplorerDocumentsView => Task.CompletedTask,
         ExplorerAggregateView => Task.CompletedTask,
-        null => Task.CompletedTask,
     };
 
     public static string Describe(CollectionNotFound notFound) => $"Collection '{notFound.Name}' not found.";
@@ -355,7 +351,6 @@ public static class ExplorerHelper
             AccessDenied denied when denied.StatusCode == StatusCodes.Status401Unauthorized =>
                 new ExplorerSignInRequired(denied.Error.Message),
             AccessDenied denied => new ExplorerRejected(denied.Error.Message),
-            null => new ExplorerSignInRequired("Missing session."),
         };
     }
 
@@ -385,7 +380,6 @@ public static class ExplorerHelper
                 request.Collection),
             SystemNotFound notFound => new ExplorerRejected(notFound.Message),
             SystemStorageError storage => new ExplorerRejected(storage.Message),
-            null => new ExplorerRejected($"Database '{request.Database}' not found."),
         };
     }
 
@@ -397,7 +391,6 @@ public static class ExplorerHelper
             FilterNode node => ComposeQuery(signals, node),
             ExplorerNoFilter => ComposeQuery(signals, null),
             ExplorerInputInvalid invalid => invalid,
-            null => ComposeQuery(signals, null),
         };
     }
 
@@ -472,12 +465,11 @@ public static class ExplorerHelper
                 => scalar,
             JsonElement => StringElement(raw),
             InvalidSignalPayload => StringElement(raw),
-            null => StringElement(raw),
         };
     }
 
     private static JsonElement StringElement(string value) =>
-        JsonSerializer.SerializeToElement(value, EngineJsonContext.Default.String);
+        JsonSerializer.SerializeToElement(value, ServerJson.Options);
 
     private static ExplorerRunRequest BuildAggregate(JsonElement signals)
     {
@@ -518,7 +510,6 @@ public static class ExplorerHelper
             CollectionNotFound notFound => new ExplorerRunFailed(Describe(notFound)),
             EngineValidationFailure validation => new ExplorerRunFailed(validation.Message),
             StorageFailure storage => new ExplorerRunFailed(Describe(storage)),
-            null => new ExplorerRunFailed("The query returned no result."),
         };
     }
 
@@ -537,7 +528,6 @@ public static class ExplorerHelper
             CollectionNotFound notFound => new ExplorerRunFailed(Describe(notFound)),
             EngineValidationFailure validation => new ExplorerRunFailed(validation.Message),
             StorageFailure storage => new ExplorerRunFailed(Describe(storage)),
-            null => new ExplorerRunFailed("The search returned no result."),
         };
     }
 
@@ -556,7 +546,6 @@ public static class ExplorerHelper
             CollectionNotFound notFound => new ExplorerRunFailed(Describe(notFound)),
             EngineValidationFailure validation => new ExplorerRunFailed(validation.Message),
             StorageFailure storage => new ExplorerRunFailed(Describe(storage)),
-            null => new ExplorerRunFailed("The aggregation returned no result."),
         };
     }
 

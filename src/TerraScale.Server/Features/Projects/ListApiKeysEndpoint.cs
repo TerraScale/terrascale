@@ -29,7 +29,7 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
         var res = await systemStore.ListApiKeysAsync(projectId, cancellationToken);
         return res switch
         {
-            IReadOnlyList<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(items), ServerJsonContext.Default.ApiKeyListResponse),
+            IReadOnlyList<ApiKeyInfo> items => Results.Json(new ApiKeyListResponse(items), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

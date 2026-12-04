@@ -117,8 +117,8 @@ public sealed class AuthClient
         _transport.SendJsonAsync<AuthResponse, RegisterOutcome>(
             HttpMethod.Post,
             "auth/register",
-            SdkTransport.Json(new RegisterRequest(email, password, name), SdkJsonContext.Default.RegisterRequest),
-            SdkJsonContext.Default.AuthResponse,
+            SdkTransport.Json(new RegisterRequest(email, password, name), SdkJson.TypeInfo<RegisterRequest>()),
+            SdkJson.TypeInfo<AuthResponse>(),
             static body => body,
             cancellationToken);
 
@@ -126,8 +126,8 @@ public sealed class AuthClient
         _transport.SendJsonAsync<AuthResponse, LoginOutcome>(
             HttpMethod.Post,
             "auth/login",
-            SdkTransport.Json(new LoginRequest(email, password), SdkJsonContext.Default.LoginRequest),
-            SdkJsonContext.Default.AuthResponse,
+            SdkTransport.Json(new LoginRequest(email, password), SdkJson.TypeInfo<LoginRequest>()),
+            SdkJson.TypeInfo<AuthResponse>(),
             static body => body,
             cancellationToken);
 
@@ -136,7 +136,7 @@ public sealed class AuthClient
             HttpMethod.Post,
             "auth/logout",
             null,
-            SdkJsonContext.Default.LogoutResponse,
+            SdkJson.TypeInfo<LogoutResponse>(),
             static body => body,
             cancellationToken);
 
@@ -145,7 +145,7 @@ public sealed class AuthClient
             HttpMethod.Get,
             "auth/me",
             null,
-            SdkJsonContext.Default.UserInfo,
+            SdkJson.TypeInfo<UserInfo>(),
             static body => body,
             cancellationToken);
 }

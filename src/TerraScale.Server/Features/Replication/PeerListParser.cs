@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -84,8 +85,8 @@ public static class PeerListParser
         try
         {
             IReadOnlyList<PeerDescriptor>? raw = json[0] == '['
-                ? JsonSerializer.Deserialize(json, ReplicationJsonContext.Default.ListPeerDescriptor)
-                : JsonSerializer.Deserialize(json, ReplicationJsonContext.Default.PeersFileDocument)?.Peers;
+                ? JsonSerializer.Deserialize<List<PeerDescriptor>>(json, ServerJson.Options)
+                : JsonSerializer.Deserialize<PeersFileDocument>(json, ServerJson.Options)?.Peers;
             var normalized = new List<PeerDescriptor>(raw?.Count ?? 0);
             foreach (var candidate in raw ?? [])
             {

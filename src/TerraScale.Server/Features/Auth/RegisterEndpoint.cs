@@ -30,6 +30,6 @@ public sealed class RegisterEndpoint(SystemStore systemStore) : Endpoint<Registe
     private IResult SignedIn(AuthResponse auth)
     {
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
-        return Results.Json(auth, AuthJsonContext.Default.AuthResponse, statusCode: StatusCodes.Status201Created);
+        return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status201Created);
     }
 }

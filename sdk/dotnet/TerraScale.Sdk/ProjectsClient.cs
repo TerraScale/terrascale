@@ -274,7 +274,7 @@ public sealed class ProjectsClient
             HttpMethod.Get,
             "projects",
             null,
-            SdkJsonContext.Default.ProjectListResponse,
+            SdkJson.TypeInfo<ProjectListResponse>(),
             static body => body.Items,
             cancellationToken);
 
@@ -282,8 +282,8 @@ public sealed class ProjectsClient
         _transport.SendJsonAsync<ProjectInfo, CreateProjectOutcome>(
             HttpMethod.Post,
             "projects",
-            SdkTransport.Json(new CreateProjectRequest(name), SdkJsonContext.Default.CreateProjectRequest),
-            SdkJsonContext.Default.ProjectInfo,
+            SdkTransport.Json(new CreateProjectRequest(name), SdkJson.TypeInfo<CreateProjectRequest>()),
+            SdkJson.TypeInfo<ProjectInfo>(),
             static body => body,
             cancellationToken);
 
@@ -292,7 +292,7 @@ public sealed class ProjectsClient
             HttpMethod.Delete,
             ProjectPath(projectId),
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -301,7 +301,7 @@ public sealed class ProjectsClient
             HttpMethod.Get,
             $"{ProjectPath(projectId)}/keys",
             null,
-            SdkJsonContext.Default.ApiKeyListResponse,
+            SdkJson.TypeInfo<ApiKeyListResponse>(),
             static body => body.Items,
             cancellationToken);
 
@@ -312,8 +312,8 @@ public sealed class ProjectsClient
         _transport.SendJsonAsync<CreatedApiKeyResponse, CreateApiKeyOutcome>(
             HttpMethod.Post,
             $"{ProjectPath(projectId)}/keys",
-            SdkTransport.Json(new CreateApiKeyRequest(name), SdkJsonContext.Default.CreateApiKeyRequest),
-            SdkJsonContext.Default.CreatedApiKeyResponse,
+            SdkTransport.Json(new CreateApiKeyRequest(name), SdkJson.TypeInfo<CreateApiKeyRequest>()),
+            SdkJson.TypeInfo<CreatedApiKeyResponse>(),
             static body => body,
             cancellationToken);
 
@@ -325,7 +325,7 @@ public sealed class ProjectsClient
             HttpMethod.Delete,
             $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}",
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -334,7 +334,7 @@ public sealed class ProjectsClient
             HttpMethod.Get,
             $"{ProjectPath(projectId)}/databases",
             null,
-            SdkJsonContext.Default.DatabaseListResponse,
+            SdkJson.TypeInfo<DatabaseListResponse>(),
             static body => body.Items,
             cancellationToken);
 
@@ -345,8 +345,8 @@ public sealed class ProjectsClient
         _transport.SendJsonAsync<DatabaseInfo, CreateDatabaseOutcome>(
             HttpMethod.Post,
             $"{ProjectPath(projectId)}/databases",
-            SdkTransport.Json(new CreateDatabaseRequest(name), SdkJsonContext.Default.CreateDatabaseRequest),
-            SdkJsonContext.Default.DatabaseInfo,
+            SdkTransport.Json(new CreateDatabaseRequest(name), SdkJson.TypeInfo<CreateDatabaseRequest>()),
+            SdkJson.TypeInfo<DatabaseInfo>(),
             static body => body,
             cancellationToken);
 
@@ -358,7 +358,7 @@ public sealed class ProjectsClient
             HttpMethod.Delete,
             $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(database)}",
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 

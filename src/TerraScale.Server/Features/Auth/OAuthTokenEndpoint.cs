@@ -165,7 +165,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
             refreshToken,
             idToken,
             scope);
-        return Results.Json(response, AuthJsonContext.Default.OAuthTokenResponse);
+        return Results.Json(response, ServerJson.Options);
     }
 
     private bool IsAuthenticated(OAuthClientRecord client, ClientCredentials credentials) =>

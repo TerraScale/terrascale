@@ -32,7 +32,7 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, AuthStore authSto
         return listed switch
         {
             IReadOnlyList<OAuthClientInfo> items =>
-                Results.Json(new OAuthClientListResponse(items), AuthJsonContext.Default.OAuthClientListResponse),
+                Results.Json(new OAuthClientListResponse(items), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

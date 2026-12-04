@@ -30,7 +30,7 @@ public sealed class ListCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEng
         var res = await engine.ListCollectionsAsync(dbKey, cancellationToken);
         return res switch
         {
-            IReadOnlyList<CollectionDefinition> items => Results.Json(new CollectionListResponse(items), ServerJsonContext.Default.CollectionListResponse),
+            IReadOnlyList<CollectionDefinition> items => Results.Json(new CollectionListResponse(items), ServerJson.Options),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
     }

@@ -25,7 +25,6 @@ public sealed class ExplorerPartialEndpoint(RequestAuth auth, SystemStore system
         {
             AuthenticatedUser user => await ResolveProjectAsync(user, cancellationToken),
             UnauthorizedCaller => ExplorerHelper.LoginRedirect(),
-            null => ExplorerHelper.LoginRedirect(),
         };
     }
 
@@ -49,10 +48,6 @@ public sealed class ExplorerPartialEndpoint(RequestAuth auth, SystemStore system
                 string.Empty,
                 string.Empty,
                 ExplorerTemplates.ErrorAlert("Could not load projects", storage.Message)),
-            null => Render(
-                string.Empty,
-                string.Empty,
-                ExplorerTemplates.ErrorAlert("Could not load projects", "The project list was unavailable.")),
         };
     }
 
@@ -64,7 +59,6 @@ public sealed class ExplorerPartialEndpoint(RequestAuth auth, SystemStore system
             AuthorizedProjectAccess granted => await LoadDatabasesAsync(granted.Project.Id, cancellationToken),
             AccessDenied denied when denied.StatusCode == StatusCodes.Status401Unauthorized => ExplorerHelper.LoginRedirect(),
             AccessDenied denied => Render(projectId, string.Empty, ExplorerTemplates.ErrorAlert("Access denied", denied.Error.Message)),
-            null => ExplorerHelper.LoginRedirect(),
         };
     }
 
@@ -83,10 +77,6 @@ public sealed class ExplorerPartialEndpoint(RequestAuth auth, SystemStore system
                 projectId,
                 string.Empty,
                 ExplorerTemplates.ErrorAlert("Could not load databases", storage.Message)),
-            null => Render(
-                projectId,
-                string.Empty,
-                ExplorerTemplates.ErrorAlert("Could not load databases", "The database list was unavailable.")),
         };
     }
 
@@ -115,11 +105,6 @@ public sealed class ExplorerPartialEndpoint(RequestAuth auth, SystemStore system
                 database.Name,
                 ExplorerTemplates.Toolbar(projectId, databases, database.Name, [], null)
                     + ExplorerTemplates.ErrorAlert("Could not load collections", storage.Detail)),
-            null => Render(
-                projectId,
-                database.Name,
-                ExplorerTemplates.Toolbar(projectId, databases, database.Name, [], null)
-                    + ExplorerTemplates.ErrorAlert("Could not load collections", "The collection list was unavailable.")),
         };
     }
 

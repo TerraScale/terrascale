@@ -38,10 +38,10 @@ public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapt
         {
             WebhookApplied applied => Results.Json(
                 new WebhookReceiptResponse(true, applied.EventId, applied.EventType, Duplicate: false),
-                BillingJsonContext.Default.WebhookReceiptResponse),
+                ServerJson.Options),
             WebhookAlreadyProcessed duplicate => Results.Json(
                 new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true),
-                BillingJsonContext.Default.WebhookReceiptResponse),
+                ServerJson.Options),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

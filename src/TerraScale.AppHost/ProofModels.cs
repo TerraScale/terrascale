@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace TerraScale.AppHost;
 
 internal sealed record DirectionalPath(
@@ -116,10 +114,3 @@ internal sealed record ProofReport(
     IReadOnlyList<WanRouteStats> Wan,
     IReadOnlyList<CheckResult> Checks,
     bool Passed);
-
-[JsonSourceGenerationOptions(
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    WriteIndented = true,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
-[JsonSerializable(typeof(ProofReport))]
-internal sealed partial class ProofJsonContext : JsonSerializerContext;

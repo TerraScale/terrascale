@@ -52,7 +52,6 @@ public sealed class WebAssetEndpoint(IWebHostEnvironment environment) : Endpoint
         {
             byte[] bytes => Results.Bytes(bytes, contentType),
             DiskAssetMissing => Results.Bytes(bundled, contentType),
-            null => Results.Bytes(bundled, contentType),
         };
     }
 

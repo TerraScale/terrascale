@@ -132,7 +132,7 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
             cancellationToken);
         return session switch
         {
-            CheckoutSessionResponse created => Results.Json(created, BillingJsonContext.Default.CheckoutSessionResponse),
+            CheckoutSessionResponse created => Results.Json(created, ServerJson.Options),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };

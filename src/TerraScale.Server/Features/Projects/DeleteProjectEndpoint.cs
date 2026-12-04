@@ -30,7 +30,7 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         var res = await systemStore.DeleteProjectAsync(projectId, cancellationToken);
         return res switch
         {
-            bool => Results.Json(new DeletedResponse(projectId), ServerJsonContext.Default.DeletedResponse),
+            bool => Results.Json(new DeletedResponse(projectId), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -32,7 +33,6 @@ public sealed class GetReplicationStatusEndpoint(
         return ReplicationPayloadResult.Create(
             HttpContext,
             status with { Compression = metrics.Summarize() },
-            ReplicationJsonContext.Default.ReplicationStatusResponse,
             ReplicationWireKind.Control,
             metrics);
     }

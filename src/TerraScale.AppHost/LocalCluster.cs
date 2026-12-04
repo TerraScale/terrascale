@@ -236,7 +236,7 @@ internal static class LocalCluster
         if (layout.WanRoutes.Count == 0)
         {
             var shared = layout.Nodes.Select(static n => new PeerFileEntry(n.Node, n.Region, n.ApiUrl.ToString().TrimEnd('/'))).ToList();
-            File.WriteAllText(PeersFile(layout, layout.Nodes[0]), JsonSerializer.Serialize(shared, AppHostJsonContext.Default.ListPeerFileEntry));
+            File.WriteAllText(PeersFile(layout, layout.Nodes[0]), JsonSerializer.Serialize(shared, AppHostJson.Options));
             return;
         }
 
@@ -246,7 +246,7 @@ internal static class LocalCluster
                 .Where(route => string.Equals(route.FromNode, node.Node, StringComparison.Ordinal))
                 .Select(route => new PeerFileEntry(route.ToNode, layout[route.ToNode].Region, $"http://127.0.0.1:{route.ListenPort.ToString(CultureInfo.InvariantCulture)}"))
                 .ToList();
-            File.WriteAllText(PeersFile(layout, node), JsonSerializer.Serialize(entries, AppHostJsonContext.Default.ListPeerFileEntry));
+            File.WriteAllText(PeersFile(layout, node), JsonSerializer.Serialize(entries, AppHostJson.Options));
         }
     }
 

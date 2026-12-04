@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -31,9 +32,9 @@ public sealed class PeerAuth(ReplicationConfig config)
     public static IResult UnauthorizedResult(PeerUnauthorized denied) =>
         Results.Json(
             new ReplicationError("unauthorized", denied.Reason),
-            ReplicationJsonContext.Default.ReplicationError,
+            ServerJson.Options,
             statusCode: StatusCodes.Status401Unauthorized);
 
     public static IResult ErrorResult(int statusCode, string code, string message) =>
-        Results.Json(new ReplicationError(code, message), ReplicationJsonContext.Default.ReplicationError, statusCode: statusCode);
+        Results.Json(new ReplicationError(code, message), ServerJson.Options, statusCode: statusCode);
 }

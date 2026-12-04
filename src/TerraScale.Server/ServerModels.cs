@@ -4,7 +4,7 @@ using TerraScale.Engine.Schema;
 
 namespace TerraScale.Server;
 
-public sealed record ApiError(string Code, string Message);
+public sealed record ApiError(string Code, string Message, string? RequestId = null);
 
 public sealed record HealthResponse(string Status, string Region, string Node);
 

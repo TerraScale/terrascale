@@ -2,6 +2,7 @@ using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -94,5 +95,5 @@ public sealed class PullReplicationOpsEndpoint(
     }
 
     private ReplicationPayloadResult Respond(ReplicationPullResponse response) =>
-        ReplicationPayloadResult.Create(HttpContext, response, ReplicationJsonContext.Default.ReplicationPullResponse, ReplicationWireKind.Pull, metrics);
+        ReplicationPayloadResult.Create(HttpContext, response, ReplicationWireKind.Pull, metrics);
 }

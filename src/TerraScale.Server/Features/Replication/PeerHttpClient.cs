@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using ZstdSharp;
 using TerraScale.Server.Infrastructure;
 
@@ -69,7 +68,7 @@ public sealed class PeerHttpClient : IDisposable
         try
         {
             using var message = CreateRequest(HttpMethod.Post, peer, "internal/replication/push");
-            var json = JsonSerializer.SerializeToUtf8Bytes(request, ReplicationJsonContext.Default.ReplicationPushRequest);
+            var json = JsonSerializer.SerializeToUtf8Bytes(request, ServerJson.Options);
             var compressed = ReplicationCompression.TryCompressSmaller(json, out var payload);
             var content = new ByteArrayContent(payload);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
@@ -89,7 +88,7 @@ public sealed class PeerHttpClient : IDisposable
             var decoded = await DecodeAsync(peer, response, token);
             return decoded switch
             {
-                DecodedPayload body => Receive(body, ReplicationJsonContext.Default.ReplicationPushResponse) is { } parsed ? parsed : EmptyBody(peer, response),
+                DecodedPayload body => Receive<ReplicationPushResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
                 PeerRejected rejected => rejected,
             };
         }
@@ -136,7 +135,7 @@ public sealed class PeerHttpClient : IDisposable
             var decoded = await DecodeAsync(peer, response, token);
             return decoded switch
             {
-                DecodedPayload body => Receive(body, ReplicationJsonContext.Default.ReplicationPullResponse) is { } parsed ? parsed : EmptyBody(peer, response),
+                DecodedPayload body => Receive<ReplicationPullResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
                 PeerRejected rejected => rejected,
             };
         }
@@ -175,7 +174,7 @@ public sealed class PeerHttpClient : IDisposable
             var decoded = await DecodeAsync(peer, response, token);
             return decoded switch
             {
-                DecodedPayload body => Receive(body, ReplicationJsonContext.Default.ReplicationStatusResponse) is { } parsed ? parsed : EmptyBody(peer, response),
+                DecodedPayload body => Receive<ReplicationStatusResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
                 PeerRejected rejected => rejected,
             };
         }
@@ -387,11 +386,11 @@ public sealed class PeerHttpClient : IDisposable
         };
     }
 
-    private T? Receive<T>(DecodedPayload payload, JsonTypeInfo<T> typeInfo)
+    private T? Receive<T>(DecodedPayload payload)
         where T : class
     {
         _metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
-        return JsonSerializer.Deserialize(payload.Body.Span, typeInfo);
+        return JsonSerializer.Deserialize<T>(payload.Body.Span, ServerJson.Options);
     }
 
     private BlobWritten Received(BlobWritten written, CountingStream wire)

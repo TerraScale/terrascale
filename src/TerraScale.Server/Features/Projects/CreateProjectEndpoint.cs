@@ -24,7 +24,6 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
             AuthenticatedUser user => await CreateForOwnerAsync(user.UserId, request.Name, cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required to create projects."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
-            null => throw new UnreachableException(),
         };
     }
 
@@ -33,7 +32,7 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         var res = await systemStore.CreateProjectAsync(ownerId, name, cancellationToken);
         return res switch
         {
-            ProjectInfo p => Results.Json(p, ServerJsonContext.Default.ProjectInfo, statusCode: StatusCodes.Status201Created),
+            ProjectInfo p => Results.Json(p, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),

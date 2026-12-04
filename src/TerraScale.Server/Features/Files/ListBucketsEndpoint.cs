@@ -30,7 +30,7 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStor
         var res = await systemStore.ListBucketsAsync(projectId, cancellationToken);
         return res switch
         {
-            IReadOnlyList<BucketInfo> items => Results.Json(new BucketListResponse(items), ServerJsonContext.Default.BucketListResponse),
+            IReadOnlyList<BucketInfo> items => Results.Json(new BucketListResponse(items), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

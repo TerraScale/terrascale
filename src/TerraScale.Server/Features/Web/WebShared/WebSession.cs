@@ -18,7 +18,6 @@ public static class WebSession
             AuthenticatedUser user => user,
             AuthenticatedApiKey => new UnauthorizedCaller("Dashboard requires a user session."),
             UnauthorizedCaller unauthorized => unauthorized,
-            null => new UnauthorizedCaller("Missing session."),
         };
     }
 

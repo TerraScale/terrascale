@@ -57,7 +57,7 @@ public sealed class RequestAuth(SystemStore systemStore)
     }
 
     public static IResult ErrorResult(int statusCode, string code, string message) =>
-        Results.Json(new ApiError(code, message), ServerJsonContext.Default.ApiError, statusCode: statusCode);
+        Results.Json(new ApiError(code, message), ServerJson.Options, statusCode: statusCode);
 
     public static IResult MapEngineError(CollectionNotFound nf) =>
         ErrorResult(StatusCodes.Status404NotFound, "collection_not_found", $"Collection '{nf.Name}' not found.");

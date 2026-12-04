@@ -33,7 +33,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.UpsertDocumentAsync(dbKey, collection, id, payload, cancellationToken);
         return res switch
         {
-            StoredDocument doc => Results.Json(doc, ServerJsonContext.Default.StoredDocument),
+            StoredDocument doc => Results.Json(doc, ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

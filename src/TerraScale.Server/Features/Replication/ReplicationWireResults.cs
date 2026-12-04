@@ -1,5 +1,5 @@
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -12,11 +12,10 @@ public sealed class ReplicationPayloadResult(
     public static ReplicationPayloadResult Create<T>(
         HttpContext context,
         T value,
-        JsonTypeInfo<T> typeInfo,
         ReplicationWireKind kind,
         ReplicationWireMetrics metrics) =>
         new(
-            JsonSerializer.SerializeToUtf8Bytes(value, typeInfo),
+            JsonSerializer.SerializeToUtf8Bytes(value, ServerJson.Options),
             ReplicationCompression.AcceptsZstd(context.Request.Headers.AcceptEncoding),
             kind,
             metrics);

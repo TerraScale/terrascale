@@ -1,6 +1,6 @@
+using System.Text.Json.Serialization.Metadata;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
-using TerraScale.Logging;
 using TerraScale.Server;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
@@ -11,15 +11,12 @@ using TerraScale.Server.Infrastructure;
 var config = ServerConfig.FromEnvironment();
 
 var builder = WebApplication.CreateSlimBuilder(args);
-builder.Logging.AddTerraScaleLogging("terrascale");
+builder.AddTerraScaleTelemetry(config);
 builder.WebHost.UseUrls($"http://0.0.0.0:{config.Port}");
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
-    options.SerializerOptions.TypeInfoResolverChain.Insert(0, ServerJsonContext.Default);
-    options.SerializerOptions.TypeInfoResolverChain.Insert(1, EngineJsonContext.Default);
-    options.SerializerOptions.TypeInfoResolverChain.Insert(2, AuthJsonContext.Default);
-    options.SerializerOptions.TypeInfoResolverChain.Insert(3, BillingJsonContext.Default);
+    options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
 });
 
 builder.Services.AddSingleton(config);
@@ -64,6 +61,7 @@ if (InitializeFailure(oidcKeyOutcome) is { } oidcKeyFailure)
 
 await app.Services.GetRequiredService<BillingStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
+app.UseTerraScaleTelemetry(config);
 app.UseTerraScaleReplication();
 app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();

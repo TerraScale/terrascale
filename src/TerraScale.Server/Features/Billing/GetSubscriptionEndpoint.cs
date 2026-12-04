@@ -33,7 +33,7 @@ public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billi
         var subscription = await billingStore.GetOrCreateSubscriptionAsync(userId, cancellationToken);
         return subscription switch
         {
-            SubscriptionInfo info => Results.Json(info, BillingJsonContext.Default.SubscriptionInfo),
+            SubscriptionInfo info => Results.Json(info, ServerJson.Options),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

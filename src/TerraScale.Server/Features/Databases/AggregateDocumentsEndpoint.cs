@@ -31,7 +31,7 @@ public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, Document
         var res = await engine.AggregateAsync(dbKey, collection, request, cancellationToken);
         return res switch
         {
-            AggregateResponse resp => Results.Json(resp, ServerJsonContext.Default.AggregateResponse),
+            AggregateResponse resp => Results.Json(resp, ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

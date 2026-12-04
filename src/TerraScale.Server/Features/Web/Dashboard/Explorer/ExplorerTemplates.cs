@@ -167,7 +167,6 @@ public static class ExplorerTemplates
             ExplorerDocumentsView documents => DocumentsResults(scope, documents),
             ExplorerAggregateView aggregate => AggregateResults(aggregate),
             ExplorerRunFailed failed => ErrorAlert("Query failed", failed.Message),
-            null => ErrorAlert("Query failed", "No results were produced."),
         };
         return $"""
             <section id="explorer-results" class="card">
@@ -339,7 +338,6 @@ public static class ExplorerTemplates
             ExplorerDocumentsView documents => documents.Response.Items,
             ExplorerAggregateView => [],
             ExplorerRunFailed => [],
-            null => [],
         };
         foreach (var document in sampled)
         {

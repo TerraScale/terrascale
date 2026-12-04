@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -37,6 +38,6 @@ public sealed class OpenIdConfigurationEndpoint(ServerConfig config) : EndpointW
             GrantTypes,
             CodeChallengeMethods,
             Claims);
-        return ValueTask.FromResult(Results.Json(document, AuthJsonContext.Default.OpenIdConfigurationResponse));
+        return ValueTask.FromResult(Results.Json(document, ServerJson.Options));
     }
 }

@@ -1,0 +1,48 @@
+# TerraScale agent rules
+
+These rules are locked. Every change must satisfy all of them before it is committed.
+
+## Outcomes are exhaustive `readonly union` types
+
+- Model every API error, endpoint outcome, and domain, engine, storage, S3 and SDK result as a C# `readonly union`.
+- Consume unions only through exhaustive `switch` expressions. Never add a `_ =>` discard arm or a redundant `null =>` arm; the compiler must prove every case is handled.
+- Never use exceptions for expected failures. A new failure mode is a new union case, so every caller fails to compile until it handles it.
+
+## .NET 11 JIT and the async runtime
+
+- Target `.NET 11` / C# 15 on the JIT with the runtime-async model. No Native AOT or trimming constraints.
+- Do not write `System.Text.Json` source-generated `*JsonContext` classes. Each layer exposes one shared, cached `JsonSerializerOptions` backed by `DefaultJsonTypeInfoResolver`: `EngineJson.Options`, `ServerJson.Options`, `SdkJson.Options`, `AppHostJson.Options`.
+- ASP.NET Core and `TerraScale.Endpoints` use the default reflection resolver configured in `Program.cs`.
+
+## UI and assets
+
+- Build UI from native `.razor` Blazor SSR components.
+- Serve static files from `wwwroot/` through `MapStaticAssets()`.
+- Never build HTML with C# string templates, and never add asset bundles such as `WebAssetBundle`.
+
+## Dashboard uses the SDK
+
+- `TerraScale.Dashboard` references `TerraScale.Sdk` only. It never references `TerraScale.Engine` directly.
+- The dashboard dogfoods the schema-full collections, relationships, and schemaless documents APIs through the SDK.
+
+## Observability
+
+- Logging uses built-in `Microsoft.Extensions.Logging`: `AddJsonConsole` in production, `AddSimpleConsole` in development, with `[LoggerMessage]` source-generated log methods.
+- Errors and traces go to GlitchTip through `Sentry.AspNetCore`, enabled only when `TS_SENTRY_DSN` or `SENTRY_DSN` is set. Never send PII or secrets.
+- Every response carries `X-Request-ID`. Unhandled exceptions return the standard `ApiError` envelope with `requestId`.
+
+## Code quality and scale
+
+- Zero comments in code, scripts and YAML. The only exception is a `#!/usr/bin/env bash` shebang on line 1.
+- Every `.cs` file is at most 800 lines. Split files with partial classes or focused types.
+- Use concrete DI registrations. Never use `IOptions<T>` for TerraScale configuration.
+- Use `TimeProvider` for time and `System.Threading.Lock` for locking.
+- `TreatWarningsAsErrors=true`. The build must report 0 warnings and 0 errors.
+- Tests are end-to-end against real running services only. No mocks or in-memory fakes.
+- Do not add `.md` files unless the task asks for them.
+
+## Verification
+
+1. `dotnet build TerraScale.slnx -c Release -warnaserror`
+2. `bash scripts/verify.sh --e2e`
+3. `node e2e/replication-journey.mjs`

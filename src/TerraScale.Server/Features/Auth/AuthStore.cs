@@ -200,7 +200,7 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
             writer.WriteString("kid", publicJwk.Kid);
             writer.WriteString("algorithm", publicJwk.Alg);
             writer.WritePropertyName("public_jwk");
-            JsonSerializer.Serialize(writer, publicJwk, AuthJsonContext.Default.JwkKey);
+            JsonSerializer.Serialize(writer, publicJwk, ServerJson.Options);
             writer.WriteString("encrypted_private_pem", encryptedPrivatePem);
             writer.WriteBoolean("active", true);
         });
@@ -488,10 +488,10 @@ public sealed partial class AuthStore(DocumentEngine engine, CryptoService crypt
         new(GetString(doc, "kid"), GetString(doc, "algorithm"), GetString(doc, "encrypted_private_pem"), doc.CreatedAt);
 
     private static FilterNode Eq(string field, string value) =>
-        new(FilterOperator.Eq, field, JsonSerializer.SerializeToElement(value, AuthJsonContext.Default.String));
+        new(FilterOperator.Eq, field, JsonSerializer.SerializeToElement(value, ServerJson.Options));
 
     private static FilterNode Eq(string field, bool value) =>
-        new(FilterOperator.Eq, field, JsonSerializer.SerializeToElement(value, AuthJsonContext.Default.Boolean));
+        new(FilterOperator.Eq, field, JsonSerializer.SerializeToElement(value, ServerJson.Options));
 
     private static string FormatTimestamp(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);

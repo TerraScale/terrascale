@@ -31,7 +31,7 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         var res = await engine.DropIndexAsync(dbKey, collection, index, cancellationToken);
         return res switch
         {
-            IndexDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJsonContext.Default.DeletedResponse),
+            IndexDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

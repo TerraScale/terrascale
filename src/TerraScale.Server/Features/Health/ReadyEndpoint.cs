@@ -23,7 +23,7 @@ public sealed class ReadyEndpoint(ServerConfig config, DocumentEngine engine) : 
         {
             IReadOnlyList<CollectionDefinition> => Results.Json(
                 new HealthResponse("ready", config.Region, config.Node),
-                ServerJsonContext.Default.HealthResponse,
+                ServerJson.Options,
                 statusCode: StatusCodes.Status200OK),
             StorageFailure failure => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "storage_unavailable", failure.Detail),
         };

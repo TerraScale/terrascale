@@ -23,7 +23,6 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
             AuthenticatedUser user => await ListForOwnerAsync(user.UserId, cancellationToken),
             AuthenticatedApiKey key => await SingleProjectForKeyAsync(key.ProjectId, cancellationToken),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
-            null => throw new UnreachableException(),
         };
     }
 
@@ -32,7 +31,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.ListProjectsAsync(ownerId, cancellationToken);
         return res switch
         {
-            IReadOnlyList<ProjectInfo> items => Results.Json(new ProjectListResponse(items), ServerJsonContext.Default.ProjectListResponse),
+            IReadOnlyList<ProjectInfo> items => Results.Json(new ProjectListResponse(items), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
@@ -42,8 +41,8 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.GetProjectAsync(projectId, cancellationToken);
         return res switch
         {
-            ProjectInfo p => Results.Json(new ProjectListResponse([p]), ServerJsonContext.Default.ProjectListResponse),
-            SystemNotFound => Results.Json(new ProjectListResponse([]), ServerJsonContext.Default.ProjectListResponse),
+            ProjectInfo p => Results.Json(new ProjectListResponse([p]), ServerJson.Options),
+            SystemNotFound => Results.Json(new ProjectListResponse([]), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

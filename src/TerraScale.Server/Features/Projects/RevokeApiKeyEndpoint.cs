@@ -30,7 +30,7 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.RevokeApiKeyAsync(projectId, keyId, cancellationToken);
         return res switch
         {
-            bool => Results.Json(new DeletedResponse(keyId), ServerJsonContext.Default.DeletedResponse),
+            bool => Results.Json(new DeletedResponse(keyId), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "key_not_found", nf.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

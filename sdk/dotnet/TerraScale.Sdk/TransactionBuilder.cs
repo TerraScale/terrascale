@@ -17,6 +17,9 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Create(string collection, JsonObject data) => Create(collection, ToElement(data));
 
+    public TransactionBuilder Create<TDocument>(string collection, TDocument data) =>
+        Create(collection, ToElement(data, SdkJson.TypeInfo<TDocument>()));
+
     public TransactionBuilder Create<TDocument>(string collection, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
         Create(collection, ToElement(data, typeInfo));
 
@@ -24,12 +27,18 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Update(string collection, string id, JsonObject data) => Update(collection, id, ToElement(data));
 
+    public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data) =>
+        Update(collection, id, ToElement(data, SdkJson.TypeInfo<TDocument>()));
+
     public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
         Update(collection, id, ToElement(data, typeInfo));
 
     public TransactionBuilder Upsert(string collection, string id, JsonElement data) => Add(TransactionOpKind.Upsert, collection, id, data);
 
     public TransactionBuilder Upsert(string collection, string id, JsonObject data) => Upsert(collection, id, ToElement(data));
+
+    public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data) =>
+        Upsert(collection, id, ToElement(data, SdkJson.TypeInfo<TDocument>()));
 
     public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
         Upsert(collection, id, ToElement(data, typeInfo));
@@ -55,7 +64,7 @@ public sealed class TransactionBuilder
     private static JsonElement ToElement(JsonObject data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return JsonSerializer.SerializeToElement(data, SdkJsonContext.Default.JsonObject);
+        return JsonSerializer.SerializeToElement(data, SdkJson.Options);
     }
 
     private static JsonElement ToElement<TDocument>(TDocument data, JsonTypeInfo<TDocument> typeInfo)

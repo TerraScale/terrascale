@@ -30,7 +30,7 @@ public sealed class DeleteDatabaseEndpoint(RequestAuth auth, SystemStore systemS
         var res = await systemStore.DeleteDatabaseAsync(projectId, database, cancellationToken);
         return res switch
         {
-            bool => Results.Json(new DeletedResponse(database), ServerJsonContext.Default.DeletedResponse),
+            bool => Results.Json(new DeletedResponse(database), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", nf.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

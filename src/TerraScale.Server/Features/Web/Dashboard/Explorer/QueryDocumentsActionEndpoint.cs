@@ -24,7 +24,6 @@ public sealed class QueryDocumentsActionEndpoint(RequestAuth auth, SystemStore s
         {
             JsonElement signals => await ResolveAsync(signals, cancellationToken),
             InvalidSignalPayload invalid => ExplorerHelper.Toast("error", invalid.Message),
-            null => ExplorerHelper.Toast("error", "Missing signals payload."),
         };
     }
 
@@ -41,7 +40,6 @@ public sealed class QueryDocumentsActionEndpoint(RequestAuth auth, SystemStore s
             ExplorerScope resolved => await RunAsync(resolved, signals, cancellationToken),
             ExplorerSignInRequired => ExplorerHelper.LoginRedirect(),
             ExplorerRejected rejected => ExplorerHelper.Toast("error", rejected.Message),
-            null => ExplorerHelper.LoginRedirect(),
         };
     }
 

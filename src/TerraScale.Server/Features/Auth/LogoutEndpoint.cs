@@ -21,6 +21,6 @@ public sealed class LogoutEndpoint(SystemStore systemStore) : EndpointWithoutReq
         }
 
         AuthHttp.DeleteSessionCookie(HttpContext);
-        return Results.Json(new LogoutResponse(true), AuthJsonContext.Default.LogoutResponse);
+        return Results.Json(new LogoutResponse(true), ServerJson.Options);
     }
 }

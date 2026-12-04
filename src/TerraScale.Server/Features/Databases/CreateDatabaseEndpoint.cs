@@ -29,7 +29,7 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
         var res = await systemStore.CreateDatabaseAsync(projectId, name, cancellationToken);
         return res switch
         {
-            DatabaseInfo db => Results.Json(db, ServerJsonContext.Default.DatabaseInfo, statusCode: StatusCodes.Status201Created),
+            DatabaseInfo db => Results.Json(db, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),

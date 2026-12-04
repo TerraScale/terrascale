@@ -55,7 +55,7 @@ public sealed class PutObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         var recorded = await systemStore.UpsertObjectMetadataAsync(bucketId, ok.Key, contentType, ok.SizeBytes, ok.Sha256, cancellationToken);
         return recorded switch
         {
-            ObjectInfo info => Results.Json(info, ServerJsonContext.Default.ObjectInfo),
+            ObjectInfo info => Results.Json(info, ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

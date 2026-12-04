@@ -43,7 +43,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStor
         var res = await systemStore.ListObjectsAsync(bucketId, prefix.Length > 0 ? prefix : null, cancellationToken);
         return res switch
         {
-            IReadOnlyList<ObjectInfo> items => Results.Json(new ObjectListResponse(items), ServerJsonContext.Default.ObjectListResponse),
+            IReadOnlyList<ObjectInfo> items => Results.Json(new ObjectListResponse(items), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

@@ -140,7 +140,7 @@ public sealed class BillingClient
             HttpMethod.Get,
             "billing/plans",
             null,
-            SdkJsonContext.Default.BillingPlanList,
+            SdkJson.TypeInfo<BillingPlanList>(),
             static body => body.Items,
             cancellationToken);
 
@@ -149,7 +149,7 @@ public sealed class BillingClient
             HttpMethod.Get,
             "billing/subscription",
             null,
-            SdkJsonContext.Default.BillingSubscription,
+            SdkJson.TypeInfo<BillingSubscription>(),
             static body => body,
             cancellationToken);
 
@@ -159,8 +159,8 @@ public sealed class BillingClient
         _transport.SendJsonAsync<CheckoutSession, CreateCheckoutOutcome>(
             HttpMethod.Post,
             "billing/checkout",
-            SdkTransport.Json(request, SdkJsonContext.Default.CheckoutRequest),
-            SdkJsonContext.Default.CheckoutSession,
+            SdkTransport.Json(request, SdkJson.TypeInfo<CheckoutRequest>()),
+            SdkJson.TypeInfo<CheckoutSession>(),
             static body => body,
             cancellationToken);
 
@@ -170,8 +170,8 @@ public sealed class BillingClient
         _transport.SendJsonAsync<BillingPortalSession, CreateBillingPortalOutcome>(
             HttpMethod.Post,
             "billing/portal",
-            SdkTransport.Json(request, SdkJsonContext.Default.BillingPortalRequest),
-            SdkJsonContext.Default.BillingPortalSession,
+            SdkTransport.Json(request, SdkJson.TypeInfo<BillingPortalRequest>()),
+            SdkJson.TypeInfo<BillingPortalSession>(),
             static body => body,
             cancellationToken);
 
@@ -180,7 +180,7 @@ public sealed class BillingClient
             HttpMethod.Get,
             $"projects/{SdkPath.Segment(projectId)}/usage",
             null,
-            SdkJsonContext.Default.ProjectUsage,
+            SdkJson.TypeInfo<ProjectUsage>(),
             static body => body,
             cancellationToken);
 }

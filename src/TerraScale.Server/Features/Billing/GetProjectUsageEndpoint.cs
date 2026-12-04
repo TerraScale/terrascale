@@ -34,7 +34,7 @@ public sealed class GetProjectUsageEndpoint(RequestAuth auth, BillingStore billi
         var usage = await billingStore.GetProjectUsageAsync(project.Id, project.OwnerId, cancellationToken);
         return usage switch
         {
-            ProjectUsageResponse response => Results.Json(response, BillingJsonContext.Default.ProjectUsageResponse),
+            ProjectUsageResponse response => Results.Json(response, ServerJson.Options),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

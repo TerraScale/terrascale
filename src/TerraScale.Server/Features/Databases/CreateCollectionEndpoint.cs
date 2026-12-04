@@ -30,7 +30,7 @@ public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
         var res = await engine.CreateCollectionAsync(dbKey, request, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Results.Json(def, ServerJsonContext.Default.CollectionDefinition, statusCode: StatusCodes.Status201Created),
+            CollectionDefinition def => Results.Json(def, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             CollectionAlreadyExists ex => RequestAuth.MapEngineError(ex),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

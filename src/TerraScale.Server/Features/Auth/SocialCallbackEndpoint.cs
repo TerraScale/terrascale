@@ -101,6 +101,6 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
         return returnUrl is { } target
             ? Results.Redirect(target)
-            : Results.Json(auth, AuthJsonContext.Default.AuthResponse);
+            : Results.Json(auth, ServerJson.Options);
     }
 }

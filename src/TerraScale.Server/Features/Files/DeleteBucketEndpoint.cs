@@ -40,6 +40,6 @@ public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemSto
     private IResult DeleteDiskAndRespond(string projectId, string bucket)
     {
         blobs.DeleteBucket(projectId, bucket);
-        return Results.Json(new DeletedResponse(bucket), ServerJsonContext.Default.DeletedResponse);
+        return Results.Json(new DeletedResponse(bucket), ServerJson.Options);
     }
 }

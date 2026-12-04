@@ -33,7 +33,7 @@ public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
         var deleted = await authStore.DeleteOAuthClientAsync(projectId, clientId, cancellationToken);
         return deleted switch
         {
-            OAuthClientDeleted removed => Results.Json(new DeletedResponse(removed.ClientId), AuthJsonContext.Default.DeletedResponse),
+            OAuthClientDeleted removed => Results.Json(new DeletedResponse(removed.ClientId), ServerJson.Options),
             OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

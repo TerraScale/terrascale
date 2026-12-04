@@ -31,7 +31,7 @@ public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.CreateIndexAsync(dbKey, collection, request, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Results.Json(def, ServerJsonContext.Default.CollectionDefinition, statusCode: StatusCodes.Status201Created),
+            CollectionDefinition def => Results.Json(def, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             UniqueConstraintFailure u => RequestAuth.MapEngineError(u),

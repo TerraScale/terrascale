@@ -31,7 +31,7 @@ public sealed class MeEndpoint(RequestAuth auth, AuthStore authStore) : Endpoint
         var lookup = await authStore.GetUserByIdAsync(userId, cancellationToken);
         return lookup switch
         {
-            UserInfo user => Results.Json(user, AuthJsonContext.Default.UserInfo),
+            UserInfo user => Results.Json(user, ServerJson.Options),
             UserNotFound => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Session user no longer exists."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

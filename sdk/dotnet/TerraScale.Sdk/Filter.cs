@@ -7,22 +7,22 @@ public readonly record struct FilterValue(JsonElement Element)
     public static FilterValue Null { get; } = new(JsonElement.Parse("null"));
 
     public static implicit operator FilterValue(string? value) =>
-        value is null ? Null : new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.String));
+        value is null ? Null : new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
-    public static implicit operator FilterValue(int value) => new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.Int32));
+    public static implicit operator FilterValue(int value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
-    public static implicit operator FilterValue(long value) => new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.Int64));
+    public static implicit operator FilterValue(long value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
-    public static implicit operator FilterValue(double value) => new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.Double));
+    public static implicit operator FilterValue(double value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
-    public static implicit operator FilterValue(decimal value) => new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.Decimal));
+    public static implicit operator FilterValue(decimal value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
-    public static implicit operator FilterValue(bool value) => new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.Boolean));
+    public static implicit operator FilterValue(bool value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
     public static implicit operator FilterValue(DateTimeOffset value) =>
-        new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.DateTimeOffset));
+        new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
-    public static implicit operator FilterValue(Guid value) => new(JsonSerializer.SerializeToElement(value, SdkJsonContext.Default.Guid));
+    public static implicit operator FilterValue(Guid value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
 
     public static implicit operator FilterValue(JsonElement value) => new(value);
 }
@@ -60,7 +60,7 @@ public static class Filter
         return new FilterNode(
             FilterOperator.In,
             field,
-            JsonSerializer.SerializeToElement<IReadOnlyList<JsonElement>>(elements, SdkJsonContext.Default.IReadOnlyListJsonElement));
+            JsonSerializer.SerializeToElement<IReadOnlyList<JsonElement>>(elements, SdkJson.Options));
     }
 
     public static FilterNode IsNull(string field)

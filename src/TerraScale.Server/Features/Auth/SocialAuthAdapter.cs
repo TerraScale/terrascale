@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.WebUtilities;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -113,7 +113,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         {
             UpstreamPayload payload => await FetchGoogleProfileAsync(
                 client,
-                Deserialize(payload.Body, AuthJsonContext.Default.GoogleTokenResponse),
+                Deserialize<GoogleTokenResponse>(payload.Body),
                 cancellationToken),
             SocialUpstreamFailure failure => failure,
         };
@@ -135,7 +135,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         var fetched = await FetchAsync(client, request, Google, cancellationToken);
         return fetched switch
         {
-            UpstreamPayload payload => ToGoogleProfile(Deserialize(payload.Body, AuthJsonContext.Default.GoogleUserInfoResponse)),
+            UpstreamPayload payload => ToGoogleProfile(Deserialize<GoogleUserInfoResponse>(payload.Body)),
             SocialUpstreamFailure failure => failure,
         };
     }
@@ -159,7 +159,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         {
             UpstreamPayload payload => await FetchGitHubUserAsync(
                 client,
-                Deserialize(payload.Body, AuthJsonContext.Default.GitHubTokenResponse),
+                Deserialize<GitHubTokenResponse>(payload.Body),
                 cancellationToken),
             SocialUpstreamFailure failure => failure,
         };
@@ -186,7 +186,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
             UpstreamPayload payload => await FetchGitHubEmailsAsync(
                 client,
                 accessToken,
-                Deserialize(payload.Body, AuthJsonContext.Default.GitHubUserResponse),
+                Deserialize<GitHubUserResponse>(payload.Body),
                 cancellationToken),
             SocialUpstreamFailure failure => failure,
         };
@@ -210,7 +210,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
             UpstreamPayload payload => ToGitHubProfile(
                 id.ToString(CultureInfo.InvariantCulture),
                 user,
-                Deserialize(payload.Body, AuthJsonContext.Default.GitHubEmailResponseArray)),
+                Deserialize<GitHubEmailResponse[]>(payload.Body)),
             SocialUpstreamFailure failure => failure,
         };
     }
@@ -290,12 +290,12 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         }
     }
 
-    private static T? Deserialize<T>(byte[] body, JsonTypeInfo<T> typeInfo)
+    private static T? Deserialize<T>(byte[] body)
         where T : class
     {
         try
         {
-            return JsonSerializer.Deserialize(body, typeInfo);
+            return JsonSerializer.Deserialize<T>(body, ServerJson.Options);
         }
         catch (JsonException)
         {

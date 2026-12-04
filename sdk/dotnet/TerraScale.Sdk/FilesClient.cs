@@ -245,7 +245,7 @@ public sealed class FilesClient
             HttpMethod.Get,
             $"{_projectPath}/buckets",
             null,
-            SdkJsonContext.Default.BucketListResponse,
+            SdkJson.TypeInfo<BucketListResponse>(),
             static body => body.Items,
             cancellationToken);
 
@@ -253,8 +253,8 @@ public sealed class FilesClient
         _transport.SendJsonAsync<BucketInfo, CreateBucketOutcome>(
             HttpMethod.Post,
             $"{_projectPath}/buckets",
-            SdkTransport.Json(new CreateBucketRequest(name), SdkJsonContext.Default.CreateBucketRequest),
-            SdkJsonContext.Default.BucketInfo,
+            SdkTransport.Json(new CreateBucketRequest(name), SdkJson.TypeInfo<CreateBucketRequest>()),
+            SdkJson.TypeInfo<BucketInfo>(),
             static body => body,
             cancellationToken);
 
@@ -263,7 +263,7 @@ public sealed class FilesClient
             HttpMethod.Delete,
             BucketPath(bucket),
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -277,7 +277,7 @@ public sealed class FilesClient
                 ? $"{BucketPath(bucket)}/objects?prefix={Uri.EscapeDataString(filter)}"
                 : $"{BucketPath(bucket)}/objects",
             null,
-            SdkJsonContext.Default.ObjectListResponse,
+            SdkJson.TypeInfo<ObjectListResponse>(),
             static body => body.Items,
             cancellationToken);
 
@@ -312,7 +312,7 @@ public sealed class FilesClient
             HttpMethod.Delete,
             ObjectPath(bucket, key),
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -328,7 +328,7 @@ public sealed class FilesClient
             HttpMethod.Put,
             ObjectPath(bucket, key),
             content,
-            SdkJsonContext.Default.ObjectInfo,
+            SdkJson.TypeInfo<ObjectInfo>(),
             static body => body,
             cancellationToken);
     }

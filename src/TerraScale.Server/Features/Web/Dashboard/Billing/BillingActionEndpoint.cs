@@ -40,7 +40,6 @@ public sealed class BillingActionEndpoint(RequestAuth auth) : EndpointWithoutReq
         {
             JsonDocument document => Dispatch(ReadBillingAction(document)),
             InvalidSignalPayload invalid => AppShellTemplate.ToastStream("error", invalid.Message),
-            null => AppShellTemplate.ToastStream("error", "Missing signals payload."),
         };
     }
 

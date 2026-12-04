@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -15,6 +16,6 @@ public sealed class JwksEndpoint(OidcKeyService keys) : EndpointWithoutRequest<I
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers.CacheControl = "public, max-age=300";
-        return ValueTask.FromResult(Results.Json(keys.GetJwks(), AuthJsonContext.Default.JwksResponse));
+        return ValueTask.FromResult(Results.Json(keys.GetJwks(), ServerJson.Options));
     }
 }

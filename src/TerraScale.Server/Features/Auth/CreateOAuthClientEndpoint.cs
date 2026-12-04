@@ -33,7 +33,7 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
         return created switch
         {
             CreatedOAuthClientResponse response =>
-                Results.Json(response, AuthJsonContext.Default.CreatedOAuthClientResponse, statusCode: StatusCodes.Status201Created),
+                Results.Json(response, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

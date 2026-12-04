@@ -25,7 +25,6 @@ public sealed class UpdateDocumentActionEndpoint(RequestAuth auth, SystemStore s
         {
             JsonElement signals => await ResolveAsync(signals, cancellationToken),
             InvalidSignalPayload invalid => ExplorerHelper.Toast("error", invalid.Message),
-            null => ExplorerHelper.Toast("error", "Missing signals payload."),
         };
     }
 
@@ -42,7 +41,6 @@ public sealed class UpdateDocumentActionEndpoint(RequestAuth auth, SystemStore s
             ExplorerScope resolved => await ParseAsync(resolved, signals, cancellationToken),
             ExplorerSignInRequired => ExplorerHelper.LoginRedirect(),
             ExplorerRejected rejected => ExplorerHelper.Toast("error", rejected.Message),
-            null => ExplorerHelper.LoginRedirect(),
         };
     }
 
@@ -54,7 +52,6 @@ public sealed class UpdateDocumentActionEndpoint(RequestAuth auth, SystemStore s
             JsonElement { ValueKind: JsonValueKind.Object } payload => await UpdateAsync(scope, signals, payload, cancellationToken),
             JsonElement => ExplorerHelper.Toast("error", "Document JSON must be an object."),
             InvalidSignalPayload invalid => ExplorerHelper.Toast("error", $"Invalid document JSON: {invalid.Message}"),
-            null => ExplorerHelper.Toast("error", "Document JSON is missing."),
         };
     }
 
@@ -80,7 +77,6 @@ public sealed class UpdateDocumentActionEndpoint(RequestAuth auth, SystemStore s
             UniqueConstraintFailure unique => ExplorerHelper.Toast("error", ExplorerHelper.Describe(unique)),
             ForeignKeyFailure foreignKey => ExplorerHelper.Toast("error", ExplorerHelper.Describe(foreignKey)),
             StorageFailure storage => ExplorerHelper.Toast("error", ExplorerHelper.Describe(storage)),
-            null => ExplorerHelper.Toast("error", "The update returned no result."),
         };
     }
 

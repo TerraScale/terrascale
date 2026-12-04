@@ -190,7 +190,7 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, strin
 
     private static TypedDocument<T>? ToTyped<T>(StoredDocument document, JsonTypeInfo<T> typeInfo)
     {
-        var element = JsonSerializer.SerializeToElement(document.Data, SdkJsonContext.Default.IReadOnlyDictionaryStringJsonElement);
+        var element = JsonSerializer.SerializeToElement(document.Data, SdkJson.Options);
         return element.Deserialize(typeInfo) is { } value
             ? new TypedDocument<T>(document.Id, document.CreatedAt, document.UpdatedAt, value, document.Data)
             : null;
@@ -349,7 +349,7 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, strin
         }
         try
         {
-            return JsonSerializer.Deserialize(text, SdkJsonContext.Default.SdkErrorBody);
+            return JsonSerializer.Deserialize<SdkErrorBody>(text, SdkJson.Options);
         }
         catch (JsonException)
         {

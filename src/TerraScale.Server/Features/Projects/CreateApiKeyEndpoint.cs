@@ -29,7 +29,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.CreateApiKeyAsync(projectId, name, cancellationToken);
         return res switch
         {
-            CreatedApiKeyResponse created => Results.Json(created, ServerJsonContext.Default.CreatedApiKeyResponse, statusCode: StatusCodes.Status201Created),
+            CreatedApiKeyResponse created => Results.Json(created, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

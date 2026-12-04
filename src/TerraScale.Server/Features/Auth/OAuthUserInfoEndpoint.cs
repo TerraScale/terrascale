@@ -45,7 +45,7 @@ public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore,
         {
             UserInfo user => Results.Json(
                 new OidcUserInfoResponse(user.Id, user.Email, true, user.Name),
-                AuthJsonContext.Default.OidcUserInfoResponse),
+                ServerJson.Options),
             UserNotFound => BearerError(StatusCodes.Status401Unauthorized, "invalid_token", "The token subject no longer exists."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Primitives;
+using TerraScale.Server.Infrastructure;
 using ZstdSharp;
 
 namespace TerraScale.Server.Features.Replication;
@@ -250,7 +251,7 @@ public static class ReplicationCompression
         metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
         try
         {
-            return JsonSerializer.Deserialize(payload.Body.Span, ReplicationJsonContext.Default.ReplicationPushRequest) is { } parsed
+            return JsonSerializer.Deserialize<ReplicationPushRequest>(payload.Body.Span, ServerJson.Options) is { } parsed
                 ? parsed
                 : new ReplicationBodyInvalid("Push body is empty.");
         }

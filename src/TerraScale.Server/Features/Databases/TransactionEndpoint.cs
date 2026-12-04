@@ -30,7 +30,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.ExecuteTransactionAsync(dbKey, request, cancellationToken);
         return res switch
         {
-            TransactionResponse resp => Results.Json(resp, ServerJsonContext.Default.TransactionResponse),
+            TransactionResponse resp => Results.Json(resp, ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

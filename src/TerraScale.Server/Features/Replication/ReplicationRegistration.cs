@@ -15,15 +15,6 @@ public static class ReplicationRegistration
             services.AddSingleton<ReplicatedBlobSync>();
             services.AddSingleton<ReplicationCoordinator>();
             services.AddHostedService<ReplicationBackgroundService>();
-            services.ConfigureHttpJsonOptions(options =>
-            {
-                if (!options.SerializerOptions.TypeInfoResolverChain.Contains(ReplicationJsonContext.Default))
-                {
-                    options.SerializerOptions.TypeInfoResolverChain.Insert(
-                        Math.Min(2, options.SerializerOptions.TypeInfoResolverChain.Count),
-                        ReplicationJsonContext.Default);
-                }
-            });
             return services;
         }
     }

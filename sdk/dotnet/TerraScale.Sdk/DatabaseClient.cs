@@ -197,6 +197,8 @@ public sealed class DatabaseClient
 
     public CollectionClient Collection(string name) => new(this, name);
 
+    public CollectionClient<T> Collection<T>(string name) => Collection(name, SdkJson.TypeInfo<T>());
+
     public CollectionClient<T> Collection<T>(string name, JsonTypeInfo<T> jsonTypeInfo) => new(new CollectionClient(this, name), jsonTypeInfo);
 
     public TransactionBuilder Transaction() => new(this);
@@ -206,7 +208,7 @@ public sealed class DatabaseClient
             HttpMethod.Get,
             $"{Path}/collections",
             null,
-            SdkJsonContext.Default.CollectionListResponse,
+            SdkJson.TypeInfo<CollectionListResponse>(),
             static body => body.Items,
             cancellationToken);
 
@@ -218,8 +220,8 @@ public sealed class DatabaseClient
         return Transport.SendJsonAsync<CollectionDefinition, CreateCollectionOutcome>(
             HttpMethod.Post,
             $"{Path}/collections",
-            SdkTransport.Json(request, SdkJsonContext.Default.CreateCollectionRequest),
-            SdkJsonContext.Default.CollectionDefinition,
+            SdkTransport.Json(request, SdkJson.TypeInfo<CreateCollectionRequest>()),
+            SdkJson.TypeInfo<CollectionDefinition>(),
             static body => body,
             cancellationToken);
     }
@@ -238,7 +240,7 @@ public sealed class DatabaseClient
             HttpMethod.Get,
             CollectionPath(name),
             null,
-            SdkJsonContext.Default.CollectionDefinition,
+            SdkJson.TypeInfo<CollectionDefinition>(),
             static body => body,
             cancellationToken);
 
@@ -247,7 +249,7 @@ public sealed class DatabaseClient
             HttpMethod.Delete,
             CollectionPath(name),
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -259,8 +261,8 @@ public sealed class DatabaseClient
         return Transport.SendJsonAsync<TransactionResponse, CommitTransactionOutcome>(
             HttpMethod.Post,
             $"{Path}/transactions",
-            SdkTransport.Json(request, SdkJsonContext.Default.TransactionRequest),
-            SdkJsonContext.Default.TransactionResponse,
+            SdkTransport.Json(request, SdkJson.TypeInfo<TransactionRequest>()),
+            SdkJson.TypeInfo<TransactionResponse>(),
             static body => body,
             cancellationToken);
     }

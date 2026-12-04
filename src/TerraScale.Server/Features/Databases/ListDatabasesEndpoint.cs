@@ -29,7 +29,7 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
         var res = await systemStore.ListDatabasesAsync(projectId, cancellationToken);
         return res switch
         {
-            IReadOnlyList<DatabaseInfo> items => Results.Json(new DatabaseListResponse(items), ServerJsonContext.Default.DatabaseListResponse),
+            IReadOnlyList<DatabaseInfo> items => Results.Json(new DatabaseListResponse(items), ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

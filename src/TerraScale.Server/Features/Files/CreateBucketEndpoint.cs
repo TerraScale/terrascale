@@ -30,7 +30,7 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.CreateBucketAsync(projectId, name, cancellationToken);
         return res switch
         {
-            BucketInfo b => Results.Json(b, ServerJsonContext.Default.BucketInfo, statusCode: StatusCodes.Status201Created),
+            BucketInfo b => Results.Json(b, ServerJson.Options, statusCode: StatusCodes.Status201Created),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),

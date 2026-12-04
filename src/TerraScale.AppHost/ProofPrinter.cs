@@ -98,7 +98,7 @@ internal static class ProofPrinter
 
         Console.WriteLine();
         Console.WriteLine("── JSON report");
-        Console.WriteLine(JsonSerializer.Serialize(report, ProofJsonContext.Default.ProofReport));
+        Console.WriteLine(JsonSerializer.Serialize(report, AppHostJson.Options));
         Console.WriteLine();
         Console.WriteLine(report.Passed ? $"RESULT: PASS ({report.Mode})" : $"RESULT: FAIL ({report.Mode})");
     }

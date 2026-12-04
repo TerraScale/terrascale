@@ -30,7 +30,7 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.DropCollectionAsync(dbKey, collection, cancellationToken);
         return res switch
         {
-            CollectionDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJsonContext.Default.DeletedResponse),
+            CollectionDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),

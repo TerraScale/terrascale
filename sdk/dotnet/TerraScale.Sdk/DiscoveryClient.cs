@@ -83,7 +83,7 @@ public sealed class DiscoveryClient
             HttpMethod.Get,
             "health",
             null,
-            SdkJsonContext.Default.HealthResponse,
+            SdkJson.TypeInfo<HealthResponse>(),
             static body => body,
             cancellationToken);
 
@@ -92,7 +92,7 @@ public sealed class DiscoveryClient
             HttpMethod.Get,
             "ready",
             null,
-            SdkJsonContext.Default.HealthResponse,
+            SdkJson.TypeInfo<HealthResponse>(),
             static body => body,
             cancellationToken);
 
@@ -101,7 +101,7 @@ public sealed class DiscoveryClient
             HttpMethod.Get,
             "discovery",
             null,
-            SdkJsonContext.Default.DiscoveryResponse,
+            SdkJson.TypeInfo<DiscoveryResponse>(),
             static body => body,
             cancellationToken);
 
@@ -110,7 +110,7 @@ public sealed class DiscoveryClient
             HttpMethod.Get,
             "regions",
             null,
-            SdkJsonContext.Default.IReadOnlyListRegionPeer,
+            SdkJson.TypeInfo<IReadOnlyList<RegionPeer>>(),
             static body => body,
             cancellationToken);
 }

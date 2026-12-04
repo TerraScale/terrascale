@@ -4,7 +4,6 @@
     <AssemblyName>TerraScale.Sdk</AssemblyName>
     <PackageId>TerraScale.Sdk</PackageId>
     <IsPackable>true</IsPackable>
-    <IsAotCompatible>true</IsAotCompatible>
     <Description>TerraScale .NET SDK for databases, documents, files, auth, and billing.</Description>
   </PropertyGroup>
 </Project>

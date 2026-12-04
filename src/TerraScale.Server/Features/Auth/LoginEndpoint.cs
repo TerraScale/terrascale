@@ -28,6 +28,6 @@ public sealed class LoginEndpoint(SystemStore systemStore) : Endpoint<LoginReque
     private IResult SignedIn(AuthResponse auth)
     {
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
-        return Results.Json(auth, AuthJsonContext.Default.AuthResponse, statusCode: StatusCodes.Status200OK);
+        return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }
 }

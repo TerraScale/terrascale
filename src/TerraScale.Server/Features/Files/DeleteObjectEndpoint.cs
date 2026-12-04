@@ -52,6 +52,6 @@ public sealed class DeleteObjectEndpoint(RequestAuth auth, SystemStore systemSto
     private IResult RemoveDiskAndRespond(string projectId, string bucketName, string key)
     {
         blobs.DeleteObject(projectId, bucketName, key);
-        return Results.Json(new DeletedResponse(key), ServerJsonContext.Default.DeletedResponse);
+        return Results.Json(new DeletedResponse(key), ServerJson.Options);
     }
 }

@@ -31,7 +31,7 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.AddRelationAsync(dbKey, collection, relation, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Results.Json(def, ServerJsonContext.Default.CollectionDefinition),
+            CollectionDefinition def => Results.Json(def, ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             UniqueConstraintFailure u => RequestAuth.MapEngineError(u),

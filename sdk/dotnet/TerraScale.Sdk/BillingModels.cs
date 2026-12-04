@@ -79,9 +79,9 @@ internal sealed class BillingPlanListConverter : JsonConverter<BillingPlanList>
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
-        JsonSerializer.Serialize(writer, value.Items, SdkJsonContext.Default.IReadOnlyListBillingPlan);
+        JsonSerializer.Serialize(writer, value.Items, options);
     }
 
     private static IReadOnlyList<BillingPlan>? ReadPlans(ref Utf8JsonReader reader) =>
-        JsonSerializer.Deserialize(ref reader, SdkJsonContext.Default.IReadOnlyListBillingPlan);
+        JsonSerializer.Deserialize<IReadOnlyList<BillingPlan>>(ref reader, SdkJson.Options);
 }

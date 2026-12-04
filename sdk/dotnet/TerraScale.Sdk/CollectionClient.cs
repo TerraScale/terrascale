@@ -432,8 +432,8 @@ public sealed class CollectionClient
         return Transport.SendJsonAsync<CollectionDefinition, AddFieldOutcome>(
             HttpMethod.Post,
             $"{Path}/fields",
-            SdkTransport.Json(new AddFieldRequest(field), SdkJsonContext.Default.AddFieldRequest),
-            SdkJsonContext.Default.CollectionDefinition,
+            SdkTransport.Json(new AddFieldRequest(field), SdkJson.TypeInfo<AddFieldRequest>()),
+            SdkJson.TypeInfo<CollectionDefinition>(),
             static body => body,
             cancellationToken);
     }
@@ -444,8 +444,8 @@ public sealed class CollectionClient
         return Transport.SendJsonAsync<CollectionDefinition, CreateIndexOutcome>(
             HttpMethod.Post,
             $"{Path}/indexes",
-            SdkTransport.Json(request, SdkJsonContext.Default.CreateIndexRequest),
-            SdkJsonContext.Default.CollectionDefinition,
+            SdkTransport.Json(request, SdkJson.TypeInfo<CreateIndexRequest>()),
+            SdkJson.TypeInfo<CollectionDefinition>(),
             static body => body,
             cancellationToken);
     }
@@ -462,7 +462,7 @@ public sealed class CollectionClient
             HttpMethod.Delete,
             $"{Path}/indexes/{SdkPath.Segment(index)}",
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -471,7 +471,7 @@ public sealed class CollectionClient
             HttpMethod.Post,
             DocumentsPath,
             ElementContent(document),
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
@@ -486,7 +486,7 @@ public sealed class CollectionClient
             HttpMethod.Get,
             DocumentPath(id, include),
             null,
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
@@ -495,7 +495,7 @@ public sealed class CollectionClient
             HttpMethod.Patch,
             DocumentPath(id),
             ElementContent(changes),
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
@@ -507,7 +507,7 @@ public sealed class CollectionClient
             HttpMethod.Put,
             DocumentPath(id),
             ElementContent(document),
-            SdkJsonContext.Default.StoredDocument,
+            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
@@ -519,7 +519,7 @@ public sealed class CollectionClient
             HttpMethod.Delete,
             DocumentPath(id),
             null,
-            SdkJsonContext.Default.DeletedResponse,
+            SdkJson.TypeInfo<DeletedResponse>(),
             static body => body,
             cancellationToken);
 
@@ -531,8 +531,8 @@ public sealed class CollectionClient
         return Transport.SendJsonAsync<QueryResponse, QueryDocumentsOutcome>(
             HttpMethod.Post,
             QueryPath,
-            SdkTransport.Json(request, SdkJsonContext.Default.QueryRequest),
-            SdkJsonContext.Default.QueryResponse,
+            SdkTransport.Json(request, SdkJson.TypeInfo<QueryRequest>()),
+            SdkJson.TypeInfo<QueryResponse>(),
             static body => body,
             cancellationToken);
     }
@@ -545,8 +545,8 @@ public sealed class CollectionClient
         return Transport.SendJsonAsync<AggregateResponse, AggregateDocumentsOutcome>(
             HttpMethod.Post,
             $"{Path}/aggregate",
-            SdkTransport.Json(request, SdkJsonContext.Default.AggregateRequest),
-            SdkJsonContext.Default.AggregateResponse,
+            SdkTransport.Json(request, SdkJson.TypeInfo<AggregateRequest>()),
+            SdkJson.TypeInfo<AggregateResponse>(),
             static body => body,
             cancellationToken);
     }
@@ -560,7 +560,7 @@ public sealed class CollectionClient
             HttpMethod.Post,
             SearchPath,
             SearchContent(query, limit, offset),
-            SdkJsonContext.Default.QueryResponse,
+            SdkJson.TypeInfo<QueryResponse>(),
             static body => body,
             cancellationToken);
 
@@ -582,19 +582,19 @@ public sealed class CollectionClient
     }
 
     internal static ByteArrayContent ElementContent(JsonElement document) =>
-        SdkTransport.Json(document, SdkJsonContext.Default.JsonElement);
+        SdkTransport.Json(document, SdkJson.TypeInfo<JsonElement>());
 
     internal static ByteArrayContent SearchContent(string query, int limit, int offset)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        return SdkTransport.Json(new SearchRequest(query, limit, offset), SdkJsonContext.Default.SearchRequest);
+        return SdkTransport.Json(new SearchRequest(query, limit, offset), SdkJson.TypeInfo<SearchRequest>());
     }
 
     private static JsonElement ToElement(JsonObject document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return JsonSerializer.SerializeToElement(document, SdkJsonContext.Default.JsonObject);
+        return JsonSerializer.SerializeToElement(document, SdkJson.Options);
     }
 }

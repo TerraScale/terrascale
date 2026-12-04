@@ -32,7 +32,6 @@ public sealed class CreateProjectActionEndpoint(RequestAuth auth, SystemStore sy
         {
             JsonDocument document => await CreateAsync(user, ReadProjectName(document), cancellationToken),
             InvalidSignalPayload invalid => AppShellTemplate.ToastStream("error", invalid.Message),
-            null => AppShellTemplate.ToastStream("error", "Missing signals payload."),
         };
     }
 

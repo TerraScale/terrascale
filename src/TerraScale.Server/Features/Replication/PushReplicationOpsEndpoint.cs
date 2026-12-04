@@ -1,6 +1,7 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -94,7 +95,6 @@ public sealed class PushReplicationOpsEndpoint(
                     result.DeferredCount,
                     found.LastSeq,
                     found.MaxHlc),
-                ReplicationJsonContext.Default.ReplicationPushResponse,
                 ReplicationWireKind.Control,
                 metrics),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),

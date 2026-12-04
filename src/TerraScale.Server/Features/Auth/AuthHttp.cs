@@ -55,7 +55,7 @@ public static class AuthHttp
         && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(state));
 
     public static IResult OAuthError(int statusCode, string errorCode, string description) =>
-        Results.Json(new OAuthErrorResponse(errorCode, description), AuthJsonContext.Default.OAuthErrorResponse, statusCode: statusCode);
+        Results.Json(new OAuthErrorResponse(errorCode, description), ServerJson.Options, statusCode: statusCode);
 
     private static CookieOptions SessionCookieOptions(HttpContext context, TimeSpan? maxAge) =>
         new()

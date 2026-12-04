@@ -57,7 +57,7 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
         var session = await stripe.CreatePortalSessionAsync(customerId, returnUrl, cancellationToken);
         return session switch
         {
-            PortalSessionResponse created => Results.Json(created, BillingJsonContext.Default.PortalSessionResponse),
+            PortalSessionResponse created => Results.Json(created, ServerJson.Options),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };

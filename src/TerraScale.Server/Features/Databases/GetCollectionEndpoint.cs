@@ -31,7 +31,7 @@ public sealed class GetCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngin
         var res = await engine.GetCollectionAsync(dbKey, collection, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Results.Json(def, ServerJsonContext.Default.CollectionDefinition),
+            CollectionDefinition def => Results.Json(def, ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };

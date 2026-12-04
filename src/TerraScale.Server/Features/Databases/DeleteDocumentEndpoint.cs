@@ -31,7 +31,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.DeleteDocumentAsync(dbKey, collection, id, cancellationToken);
         return res switch
         {
-            DocumentDeleted del => Results.Json(new DeletedResponse(del.Id), ServerJsonContext.Default.DeletedResponse),
+            DocumentDeleted del => Results.Json(new DeletedResponse(del.Id), ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
