@@ -22,7 +22,7 @@ export class AnalyticsClient {
     return this.#transport.json<ProjectAnalytics>({
       method: 'GET',
       path: pathOf('projects', projectId, 'analytics'),
-      query: { range: options?.range ?? '24h', database: options?.database },
+      query: { range: options?.range, database: options?.database },
       options,
     });
   }
@@ -31,7 +31,7 @@ export class AnalyticsClient {
     return this.#transport.json<MetricsSummary>({
       method: 'GET',
       path: pathOf('projects', projectId, 'metrics', 'summary'),
-      query: { range: options?.range ?? '24h' },
+      query: { range: options?.range },
       options,
     });
   }

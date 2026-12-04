@@ -44,21 +44,25 @@ public sealed record WebhookInfo(
 
 public sealed record WebhookDeliveryInfo(
     string Id,
-    string? WebhookId = null,
-    string? EventType = null,
-    string? Status = null,
-    int? StatusCode = null,
-    int? Attempt = null,
-    long? DurationMs = null,
-    string? Error = null,
-    DateTimeOffset? CreatedAt = null,
-    DateTimeOffset? DeliveredAt = null)
+    string WebhookId,
+    string ProjectId,
+    string EventId,
+    string EventType,
+    string Status,
+    int AttemptCount,
+    int MaxAttempts,
+    int? LastStatusCode,
+    string? LastError,
+    long? LastDurationMs,
+    DateTimeOffset? NextAttemptAt,
+    DateTimeOffset? DeliveredAt,
+    DateTimeOffset CreatedAt)
 {
     [JsonExtensionData]
     public IDictionary<string, JsonElement>? Extra { get; init; }
 }
 
-public sealed record WebhookDeletedResponse(bool Deleted);
+public sealed record WebhookDeletedResponse(string Id, bool Deleted);
 
 internal sealed record WebhookListResponse(IReadOnlyList<WebhookInfo> Webhooks);
 

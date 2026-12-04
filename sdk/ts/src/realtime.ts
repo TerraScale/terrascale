@@ -106,15 +106,17 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
     return null;
   }
   const body = raw as Record<string, unknown>;
-  const eventId = sse.id ?? fallbackId ?? '';
-  const idMatch = /^([0-9]+):([0-9]+)$/.exec(eventId);
   const text = (key: string): string => (typeof body[key] === 'string' ? (body[key] as string) : '');
   const eventType = sse.event !== '' && sse.event !== 'message' ? sse.event : text('eventType');
+  const overflow = eventType === 'overflow';
+  const payloadId = overflow && text('lastEventId') !== '' ? text('lastEventId') : undefined;
+  const eventId = payloadId ?? sse.id ?? fallbackId ?? '';
+  const idMatch = EVENT_ID_PATTERN.exec(eventId);
   const document = body['document'];
   return {
     eventId,
     seq: typeof body['seq'] === 'number' ? body['seq'] : Number(idMatch?.[1] ?? 0),
-    hlc: idMatch?.[2] ?? (body['hlc'] === undefined ? '0' : String(body['hlc'])),
+    hlc: idMatch?.[2] ?? exactHlc(sse.data, body['hlc']),
     opId: text('opId'),
     originNode: text('originNode'),
     eventType: eventType === '' ? 'message' : eventType,
@@ -123,7 +125,30 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
     documentId: text('documentId'),
     ...(document === undefined ? {} : { document: document as T | null }),
     timestamp: text('timestamp'),
+    ...(overflow ? { overflowReason: text('reason') } : {}),
   };
+}
+
+const EVENT_ID_PATTERN = /^([0-9]+):([0-9]+)$/;
+const HLC_PATTERN = /"hlc"\s*:\s*(?:"([0-9]+)"|([0-9]+))/;
+const MAX_BACKOFF_MS = 30_000;
+
+function exactHlc(data: string, parsed: unknown): string {
+  const match = HLC_PATTERN.exec(data);
+  if (match !== null) {
+    return match[1] ?? match[2] ?? '0';
+  }
+  if (typeof parsed === 'string') {
+    return parsed;
+  }
+  return parsed === undefined || parsed === null ? '0' : String(parsed);
+}
+
+function backoffMs(error: SdkError, attempts: number, baseMs: number): number {
+  if (error.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0) {
+    return Math.min(error.retryAfterSeconds * 1000, MAX_BACKOFF_MS);
+  }
+  return Math.min(baseMs * 2 ** Math.min(attempts, 16), MAX_BACKOFF_MS);
 }
 
 export class CollectionSubscription<T = Record<string, unknown>> implements AsyncIterable<CollectionChangeEvent<T>> {
@@ -134,6 +159,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   #error: SdkError | null = null;
   #closed = false;
   #started = false;
+  #detach: (() => void) | undefined;
 
   constructor(open: SubscriptionOpener, options: SubscribeOptions = {}) {
     this.#open = open;
@@ -143,7 +169,10 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
       if (options.signal.aborted) {
         this.#controller.abort(options.signal.reason);
       } else {
-        options.signal.addEventListener('abort', () => this.close(), { once: true });
+        const signal = options.signal;
+        const onAbort = (): void => this.close();
+        signal.addEventListener('abort', onAbort, { once: true });
+        this.#detach = () => signal.removeEventListener('abort', onAbort);
       }
     }
   }
@@ -163,6 +192,13 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   close(): void {
     this.#closed = true;
     this.#controller.abort();
+    this.#release();
+  }
+
+  #release(): void {
+    const detach = this.#detach;
+    this.#detach = undefined;
+    detach?.();
   }
 
   [Symbol.asyncIterator](): AsyncIterator<CollectionChangeEvent<T>> {
@@ -190,8 +226,9 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           if (!reconnect || attempts >= maxAttempts || !isRetryable(opened.error)) {
             break;
           }
+          const waitMs = backoffMs(opened.error, attempts, delayMs);
           attempts++;
-          await sleep(delayMs, signal);
+          await sleep(waitMs, signal);
           continue;
         }
         const { response, release } = opened.data;
@@ -208,8 +245,9 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           reader.cancel().catch(() => undefined);
         };
         signal.addEventListener('abort', cancelRead, { once: true });
+        let overflowed = false;
         try {
-          while (true) {
+          while (!overflowed) {
             let chunk: ReadableStreamReadResult<Uint8Array>;
             try {
               chunk = await reader.read();
@@ -223,10 +261,19 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
                 this.#lastEventId = sse.id;
               }
               const change = toChangeEvent<T>(sse, this.#lastEventId);
-              if (change !== null) {
-                attempts = 0;
-                yield change;
+              if (change === null) {
+                continue;
               }
+              if (change.eventType === 'overflow') {
+                if (change.eventId !== '') {
+                  this.#lastEventId = change.eventId;
+                }
+                overflowed = true;
+                yield change;
+                break;
+              }
+              attempts = 0;
+              yield change;
             }
             if (chunk.done) {
               break;
@@ -237,7 +284,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           release();
           await reader.cancel().catch(() => undefined);
         }
-        if (signal.aborted || !reconnect || attempts >= maxAttempts) {
+        if (overflowed || signal.aborted || !reconnect || attempts >= maxAttempts) {
           break;
         }
         attempts++;
@@ -245,6 +292,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
       }
     } finally {
       this.#closed = true;
+      this.#release();
     }
   }
 }

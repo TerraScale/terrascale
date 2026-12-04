@@ -83,6 +83,11 @@ public static class ApiErrorCodes
     public const string FeatureUnavailable = "feature_unavailable";
     public const string StorageUnavailable = "storage_unavailable";
     public const string WebhookNotFound = "webhook_not_found";
+    public const string WebhookLimitExceeded = "webhook_limit_exceeded";
+    public const string InvalidRange = "invalid_range";
+    public const string InvalidDatabase = "invalid_database";
+    public const string InvalidCursor = "invalid_cursor";
+    public const string RealtimeCapacityExceeded = "realtime_capacity_exceeded";
     public const string StorageError = "storage_error";
     public const string ServerError = "server_error";
     public const string InvalidJson = "invalid_json";
@@ -159,6 +164,23 @@ public static class ApiFailureExtensions
             ServiceUnavailable s => s.RequestId,
             ServerFailure s => s.RequestId,
             UnexpectedResponse u => u.RequestId,
+            TransportFailure => null,
+            RequestTimedOut => null,
+        };
+
+        public int? RetryAfterSeconds => failure switch
+        {
+            RateLimited r => r.RetryAfterSeconds,
+            ServiceUnavailable s => s.RetryAfterSeconds,
+            ValidationFailed => null,
+            Unauthorized => null,
+            PlanLimitExceeded => null,
+            Forbidden => null,
+            NotFound => null,
+            Conflict => null,
+            PayloadTooLarge => null,
+            ServerFailure => null,
+            UnexpectedResponse => null,
             TransportFailure => null,
             RequestTimedOut => null,
         };

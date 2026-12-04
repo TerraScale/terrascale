@@ -255,6 +255,9 @@ export class Transport {
           headers.set(key, value);
         });
       }
+      if (spec.accept !== undefined) {
+        headers.set('accept', spec.accept);
+      }
       const init: RequestInit & { duplex?: 'half' } = { method: spec.method, headers };
       if (this.#config.credentials !== undefined) {
         init.credentials = this.#config.credentials;

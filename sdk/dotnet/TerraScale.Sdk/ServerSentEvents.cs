@@ -126,10 +126,13 @@ internal sealed class ServerSentEventReader(Stream stream) : IDisposable
             return null;
         }
         var eventType = sse.EventType is { Length: > 0 } named && named != "message" ? named : wire.EventType ?? "message";
+        var overflow = string.Equals(eventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
+        var eventId = (overflow ? wire.LastEventId ?? sse.Id : sse.Id) ?? fallbackId ?? string.Empty;
+        var (idSeq, idHlc) = ParseEventId(eventId);
         return new CollectionChangeEvent(
-            sse.Id ?? fallbackId ?? string.Empty,
-            wire.Seq,
-            wire.Hlc,
+            eventId,
+            wire.Seq != 0 ? wire.Seq : idSeq,
+            wire.Hlc != 0 ? wire.Hlc : idHlc,
             wire.OpId ?? string.Empty,
             wire.OriginNode ?? string.Empty,
             eventType,
@@ -137,6 +140,19 @@ internal sealed class ServerSentEventReader(Stream stream) : IDisposable
             wire.Collection ?? string.Empty,
             wire.DocumentId ?? string.Empty,
             wire.Document is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } document ? document : null,
-            wire.Timestamp ?? DateTimeOffset.MinValue);
+            wire.Timestamp ?? DateTimeOffset.MinValue,
+            overflow ? wire.Reason ?? string.Empty : null);
+    }
+
+    private static (long Seq, long Hlc) ParseEventId(string eventId)
+    {
+        var colon = eventId.IndexOf(':', StringComparison.Ordinal);
+        if (colon <= 0
+            || !long.TryParse(eventId.AsSpan(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out var seq)
+            || !long.TryParse(eventId.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var hlc))
+        {
+            return (0, 0);
+        }
+        return (seq, hlc);
     }
 }
