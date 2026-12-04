@@ -1,0 +1,241 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+
+const e2eRoot = path.resolve(import.meta.dirname, "..");
+const repoRoot = path.resolve(e2eRoot, "..");
+const serverProject = path.join(repoRoot, "src", "TerraScale.Server", "TerraScale.Server.csproj");
+const releaseDir = path.join(repoRoot, "src", "TerraScale.Server", "bin", "Release");
+const binaryName = process.platform === "win32" ? "terrascale.exe" : "terrascale";
+
+export const serverIdentity = { region: "local", node: "local-e2e" } as const;
+
+export class LogBuffer {
+  readonly #lines: string[] = [];
+  readonly #capacity: number;
+  #partial = "";
+
+  constructor(capacity: number) {
+    this.#capacity = capacity;
+  }
+
+  push(stream: string, chunk: Buffer): void {
+    const text = this.#partial + chunk.toString("utf8");
+    const parts = text.split(/\r?\n/);
+    this.#partial = parts.pop() ?? "";
+    for (const line of parts) {
+      this.#append(`[${stream}] ${line}`);
+    }
+  }
+
+  #append(line: string): void {
+    this.#lines.push(line);
+    if (this.#lines.length > this.#capacity) {
+      this.#lines.splice(0, this.#lines.length - this.#capacity);
+    }
+  }
+
+  dump(): string {
+    const tail = this.#partial.length > 0 ? [...this.#lines, `[partial] ${this.#partial}`] : this.#lines;
+    return tail.length === 0 ? "(no server output captured)" : tail.join("\n");
+  }
+}
+
+const findBuiltBinary = (): string | undefined => {
+  if (!fs.existsSync(releaseDir)) {
+    return undefined;
+  }
+  const candidates = fs
+    .readdirSync(releaseDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(releaseDir, entry.name, binaryName))
+    .filter((candidate) => fs.existsSync(candidate))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return candidates[0];
+};
+
+export function resolveServerBinary(): string {
+  const fromEnv = process.env["TS_SERVER_BIN"];
+  if (fromEnv !== undefined && fromEnv.length > 0) {
+    const resolved = path.resolve(fromEnv);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`TS_SERVER_BIN points to a missing file: ${resolved}`);
+    }
+    return resolved;
+  }
+  const existing = findBuiltBinary();
+  if (existing !== undefined) {
+    return existing;
+  }
+  console.log(`building ${path.relative(repoRoot, serverProject)} (Release)`);
+  const build = spawnSync("dotnet", ["build", serverProject, "-c", "Release", "--nologo"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (build.error !== undefined) {
+    throw new Error(`dotnet build could not start: ${build.error.message}`);
+  }
+  if (build.status !== 0) {
+    throw new Error(`dotnet build failed with exit code ${build.status}`);
+  }
+  const built = findBuiltBinary();
+  if (built === undefined) {
+    throw new Error(`dotnet build succeeded but no ${binaryName} was found under ${releaseDir}`);
+  }
+  return built;
+}
+
+export function resolveDotnetRoot(): string | undefined {
+  const listed = spawnSync("dotnet", ["--list-runtimes"], { encoding: "utf8" });
+  if (listed.error !== undefined || listed.status !== 0) {
+    return undefined;
+  }
+  const roots = listed.stdout
+    .split(/\r?\n/)
+    .map((line) => /^Microsoft\.NETCore\.App \S+ \[(.+)\]$/.exec(line.trim())?.[1])
+    .filter((dir): dir is string => dir !== undefined)
+    .map((dir) => path.dirname(path.dirname(dir)));
+  return roots.at(-1);
+}
+
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.on("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      if (address === null || typeof address === "string") {
+        probe.close();
+        reject(new Error("could not determine ephemeral port"));
+        return;
+      }
+      const port = address.port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const waitForExit = (child: ChildProcess, timeoutMs: number): Promise<boolean> => {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, timeoutMs);
+    const onExit = (): void => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+};
+
+export class ServerProcess {
+  readonly baseUrl: string;
+  readonly port: number;
+  readonly dataDir: string;
+  readonly binary: string;
+  readonly logs = new LogBuffer(400);
+  #child: ChildProcess | undefined;
+  #exitReason: string | undefined;
+  #stopped = false;
+
+  readonly dotnetRoot: string | undefined;
+
+  private constructor(binary: string, port: number, dataDir: string, dotnetRoot: string | undefined) {
+    this.binary = binary;
+    this.dotnetRoot = dotnetRoot;
+    this.port = port;
+    this.dataDir = dataDir;
+    this.baseUrl = `http://127.0.0.1:${port}`;
+  }
+
+  static async create(binary: string): Promise<ServerProcess> {
+    const port = await freePort();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
+    return new ServerProcess(binary, port, dataDir, resolveDotnetRoot());
+  }
+
+  start(): void {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS"]) {
+      delete env[key];
+    }
+    Object.assign(env, {
+      TS_PORT: String(this.port),
+      TS_DATA_DIR: this.dataDir,
+      TS_PUBLIC_URL: this.baseUrl,
+      TS_REGION: serverIdentity.region,
+      TS_NODE: serverIdentity.node,
+      DOTNET_NOLOGO: "1",
+    });
+    if (this.dotnetRoot !== undefined) {
+      env["DOTNET_ROOT"] = this.dotnetRoot;
+    }
+    const child = spawn(this.binary, [], {
+      cwd: this.dataDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout?.on("data", (chunk: Buffer) => this.logs.push("stdout", chunk));
+    child.stderr?.on("data", (chunk: Buffer) => this.logs.push("stderr", chunk));
+    child.on("error", (error) => {
+      this.#exitReason = `spawn error: ${error.message}`;
+    });
+    child.on("exit", (code, signal) => {
+      this.#exitReason ??= `exited with code ${code ?? "null"} signal ${signal ?? "null"}`;
+    });
+    this.#child = child;
+  }
+
+  async waitUntilReady(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = "no response yet";
+    while (Date.now() < deadline) {
+      if (this.#exitReason !== undefined) {
+        throw new Error(`server ${this.#exitReason} before becoming ready`);
+      }
+      try {
+        const response = await fetch(`${this.baseUrl}/ready`, { signal: AbortSignal.timeout(1_000) });
+        const text = await response.text();
+        if (response.status === 200) {
+          const body: unknown = JSON.parse(text);
+          if (typeof body === "object" && body !== null && "status" in body && body.status === "ready") {
+            return;
+          }
+        }
+        lastError = `GET /ready -> ${response.status} ${text.slice(0, 200)}`;
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+      await delay(100);
+    }
+    throw new Error(`server not ready after ${timeoutMs}ms (${lastError})`);
+  }
+
+  async stop(): Promise<void> {
+    if (this.#stopped) {
+      return;
+    }
+    this.#stopped = true;
+    const child = this.#child;
+    try {
+      if (child !== undefined && child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        if (!(await waitForExit(child, 5_000))) {
+          child.kill("SIGKILL");
+          await waitForExit(child, 5_000);
+        }
+      }
+    } finally {
+      fs.rmSync(this.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+}

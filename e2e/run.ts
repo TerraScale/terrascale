@@ -1,0 +1,85 @@
+import { parseArgs } from "node:util";
+import { Context } from "./src/context.ts";
+import { HttpClient } from "./src/http.ts";
+import { authPhase } from "./src/phases/auth.ts";
+import { billingPhase } from "./src/phases/billing.ts";
+import { enginePhase } from "./src/phases/engine.ts";
+import { filesPhase } from "./src/phases/files.ts";
+import { platformPhase } from "./src/phases/platform.ts";
+import { webuiPhase } from "./src/phases/webui.ts";
+import { Runner, type Step } from "./src/runner.ts";
+import { resolveServerBinary, ServerProcess } from "./src/server.ts";
+
+const phases = {
+  platform: platformPhase,
+  webui: webuiPhase,
+  auth: authPhase,
+  engine: enginePhase,
+  files: filesPhase,
+  billing: billingPhase,
+} as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
+
+type PhaseName = keyof typeof phases;
+
+const allPhases = Object.keys(phases) as PhaseName[];
+
+const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
+
+function selectPhases(): PhaseName[] {
+  const { values } = parseArgs({ options: { filter: { type: "string" } }, strict: true });
+  if (values.filter === undefined) {
+    return allPhases;
+  }
+  const requested = values.filter.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  const unknown = requested.filter((name) => !isPhase(name));
+  if (unknown.length > 0 || requested.length === 0) {
+    throw new Error(`--filter accepts a comma-separated subset of: ${allPhases.join(", ")} (got ${values.filter})`);
+  }
+  return allPhases.filter((name) => requested.includes(name));
+}
+
+async function main(): Promise<number> {
+  const selected = selectPhases();
+  const binary = resolveServerBinary();
+  const server = await ServerProcess.create(binary);
+  const shutdown = (signal: NodeJS.Signals): void => {
+    console.log(`\nreceived ${signal}, stopping server`);
+    void server.stop().finally(() => process.exit(130));
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  console.log(`server  ${binary}\nruntime ${server.dotnetRoot ?? process.env["DOTNET_ROOT"] ?? "default"}\nurl     ${server.baseUrl}\ndata    ${server.dataDir}\nphases  ${selected.join(", ")}`);
+  const started = Date.now();
+  try {
+    server.start();
+    try {
+      await server.waitUntilReady(20_000);
+    } catch (error) {
+      console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
+      return 1;
+    }
+    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir);
+    const runner = new Runner(server);
+    for (const name of selected) {
+      await runner.phase(name, (step) => phases[name](ctx, step));
+    }
+    const seconds = ((Date.now() - started) / 1000).toFixed(1);
+    if (runner.failures.length > 0) {
+      console.log(`\n${runner.passed} steps passed, ${runner.failures.length} failed in ${seconds}s`);
+      for (const failure of runner.failures) {
+        console.log(`  ✗ [${failure.phase}] ${failure.step}: ${failure.message}`);
+      }
+      return 1;
+    }
+    console.log(`\nall ${runner.passed} steps passed across ${selected.length} phases in ${seconds}s`);
+    return 0;
+  } finally {
+    await server.stop();
+    console.log(`server stopped, removed ${server.dataDir}`);
+  }
+}
+
+process.exitCode = await main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  return 1;
+});
