@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
@@ -21,6 +22,18 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
     public const int MaxListed = 1000;
 
     private readonly SemaphoreSlim _epochGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, long> _cachedEpochs = new(StringComparer.Ordinal);
+
+    public long GetCachedRestoreEpoch(string databaseKey) =>
+        _cachedEpochs.TryGetValue(databaseKey, out var epoch) ? epoch : 0L;
+
+    public void UpdateCachedRestoreEpoch(string databaseKey, long epoch)
+    {
+        if (epoch > 0)
+        {
+            _cachedEpochs.AddOrUpdate(databaseKey, epoch, (_, current) => Math.Max(current, epoch));
+        }
+    }
 
     public async ValueTask<BackupStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -31,7 +44,13 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
         }
 
         var epochs = await EnsureAsync(RestoreEpochsDefinition(), cancellationToken);
-        return epochs is { } epochsFailure ? epochsFailure : new BackupStoreReady(2);
+        if (epochs is { } epochsFailure)
+        {
+            return epochsFailure;
+        }
+
+        var loaded = await LoadCachedEpochsAsync(cancellationToken);
+        return loaded is { } loadFailure ? loadFailure : new BackupStoreReady(2);
     }
 
     public async ValueTask<BackupInsertOutcome> InsertAsync(BackupRecord record, CancellationToken cancellationToken)
@@ -193,6 +212,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
         }
 
         var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, RestoreEpochsCollection, databaseKey, cancellationToken);
+        _cachedEpochs.TryRemove(databaseKey, out _);
         return deleted switch
         {
             DocumentDeleted => new BackupRemoved(databaseKey),
@@ -230,7 +250,7 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
             cancellationToken);
         return written switch
         {
-            StoredDocument document => ToEpoch(document),
+            StoredDocument document => CacheEpoch(ToEpoch(document)),
             CollectionNotFound nf => new BackupStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             DocumentNotFound dnf => new BackupStorageFailure($"Restore epoch '{dnf.Id}' vanished during write."),
             EngineValidationFailure v => new BackupStorageFailure(v.Message),
@@ -238,6 +258,55 @@ public sealed class BackupStore(DocumentEngine engine) : IDisposable
             ForeignKeyFailure fk => new BackupStorageFailure(fk.Detail),
             StorageFailure s => new BackupStorageFailure(s.Detail),
         };
+    }
+
+    private RestoreEpochInfo CacheEpoch(RestoreEpochInfo info)
+    {
+        if (info.Epoch > 0)
+        {
+            _cachedEpochs[info.DatabaseKey] = info.Epoch;
+        }
+
+        return info;
+    }
+
+    private async ValueTask<BackupStorageFailure?> LoadCachedEpochsAsync(CancellationToken cancellationToken)
+    {
+        var offset = 0;
+        while (true)
+        {
+            var page = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                RestoreEpochsCollection,
+                new QueryRequest(Limit: MaxListed, Offset: offset),
+                cancellationToken);
+            switch (page)
+            {
+                case QueryResponse result:
+                    foreach (var doc in result.Items)
+                    {
+                        var info = ToEpoch(doc);
+                        if (info.Epoch > 0)
+                        {
+                            _cachedEpochs[info.DatabaseKey] = info.Epoch;
+                        }
+                    }
+
+                    offset += result.Items.Count;
+                    if (result.Items.Count == 0 || offset >= result.Total)
+                    {
+                        return null;
+                    }
+
+                    break;
+                case CollectionNotFound:
+                    return null;
+                case EngineValidationFailure v:
+                    return new BackupStorageFailure(v.Message);
+                case StorageFailure s:
+                    return new BackupStorageFailure(s.Detail);
+            }
+        }
     }
 
     private async ValueTask<BackupStorageFailure?> EnsureAsync(CreateCollectionRequest request, CancellationToken cancellationToken)

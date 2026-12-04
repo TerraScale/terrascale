@@ -131,7 +131,7 @@ public sealed partial class TieredStorageService
     {
         Func<CancellationToken, Task>? work = platformEvent switch
         {
-            DatabaseDeletedEvent deleted => token => PurgeDeletedDatabaseAsync(deleted, token),
+            Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDeletedDatabaseAsync(deleted, token),
             ProjectDeletedEvent project => token => PurgeDeletedProjectAsync(project, token),
             FileUploadedEvent => null,
             FileDeletedEvent => null,
@@ -144,7 +144,7 @@ public sealed partial class TieredStorageService
         }
     }
 
-    private async Task PurgeDeletedDatabaseAsync(DatabaseDeletedEvent deleted, CancellationToken cancellationToken)
+    private async Task PurgeDeletedDatabaseAsync(Infrastructure.DatabaseDeletedEvent deleted, CancellationToken cancellationToken)
     {
         var databaseKey = ResolveDeletedDatabaseKey(deleted.ProjectId, deleted.DatabaseId);
         var outcome = await PurgeDatabaseAsync(databaseKey, cancellationToken);

@@ -174,7 +174,7 @@ public sealed partial class BackupService
     {
         Func<CancellationToken, Task>? work = platformEvent switch
         {
-            DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseId, token),
+            Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseId, token),
             ProjectDeletedEvent project => token => PurgePrefixLoggedAsync(BackupObjectStorage.ProjectPrefix(project.ProjectId), token),
             FileUploadedEvent => null,
             FileDeletedEvent => null,

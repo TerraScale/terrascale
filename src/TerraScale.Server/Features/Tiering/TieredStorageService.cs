@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.ObjectStorage;
@@ -26,9 +27,9 @@ public sealed partial class TieredStorageService : IDisposable
     private readonly PlatformEventBus _bus;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<TieredStorageService> _logger;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+    private readonly KeyedGatePool _gates = new();
     private readonly ConcurrentDictionary<string, long> _lastAccess = new(StringComparer.Ordinal);
-    private Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> _localEvictor;
+    private Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>>? _localEvictor;
 
     public TieredStorageService(
         TieredStorageConfig config,
@@ -52,7 +53,6 @@ public sealed partial class TieredStorageService : IDisposable
         _bus = bus;
         _timeProvider = timeProvider;
         _logger = logger;
-        _localEvictor = DefaultLocalEvictAsync;
     }
 
     public TieredStorageConfig Config => _config;
@@ -69,11 +69,7 @@ public sealed partial class TieredStorageService : IDisposable
 
     public bool IsCold(string databaseKey) => _store.IsCold(databaseKey);
 
-    public string LocalDatabasePath(string databaseKey)
-    {
-        var safe = databaseKey.Replace('/', '_').Replace('\\', '_');
-        return Path.Combine(_serverConfig.DataDirectory, "dbs", $"{safe}.db");
-    }
+    public string LocalDatabasePath(string databaseKey) => _engine.ResolveDatabasePath(databaseKey);
 
     public ValueTask<TierStateWriteOutcome> MarkHotAsync(string databaseKey, CancellationToken cancellationToken) =>
         _store.MarkHotAsync(databaseKey, cancellationToken);
@@ -160,16 +156,22 @@ public sealed partial class TieredStorageService : IDisposable
             return new TierDisabled("Tiered storage is disabled.");
         }
 
-        var gate = Gate(databaseKey);
-        await gate.WaitAsync(cancellationToken);
-        try
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken);
+        return await HydrateUnlockedAsync(databaseKey, destinationDbPath, markHot: true, cancellationToken);
+    }
+
+    public ValueTask<TierHydrateOutcome> HydrateUnderEngineLockAsync(
+        string databaseKey,
+        string destinationDbPath,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(destinationDbPath);
+        if (!IsEnabled)
         {
-            return await HydrateUnlockedAsync(databaseKey, destinationDbPath, markHot: true, cancellationToken);
+            return ValueTask.FromResult<TierHydrateOutcome>(new TierDisabled("Tiered storage is disabled."));
         }
-        finally
-        {
-            gate.Release();
-        }
+
+        return HydrateUnlockedAsync(databaseKey, destinationDbPath, markHot: true, cancellationToken);
     }
 
     public async ValueTask<TierHydrateOutcome> HydrateDatabaseAsync(string databaseKey, CancellationToken cancellationToken)
@@ -179,8 +181,7 @@ public sealed partial class TieredStorageService : IDisposable
             return new TierDisabled("Tiered storage is disabled.");
         }
 
-        var gate = Gate(databaseKey);
-        await gate.WaitAsync(cancellationToken);
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken);
         var stagingPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid()}.hydrate.sqlite");
         try
         {
@@ -205,19 +206,13 @@ public sealed partial class TieredStorageService : IDisposable
         finally
         {
             S3Streams.DeleteQuietly(stagingPath);
-            gate.Release();
         }
     }
 
     public void Dispose()
     {
         DisposeCleanup();
-        foreach (var gate in _gates.Values)
-        {
-            gate.Dispose();
-        }
-
-        _gates.Clear();
+        _gates.Dispose();
     }
 
     private static TierInvalidDatabase? ValidateDatabaseKey(string databaseKey)
@@ -234,9 +229,6 @@ public sealed partial class TieredStorageService : IDisposable
 
         return null;
     }
-
-    private SemaphoreSlim Gate(string databaseKey) =>
-        _gates.GetOrAdd(databaseKey, static _ => new SemaphoreSlim(1, 1));
 
     private async ValueTask<TierEvictOutcome> PublishColdSnapshotAsync(
         string databaseKey,

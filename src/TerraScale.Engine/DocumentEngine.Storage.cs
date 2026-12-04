@@ -88,6 +88,8 @@ public sealed partial class DocumentEngine
     internal string FlatDatabasePath(string databaseKey) =>
         Path.Combine(_dbsDirectory, $"{SafeFileName(databaseKey)}.db");
 
+    public string ResolveDatabasePath(string databaseKey) => DatabasePath(databaseKey);
+
     private string DatabasePath(string databaseKey)
     {
         if (_hot.Peek(databaseKey) is { } slot)

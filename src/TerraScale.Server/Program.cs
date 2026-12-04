@@ -4,9 +4,11 @@ using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
@@ -39,6 +41,8 @@ builder.Services.AddSingleton<StripeAdapter>();
 builder.Services.AddHttpClient();
 builder.Services.AddTerraScaleObjectStorage();
 builder.Services.AddTerraScalePlatformEvents();
+builder.Services.AddTerraScaleBackups();
+builder.Services.AddTerraScaleTiering();
 builder.Services.AddTerraScaleSecurity();
 builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleEndpoints(options =>
@@ -66,6 +70,9 @@ if (InitializeFailure(oidcKeyOutcome) is { } oidcKeyFailure)
 }
 
 await app.Services.GetRequiredService<BillingStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
+await app.UseTerraScaleBackupsAsync(app.Lifetime.ApplicationStopping);
+await app.UseTerraScaleTieringAsync(app.Lifetime.ApplicationStopping);
+app.WireTerraScaleEngineTiering();
 
 app.UseTerraScaleTelemetry(config);
 app.UseTerraScaleSecurity();

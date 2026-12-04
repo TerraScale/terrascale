@@ -107,10 +107,19 @@ public sealed partial class TieredStorageService
         }
 
         var now = _timeProvider.GetUtcNow();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         var candidates = new List<EvictionCandidate>();
-        foreach (var key in _engine.ListDatabaseKeys())
+        foreach (var hot in _engine.ListHotDatabases())
         {
-            if (TryParseDatabaseKey(key, out var projectId, out var databaseName))
+            if (seen.Add(hot.DatabaseKey) && TryParseDatabaseKey(hot.DatabaseKey, out var projectId, out var databaseName))
+            {
+                candidates.Add(new EvictionCandidate(hot.DatabaseKey, projectId, databaseName, LocalBytes(hot.DatabaseKey), LastActivity(hot.DatabaseKey)));
+            }
+        }
+
+        foreach (var key in _lastAccess.Keys)
+        {
+            if (seen.Add(key) && File.Exists(LocalDatabasePath(key)) && TryParseDatabaseKey(key, out var projectId, out var databaseName))
             {
                 candidates.Add(new EvictionCandidate(key, projectId, databaseName, LocalBytes(key), LastActivity(key)));
             }
@@ -173,8 +182,71 @@ public sealed partial class TieredStorageService
             return invalid;
         }
 
-        var gate = Gate(databaseKey);
-        if (!await gate.WaitAsync(TimeSpan.Zero, cancellationToken))
+        if (Volatile.Read(ref _localEvictor) is { } customEvictor)
+        {
+            return await EvictWithCustomEvictorAsync(databaseKey, projectId, databaseName, customEvictor, cancellationToken);
+        }
+
+        var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
+        if (epoch is BackupStorageFailure epochFailure)
+        {
+            return new TierStorageFailure($"Reading the restore epoch failed: {epochFailure.Message}");
+        }
+
+        var restoreEpoch = epoch is RestoreEpochInfo info ? info.Epoch : 0;
+        EvictDatabaseResponse? response = null;
+        TierEvictOutcome? uploadFailure = null;
+        var evicted = await _engine.EvictDatabaseAsync(
+            databaseKey,
+            async (rawPath, meta, ct) =>
+            {
+                var uploaded = await UploadSnapshotForEvictionAsync(
+                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, restoreEpoch, ct);
+                if (uploaded is EvictDatabaseResponse ok)
+                {
+                    response = ok;
+                    return new EvictUploadVerified(ok.S3Key, ok.CompressedBytes);
+                }
+
+                uploadFailure = uploaded;
+                return new StorageFailure(DescribeEvict(uploaded));
+            },
+            cancellationToken);
+
+        return evicted switch
+        {
+            DatabaseEvicted when response is not null => FinishEviction(databaseKey, response),
+            DatabaseEvicted => new TierStorageFailure("Eviction succeeded without recording snapshot metadata."),
+            EvictBusy busy => new TierEvictConflict(databaseKey, $"Database has {busy.ActiveReaders} active reader(s); retry eviction."),
+            EvictSkipped => _store.IsCold(databaseKey)
+                ? new TierEvictConflict(databaseKey, "Database is already cold.")
+                : new TierNotFound(databaseKey, "Database has no local data to evict."),
+            StorageFailure failure => await RevertIfUploadedAsync(databaseKey, response is not null, uploadFailure ?? new TierStorageFailure(failure.Detail), cancellationToken),
+        };
+    }
+
+    private async ValueTask<TierEvictOutcome> RevertIfUploadedAsync(
+        string databaseKey,
+        bool markedCold,
+        TierEvictOutcome reason,
+        CancellationToken cancellationToken)
+    {
+        if (markedCold)
+        {
+            await MarkHotLoggedAsync(databaseKey, cancellationToken);
+        }
+
+        return reason;
+    }
+
+    private async ValueTask<TierEvictOutcome> EvictWithCustomEvictorAsync(
+        string databaseKey,
+        string projectId,
+        string databaseName,
+        Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> evictor,
+        CancellationToken cancellationToken)
+    {
+        if (!_gates.TryAcquire(databaseKey, out var lease))
         {
             return new TierEvictConflict(databaseKey, "Another tiering operation is in progress for this database.");
         }
@@ -201,7 +273,7 @@ public sealed partial class TieredStorageService
             return exported switch
             {
                 SnapshotExported snapshot => await UploadAndDropLocalAsync(
-                    databaseKey, projectId, databaseName, snapshot, restoreEpoch, cancellationToken),
+                    databaseKey, projectId, databaseName, snapshot, restoreEpoch, evictor, cancellationToken),
                 SnapshotNotFound => new TierNotFound(databaseKey, "Database has no local data to evict."),
                 StorageFailure failure => new TierStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
             };
@@ -209,7 +281,7 @@ public sealed partial class TieredStorageService
         finally
         {
             S3Streams.DeleteQuietly(rawPath);
-            gate.Release();
+            lease.Dispose();
         }
     }
 
@@ -219,6 +291,7 @@ public sealed partial class TieredStorageService
         string databaseName,
         SnapshotExported snapshot,
         long restoreEpoch,
+        Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> evictor,
         CancellationToken cancellationToken)
     {
         var uploaded = await UploadSnapshotForEvictionAsync(
@@ -228,7 +301,6 @@ public sealed partial class TieredStorageService
             return uploaded;
         }
 
-        var evictor = Volatile.Read(ref _localEvictor);
         var dropped = await evictor(databaseKey, snapshot.LastSeq, cancellationToken);
         return dropped switch
         {
@@ -251,23 +323,6 @@ public sealed partial class TieredStorageService
     {
         await MarkHotLoggedAsync(databaseKey, cancellationToken);
         return reason;
-    }
-
-    private async ValueTask<LocalEvictOutcome> DefaultLocalEvictAsync(string databaseKey, long expectedLastSeq, CancellationToken cancellationToken)
-    {
-        var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-        return summary switch
-        {
-            DatabaseReplicationSummary s when s.LastSeq != expectedLastSeq => new LocalDatabaseChanged(databaseKey, expectedLastSeq, s.LastSeq),
-            DatabaseReplicationSummary => await DropLocalAsync(databaseKey, cancellationToken),
-            StorageFailure f => new TierStorageFailure(f.Detail),
-        };
-    }
-
-    private async ValueTask<LocalEvictOutcome> DropLocalAsync(string databaseKey, CancellationToken cancellationToken)
-    {
-        var deleted = await _engine.DeleteDatabaseAsync(databaseKey, cancellationToken);
-        return new LocalDatabaseEvicted(deleted.DatabaseKey);
     }
 
     private DatabaseStorageStatus BuildStatus(
