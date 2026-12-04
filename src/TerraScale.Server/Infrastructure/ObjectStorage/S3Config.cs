@@ -30,7 +30,21 @@ public sealed record S3Config(
 
     public static readonly TimeSpan DefaultTransferTimeout = TimeSpan.FromMinutes(30);
 
+    public static readonly string[] EndpointNames = ["TS_S3_ENDPOINT", "AWS_ENDPOINT_URL_S3", "TS_FILES_S3_ENDPOINT"];
+
+    public static readonly string[] RegionNames = ["TS_S3_REGION", "AWS_REGION", "TS_FILES_S3_REGION"];
+
+    public static readonly string[] BucketNames = ["TS_S3_BUCKET", "BUCKET_NAME", "TS_FILES_S3_BUCKET"];
+
+    public static readonly string[] AccessKeyNames = ["TS_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "TS_FILES_S3_ACCESS_KEY"];
+
+    public static readonly string[] SecretKeyNames = ["TS_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY", "TS_FILES_S3_SECRET_KEY"];
+
+    public static readonly string[] SessionTokenNames = ["TS_S3_SESSION_TOKEN", "AWS_SESSION_TOKEN", "TS_FILES_S3_SESSION_TOKEN"];
+
     public bool IsEnabled => Mode != S3BackendMode.Disabled;
+
+    public string SessionToken { get; init; } = string.Empty;
 
     public static S3Config Disabled { get; } = new(
         S3BackendMode.Disabled,
@@ -47,11 +61,12 @@ public sealed record S3Config(
 
     public static S3Config FromEnvironment()
     {
-        var endpointRaw = Read("TS_S3_ENDPOINT");
-        var region = Read("TS_S3_REGION") is { Length: > 0 } r ? r : DefaultRegion;
-        var bucket = Read("TS_S3_BUCKET");
-        var accessKey = Read("TS_S3_ACCESS_KEY");
-        var secretKey = Read("TS_S3_SECRET_KEY");
+        var endpointRaw = ReadSecret(EndpointNames, FileNames(EndpointNames));
+        var region = ReadSecret(RegionNames, FileNames(RegionNames)) is { Length: > 0 } r ? r : DefaultRegion;
+        var bucket = ReadSecret(BucketNames, FileNames(BucketNames));
+        var accessKey = ReadSecret(AccessKeyNames, FileNames(AccessKeyNames));
+        var secretKey = ReadSecret(SecretKeyNames, FileNames(SecretKeyNames));
+        var sessionToken = ReadSecret(SessionTokenNames, FileNames(SessionTokenNames));
         var prefix = NormalizePrefix(Read("TS_S3_PREFIX"));
         if (S3KeyRules.ValidatePrefix(prefix) is { } prefixError)
         {
@@ -74,17 +89,17 @@ public sealed record S3Config(
             var missing = new List<string>(3);
             if (bucket.Length == 0)
             {
-                missing.Add("TS_S3_BUCKET");
+                missing.Add("TS_S3_BUCKET (or BUCKET_NAME)");
             }
 
             if (accessKey.Length == 0)
             {
-                missing.Add("TS_S3_ACCESS_KEY");
+                missing.Add("TS_S3_ACCESS_KEY (or AWS_ACCESS_KEY_ID_FILE)");
             }
 
             if (secretKey.Length == 0)
             {
-                missing.Add("TS_S3_SECRET_KEY");
+                missing.Add("TS_S3_SECRET_KEY (or AWS_SECRET_ACCESS_KEY_FILE)");
             }
 
             if (missing.Count > 0)
@@ -108,7 +123,10 @@ public sealed record S3Config(
                 forcePathStyle,
                 string.Empty,
                 requestTimeout,
-                transferTimeout);
+                transferTimeout)
+            {
+                SessionToken = sessionToken,
+            };
         }
 
         if (localDir.Length > 0)
@@ -151,6 +169,61 @@ public sealed record S3Config(
 
     public override string ToString() =>
         $"S3Config {{ Mode = {Mode}, Endpoint = {Endpoint}, Region = {Region}, Bucket = {Bucket}, Prefix = {Prefix}, ForcePathStyle = {ForcePathStyle}, LocalDirectory = {LocalDirectory} }}";
+
+    public static string ReadSecret(IReadOnlyList<string> envNames, IReadOnlyList<string> fileEnvNames)
+    {
+        ArgumentNullException.ThrowIfNull(envNames);
+        ArgumentNullException.ThrowIfNull(fileEnvNames);
+        var resolved = string.Empty;
+        var count = Math.Max(envNames.Count, fileEnvNames.Count);
+        for (var i = 0; i < count; i++)
+        {
+            var direct = i < envNames.Count ? Read(envNames[i]) : string.Empty;
+            var fromFile = i < fileEnvNames.Count ? ReadFileVariable(fileEnvNames[i]) : string.Empty;
+            if (resolved.Length == 0)
+            {
+                resolved = direct.Length > 0 ? direct : fromFile;
+            }
+        }
+
+        return resolved;
+    }
+
+    private static string[] FileNames(string[] names)
+    {
+        var files = new string[names.Length];
+        for (var i = 0; i < names.Length; i++)
+        {
+            files[i] = $"{names[i]}_FILE";
+        }
+
+        return files;
+    }
+
+    private static string ReadFileVariable(string fileEnvName)
+    {
+        if (Read(fileEnvName) is not { Length: > 0 } path)
+        {
+            return string.Empty;
+        }
+
+        string content;
+        try
+        {
+            content = File.ReadAllText(path).Trim();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new InvalidOperationException($"{fileEnvName} points to '{path}', which cannot be read: {ex.Message}", ex);
+        }
+
+        if (content.Length == 0)
+        {
+            throw new InvalidOperationException($"{fileEnvName} points to '{path}', which is empty.");
+        }
+
+        return content;
+    }
 
     private static string Read(string name) =>
         Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value.Trim() : string.Empty;
