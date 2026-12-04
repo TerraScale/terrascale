@@ -9,6 +9,7 @@ using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
@@ -43,8 +44,11 @@ builder.Services.AddTerraScaleObjectStorage();
 builder.Services.AddTerraScalePlatformEvents();
 builder.Services.AddTerraScaleBackups();
 builder.Services.AddTerraScaleTiering();
+builder.Services.AddTerraScaleWebhooks();
 builder.Services.AddTerraScaleSecurity();
 builder.Services.AddTerraScaleReplication(config);
+builder.Services.AddTerraScaleAnalytics();
+builder.Services.AddTerraScaleRealtime();
 builder.Services.AddTerraScaleEndpoints(options =>
 {
     options.Title = "TerraScale";
@@ -72,11 +76,14 @@ if (InitializeFailure(oidcKeyOutcome) is { } oidcKeyFailure)
 await app.Services.GetRequiredService<BillingStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 await app.UseTerraScaleBackupsAsync(app.Lifetime.ApplicationStopping);
 await app.UseTerraScaleTieringAsync(app.Lifetime.ApplicationStopping);
+await app.UseTerraScaleWebhooksAsync(app.Lifetime.ApplicationStopping);
 app.WireTerraScaleEngineTiering();
 
 app.UseTerraScaleTelemetry(config);
+app.UseTerraScaleAnalytics();
 app.UseTerraScaleSecurity();
 app.UseTerraScaleReplication();
+app.UseTerraScaleRealtime();
 app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();
 
