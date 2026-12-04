@@ -1,0 +1,116 @@
+<div class="stack-lg" data-tab="projects" id="projects-tab">
+    <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Every project owns its databases, files, keys and billing. Switch context or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
+    <ErrorBanner Error="@Model.Error" Id="projects-error" />
+    <div class="grid-3">
+        <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="Owned by your account" Tone="@DashboardTones.Accent" Id="projects-total" />
+        <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active?.Id ?? "Create a project to begin")" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Info" Id="projects-live" />
+    </div>
+    @if (Model.Seed is { } seed)
+    {
+        <div class="alert alert-ok" role="status" id="projects-seed-report">
+            <div class="stack-sm">
+                <strong>Starter demo ready in database '@seed.Database'</strong>
+                <span>@seed.Customers customers · @seed.Orders orders linked by customer_id → customers · @seed.Events schemaless events</span>
+                @if (seed.Created.Count > 0)
+                {
+                    <span class="muted">Created: @string.Join(", ", seed.Created)</span>
+                }
+                @if (Model.Active is { } seeded)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@ExplorerUrl(seeded.Id)">Open orders with customer included</a>
+                }
+            </div>
+        </div>
+    }
+    <div class="grid-2">
+        <section class="card stack" id="projects-create">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Create project</h3>
+                    <p class="card-sub">Lowercase letters, digits and underscores; TerraScale assigns the project id.</p>
+                </div>
+            </div>
+            <form action="#" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+                <input class="input" name="name" placeholder="acme_production" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Project name" />
+                <button type="submit" class="btn btn-primary">Create project</button>
+            </form>
+        </section>
+        <section class="card stack" id="projects-seed">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Seed Relational + Schemaless Demo</h3>
+                    <p class="card-sub">Creates database <span class="mono">starter</span> with schema-full <span class="mono">customers</span>, hybrid <span class="mono">orders</span> (Ref customer_id → customers, cascade) and schemaless <span class="mono">events</span>.</p>
+                </div>
+            </div>
+            @if (Model.Active is { } active)
+            {
+                <form action="#" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("seed-starter"))">
+                    <input type="hidden" name="target" value="@active.Id" />
+                    <button type="submit" class="btn btn-primary">Seed Relational + Schemaless Demo</button>
+                    <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@active.Name" />
+                </form>
+            }
+            else
+            {
+                <span class="muted">Create a project first.</span>
+            }
+        </section>
+    </div>
+    <DataTable TItem="ProjectInfo" Items="@Model.Projects" Id="projects-table" Caption="Projects" EmptyTitle="No projects yet" EmptyMessage="Create your first project to unlock databases, files and API keys.">
+        <Header>
+            <th>Name</th>
+            <th>Project id</th>
+            <th>Created</th>
+            <th>Status</th>
+            <th class="sr-only">Actions</th>
+        </Header>
+        <Row Context="project">
+            <tr data-project-id="@project.Id">
+                <td><strong>@project.Name</strong></td>
+                <td class="mono">@project.Id</td>
+                <td>@DashboardFormat.Date(project.CreatedAt)</td>
+                <td>
+                    @if (IsActive(project))
+                    {
+                        <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
+                    }
+                    else
+                    {
+                        <Badge Tone="@DashboardTones.Muted" Text="Idle" />
+                    }
+                </td>
+                <td>
+                    <div class="row">
+                        @if (!IsActive(project))
+                        {
+                            <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("switch"))">
+                                <input type="hidden" name="target" value="@project.Id" />
+                                <button type="submit" class="btn btn-secondary btn-sm">Switch</button>
+                            </form>
+                        }
+                        <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)">Databases</a>
+                        <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete project {project.Name} and all of its data?")">
+                            <input type="hidden" name="target" value="@project.Id" />
+                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                        </form>
+                    </div>
+                </td>
+            </tr>
+        </Row>
+    </DataTable>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ProjectsModel Model { get; set; } = default!;
+
+    private bool IsActive(ProjectInfo project) => string.Equals(project.Id, Model.ActiveProjectId, StringComparison.Ordinal);
+
+    private static string ExplorerUrl(string projectId) =>
+        WorkspaceExpressions.WithQuery(
+            DashboardTabs.PageUrl("explorer", projectId),
+            ("db", StarterSeed.DatabaseName),
+            ("col", StarterSeed.Orders),
+            ("include", StarterSeed.CustomerRelation));
+}

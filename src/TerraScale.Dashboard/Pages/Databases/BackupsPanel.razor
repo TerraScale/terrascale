@@ -1,0 +1,64 @@
+<section class="card stack" id="database-backups" data-database="@Detail.Name">
+    <div class="card-header row-between">
+        <div>
+            <h3 class="card-title">Backups</h3>
+            <p class="card-sub">Consistent Zstd snapshots with SHA-256 checksums. Restoring bumps the restore epoch and replays from the snapshot.</p>
+        </div>
+        <form action="#" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("backups/create"))">
+            <input type="hidden" name="db" value="@Detail.Name" />
+            <input class="input" name="label" placeholder="before-migration" maxlength="120" aria-label="Backup label" />
+            <button type="submit" class="btn btn-primary btn-sm">Create backup</button>
+        </form>
+    </div>
+    <ErrorBanner Error="@Detail.BackupsError" />
+    <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
+        <Header>
+            <th>Backup</th>
+            <th>Status</th>
+            <th>Size</th>
+            <th>Ratio</th>
+            <th>Epoch</th>
+            <th>Created</th>
+            <th class="sr-only">Actions</th>
+        </Header>
+        <Row Context="backup">
+            <tr data-backup-id="@backup.Id">
+                <td>
+                    <strong>@(backup.Label is { Length: > 0 } label ? label : "Unlabelled")</strong>
+                    <div class="muted mono" title="@backup.Id">@StorageText.ShortId(backup.Id) · @backup.StorageBackend</div>
+                </td>
+                <td><Badge Tone="@(backup.Status == BackupStatuses.Completed ? DashboardTones.Ok : DashboardTones.Danger)" Dot="true" Text="@backup.Status" /></td>
+                <td>
+                    <span>@DashboardFormat.Bytes(backup.CompressedBytes)</span>
+                    <div class="muted">@DashboardFormat.Bytes(backup.RawBytes) raw</div>
+                </td>
+                <td>@StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)</td>
+                <td class="mono">seq @backup.LastSeq · hlc @backup.MaxHlc</td>
+                <td>@DashboardFormat.Date(backup.CreatedAt)</td>
+                <td>
+                    <div class="row">
+                        <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
+                        <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("backups/restore"), $"Restore {Detail.Name} from this backup? Newer writes are replaced.")">
+                            <input type="hidden" name="db" value="@Detail.Name" />
+                            <input type="hidden" name="backupId" value="@backup.Id" />
+                            <button type="submit" class="btn btn-secondary btn-sm">Restore</button>
+                        </form>
+                        <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("backups/delete"), "Delete this backup permanently?")">
+                            <input type="hidden" name="db" value="@Detail.Name" />
+                            <input type="hidden" name="backupId" value="@backup.Id" />
+                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                        </form>
+                    </div>
+                </td>
+            </tr>
+        </Row>
+    </DataTable>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DatabaseDetail Detail { get; set; } = default!;
+}

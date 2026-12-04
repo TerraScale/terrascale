@@ -1,0 +1,14 @@
+<label class="field">
+    <span class="field-label">Collection</span>
+    <select class="select" name="collection" required>
+        @foreach (var collection in Collections)
+        {
+            <option value="@collection.Name">@collection.Name (@StorageText.ModeLabel(collection.Mode))</option>
+        }
+    </select>
+</label>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CollectionDefinition> Collections { get; set; } = [];
+}

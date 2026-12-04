@@ -1,0 +1,28 @@
+<article class="list-item stack-sm" data-event-id="@Change.EventId" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId">
+    <div class="row-between">
+        <div class="row">
+            <Badge Tone="@Tone" Dot="true" Text="@Change.EventType" />
+            <span class="mono">@Change.Collection/@Change.DocumentId</span>
+        </div>
+        <span class="muted mono">seq @Change.Seq · @DashboardFormat.Time(Change.Timestamp) · @Change.OriginNode</span>
+    </div>
+    @if (Change.Document is { } document)
+    {
+        <pre class="code-block"><code>@WorkspaceJson.Format(document)</code></pre>
+    }
+    else if (Change.IsOverflow)
+    {
+        <span class="muted">The feed fell behind (@Change.OverflowReason). Reload to resync.</span>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public CollectionChangeEvent Change { get; set; } = default!;
+
+    private string Tone =>
+        Change.EventType == ChangeEventTypes.Insert ? DashboardTones.Ok
+        : Change.EventType == ChangeEventTypes.Update ? DashboardTones.Info
+        : Change.EventType == ChangeEventTypes.Delete ? DashboardTones.Danger
+        : DashboardTones.Warn;
+}

@@ -1,0 +1,99 @@
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints;
+using TerraScale.Endpoints.Datastar;
+
+namespace TerraScale.Dashboard.Pages.Projects;
+
+public abstract class WorkspaceActionEndpoint(DashboardTabScopes scopes) : EndpointWithoutRequest<DatastarResponse>
+{
+    protected abstract string TabKey { get; }
+
+    protected abstract string ActionPath { get; }
+
+    public override void Configure()
+    {
+        Post($"/app/_/{TabKey}/{ActionPath}");
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override async ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        var view = WorkspaceView.From(HttpContext, TabKey, form);
+        return await scopes.RespondAsync(HttpContext, TabKey, scope => ExecuteAsync(scope, form, view, cancellationToken), cancellationToken);
+    }
+
+    protected abstract ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken);
+
+    protected static DatastarResponse NeedProject() =>
+        WorkspaceResponses.Invalid("Select or create a project first.");
+}
+
+public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes) : EndpointWithoutRequest<DatastarResponse>
+{
+    protected abstract string TabKey { get; }
+
+    public override void Configure()
+    {
+        Get($"/app/_/tabs/{TabKey}");
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        var view = WorkspaceView.FromRequest(HttpContext, TabKey);
+        return scopes.RespondAsync(
+            HttpContext,
+            TabKey,
+            scope => ValueTask.FromResult(DatastarResults.Stream((writer, ct) => RenderAsync(writer, scope, view, ct))),
+            cancellationToken);
+    }
+
+    protected abstract ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken);
+}
+
+public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : EndpointWithoutRequest<DatastarResponse>
+{
+    protected abstract string TabKey { get; }
+
+    public override void Configure()
+    {
+        Get($"/app/_/stream/{TabKey}");
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        var view = WorkspaceView.FromRequest(HttpContext, TabKey);
+        return scopes.RespondAsync(
+            HttpContext,
+            TabKey,
+            scope => ValueTask.FromResult(live.Stream(
+                scope.ProjectId,
+                (writer, trigger, ct) => RenderAsync(writer, scope, view, trigger, ct),
+                change => Accepts(change, view))),
+            cancellationToken);
+    }
+
+    protected abstract bool Accepts(DashboardLiveEvent live, WorkspaceView view);
+
+    protected abstract ValueTask RenderAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        WorkspaceView view,
+        DashboardLiveEvent? trigger,
+        CancellationToken cancellationToken);
+}

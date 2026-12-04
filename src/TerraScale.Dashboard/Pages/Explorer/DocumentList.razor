@@ -1,0 +1,55 @@
+<section class="stack" id="explorer-documents" data-collection="@Model.State.Collection">
+    @if (Model.Page is not { } page)
+    {
+        <EmptyState Title="No results" Message="Fix the query above or reset it to list the newest documents." Icon="⌕" />
+    }
+    else if (page.Items.Count == 0)
+    {
+        <EmptyState Title="No documents match" Message="Insert a document or loosen the filter. New documents appear here live." Icon="▤" />
+    }
+    else
+    {
+        @foreach (var document in page.Items)
+        {
+            <article class="card stack-sm" data-document-id="@document.Id">
+                <div class="row-between">
+                    <div class="row">
+                        <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@($"id {document.Id}")" />
+                        <Badge Tone="@DashboardTones.Muted" Mono="true" Title="createdAt" Text="@($"createdAt {DashboardFormat.Date(document.CreatedAt)}")" />
+                        <Badge Tone="@DashboardTones.Info" Mono="true" Title="updatedAt" Text="@($"updatedAt {DashboardFormat.Date(document.UpdatedAt)}")" />
+                    </div>
+                    <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete document {document.Id}?")">
+                        <ExplorerStateFields State="@Model.State" />
+                        <input type="hidden" name="id" value="@document.Id" />
+                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                    </form>
+                </div>
+                <pre class="code-block" data-document-json><code>@ExplorerSamples.Editable(document, Model.State.Include)</code></pre>
+                @foreach (var (name, json, count) in ExplorerSamples.Included(document, Model.State.Include))
+                {
+                    <div class="stack-sm" data-included="@name">
+                        <div class="row">
+                            <Badge Tone="@DashboardTones.Ok" Dot="true" Text="@($"included · {name}")" />
+                            <span class="muted">@(count == 1 ? "1 related document" : $"{count} related documents")</span>
+                        </div>
+                        <pre class="code-block"><code>@json</code></pre>
+                    </div>
+                }
+                <details>
+                    <summary class="muted">Edit with PATCH</summary>
+                    <form action="#" method="post" class="stack-sm" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("update"))">
+                        <ExplorerStateFields State="@Model.State" />
+                        <input type="hidden" name="id" value="@document.Id" />
+                        <textarea class="textarea mono" name="json" rows="6" required>@ExplorerSamples.Editable(document, Model.State.Include)</textarea>
+                        <div><button type="submit" class="btn btn-secondary btn-sm">Save changes</button></div>
+                    </form>
+                </details>
+            </article>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerModel Model { get; set; } = default!;
+}

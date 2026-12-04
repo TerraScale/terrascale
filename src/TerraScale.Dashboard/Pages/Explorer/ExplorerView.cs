@@ -1,0 +1,176 @@
+using System.Globalization;
+using TerraScale.Dashboard.Pages.Projects;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints.Datastar;
+
+namespace TerraScale.Dashboard.Pages.Explorer;
+
+public sealed record ExplorerModel(
+    string ProjectId,
+    ExplorerState State,
+    IReadOnlyList<DatabaseInfo> Databases,
+    IReadOnlyList<CollectionDefinition> Collections,
+    CollectionDefinition? Definition,
+    QueryResponse? Page,
+    DashboardError? Error,
+    DateTimeOffset RenderedAt,
+    DashboardLiveEvent? LastEvent)
+{
+    public string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerView.Key, action, ProjectId);
+}
+
+public readonly record struct ExplorerResult(QueryResponse? Page, DashboardError? Error);
+
+public static class ExplorerView
+{
+    public const string Key = "explorer";
+    public const string LiveRoute = "/app/_/explorer/live";
+
+    private static readonly string[] SystemFields = ["id", "createdAt", "updatedAt"];
+
+    public static IReadOnlyList<string> System => SystemFields;
+
+    public static async ValueTask RenderAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        ExplorerState state,
+        DateTimeOffset now,
+        DashboardLiveEvent? trigger,
+        DashboardError? actionError,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        var model = await LoadAsync(scope, state, now, trigger, actionError, cancellationToken);
+        await DashboardResponses.PatchTabAsync<ExplorerTab>(
+            writer,
+            DashboardResponses.Parameters((nameof(ExplorerTab.Model), model)),
+            cancellationToken);
+    }
+
+    public static WorkspaceRender For(DashboardTabScope scope, ExplorerState state, TimeProvider timeProvider) =>
+        (writer, error, cancellationToken) => RenderAsync(writer, scope, state, timeProvider.GetUtcNow(), null, error, cancellationToken);
+
+    public static async ValueTask<ExplorerModel> LoadAsync(
+        DashboardTabScope scope,
+        ExplorerState state,
+        DateTimeOffset now,
+        DashboardLiveEvent? trigger,
+        DashboardError? actionError,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        var projectId = scope.RequireProjectId;
+        var empty = new ExplorerModel(projectId, state, [], [], null, null, actionError, now, trigger);
+        if (projectId.Length == 0)
+        {
+            return empty;
+        }
+
+        var databasesOutcome = await scope.Client.Projects.ListDatabasesAsync(projectId, cancellationToken);
+        var (databases, databasesError) = databasesOutcome switch
+        {
+            IReadOnlyList<DatabaseInfo> items => (items, (DashboardError?)null),
+            ApiFailure failure => ((IReadOnlyList<DatabaseInfo>)[], DashboardErrorMapper.Map(failure)),
+        };
+        var database = databases.FirstOrDefault(d => string.Equals(d.Name, state.Database, StringComparison.Ordinal))?.Name
+            ?? (databases.Count > 0 ? databases[0].Name : null);
+        if (database is null)
+        {
+            return empty with { Databases = databases, Error = actionError ?? databasesError };
+        }
+
+        var db = scope.Client.Database(projectId, database);
+        var collectionsOutcome = await db.ListCollectionsAsync(cancellationToken);
+        var (collections, collectionsError) = collectionsOutcome switch
+        {
+            IReadOnlyList<CollectionDefinition> items => (items, (DashboardError?)null),
+            ApiFailure failure => ((IReadOnlyList<CollectionDefinition>)[], DashboardErrorMapper.Map(failure)),
+        };
+        var definition = collections.FirstOrDefault(c => string.Equals(c.Name, state.Collection, StringComparison.Ordinal))
+            ?? (collections.Count > 0 ? collections[0] : null);
+        var resolved = state.For(database, definition?.Name ?? string.Empty);
+        var result = definition is null
+            ? new ExplorerResult(null, collectionsError)
+            : await RunAsync(db.Collection(definition.Name), resolved, cancellationToken);
+        return new ExplorerModel(projectId, resolved, databases, collections, definition, result.Page, actionError ?? result.Error, now, trigger);
+    }
+
+    public static async Task<ExplorerResult> RunAsync(CollectionClient collection, ExplorerState state, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(collection);
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.IsSearch)
+        {
+            var searched = await collection.SearchAsync(state.Search, state.Limit, state.Offset, cancellationToken);
+            return searched switch
+            {
+                QueryResponse page => new ExplorerResult(page, null),
+                ApiFailure failure => new ExplorerResult(null, DashboardErrorMapper.Map(failure)),
+            };
+        }
+
+        var query = collection.Query().Limit(state.Limit).Offset(state.Offset);
+        if (FilterOf(state) is { } filter)
+        {
+            query = query.Where(filter);
+        }
+
+        foreach (var relation in state.Include)
+        {
+            query = query.Include(relation);
+        }
+
+        query = state.Sort.StartsWith('-') ? query.SortByDesc(state.Sort[1..]) : query.SortBy(state.Sort);
+        var ran = await query.RunAsync(cancellationToken);
+        return ran switch
+        {
+            QueryResponse page => new ExplorerResult(page, null),
+            ApiFailure failure => new ExplorerResult(null, DashboardErrorMapper.Map(failure)),
+        };
+    }
+
+    public static FilterNode? FilterOf(ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.FilterField.Length == 0)
+        {
+            return null;
+        }
+
+        var field = state.FilterField;
+        var text = state.FilterValue;
+        var op = state.FilterOp;
+        return op == "neq" ? Filter.Neq(field, Value(text))
+            : op == "gt" ? Filter.Gt(field, Value(text))
+            : op == "gte" ? Filter.Gte(field, Value(text))
+            : op == "lt" ? Filter.Lt(field, Value(text))
+            : op == "lte" ? Filter.Lte(field, Value(text))
+            : op == "contains" ? Filter.Contains(field, text)
+            : op == "startsWith" ? Filter.StartsWith(field, text)
+            : op == "isNull" ? Filter.IsNull(field)
+            : Filter.Eq(field, Value(text));
+    }
+
+    public static FilterValue Value(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (string.Equals(text, "null", StringComparison.Ordinal))
+        {
+            return FilterValue.Null;
+        }
+
+        if (bool.TryParse(text, out var flag))
+        {
+            return flag;
+        }
+
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole))
+        {
+            return whole;
+        }
+
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) && double.IsFinite(real)
+            ? real
+            : text;
+    }
+}

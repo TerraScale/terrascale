@@ -1,0 +1,92 @@
+using System.Globalization;
+using TerraScale.Dashboard.Pages.Databases;
+using TerraScale.Dashboard.Pages.Projects;
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Explorer;
+
+public sealed record ExplorerState(
+    string Database,
+    string Collection,
+    string Search,
+    IReadOnlyList<string> Include,
+    string Sort,
+    int Limit,
+    int Offset,
+    string FilterField,
+    string FilterOp,
+    string FilterValue)
+{
+    public const string DefaultSort = "-createdAt";
+    public const int DefaultLimit = 25;
+    public const int MaxLimit = 200;
+
+    public static IReadOnlyList<(string Value, string Label)> SortOptions { get; } =
+    [
+        ("-createdAt", "Newest first (createdAt desc)"),
+        ("createdAt", "Oldest first (createdAt asc)"),
+        ("-updatedAt", "Recently updated (updatedAt desc)"),
+        ("updatedAt", "Least recently updated (updatedAt asc)"),
+    ];
+
+    public static IReadOnlyList<(string Value, string Label)> FilterOps { get; } =
+    [
+        ("eq", "="),
+        ("neq", "≠"),
+        ("gt", ">"),
+        ("gte", "≥"),
+        ("lt", "<"),
+        ("lte", "≤"),
+        ("contains", "contains"),
+        ("startsWith", "starts with"),
+        ("isNull", "is null"),
+    ];
+
+    public string IncludeText => string.Join(", ", Include);
+
+    public bool IsSearch => Search.Length > 0;
+
+    public static ExplorerState From(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var include = SchemaForms.List(view["include"]).Where(SchemaForms.IsName).Distinct(StringComparer.Ordinal).Take(8).ToArray();
+        var sort = view["sort"];
+        var sortField = sort.TrimStart('-');
+        return new ExplorerState(
+            view[DatabasesView.DatabaseField],
+            view["col"],
+            view["q"].Length > 200 ? view["q"][..200] : view["q"],
+            include,
+            SchemaForms.IsFieldName(sortField) ? sort : DefaultSort,
+            view.Number("limit", DefaultLimit, 1, MaxLimit),
+            view.Number("offset", 0, 0, 1_000_000),
+            SchemaForms.IsFieldName(view["field"]) ? view["field"] : string.Empty,
+            FilterOps.Any(o => string.Equals(o.Value, view["op"], StringComparison.Ordinal)) ? view["op"] : "eq",
+            view["value"]);
+    }
+
+    public ExplorerState For(string database, string collection) => this with { Database = database, Collection = collection };
+
+    public string PageUrl(string projectId) =>
+        WorkspaceExpressions.WithQuery(
+            DashboardTabs.PageUrl(ExplorerView.Key, projectId),
+            ("db", Database),
+            ("col", Collection),
+            ("q", Search),
+            ("include", Include.Count > 0 ? string.Join(',', Include) : null),
+            ("sort", string.Equals(Sort, DefaultSort, StringComparison.Ordinal) ? null : Sort),
+            ("limit", Limit == DefaultLimit ? null : Limit.ToString(CultureInfo.InvariantCulture)),
+            ("offset", Offset == 0 ? null : Offset.ToString(CultureInfo.InvariantCulture)),
+            ("field", FilterField),
+            ("op", FilterField.Length > 0 ? FilterOp : null),
+            ("value", FilterField.Length > 0 ? FilterValue : null));
+
+    public string LiveUrl(string projectId) =>
+        WorkspaceExpressions.WithQuery(
+            ExplorerView.LiveRoute,
+            (DashboardTabScopes.ProjectQuery, projectId),
+            ("db", Database),
+            ("col", Collection));
+
+    public string PageAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).PageUrl(projectId);
+}

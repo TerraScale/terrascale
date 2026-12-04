@@ -1,0 +1,133 @@
+<div class="stack-lg" data-tab="explorer" id="explorer-tab">
+    <SectionHeader Title="Document Explorer" Kicker="Workspace" Subtitle="Query schema-full, hybrid and schemaless collections, expand relations with include and watch realtime changes stream in through the TerraScale SDK." Id="explorer-header" />
+    <ErrorBanner Error="@Model.Error" Id="explorer-error" />
+    <div class="grid-4">
+        <StatCard Label="Database" Value="@(Model.State.Database.Length > 0 ? Model.State.Database : "None")" Subtitle="@($"{Model.Databases.Count} in project")" Tone="@DashboardTones.Accent" Id="explorer-db" />
+        <StatCard Label="Collection" Value="@(Model.Definition?.Name ?? "None")" Subtitle="@(Model.Definition is { } shown ? StorageText.ModeLabel(shown.Mode) : "Create one in Databases")" Tone="@(Model.Definition is { } toned ? StorageText.ModeTone(toned.Mode) : DashboardTones.Muted)" Id="explorer-col" />
+        <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" Subtitle="@PageSummary" Tone="@DashboardTones.Info" Id="explorer-total" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
+    </div>
+    <section class="card stack-sm" id="explorer-selectors">
+        <div class="row">
+            <span class="field-label">Databases</span>
+            @foreach (var database in Model.Databases)
+            {
+                <a class="@Chip(database.Name == Model.State.Database)" href="@SelectUrl(database.Name, string.Empty)" data-db="@database.Name">@database.Name</a>
+            }
+            @if (Model.Databases.Count == 0)
+            {
+                <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", Model.ProjectId)">Seed the starter demo</a>
+            }
+        </div>
+        <div class="row">
+            <span class="field-label">Collections</span>
+            @foreach (var collection in Model.Collections)
+            {
+                <a class="@Chip(collection.Name == Model.State.Collection)" href="@SelectUrl(Model.State.Database, collection.Name)" data-col="@collection.Name">@collection.Name · @StorageText.ModeLabel(collection.Mode)</a>
+            }
+        </div>
+    </section>
+    @if (Model.Definition is { } definition)
+    {
+        <div class="grid-2">
+            <form class="card stack-sm" id="explorer-query" method="get" action="@DashboardTabs.PageUrl(ExplorerView.Key, null)" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("query"))">
+                <strong>Query via SDK</strong>
+                <input type="hidden" name="projectId" value="@Model.ProjectId" />
+                <input type="hidden" name="db" value="@Model.State.Database" />
+                <input type="hidden" name="col" value="@Model.State.Collection" />
+                <div class="form-grid-2">
+                    <label class="field"><span class="field-label">Full-text search</span><input class="input" name="q" value="@Model.State.Search" placeholder="ada" /></label>
+                    <label class="field">
+                        <span class="field-label">Include relations</span>
+                        <input class="input" name="include" value="@Model.State.IncludeText" placeholder="@RelationHint(definition)" list="explorer-relations" />
+                        <datalist id="explorer-relations">
+                            @foreach (var relation in definition.Relations)
+                            {
+                                <option value="@relation.Name">@relation.Name → @relation.TargetCollection</option>
+                            }
+                        </datalist>
+                    </label>
+                    <label class="field">
+                        <span class="field-label">Sort (system fields)</span>
+                        <select class="select" name="sort">
+                            @foreach (var (value, label) in ExplorerState.SortOptions)
+                            {
+                                <option value="@value" selected="@(value == Model.State.Sort)">@label</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="field"><span class="field-label">Limit</span><input class="input" name="limit" type="number" min="1" max="@ExplorerState.MaxLimit" value="@Model.State.Limit" /></label>
+                    <label class="field"><span class="field-label">Filter field</span><input class="input" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" /></label>
+                    <div class="form-grid-2">
+                        <label class="field">
+                            <span class="field-label">Operator</span>
+                            <select class="select" name="op">
+                                @foreach (var (value, label) in ExplorerState.FilterOps)
+                                {
+                                    <option value="@value" selected="@(value == Model.State.FilterOp)">@label</option>
+                                }
+                            </select>
+                        </label>
+                        <label class="field"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" /></label>
+                    </div>
+                </div>
+                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Search uses the collection full-text index and ignores filters and includes.</span>
+                <div class="row">
+                    <button type="submit" class="btn btn-primary btn-sm">Run query</button>
+                    <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)">Reset</a>
+                </div>
+            </form>
+            <form action="#" method="post" class="card stack-sm" id="explorer-insert" data-ignore-morph data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
+                <strong>Insert document</strong>
+                <ExplorerStateFields State="@Model.State" />
+                <label class="field">
+                    <span class="field-label">JSON body · @StorageText.ModeLabel(definition.Mode)</span>
+                    <textarea class="textarea mono" name="json" rows="9" required>@ExplorerSamples.For(definition)</textarea>
+                </label>
+                <span class="field-hint">@ExplorerSamples.Hint(definition)</span>
+                <div><button type="submit" class="btn btn-primary btn-sm">Insert</button></div>
+            </form>
+        </div>
+        <DocumentList Model="@Model" />
+        <div class="row-between" id="explorer-pager">
+            <span class="muted">@PageSummary</span>
+            <div class="row">
+                @if (Model.State.Offset > 0)
+                {
+                    <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit)">Previous</a>
+                }
+                @if (Model.Page is { } page && Model.State.Offset + page.Items.Count < page.Total)
+                {
+                    <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit)">Next</a>
+                }
+            </div>
+        </div>
+        <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
+    }
+    else
+    {
+        <EmptyState Title="No collection selected" Message="Create a collection in Databases & Schema or seed the starter demo from Projects." Icon="⌕">
+            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("databases", Model.ProjectId)">Open Databases</a>
+        </EmptyState>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerModel Model { get; set; } = default!;
+
+    private string PageSummary => Model.Page is { } page
+        ? $"Showing {page.Offset + (page.Items.Count > 0 ? 1 : 0)}–{page.Offset + page.Items.Count} of {DashboardFormat.Count(page.Total)}"
+        : "No results yet";
+
+    private string SelectUrl(string database, string collection) =>
+        new ExplorerState(database, collection, string.Empty, [], ExplorerState.DefaultSort, ExplorerState.DefaultLimit, 0, string.Empty, "eq", string.Empty).PageUrl(Model.ProjectId);
+
+    private static string Chip(bool active) => active ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm";
+
+    private static string RelationHint(CollectionDefinition definition) =>
+        definition.Relations.Count > 0 ? string.Join(", ", definition.Relations.Select(static r => r.Name)) : "No relations defined";
+
+    private static string FieldHint(CollectionDefinition definition) =>
+        definition.Fields.Count > 0 ? definition.Fields[0].Name : "any_field";
+}

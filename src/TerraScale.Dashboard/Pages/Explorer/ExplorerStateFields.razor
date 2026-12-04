@@ -1,0 +1,15 @@
+<input type="hidden" name="db" value="@State.Database" />
+<input type="hidden" name="col" value="@State.Collection" />
+<input type="hidden" name="q" value="@State.Search" />
+<input type="hidden" name="include" value="@string.Join(',', State.Include)" />
+<input type="hidden" name="sort" value="@State.Sort" />
+<input type="hidden" name="limit" value="@State.Limit" />
+<input type="hidden" name="offset" value="@State.Offset" />
+<input type="hidden" name="field" value="@State.FilterField" />
+<input type="hidden" name="op" value="@State.FilterOp" />
+<input type="hidden" name="value" value="@State.FilterValue" />
+
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+}

@@ -1,0 +1,68 @@
+<div class="stack-lg" data-tab="databases" id="databases-tab">
+    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, hot/cold S3 tiering and point-in-time backups — all through the TerraScale SDK." Id="databases-header" />
+    <ErrorBanner Error="@Model.Error" Id="databases-error" />
+    <div class="grid-4">
+        <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Tone="@DashboardTones.Accent" Id="databases-count" />
+        <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@($"{Model.Detail?.Collections.Count ?? 0} collections")" Tone="@DashboardTones.Info" Id="databases-selected" />
+        <StatCard Label="Storage tier" Value="@TierLabel" Subtitle="@CompressionLabel" Tone="@TierTone" Id="databases-tier" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Muted" Id="databases-live" />
+    </div>
+    <div class="split-layout">
+        <div class="split-sidebar stack">
+            <section class="card stack" id="databases-create">
+                <h3 class="card-title">Create database</h3>
+                <form action="#" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+                    <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
+                    <button type="submit" class="btn btn-primary btn-sm">Create</button>
+                </form>
+                <span class="field-hint">Lowercase letters, digits and underscores.</span>
+            </section>
+            <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Caption="Databases" EmptyTitle="No databases yet" EmptyMessage="Create a database or seed the starter demo from Projects.">
+                <Header>
+                    <th>Database</th>
+                    <th class="sr-only">Actions</th>
+                </Header>
+                <Row Context="database">
+                    <tr data-database="@database.Name" class="@(IsSelected(database) ? "active" : null)">
+                        <td>
+                            <a href="@Model.SelectUrl(database.Name)"><strong class="mono">@database.Name</strong></a>
+                            <div class="muted">@DashboardFormat.Date(database.CreatedAt)</div>
+                        </td>
+                        <td>
+                            <form action="#" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete database {database.Name} and every collection in it?")">
+                                <input type="hidden" name="db" value="@database.Name" />
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </div>
+        <div class="split-main stack-lg">
+            @if (Model.Detail is { } detail)
+            {
+                <DatabaseDetailPanel Model="@Model" Detail="@detail" />
+                <BackupsPanel Model="@Model" Detail="@detail" />
+            }
+            else
+            {
+                <EmptyState Title="Pick a database" Message="Select a database to manage its collections, storage tier and backups." Icon="⛁" />
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    private bool IsSelected(DatabaseInfo database) => string.Equals(database.Name, Model.Detail?.Name, StringComparison.Ordinal);
+
+    private string TierLabel => Model.Detail?.Storage?.Tier is { } tier ? StorageText.Tier(tier) : "—";
+
+    private string TierTone => Model.Detail?.Storage?.Tier == StorageTiers.Cold ? DashboardTones.Info : DashboardTones.Ok;
+
+    private string CompressionLabel => Model.Detail?.Storage is { RawBytes: > 0 } storage
+        ? $"{DashboardFormat.Bytes(storage.RawBytes)} raw → {DashboardFormat.Bytes(storage.CompressedBytes)} zstd"
+        : "No snapshot yet";
+}
