@@ -6,4 +6,7 @@
     <Project Path="src/TerraScale.Engine/TerraScale.Engine.csproj" />
     <Project Path="src/TerraScale.Server/TerraScale.Server.csproj" />
   </Folder>
+  <Folder Name="/sdk/">
+    <Project Path="sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
+  </Folder>
 </Solution>

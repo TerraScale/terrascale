@@ -27,7 +27,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
 
     private const string GoogleAuthorizeUrl = "https://accounts.google.com/o/oauth2/v2/auth";
     private const string GoogleTokenUrl = "https://oauth2.googleapis.com/token";
-    private const string GoogleUserInfoUrl = "https://openidconnect.googleapis.com/v1/userinfo";
+    private const string GoogleUserInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
     private const string GoogleScopes = "openid email profile";
     private const string GitHubAuthorizeUrl = "https://github.com/login/oauth/authorize";
     private const string GitHubTokenUrl = "https://github.com/login/oauth/access_token";
