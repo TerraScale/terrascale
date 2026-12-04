@@ -10,31 +10,52 @@ public readonly record struct RateLimitExceeded(TimeSpan RetryAfter);
 
 public readonly union RateLimitDecision(RateLimitAllowed, RateLimitExceeded);
 
+public readonly record struct NotRateLimited;
+
+public readonly record struct AuthRateLimit;
+
+public readonly record struct BillingRateLimit;
+
+public readonly record struct StripeWebhookRateLimit;
+
+public readonly union RateLimitPolicy(NotRateLimited, AuthRateLimit, BillingRateLimit, StripeWebhookRateLimit);
+
 public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timeProvider)
 {
     public const int MaxTrackedClients = 50_000;
+    public const string LoginEmailKeyPrefix = "login-email:";
 
     private const string UnknownClientKey = "unknown";
     private const int Ipv6PrefixBytes = 8;
+    private const int EvictionScanLimit = 256;
 
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MinimumRetryAfter = TimeSpan.FromSeconds(1);
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LinkedListNode<Bucket>> _buckets = new(StringComparer.Ordinal);
     private readonly LinkedList<Bucket> _recency = new();
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
 
-    private sealed class Bucket(string key, DateTimeOffset windowStart)
+    private sealed class Bucket(string key, int limit, DateTimeOffset windowStart)
     {
         public string Key { get; } = key;
 
+        public int Limit { get; set; } = limit;
+
         public DateTimeOffset WindowStart { get; set; } = windowStart;
 
-        public int Count { get; set; }
+        public int Previous { get; set; }
+
+        public int Current { get; set; }
     }
 
     public int Limit => config.AuthRateLimitPerMinute;
+
+    public int LoginEmailLimit => config.LoginEmailRateLimitPerMinute;
+
+    public int StripeWebhookLimit => config.StripeWebhookRateLimitPerMinute;
 
     public int TrackedClients
     {
@@ -47,8 +68,17 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         }
     }
 
-    public RateLimitDecision Acquire(string clientKey)
+    public RateLimitDecision Acquire(string key)
     {
+        ArgumentNullException.ThrowIfNull(key);
+        var limit = key.StartsWith(LoginEmailKeyPrefix, StringComparison.Ordinal) ? LoginEmailLimit : Limit;
+        return Acquire(key, limit);
+    }
+
+    public RateLimitDecision Acquire(string key, int limit)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         var now = timeProvider.GetUtcNow();
         lock (_gate)
         {
@@ -58,21 +88,21 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
                 _nextSweep = now + SweepInterval;
             }
 
-            var bucket = ResolveBucket(clientKey, now);
-            if (now - bucket.WindowStart >= Window)
+            if (ResolveBucket(key, limit, now) is not { } bucket)
             {
-                bucket.WindowStart = now;
-                bucket.Count = 0;
+                return new RateLimitExceeded(MinimumRetryAfter);
             }
 
-            if (bucket.Count >= Limit)
+            bucket.Limit = limit;
+            Roll(bucket, now);
+            var estimate = Estimate(bucket, now);
+            if (estimate + 1 > limit)
             {
-                var retryAfter = bucket.WindowStart + Window - now;
-                return new RateLimitExceeded(retryAfter > TimeSpan.Zero ? retryAfter : TimeSpan.FromSeconds(1));
+                return new RateLimitExceeded(RetryAfter(bucket, now, limit));
             }
 
-            bucket.Count++;
-            return new RateLimitAllowed(Limit - bucket.Count);
+            bucket.Current++;
+            return new RateLimitAllowed(Math.Max(0, (int)Math.Floor(limit - Estimate(bucket, now))));
         }
     }
 
@@ -80,16 +110,19 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
-        if (!IsLimitedRoute(context.Request))
+        var policy = PolicyFor(context.Request);
+        var client = ClientKey(context.Connection.RemoteIpAddress);
+        RateLimitDecision decision = policy switch
         {
-            return next(context);
-        }
-
-        var decision = Acquire(ClientKey(context.Connection.RemoteIpAddress));
+            NotRateLimited => new RateLimitAllowed(int.MaxValue),
+            AuthRateLimit => Acquire(client, Limit),
+            BillingRateLimit => Acquire("billing:" + client, Limit),
+            StripeWebhookRateLimit => Acquire("stripe-webhook:" + client, StripeWebhookLimit),
+        };
         return decision switch
         {
             RateLimitAllowed => next(context),
-            RateLimitExceeded exceeded => RejectAsync(context, exceeded),
+            RateLimitExceeded exceeded => RejectAsync(context, exceeded, policy),
         };
     }
 
@@ -112,24 +145,161 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         return $"{new IPAddress(bytes)}/64";
     }
 
-    private Bucket ResolveBucket(string clientKey, DateTimeOffset now)
+    public static bool IsLimitedRoute(HttpRequest request) => PolicyFor(request) switch
     {
-        if (_buckets.TryGetValue(clientKey, out var existing))
+        NotRateLimited => false,
+        AuthRateLimit => true,
+        BillingRateLimit => true,
+        StripeWebhookRateLimit => true,
+    };
+
+    public static RateLimitPolicy PolicyFor(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        if (HttpMethods.IsPost(request.Method))
+        {
+            if (PathIs(path, "/auth/login")
+                || PathIs(path, "/auth/register")
+                || PathIs(path, "/auth/password")
+                || PathIs(path, "/oauth/token")
+                || PathIs(path, "/oauth/revoke")
+                || PathIs(path, "/oauth/consent"))
+            {
+                return new AuthRateLimit();
+            }
+
+            if (PathIs(path, "/billing/checkout") || PathIs(path, "/billing/portal"))
+            {
+                return new BillingRateLimit();
+            }
+
+            if (PathIs(path, "/billing/webhook"))
+            {
+                return new StripeWebhookRateLimit();
+            }
+
+            return new NotRateLimited();
+        }
+
+        if (HttpMethods.IsGet(request.Method)
+            && (PathIs(path, "/oauth/authorize")
+                || PathIs(path, "/oauth/consent")
+                || (path.StartsWith("/auth/social/", StringComparison.OrdinalIgnoreCase)
+                    && (path.EndsWith("/start", StringComparison.OrdinalIgnoreCase)
+                        || path.EndsWith("/callback", StringComparison.OrdinalIgnoreCase)))))
+        {
+            return new AuthRateLimit();
+        }
+
+        return new NotRateLimited();
+    }
+
+    private static void Roll(Bucket bucket, DateTimeOffset now)
+    {
+        var elapsed = now - bucket.WindowStart;
+        if (elapsed < Window)
+        {
+            return;
+        }
+
+        if (elapsed < Window + Window)
+        {
+            bucket.Previous = bucket.Current;
+            bucket.WindowStart += Window;
+        }
+        else
+        {
+            bucket.Previous = 0;
+            bucket.WindowStart = now;
+        }
+
+        bucket.Current = 0;
+    }
+
+    private static double Estimate(Bucket bucket, DateTimeOffset now)
+    {
+        var fraction = Math.Clamp((now - bucket.WindowStart) / Window, 0d, 1d);
+        return (bucket.Previous * (1d - fraction)) + bucket.Current;
+    }
+
+    private static bool IsLimited(Bucket bucket, DateTimeOffset now)
+    {
+        var elapsed = now - bucket.WindowStart;
+        if (elapsed >= Window + Window)
+        {
+            return false;
+        }
+
+        if (elapsed >= Window)
+        {
+            var fraction = Math.Clamp((elapsed - Window) / Window, 0d, 1d);
+            return bucket.Current * (1d - fraction) + 1 > bucket.Limit;
+        }
+
+        return Estimate(bucket, now) + 1 > bucket.Limit;
+    }
+
+    private static TimeSpan RetryAfter(Bucket bucket, DateTimeOffset now, int limit)
+    {
+        var windowEnd = bucket.WindowStart + Window;
+        TimeSpan wait;
+        if (bucket.Current + 1 > limit)
+        {
+            var neededFraction = Math.Clamp(1d - ((limit - 1d) / bucket.Current), 0d, 1d);
+            wait = windowEnd - now + (Window * neededFraction);
+        }
+        else
+        {
+            var neededFraction = bucket.Previous == 0
+                ? 0d
+                : Math.Clamp(1d - ((limit - 1d - bucket.Current) / bucket.Previous), 0d, 1d);
+            wait = bucket.WindowStart + (Window * neededFraction) - now;
+        }
+
+        return wait < MinimumRetryAfter ? MinimumRetryAfter : wait > Window ? Window : wait;
+    }
+
+    private Bucket? ResolveBucket(string key, int limit, DateTimeOffset now)
+    {
+        if (_buckets.TryGetValue(key, out var existing))
         {
             _recency.Remove(existing);
             _recency.AddLast(existing);
             return existing.Value;
         }
 
-        while (_buckets.Count >= MaxTrackedClients && _recency.First is { } oldest)
+        while (_buckets.Count >= MaxTrackedClients)
         {
-            _recency.RemoveFirst();
-            _buckets.Remove(oldest.Value.Key);
+            if (!EvictOne(now))
+            {
+                return null;
+            }
         }
 
-        var created = _recency.AddLast(new Bucket(clientKey, now));
-        _buckets[clientKey] = created;
+        var created = _recency.AddLast(new Bucket(key, limit, now));
+        _buckets[key] = created;
         return created.Value;
+    }
+
+    private bool EvictOne(DateTimeOffset now)
+    {
+        var node = _recency.First;
+        var scanned = 0;
+        while (node is not null && scanned < EvictionScanLimit)
+        {
+            if (!IsLimited(node.Value, now))
+            {
+                _recency.Remove(node);
+                _buckets.Remove(node.Value.Key);
+                return true;
+            }
+
+            node = node.Next;
+            scanned++;
+        }
+
+        return false;
     }
 
     private void SweepStale(DateTimeOffset now)
@@ -138,7 +308,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         while (node is not null)
         {
             var next = node.Next;
-            if (now - node.Value.WindowStart >= Window)
+            if (now - node.Value.WindowStart >= Window + Window)
             {
                 _recency.Remove(node);
                 _buckets.Remove(node.Value.Key);
@@ -148,41 +318,24 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         }
     }
 
-    public static bool IsLimitedRoute(HttpRequest request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
-        if (HttpMethods.IsPost(request.Method))
-        {
-            return PathIs(path, "/auth/login")
-                || PathIs(path, "/auth/register")
-                || PathIs(path, "/oauth/token")
-                || PathIs(path, "/oauth/consent");
-        }
-
-        if (HttpMethods.IsGet(request.Method))
-        {
-            return PathIs(path, "/oauth/authorize")
-                || PathIs(path, "/oauth/consent")
-                || (path.StartsWith("/auth/social/", StringComparison.OrdinalIgnoreCase)
-                    && (path.EndsWith("/start", StringComparison.OrdinalIgnoreCase)
-                        || path.EndsWith("/callback", StringComparison.OrdinalIgnoreCase)));
-        }
-
-        return false;
-    }
-
     private static bool PathIs(string path, string expected) =>
         string.Equals(path, expected, StringComparison.OrdinalIgnoreCase);
 
-    private static async Task RejectAsync(HttpContext context, RateLimitExceeded exceeded)
+    private static async Task RejectAsync(HttpContext context, RateLimitExceeded exceeded, RateLimitPolicy policy)
     {
         var seconds = Math.Max(1L, (long)Math.Ceiling(exceeded.RetryAfter.TotalSeconds));
+        var subject = policy switch
+        {
+            NotRateLimited => "rate-limited",
+            AuthRateLimit => "authentication",
+            BillingRateLimit => "billing",
+            StripeWebhookRateLimit => "billing webhook",
+        };
         context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         context.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
         context.Response.Headers.CacheControl = "no-store";
         await context.Response.WriteAsJsonAsync(
-            new ApiError("rate_limited", $"Too many authentication requests. Retry after {seconds} seconds.", context.TraceIdentifier),
+            new ApiError("rate_limited", $"Too many {subject} requests. Retry after {seconds} seconds.", context.TraceIdentifier),
             ServerJson.Options,
             context.RequestAborted);
     }
