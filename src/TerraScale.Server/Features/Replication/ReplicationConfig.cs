@@ -31,7 +31,15 @@ public sealed record ReplicationConfig(
 
     public static readonly TimeSpan DefaultActiveRetention = TimeSpan.FromHours(1);
 
+    public static readonly TimeSpan DefaultCatalogSweepInterval = TimeSpan.FromMinutes(5);
+
+    public const int MaxPullBatchSize = 1000;
+
     public TimeSpan ActiveRetention { get; init; } = DefaultActiveRetention;
+
+    public TimeSpan CatalogSweepInterval { get; init; } = DefaultCatalogSweepInterval;
+
+    public IReadOnlyList<string> StartupWarnings { get; init; } = [];
 
     public static ReplicationConfig Load(ServerConfig config)
     {
@@ -52,7 +60,12 @@ public sealed record ReplicationConfig(
 
         var tempDirectory = Path.Combine(config.DataDirectory, ".replication-tmp");
         Directory.CreateDirectory(tempDirectory);
-        SweepTempDirectory(tempDirectory);
+        var warnings = new List<string>();
+        SweepTempDirectory(tempDirectory, warnings);
+        var bookmarkWait = TimeSpan.FromMilliseconds(Math.Clamp(ReadPositiveLong("TS_REPLICATION_BOOKMARK_WAIT_MS", 3000), 50, 30_000));
+        var pullBatch = (int)Math.Clamp(ReadPositiveLong("TS_REPLICATION_PULL_BATCH_SIZE", 256), 1, MaxPullBatchSize);
+        var bootstrapThreshold = ReadPositiveLong("TS_REPLICATION_SNAPSHOT_BOOTSTRAP_THRESHOLD", 500);
+        var rpcTimeout = TimeSpan.FromMilliseconds(Math.Clamp(ReadPositiveLong("TS_REPLICATION_RPC_TIMEOUT_MS", 15_000), 500, 300_000));
 
         return new ReplicationConfig(
             config.Node,
@@ -63,24 +76,26 @@ public sealed record ReplicationConfig(
             SHA256.HashData(Encoding.UTF8.GetBytes(secret)),
             secret,
             interval,
-            TimeSpan.FromSeconds(3),
-            256,
-            500,
+            bookmarkWait,
+            pullBatch,
+            bootstrapThreshold,
             tempDirectory,
             ReadPositiveLong("TS_REPLICATION_MAX_SNAPSHOT_BYTES", DefaultMaxSnapshotBytes),
             ReadPositiveLong("TS_REPLICATION_MAX_BLOB_BYTES", DefaultMaxBlobBytes),
-            TimeSpan.FromSeconds(15),
+            rpcTimeout,
             TimeSpan.FromMinutes(30),
             TimeSpan.FromSeconds(30))
         {
             ActiveRetention = TimeSpan.FromSeconds(ReadPositiveLong("TS_REPLICATION_ACTIVE_RETENTION_SECONDS", (long)DefaultActiveRetention.TotalSeconds)),
+            CatalogSweepInterval = TimeSpan.FromSeconds(Math.Max(5, ReadPositiveLong("TS_REPLICATION_CATALOG_SWEEP_SECONDS", (long)DefaultCatalogSweepInterval.TotalSeconds))),
+            StartupWarnings = warnings,
         };
     }
 
     public static string DerivePeerSecret(byte[] masterKey) =>
         Convert.ToHexStringLower(HMACSHA256.HashData(masterKey, "terrascale:peer-secret:v1"u8));
 
-    private static void SweepTempDirectory(string tempDirectory)
+    private static void SweepTempDirectory(string tempDirectory, List<string> warnings)
     {
         foreach (var stale in Directory.EnumerateFiles(tempDirectory, "*", SearchOption.TopDirectoryOnly))
         {
@@ -90,7 +105,7 @@ public sealed record ReplicationConfig(
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Console.Error.WriteLine($"replication: could not remove stale temp file '{stale}': {ex.Message}");
+                warnings.Add($"Could not remove stale replication temp file '{stale}': {ex.Message}");
             }
         }
     }

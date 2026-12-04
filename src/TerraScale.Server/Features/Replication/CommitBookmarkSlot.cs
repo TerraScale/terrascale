@@ -1,4 +1,5 @@
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -21,7 +22,15 @@ public sealed class CommitBookmarkSlot
     {
         lock (_gate)
         {
-            return _byDatabase.TryGetValue(databaseKey, out var bookmark) ? bookmark : _latest;
+            if (_byDatabase.TryGetValue(databaseKey, out var bookmark))
+            {
+                return bookmark;
+            }
+
+            return string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal) ? _latest : null;
         }
     }
+
+    public CausalBookmark? ResolveForResponse(string databaseKey, int statusCode) =>
+        statusCode is >= 200 and < 300 ? Resolve(databaseKey) : null;
 }

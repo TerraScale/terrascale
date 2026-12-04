@@ -10,6 +10,7 @@ namespace TerraScale.Server.Features.Replication;
 public sealed class PullReplicationOpsEndpoint(
     PeerAuth peerAuth,
     DocumentEngine engine,
+    ReplicationCoordinator coordinator,
     ReplicationConfig config,
     ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
@@ -24,6 +25,7 @@ public sealed class PullReplicationOpsEndpoint(
         Produces<ReplicationPullResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -59,9 +61,15 @@ public sealed class PullReplicationOpsEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_limit", $"Query parameter 'limit' must be between 1 and {MaxLimit}.");
         }
 
-        if (!engine.DatabaseExists(databaseKey))
+        var readiness = await ColdOriginGuard.EnsureServableAsync(engine, coordinator, databaseKey, cancellationToken);
+        switch (readiness)
         {
-            return Respond(new ReplicationPullResponse(config.NodeId, databaseKey, 0, 0, false, []) { OriginMaxHlc = 0 });
+            case OriginMissing:
+                return Respond(new ReplicationPullResponse(config.NodeId, databaseKey, 0, 0, false, []) { OriginMaxHlc = 0, Exists = false });
+            case OriginColdUnavailable cold:
+                return ColdOriginGuard.ColdResult(HttpContext, cold);
+            case OriginHot:
+                break;
         }
 
         var read = await engine.ReadOpLogSinceAsync(databaseKey, since, limit, cancellationToken);
@@ -90,6 +98,7 @@ public sealed class PullReplicationOpsEndpoint(
                 {
                     OriginMaxHlc = originMax,
                     RestoreEpoch = found.RestoreEpoch,
+                    Exists = true,
                 }),
                 StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
             },

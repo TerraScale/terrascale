@@ -37,6 +37,8 @@ public sealed record ReplicationPullResponse(
     public long? OriginMaxHlc { get; init; }
 
     public long RestoreEpoch { get; init; }
+
+    public bool? Exists { get; init; }
 }
 
 public sealed record ReplicationPushRequest(

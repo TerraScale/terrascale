@@ -36,7 +36,7 @@ public sealed partial class ReplicationCoordinator
 
         if (highWaterHint >= 0 && since >= highWaterHint)
         {
-            return new PullResult(true, -1);
+            return new PullResult(true, -1, false);
         }
 
         if (since == 0 && highWaterHint > _config.SnapshotBootstrapThreshold)
@@ -55,12 +55,12 @@ public sealed partial class ReplicationCoordinator
             {
                 ReplicationPullResponse response => await ApplyPulledAsync(peer, databaseKey, since, response, cancellationToken),
                 PeerUnreachable unreachable => StopPulling(peer, since, unreachable.Reason),
-                PeerRejected rejected => StopPulling(peer, since, Describe(rejected)),
+                PeerRejected rejected => StopPulling(peer, since, rejected),
             };
 
             if (!step.Continue)
             {
-                return new PullResult(step.CaughtUp, step.CaughtUp ? step.OriginMaxHlc : -1);
+                return new PullResult(step.CaughtUp, step.CaughtUp ? step.OriginMaxHlc : -1, step.CaughtUp && step.Authoritative);
             }
 
             since = step.NextSince;
@@ -85,18 +85,19 @@ public sealed partial class ReplicationCoordinator
         };
         if (epochs is not { } current || response.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
         {
-            return new PullStep(since, Continue: false, CaughtUp: false, -1);
+            return PullStep.Stopped(since);
         }
 
         if (response.RestoreEpoch > current.LocalApplied)
         {
             await AdoptPeerRestoreAsync(peer, databaseKey, response.RestoreEpoch, current.LocallyCold, cancellationToken);
-            return new PullStep(since, Continue: false, CaughtUp: false, -1);
+            return PullStep.Stopped(since);
         }
 
+        var authoritative = response.Exists == true;
         if (response.Entries.Count == 0)
         {
-            return new PullStep(since, Continue: false, CaughtUp: !response.HasMore, response.OriginMaxHlc ?? -1);
+            return new PullStep(since, Continue: false, CaughtUp: !response.HasMore, response.OriginMaxHlc ?? -1, authoritative);
         }
 
         var applied = await ApplyIncomingBatchAsync(databaseKey, response.Entries, peer.Node, PeerCursorAdvance.ToLastProcessed, null, cancellationToken);
@@ -106,16 +107,23 @@ public sealed partial class ReplicationCoordinator
                 Math.Max(since, result.LastProcessedSourceSeq),
                 Continue: response.HasMore && result.DeferredCount == 0 && result.LastProcessedSourceSeq > since,
                 CaughtUp: !response.HasMore && result.DeferredCount == 0,
-                response.OriginMaxHlc ?? -1),
-            ApplyRemoteBatchPartial => new PullStep(since, Continue: false, CaughtUp: false, -1),
-            StorageFailure => new PullStep(since, Continue: false, CaughtUp: false, -1),
+                response.OriginMaxHlc ?? -1,
+                authoritative),
+            ApplyRemoteBatchPartial => PullStep.Stopped(since),
+            StorageFailure => PullStep.Stopped(since),
         };
     }
 
     private PullStep StopPulling(PeerDescriptor peer, long since, string error)
     {
         _discovery.Record(peer.Node, error);
-        return new PullStep(since, Continue: false, CaughtUp: false, -1);
+        return PullStep.Stopped(since);
+    }
+
+    private PullStep StopPulling(PeerDescriptor peer, long since, PeerRejected rejected)
+    {
+        RecordRejected(peer, rejected);
+        return PullStep.Stopped(since);
     }
 
     private async ValueTask<long> BootstrapIfNeverSyncedAsync(
@@ -152,13 +160,13 @@ public sealed partial class ReplicationCoordinator
         string databaseKey,
         CancellationToken cancellationToken)
     {
-        var tempPath = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid()}.snapshot");
+        var tempPath = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.snapshot");
         var downloaded = await _client.DownloadSnapshotAsync(peer, databaseKey, tempPath, cancellationToken);
         return downloaded switch
         {
             SnapshotDownloaded file => await ImportSnapshotAsync(peer, databaseKey, file, cancellationToken),
             PeerUnreachable unreachable => StopBootstrap(peer, unreachable.Reason),
-            PeerRejected rejected => StopBootstrap(peer, Describe(rejected)),
+            PeerRejected rejected => StopBootstrap(peer, rejected),
         };
     }
 
@@ -175,7 +183,7 @@ public sealed partial class ReplicationCoordinator
 
         if (since < 0)
         {
-            _discovery.Record(peer.Node, $"Snapshot import of {databaseKey} failed.");
+            _discovery.RecordLocalIssue(peer.Node, $"Snapshot import of {databaseKey} failed locally.");
             return since;
         }
 
@@ -194,10 +202,19 @@ public sealed partial class ReplicationCoordinator
         return -1;
     }
 
-    private readonly record struct PullStep(long NextSince, bool Continue, bool CaughtUp, long OriginMaxHlc);
-
-    private readonly record struct PullResult(bool CaughtUp, long OriginMaxHlc)
+    private long StopBootstrap(PeerDescriptor peer, PeerRejected rejected)
     {
-        public static PullResult Failed => new(false, -1);
+        RecordRejected(peer, rejected);
+        return -1;
+    }
+
+    private readonly record struct PullStep(long NextSince, bool Continue, bool CaughtUp, long OriginMaxHlc, bool Authoritative)
+    {
+        public static PullStep Stopped(long since) => new(since, Continue: false, CaughtUp: false, -1, false);
+    }
+
+    private readonly record struct PullResult(bool CaughtUp, long OriginMaxHlc, bool Authoritative)
+    {
+        public static PullResult Failed => new(false, -1, false);
     }
 }

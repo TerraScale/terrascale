@@ -63,8 +63,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private Func<string, CancellationToken, ValueTask<LocalColdOutcome>>? _coldChecker;
     private Func<string, CancellationToken, ValueTask<PeerCursorOutcome>>? _restoreEpochChecker;
     private Func<string, CancellationToken, ValueTask>? _restoreAdoptedListener;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly TaskCompletionSource _pushLoopDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _seeded;
     private int _blobHealRequested = 1;
+    private int _draining;
     private long _droppedOutboundBatches;
 
     public ReplicationCoordinator(
@@ -166,6 +169,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 }
             }
         }
+
+        _pushLoopDrained.TrySetResult();
     }
 
     public void Dispose()
@@ -175,8 +180,10 @@ public sealed partial class ReplicationCoordinator : IDisposable
             _subscriptions[i].Dispose();
         }
 
+        _shutdown.Cancel();
         _pullGates.Dispose();
         _bootstrapGates.Dispose();
+        _shutdown.Dispose();
     }
 
     public async Task AntiEntropyLoopAsync(CancellationToken cancellationToken)
@@ -241,79 +248,71 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         var started = _timeProvider.GetTimestamp();
-        Task<long>? targetedPull = null;
-        while (!cancellationToken.IsCancellationRequested)
+        TargetedPullLease? targeted = null;
+        try
         {
-            var registration = RegisterPulse(databaseKey);
-            try
+            while (!cancellationToken.IsCancellationRequested)
             {
-                var waited = await WaitRoundAsync(databaseKey, bookmark, registration.Task, started, targetedPull, cancellationToken);
-                if (waited.Outcome is { } done)
+                var registration = RegisterPulse(databaseKey);
+                try
                 {
-                    return done;
+                    var effective = EffectiveBookmark(bookmark, targeted?.Task);
+                    CheckWatermarkOutcome check = effective.Hlc <= 0
+                        ? true
+                        : await _engine.HasReachedBookmarkAsync(databaseKey, effective, cancellationToken);
+                    BookmarkWaitOutcome? outcome = check switch
+                    {
+                        bool reached when reached => new BookmarkReached(databaseKey),
+                        bool => null,
+                        StorageFailure failure => failure,
+                    };
+                    if (outcome is { } done)
+                    {
+                        return done;
+                    }
+
+                    var remaining = _config.BookmarkWaitTimeout - _timeProvider.GetElapsedTime(started);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        return new BookmarkTimedOut(databaseKey, bookmark);
+                    }
+
+                    targeted ??= AcquireTargetedPull(databaseKey, bookmark);
+                    using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var delay = Task.Delay(remaining, _timeProvider, delayCancellation.Token);
+                    if (targeted is { Task.IsCompleted: false } pending)
+                    {
+                        await Task.WhenAny(registration.Task, delay, pending.Task);
+                    }
+                    else
+                    {
+                        await Task.WhenAny(registration.Task, delay);
+                    }
+
+                    await delayCancellation.CancelAsync();
                 }
+                finally
+                {
+                    ReleasePulse(databaseKey, registration);
+                }
+            }
 
-                targetedPull = waited.TargetedPull;
-            }
-            finally
-            {
-                ReleasePulse(databaseKey, registration);
-            }
+            return new BookmarkTimedOut(databaseKey, bookmark);
         }
-
-        return new BookmarkTimedOut(databaseKey, bookmark);
+        finally
+        {
+            targeted?.Dispose();
+        }
     }
 
-    private readonly record struct WaitRound(BookmarkWaitOutcome? Outcome, Task<long>? TargetedPull);
+    public static readonly TimeSpan ShutdownDrainTimeout = TimeSpan.FromSeconds(5);
 
-    private async ValueTask<WaitRound> WaitRoundAsync(
-        string databaseKey,
-        CausalBookmark bookmark,
-        Task pulse,
-        long started,
-        Task<long>? targetedPull,
-        CancellationToken cancellationToken)
+    public async Task<bool> DrainOutboundAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var effective = EffectiveBookmark(bookmark, targetedPull);
-        CheckWatermarkOutcome check = effective.Hlc <= 0
-            ? true
-            : await _engine.HasReachedBookmarkAsync(databaseKey, effective, cancellationToken);
-        var pending = check switch
-        {
-            bool reached => !reached,
-            StorageFailure => false,
-        };
-        if (!pending)
-        {
-            return new WaitRound(
-                check switch
-                {
-                    bool => new BookmarkReached(databaseKey),
-                    StorageFailure failure => failure,
-                },
-                targetedPull);
-        }
-
-        var remaining = _config.BookmarkWaitTimeout - _timeProvider.GetElapsedTime(started);
-        if (remaining <= TimeSpan.Zero)
-        {
-            return new WaitRound(new BookmarkTimedOut(databaseKey, bookmark), targetedPull);
-        }
-
-        targetedPull ??= StartTargetedPull(databaseKey, bookmark, cancellationToken);
-        using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var delay = Task.Delay(remaining, _timeProvider, delayCancellation.Token);
-        if (targetedPull.IsCompleted)
-        {
-            await Task.WhenAny(pulse, delay);
-        }
-        else
-        {
-            await Task.WhenAny(pulse, delay, targetedPull);
-        }
-
-        await delayCancellation.CancelAsync();
-        return new WaitRound(null, targetedPull);
+        Volatile.Write(ref _draining, 1);
+        _outbound.Writer.TryComplete();
+        var finished = await Task.WhenAny(_pushLoopDrained.Task, Task.Delay(timeout, _timeProvider, cancellationToken));
+        return ReferenceEquals(finished, _pushLoopDrained.Task);
     }
 
     public async ValueTask<ReplicationStatusResponse> GetStatusAsync(CancellationToken cancellationToken)
@@ -372,7 +371,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _active.Touch(batch.DatabaseKey);
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
         Pulse(batch.DatabaseKey);
-        if (!_outbound.Writer.TryWrite(batch))
+        if (!_outbound.Writer.TryWrite(batch) && Volatile.Read(ref _draining) == 0)
         {
             var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
             LogOutboundDropped(_logger, batch.Entries.Count, batch.DatabaseKey, dropped);
@@ -438,12 +437,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         if (isSystem && result.AppliedEntries.Count > 0)
         {
-            var fetched = await _blobSync.FetchAppliedObjectsAsync(result.AppliedEntries, sourcePeerNode, cancellationToken);
-            if (!fetched)
-            {
-                Volatile.Write(ref _blobHealRequested, 1);
-            }
-
             var appliedOpIds = new HashSet<string>(StringComparer.Ordinal);
             for (var i = 0; i < result.AppliedEntries.Count; i++)
             {
@@ -451,6 +444,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
             }
 
             _blobSync.ApplyDeletes(pendingDeletes, appliedOpIds);
+            var fetched = await _blobSync.FetchAppliedObjectsAsync(result.AppliedEntries, sourcePeerNode, cancellationToken);
+            if (!fetched)
+            {
+                Volatile.Write(ref _blobHealRequested, 1);
+            }
         }
 
         Pulse(databaseKey);
@@ -492,14 +490,21 @@ public sealed partial class ReplicationCoordinator : IDisposable
             async (peer, token) =>
             {
                 var pushed = await _client.PushOpsAsync(peer, request, token);
-                var error = pushed switch
+                switch (pushed)
                 {
-                    ReplicationPushResponse => null,
-                    PeerUnreachable unreachable => unreachable.Reason,
-                    PeerRejected { StatusCode: StatusCodes.Status409Conflict } => null,
-                    PeerRejected rejected => Describe(rejected),
-                };
-                _discovery.Record(peer.Node, error);
+                    case ReplicationPushResponse:
+                        _discovery.Record(peer.Node, null);
+                        break;
+                    case PeerUnreachable unreachable:
+                        _discovery.Record(peer.Node, unreachable.Reason);
+                        break;
+                    case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
+                        _discovery.Record(peer.Node, null);
+                        break;
+                    case PeerRejected rejected:
+                        RecordRejected(peer, rejected);
+                        break;
+                }
             });
     }
 
@@ -524,7 +529,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             ReplicationStatusResponse response => OrderDatabases(response.Databases),
             PeerUnreachable unreachable => RecordFailure(peer, unreachable.Reason),
-            PeerRejected rejected => RecordFailure(peer, Describe(rejected)),
+            PeerRejected rejected => RecordRejectedStatus(peer, rejected),
         };
 
         if (databases is null)
@@ -543,6 +548,26 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         _discovery.Record(peer.Node, error);
         return null;
+    }
+
+    private List<DatabaseReplicationSummary>? RecordRejectedStatus(PeerDescriptor peer, PeerRejected rejected)
+    {
+        RecordRejected(peer, rejected);
+        return null;
+    }
+
+    public static bool IsPeerFault(PeerRejected rejected) => rejected.StatusCode is 0 or >= 500;
+
+    private void RecordRejected(PeerDescriptor peer, PeerRejected rejected)
+    {
+        if (IsPeerFault(rejected))
+        {
+            _discovery.Record(peer.Node, Describe(rejected));
+        }
+        else
+        {
+            _discovery.RecordLocalIssue(peer.Node, Describe(rejected));
+        }
     }
 
     private static List<DatabaseReplicationSummary> OrderDatabases(IReadOnlyList<DatabaseReplicationSummary> databases)
@@ -568,34 +593,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
         tenants.Sort(static (a, b) => string.CompareOrdinal(a.DatabaseKey, b.DatabaseKey));
         ordered.AddRange(tenants);
         return ordered;
-    }
-
-    private static CausalBookmark EffectiveBookmark(CausalBookmark bookmark, Task<long>? targetedPull) =>
-        targetedPull is { IsCompletedSuccessfully: true } done && done.Result >= 0 && done.Result < bookmark.Hlc
-            ? bookmark with { Hlc = done.Result }
-            : bookmark;
-
-    private Task<long> StartTargetedPull(string databaseKey, CausalBookmark bookmark, CancellationToken cancellationToken)
-    {
-        if (string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
-            || _discovery.Find(bookmark.OriginNode) is not { } peer)
-        {
-            return Task.FromResult(-1L);
-        }
-
-        return TargetedPullAsync(peer, databaseKey, cancellationToken);
-    }
-
-    private async Task<long> TargetedPullAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
-    {
-        var system = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
-        if (databaseKey == SystemStore.SystemDb)
-        {
-            return system.CaughtUp ? system.OriginMaxHlc : -1;
-        }
-
-        var target = await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken);
-        return system.CaughtUp && target.CaughtUp ? target.OriginMaxHlc : -1;
     }
 
     private PulseSlot RegisterPulse(string databaseKey)

@@ -3,6 +3,7 @@ namespace TerraScale.Server.Features.Replication;
 public sealed partial class ReplicationBackgroundService(
     ReplicationCoordinator coordinator,
     PeerDiscovery discovery,
+    ReplicationConfig config,
     TimeProvider timeProvider,
     ILogger<ReplicationBackgroundService> logger) : BackgroundService
 {
@@ -10,12 +11,25 @@ public sealed partial class ReplicationBackgroundService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        foreach (var warning in config.StartupWarnings)
+        {
+            LogStartupWarning(logger, warning);
+        }
+
         var peerCount = discovery.GetPeers().Count;
         LogStarted(logger, peerCount);
         await Task.WhenAll(
             RunGuardedAsync("push", coordinator.PushLoopAsync, stoppingToken),
-            RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken));
+            RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken),
+            RunGuardedAsync("catalog-sweep", coordinator.CatalogSweepLoopAsync, stoppingToken));
         LogStopped(logger);
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, cancellationToken);
+        LogDrained(logger, drained);
+        await base.StopAsync(cancellationToken);
     }
 
     private async Task RunGuardedAsync(string loopName, Func<CancellationToken, Task> loop, CancellationToken stoppingToken)
@@ -45,6 +59,12 @@ public sealed partial class ReplicationBackgroundService(
 
     [LoggerMessage(EventId = 7101, Level = LogLevel.Information, Message = "Replication stopped")]
     private static partial void LogStopped(ILogger logger);
+
+    [LoggerMessage(EventId = 7103, Level = LogLevel.Warning, Message = "Replication startup: {Warning}")]
+    private static partial void LogStartupWarning(ILogger logger, string warning);
+
+    [LoggerMessage(EventId = 7104, Level = LogLevel.Information, Message = "Replication shutdown drain finished (all pending pushes delivered: {Drained})")]
+    private static partial void LogDrained(ILogger logger, bool drained);
 
     [LoggerMessage(EventId = 7102, Level = LogLevel.Error, Message = "Replication {LoopName} loop crashed; restarting")]
     private static partial void LogLoopCrashed(ILogger logger, string loopName, Exception exception);
