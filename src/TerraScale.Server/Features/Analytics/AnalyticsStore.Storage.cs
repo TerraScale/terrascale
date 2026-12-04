@@ -123,8 +123,15 @@ public sealed partial class AnalyticsStore
 
     private static long FileBytes(string path)
     {
-        var info = new FileInfo(path);
-        return info.Exists ? info.Length : 0;
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? info.Length : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private async ValueTask<BlobBytesOutcome> SumBlobBytesAsync(string projectId, CancellationToken cancellationToken)

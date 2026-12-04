@@ -187,101 +187,66 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
 public sealed class MetricAccumulator
 {
-    private readonly long[] _histogram = new long[MetricTotals.HistogramBuckets];
-    private long _requests;
-    private long _status2xx;
-    private long _status4xx;
-    private long _status5xx;
-    private long _bytesIn;
-    private long _bytesOut;
-    private long _latencySumUs;
+    private readonly Lock _gate = new();
+    private MetricTotals _totals = new();
 
     public void Add(int statusCode, long latencyUs, long bytesIn, long bytesOut, bool timed = true)
     {
-        Interlocked.Increment(ref _requests);
-        if (statusCode is >= 200 and < 300)
+        lock (_gate)
         {
-            Interlocked.Increment(ref _status2xx);
-        }
-        else if (statusCode is >= 400 and < 500)
-        {
-            Interlocked.Increment(ref _status4xx);
-        }
-        else if (statusCode >= 500)
-        {
-            Interlocked.Increment(ref _status5xx);
-        }
+            var totals = _totals;
+            totals.Requests++;
+            if (statusCode is >= 200 and < 300)
+            {
+                totals.Status2xx++;
+            }
+            else if (statusCode is >= 400 and < 500)
+            {
+                totals.Status4xx++;
+            }
+            else if (statusCode >= 500)
+            {
+                totals.Status5xx++;
+            }
 
-        if (bytesIn > 0)
-        {
-            Interlocked.Add(ref _bytesIn, bytesIn);
-        }
-
-        if (bytesOut > 0)
-        {
-            Interlocked.Add(ref _bytesOut, bytesOut);
-        }
-
-        if (timed)
-        {
-            Interlocked.Add(ref _latencySumUs, latencyUs);
-            Interlocked.Increment(ref _histogram[LatencyHistogram.IndexFor(latencyUs)]);
+            totals.BytesIn += Math.Max(0, bytesIn);
+            totals.BytesOut += Math.Max(0, bytesOut);
+            if (timed)
+            {
+                totals.LatencySumUs += latencyUs;
+                totals.MaxLatencyUs = Math.Max(totals.MaxLatencyUs, latencyUs);
+                totals.Histogram[LatencyHistogram.IndexFor(latencyUs)]++;
+            }
         }
     }
 
     public void Merge(MetricTotals totals)
     {
         ArgumentNullException.ThrowIfNull(totals);
-        Interlocked.Add(ref _requests, totals.Requests);
-        Interlocked.Add(ref _status2xx, totals.Status2xx);
-        Interlocked.Add(ref _status4xx, totals.Status4xx);
-        Interlocked.Add(ref _status5xx, totals.Status5xx);
-        Interlocked.Add(ref _bytesIn, totals.BytesIn);
-        Interlocked.Add(ref _bytesOut, totals.BytesOut);
-        Interlocked.Add(ref _latencySumUs, totals.LatencySumUs);
-        for (var i = 0; i < _histogram.Length; i++)
+        lock (_gate)
         {
-            Interlocked.Add(ref _histogram[i], totals.Histogram[i]);
+            _totals.Add(totals);
         }
     }
 
     public MetricTotals Drain()
     {
-        var totals = new MetricTotals
+        lock (_gate)
         {
-            Requests = Interlocked.Exchange(ref _requests, 0),
-            Status2xx = Interlocked.Exchange(ref _status2xx, 0),
-            Status4xx = Interlocked.Exchange(ref _status4xx, 0),
-            Status5xx = Interlocked.Exchange(ref _status5xx, 0),
-            BytesIn = Interlocked.Exchange(ref _bytesIn, 0),
-            BytesOut = Interlocked.Exchange(ref _bytesOut, 0),
-            LatencySumUs = Interlocked.Exchange(ref _latencySumUs, 0),
-        };
-        for (var i = 0; i < _histogram.Length; i++)
-        {
-            totals.Histogram[i] = Interlocked.Exchange(ref _histogram[i], 0);
+            var drained = _totals;
+            _totals = new MetricTotals();
+            return drained;
         }
-
-        return totals;
     }
 
     public MetricTotals Peek()
     {
-        var totals = new MetricTotals
+        var copy = new MetricTotals();
+        lock (_gate)
         {
-            Requests = Interlocked.Read(ref _requests),
-            Status2xx = Interlocked.Read(ref _status2xx),
-            Status4xx = Interlocked.Read(ref _status4xx),
-            Status5xx = Interlocked.Read(ref _status5xx),
-            BytesIn = Interlocked.Read(ref _bytesIn),
-            BytesOut = Interlocked.Read(ref _bytesOut),
-            LatencySumUs = Interlocked.Read(ref _latencySumUs),
-        };
-        for (var i = 0; i < _histogram.Length; i++)
-        {
-            totals.Histogram[i] = Interlocked.Read(ref _histogram[i]);
+            copy.Add(_totals);
         }
 
-        return totals;
+        return copy;
     }
 }

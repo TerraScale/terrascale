@@ -12,6 +12,10 @@ public readonly union MetricsRollupOutcome(MetricsRollup, AnalyticsStorageFailur
 
 public sealed partial class AnalyticsStore
 {
+    private static readonly string HistogramSums = string.Join(
+        ", ",
+        Enumerable.Range(0, MetricTotals.HistogramBuckets).Select(static i => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"SUM(hist_b{i})")));
+
     public async ValueTask<AnalyticsQueryOutcome> QueryAnalyticsAsync(
         string projectId,
         string? range,
@@ -42,23 +46,15 @@ public sealed partial class AnalyticsStore
         string? database,
         CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
+        var persisted = await ReadAsync<MetricsRollupOutcome>(
+            async (conn, ct) => await ReadRollupAsync(conn, projectId, window, database, ct),
+            static failure => failure,
+            cancellationToken);
+        return persisted switch
         {
-            var persisted = await ExecuteAsync<MetricsRollupOutcome>(
-                async (conn, ct) => await ReadRollupAsync(conn, projectId, window, database, ct),
-                static failure => failure,
-                cancellationToken);
-            return persisted switch
-            {
-                MetricsRollup rollup => MergeLive(rollup, aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch)),
-                AnalyticsStorageFailure failure => failure,
-            };
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            MetricsRollup rollup => MergeLive(rollup, aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch)),
+            AnalyticsStorageFailure failure => failure,
+        };
     }
 
     private async ValueTask<AnalyticsQueryOutcome> BuildAnalyticsAsync(
@@ -217,9 +213,7 @@ public sealed partial class AnalyticsStore
         command.CommandText =
             $"""
             SELECT bucket_epoch, endpoint_group, SUM(requests), SUM(status_2xx), SUM(status_4xx), SUM(status_5xx),
-                SUM(bytes_in), SUM(bytes_out), SUM(latency_sum_us),
-                SUM(hist_b0), SUM(hist_b1), SUM(hist_b2), SUM(hist_b3), SUM(hist_b4), SUM(hist_b5),
-                SUM(hist_b6), SUM(hist_b7), SUM(hist_b8), SUM(hist_b9), SUM(hist_b10), SUM(hist_b11)
+                SUM(bytes_in), SUM(bytes_out), SUM(latency_sum_us), {HistogramSums}, MAX(max_latency_us)
             FROM {window.Table}
             WHERE project_id = @project AND bucket_epoch >= @from AND bucket_epoch < @to{databaseFilter}
             GROUP BY bucket_epoch, endpoint_group;
@@ -252,6 +246,8 @@ public sealed partial class AnalyticsStore
             {
                 values.Histogram[i] = reader.GetInt64(9 + i);
             }
+
+            values.MaxLatencyUs = reader.GetInt64(9 + MetricTotals.HistogramBuckets);
 
             Accumulate(window, series, endpoints, totals, reader.GetInt64(0), reader.GetString(1), values);
         }
