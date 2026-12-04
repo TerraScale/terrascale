@@ -13,6 +13,12 @@ public readonly record struct BackupCompletedEvent(
     string RawSha256,
     DateTimeOffset OccurredAt);
 
+public readonly record struct BackupFailedEvent(string ProjectId, string DatabaseId, string BackupId, string Reason, DateTimeOffset OccurredAt);
+
+public readonly record struct BackupRestoredEvent(string ProjectId, string DatabaseId, string BackupId, long RestoreEpoch, DateTimeOffset OccurredAt);
+
+public readonly record struct BackupDeletedEvent(string ProjectId, string DatabaseId, string BackupId, DateTimeOffset OccurredAt);
+
 public readonly record struct BillingUpdatedEvent(string UserId, string PlanSlug, string Status, DateTimeOffset OccurredAt);
 
 public readonly record struct DatabaseDeletedEvent(string ProjectId, string DatabaseId, DateTimeOffset OccurredAt);
@@ -23,6 +29,9 @@ public readonly union PlatformEvent(
     FileUploadedEvent,
     FileDeletedEvent,
     BackupCompletedEvent,
+    BackupFailedEvent,
+    BackupRestoredEvent,
+    BackupDeletedEvent,
     BillingUpdatedEvent,
     DatabaseDeletedEvent,
     ProjectDeletedEvent);
@@ -39,6 +48,9 @@ public sealed partial class PlatformEventBus(ILogger<PlatformEventBus> logger)
         FileUploadedEvent => "file.uploaded",
         FileDeletedEvent => "file.deleted",
         BackupCompletedEvent => "backup.completed",
+        BackupFailedEvent => "backup.failed",
+        BackupRestoredEvent => "backup.restored",
+        BackupDeletedEvent => "backup.deleted",
         BillingUpdatedEvent => "billing.updated",
         DatabaseDeletedEvent => "database.deleted",
         ProjectDeletedEvent => "project.deleted",

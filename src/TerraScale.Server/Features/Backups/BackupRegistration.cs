@@ -43,6 +43,7 @@ public static class BackupRegistration
             sp.GetRequiredService<BackupConfig>(),
             sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<BackupService>();
+        services.AddHostedService<BackupSchedulerWorker>();
         return services;
     }
 }

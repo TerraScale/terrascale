@@ -1,3 +1,4 @@
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
@@ -9,19 +10,52 @@ public readonly record struct BlobHydrated(string Key, long SizeBytes);
 
 public readonly union BlobHydrateOutcome(BlobHydrated, BlobNotFound, BlobInvalidKey, BlobIoFailure);
 
-public sealed partial class TieredBlobStore(
-    FileBlobStore local,
-    S3ObjectClient s3,
-    TieredStorageConfig config,
-    ServerConfig serverConfig,
-    TimeProvider timeProvider,
-    ILogger<TieredBlobStore> logger)
+public sealed partial class TieredBlobStore : IDisposable
 {
+    public const string Sha256MetadataKey = "sha256";
+
     private const int DeleteListBatch = 1000;
 
-    private readonly string _root = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files"));
+    private readonly FileBlobStore local;
+    private readonly S3ObjectClient s3;
+    private readonly TieredStorageConfig config;
+    private readonly SecurityConfig security;
+    private readonly PendingS3TaskStore pending;
+    private readonly TimeProvider timeProvider;
+    private readonly ILogger<TieredBlobStore> logger;
+    private readonly string _root;
+    private readonly KeyedGatePool _hydrationGates = new();
+    private readonly IDisposable _subscription;
+
+    public TieredBlobStore(
+        FileBlobStore local,
+        S3ObjectClient s3,
+        TieredStorageConfig config,
+        ServerConfig serverConfig,
+        SecurityConfig security,
+        PendingS3TaskStore pending,
+        PlatformEventBus bus,
+        TimeProvider timeProvider,
+        ILogger<TieredBlobStore> logger)
+    {
+        this.local = local;
+        this.s3 = s3;
+        this.config = config;
+        this.security = security;
+        this.pending = pending;
+        this.timeProvider = timeProvider;
+        this.logger = logger;
+        _root = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files"));
+        _subscription = bus.Subscribe(OnPlatformEvent);
+    }
 
     public bool IsEnabled => config.BlobEnabled && s3.IsEnabled;
+
+    public void Dispose()
+    {
+        _subscription.Dispose();
+        _hydrationGates.Dispose();
+    }
 
     public static string ObjectKey(string projectId, string bucket, string key) =>
         $"blobs/{projectId}/{bucket}/{NormalizeKey(key)}";
@@ -34,24 +68,14 @@ public sealed partial class TieredBlobStore(
         CancellationToken cancellationToken)
     {
         var written = await local.WriteAsync(projectId, bucket, key, content, cancellationToken);
-        var stored = written switch
+        if (IsEnabled && written is BlobWritten blob && TryResolveLocalPath(projectId, bucket, key, out var path))
         {
-            BlobWritten => true,
-            BlobInvalidKey => false,
-            BlobIoFailure => false,
-        };
-        if (IsEnabled && stored && TryResolveLocalPath(projectId, bucket, key, out var path))
-        {
-            var remoteKey = ObjectKey(projectId, bucket, key);
-            var uploaded = await s3.PutObjectAsync(remoteKey, path, S3Streams.DefaultContentType, null, cancellationToken);
-            var mirrorFailure = uploaded switch
+            var mirrored = await MirrorAsync(projectId, bucket, key, path, blob.Sha256, cancellationToken);
+            if (mirrored is { } reason)
             {
-                S3ObjectPut => null,
-                S3Error error => $"{error.Code} {error.Detail}",
-            };
-            if (mirrorFailure is { } reason)
-            {
+                var remoteKey = ObjectKey(projectId, bucket, key);
                 LogMirrorFailed(logger, remoteKey, reason);
+                await pending.EnqueueAsync(PendingS3TaskKind.MirrorBlob, MirrorTarget(projectId, bucket, key), reason, CancellationToken.None);
             }
         }
 
@@ -130,14 +154,71 @@ public sealed partial class TieredBlobStore(
             return new BlobInvalidKey("Invalid object key.");
         }
 
-        var downloaded = await s3.GetObjectToFileAsync(ObjectKey(projectId, bucket, key), path, config.MaxSnapshotBytes, cancellationToken);
-        return downloaded switch
+        await using var gate = await _hydrationGates.AcquireAsync(path, cancellationToken);
+        if (ReadFileStamp(path) is { } existing)
         {
-            S3ObjectDownloaded file => new BlobHydrated(key, file.SizeBytes),
-            S3NotFound => new BlobNotFound(key),
-            S3Error { Code: S3Error.InvalidKeyCode } error => new BlobInvalidKey(error.Detail),
-            S3Error error => new BlobIoFailure($"Hydrating blob from object storage failed: {error.Code} {error.Detail}"),
+            return new BlobHydrated(key, existing.Length);
+        }
+
+        var remoteKey = ObjectKey(projectId, bucket, key);
+        var head = await s3.HeadObjectAsync(remoteKey, cancellationToken);
+        if (head is S3NotFound)
+        {
+            return new BlobNotFound(key);
+        }
+
+        if (head is S3Error headError)
+        {
+            return new BlobIoFailure($"Reading blob metadata from object storage failed: {headError.Code} {headError.Detail}");
+        }
+
+        var meta = head switch
+        {
+            S3ObjectMeta found => found,
+            S3NotFound => default,
+            S3Error => default,
         };
+        var limit = Math.Min(security.MaxObjectBytes, config.MaxSnapshotBytes);
+        if (meta.SizeBytes > limit)
+        {
+            return new BlobIoFailure($"Blob exceeds the {limit}-byte hydration limit.");
+        }
+
+        var tempPath = $"{path}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.hydrate.tmp";
+        try
+        {
+            var downloaded = await s3.GetObjectToFileAsync(remoteKey, tempPath, limit, cancellationToken);
+            return downloaded switch
+            {
+                S3ObjectDownloaded file => Install(file, path, meta, key),
+                S3NotFound => new BlobNotFound(key),
+                S3Error { Code: S3Error.InvalidKeyCode } error => new BlobInvalidKey(error.Detail),
+                S3Error error => new BlobIoFailure($"Hydrating blob from object storage failed: {error.Code} {error.Detail}"),
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new BlobIoFailure($"Hydrating blob failed: {ex.Message}");
+        }
+        finally
+        {
+            S3Streams.DeleteQuietly(tempPath);
+        }
+    }
+
+    private BlobHydrateOutcome Install(S3ObjectDownloaded file, string path, S3ObjectMeta meta, string key)
+    {
+        var expected = meta.Metadata.TryGetValue(Sha256MetadataKey, out var recorded) ? recorded : null;
+        var actual = file.Sha256.Length > 0 ? file.Sha256 : null;
+        if (expected is { Length: > 0 } && actual is not null && !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+        {
+            LogHydrateChecksumMismatch(logger, key, expected, actual);
+            return new BlobIoFailure("Hydrated blob failed SHA-256 verification.");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path) ?? _root);
+        File.Move(file.FilePath, path, overwrite: false);
+        return new BlobHydrated(key, file.SizeBytes);
     }
 
     public async ValueTask<S3DeleteOutcome> DeleteObjectAsync(
@@ -214,7 +295,7 @@ public sealed partial class TieredBlobStore(
         var scanned = 0;
         var evicted = 0;
         long freed = 0;
-        foreach (var path in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+        foreach (var path in EnumerateLocalFiles())
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (path.EndsWith(".tmp", StringComparison.Ordinal) || !TrySplitLocalPath(path, out var projectId, out var bucket, out var key))
@@ -229,13 +310,17 @@ public sealed partial class TieredBlobStore(
             }
 
             var head = await s3.HeadObjectAsync(ObjectKey(projectId, bucket, key), cancellationToken);
-            var mirrored = head switch
+            var remoteSha = head switch
             {
-                S3ObjectMeta meta => meta.SizeBytes == before.Length,
-                S3NotFound => false,
-                S3Error => false,
+                S3ObjectMeta meta when meta.SizeBytes == before.Length && meta.Metadata.TryGetValue(Sha256MetadataKey, out var sha) => sha,
+                S3ObjectMeta => null,
+                S3NotFound => null,
+                S3Error => null,
             };
-            if (!mirrored || ReadFileStamp(path) is not { } after || after != before)
+            if (remoteSha is null
+                || !string.Equals(await HashLocalAsync(path, cancellationToken), remoteSha, StringComparison.OrdinalIgnoreCase)
+                || ReadFileStamp(path) is not { } after
+                || after != before)
             {
                 continue;
             }
@@ -249,6 +334,143 @@ public sealed partial class TieredBlobStore(
         }
 
         return new BlobEvictionPassResult(scanned, evicted, freed);
+    }
+
+    public async ValueTask<PendingTaskPassResult> RetryPendingMirrorsAsync(CancellationToken cancellationToken)
+    {
+        if (!IsEnabled || !pending.IsReady)
+        {
+            return new PendingTaskPassResult(0, 0, 0);
+        }
+
+        var due = await pending.ListDueAsync(PendingS3TaskKind.MirrorBlob, PendingS3TaskStore.MaxBatch, cancellationToken);
+        var tasks = due switch
+        {
+            IReadOnlyList<PendingS3Task> found => found,
+            TierStorageFailure => [],
+        };
+        var completed = 0;
+        var failed = 0;
+        foreach (var task in tasks)
+        {
+            var parts = task.Target.Split('/', 3);
+            if (parts.Length != 3 || !TryResolveLocalPath(parts[0], parts[1], parts[2], out var path) || ReadFileStamp(path) is null)
+            {
+                await pending.CompleteAsync(task, cancellationToken);
+                completed++;
+                continue;
+            }
+
+            var sha = await HashLocalAsync(path, cancellationToken);
+            var mirrored = sha is null ? "local blob unreadable" : await MirrorAsync(parts[0], parts[1], parts[2], path, sha, cancellationToken);
+            if (mirrored is { } reason)
+            {
+                await pending.RescheduleAsync(task, reason, cancellationToken);
+                failed++;
+            }
+            else
+            {
+                await pending.CompleteAsync(task, cancellationToken);
+                completed++;
+            }
+        }
+
+        return new PendingTaskPassResult(tasks.Count, completed, failed);
+    }
+
+    private static string MirrorTarget(string projectId, string bucket, string key) => $"{projectId}/{bucket}/{NormalizeKey(key)}";
+
+    private async ValueTask<string?> MirrorAsync(string projectId, string bucket, string key, string path, string sha256, CancellationToken cancellationToken)
+    {
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { [Sha256MetadataKey] = sha256 };
+        var uploaded = await s3.PutObjectAsync(ObjectKey(projectId, bucket, key), path, S3Streams.DefaultContentType, metadata, cancellationToken);
+        return uploaded switch
+        {
+            S3ObjectPut => null,
+            S3Error error => $"{error.Code} {error.Detail}",
+        };
+    }
+
+    private static async ValueTask<string?> HashLocalAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await S3Streams.HashFileAsync(path, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private IEnumerable<string> EnumerateLocalFiles()
+    {
+        IEnumerator<string> files;
+        try
+        {
+            files = Directory.EnumerateFiles(_root, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                ReturnSpecialDirectories = false,
+            }).GetEnumerator();
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            yield break;
+        }
+
+        using (files)
+        {
+            while (true)
+            {
+                string current;
+                try
+                {
+                    if (!files.MoveNext())
+                    {
+                        yield break;
+                    }
+
+                    current = files.Current;
+                }
+                catch (Exception ex) when (ex is DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+                {
+                    yield break;
+                }
+
+                yield return current;
+            }
+        }
+    }
+
+    private void OnPlatformEvent(PlatformEvent platformEvent)
+    {
+        var projectId = platformEvent switch
+        {
+            ProjectDeletedEvent project => project.ProjectId,
+            Infrastructure.DatabaseDeletedEvent => null,
+            FileUploadedEvent => null,
+            FileDeletedEvent => null,
+            BackupCompletedEvent => null,
+            BackupFailedEvent => null,
+            BackupRestoredEvent => null,
+            BackupDeletedEvent => null,
+            BillingUpdatedEvent => null,
+        };
+        if (projectId is null || !s3.IsEnabled || !config.BlobEnabled || S3KeyRules.ValidatePrefix($"blobs/{projectId}/") is not null)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            var queued = await pending.EnqueueAsync(PendingS3TaskKind.PurgePrefix, $"blobs/{projectId}/", $"project:{projectId}", CancellationToken.None);
+            if (queued is TierStorageFailure failure)
+            {
+                LogMirrorFailed(logger, $"blobs/{projectId}/", failure.Message);
+            }
+        });
     }
 
     private readonly record struct FileStamp(long Length, DateTime LastWriteUtc, DateTime LastUsedUtc);
@@ -339,6 +561,9 @@ public sealed partial class TieredBlobStore(
 
     [LoggerMessage(EventId = 7430, Level = LogLevel.Warning, Message = "Mirroring blob {ObjectKey} to object storage failed: {Reason}")]
     private static partial void LogMirrorFailed(ILogger logger, string objectKey, string reason);
+
+    [LoggerMessage(EventId = 7432, Level = LogLevel.Warning, Message = "Hydrated blob {Key} SHA-256 mismatch (expected {Expected}, received {Actual})")]
+    private static partial void LogHydrateChecksumMismatch(ILogger logger, string key, string expected, string actual);
 
     [LoggerMessage(EventId = 7431, Level = LogLevel.Debug, Message = "Recording access time for blob {Key} failed: {Reason}")]
     private static partial void LogTouchFailed(ILogger logger, string key, string reason);

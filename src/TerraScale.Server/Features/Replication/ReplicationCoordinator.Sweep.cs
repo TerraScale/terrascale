@@ -4,7 +4,56 @@ public sealed partial class ReplicationCoordinator
 {
     public static readonly TimeSpan StartupSweepWindow = TimeSpan.FromHours(24);
 
+    private readonly Dictionary<string, ReplicationStatusResponse> _peerViews = new(StringComparer.Ordinal);
     private long _lastSweepTouched;
+
+    public bool IsCaughtUpByPeers(string databaseKey, long localLastSeq)
+    {
+        var peers = _discovery.GetPeers();
+        lock (_gate)
+        {
+            for (var i = 0; i < peers.Count; i++)
+            {
+                if (!_discovery.IsReachable(peers[i].Node) || !_peerViews.TryGetValue(peers[i].Node, out var view))
+                {
+                    continue;
+                }
+
+                for (var d = 0; d < view.Databases.Count; d++)
+                {
+                    var summary = view.Databases[d];
+                    if (!string.Equals(summary.DatabaseKey, databaseKey, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var cursor = 0L;
+                    for (var c = 0; c < summary.PeerCursors.Count; c++)
+                    {
+                        if (string.Equals(summary.PeerCursors[c].PeerNode, _config.NodeId, StringComparison.Ordinal))
+                        {
+                            cursor = summary.PeerCursors[c].LastSeq;
+                        }
+                    }
+
+                    if (cursor < localLastSeq)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void RememberPeerView(string node, ReplicationStatusResponse view)
+    {
+        lock (_gate)
+        {
+            _peerViews[node] = view;
+        }
+    }
 
     public long LastCatalogSweepTouched => Interlocked.Read(ref _lastSweepTouched);
 

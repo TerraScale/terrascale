@@ -22,6 +22,7 @@ public sealed partial class TieredStorageService : IDisposable
     private readonly SqliteSnapshotCodec _codec;
     private readonly DocumentEngine _engine;
     private readonly TieredStorageStore _store;
+    private readonly PendingS3TaskStore _pending;
     private readonly BackupStore _backups;
     private readonly PlatformEventBus _bus;
     private readonly TimeProvider _timeProvider;
@@ -29,6 +30,7 @@ public sealed partial class TieredStorageService : IDisposable
     private readonly KeyedGatePool _gates = new();
     private Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>>? _localEvictor;
     private Action<string>? _evictedListener;
+    private Func<string, long, bool>? _peerCatchUpChecker;
 
     public TieredStorageService(
         TieredStorageConfig config,
@@ -37,6 +39,7 @@ public sealed partial class TieredStorageService : IDisposable
         SqliteSnapshotCodec codec,
         DocumentEngine engine,
         TieredStorageStore store,
+        PendingS3TaskStore pending,
         BackupStore backups,
         PlatformEventBus bus,
         TimeProvider timeProvider,
@@ -48,6 +51,7 @@ public sealed partial class TieredStorageService : IDisposable
         _codec = codec;
         _engine = engine;
         _store = store;
+        _pending = pending;
         _backups = backups;
         _bus = bus;
         _timeProvider = timeProvider;
@@ -62,9 +66,24 @@ public sealed partial class TieredStorageService : IDisposable
 
     public string WorkDirectory => Path.Combine(_serverConfig.DataDirectory, "tiering", ".work");
 
-    public static string SnapshotKey(string databaseKey) => $"dbs/{databaseKey}/latest.sqlite.zst";
+    public static string LegacySnapshotKey(string databaseKey) => $"dbs/{databaseKey}/latest.sqlite.zst";
 
-    public static string ManifestKey(string databaseKey) => $"dbs/{databaseKey}/manifest.json";
+    public static string LegacyManifestKey(string databaseKey) => $"dbs/{databaseKey}/manifest.json";
+
+    public static string NodePrefix(string nodeId, string databaseKey) => $"dbs/{nodeId}/{databaseKey}/";
+
+    public static string ManifestKey(string nodeId, string databaseKey) => $"{NodePrefix(nodeId, databaseKey)}manifest.json";
+
+    public static string SnapshotKey(string nodeId, string databaseKey, long restoreEpoch, long maxHlc, Ulid id) =>
+        string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{NodePrefix(nodeId, databaseKey)}snapshots/{restoreEpoch}-{maxHlc}-{id}.sqlite.zst");
+
+    public string ManifestKey(string databaseKey) => ManifestKey(NodeId, databaseKey);
+
+    public PendingS3TaskStore PendingTasks => _pending;
+
+    public void SetPeerCatchUpChecker(Func<string, long, bool>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
 
     public ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
         _store.GetLocalColdAsync(databaseKey, cancellationToken);
@@ -98,6 +117,12 @@ public sealed partial class TieredStorageService : IDisposable
         if (epochFailure is { } failed)
         {
             return failed;
+        }
+
+        var queue = await _pending.InitializeAsync(cancellationToken);
+        if (queue is TierStorageFailure queueFailure)
+        {
+            return queueFailure;
         }
 
         var initialized = await _store.InitializeAsync(cancellationToken);
@@ -137,7 +162,7 @@ public sealed partial class TieredStorageService : IDisposable
         }
 
         Directory.CreateDirectory(WorkDirectory);
-        var zstPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid()}.sqlite.zst");
+        var zstPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.sqlite.zst");
         try
         {
             var compressed = await _codec.CompressFileAsync(rawSnapshotPath, zstPath, cancellationToken);
@@ -196,14 +221,17 @@ public sealed partial class TieredStorageService : IDisposable
         _gates.Dispose();
     }
 
-    private static TierInvalidDatabase? ValidateDatabaseKey(string databaseKey)
+    private TierInvalidDatabase? ValidateDatabaseKey(string databaseKey) => ValidateDatabaseKey(NodeId, databaseKey);
+
+    private static TierInvalidDatabase? ValidateDatabaseKey(string nodeId, string databaseKey)
     {
         if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
             return new TierInvalidDatabase(databaseKey, "The _system database is never tiered.");
         }
 
-        if (!Identifiers.IsValidDocumentId(databaseKey) || S3KeyRules.ValidateKey(SnapshotKey(databaseKey)) is not null)
+        if (!Identifiers.IsValidDocumentId(databaseKey)
+            || S3KeyRules.ValidateKey(SnapshotKey(nodeId, databaseKey, 0, 0, Ulid.Empty)) is not null)
         {
             return new TierInvalidDatabase(databaseKey, $"Database key '{databaseKey}' is not eligible for tiering.");
         }
@@ -221,8 +249,11 @@ public sealed partial class TieredStorageService : IDisposable
         long restoreEpoch,
         CancellationToken cancellationToken)
     {
-        var snapshotKey = SnapshotKey(databaseKey);
-        var put = await _s3.PutObjectAsync(snapshotKey, info.Path, SnapshotContentType, null, cancellationToken);
+        var evictedAt = _timeProvider.GetUtcNow();
+        var snapshotKey = SnapshotKey(NodeId, databaseKey, restoreEpoch, maxHlc, Ulid.NewUlid(evictedAt));
+        var previous = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["sha256"] = info.CompressedSha256 };
+        var put = await _s3.PutObjectAsync(snapshotKey, info.Path, SnapshotContentType, metadata, cancellationToken);
         var putFailure = put switch
         {
             S3ObjectPut => (TierStorageFailure?)null,
@@ -247,7 +278,6 @@ public sealed partial class TieredStorageService : IDisposable
             return verifyFailure;
         }
 
-        var evictedAt = _timeProvider.GetUtcNow();
         var manifest = new TieredManifest(
             databaseKey,
             maxHlc,
@@ -258,7 +288,10 @@ public sealed partial class TieredStorageService : IDisposable
             info.CompressedSha256,
             restoreEpoch,
             _engine.NodeId,
-            evictedAt);
+            evictedAt)
+        {
+            SnapshotKey = snapshotKey,
+        };
         var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, ServerJson.Options);
         var manifestPut = await _s3.PutBytesAsync(ManifestKey(databaseKey), manifestBytes, ManifestContentType, cancellationToken);
         var manifestFailure = manifestPut switch
@@ -284,8 +317,17 @@ public sealed partial class TieredStorageService : IDisposable
             snapshotKey,
             evictedAt,
             _engine.NodeId,
-            restoreEpoch);
+            restoreEpoch)
+        {
+            NodeId = _engine.NodeId,
+            ManifestKey = ManifestKey(databaseKey),
+        };
         var saved = await _store.SaveAsync(state, cancellationToken);
+        if (saved is TierStateSaved && previous?.SnapshotKey is { Length: > 0 } stale && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
+        {
+            await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
+        }
+
         return saved switch
         {
             TierStateSaved => new EvictDatabaseResponse(
@@ -324,9 +366,48 @@ public sealed partial class TieredStorageService : IDisposable
         var manifestRead = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
         return manifestRead switch
         {
-            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, cancellationToken),
-            S3NotFound => new TierNotInColdStore(databaseKey),
+            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
+            S3NotFound => await HydrateLegacyAsync(databaseKey, destination, cancellationToken),
             S3Error error => new TierStorageFailure($"Reading the tier manifest failed: {error.Code} {error.Detail}"),
+        };
+    }
+
+    private async ValueTask<TierHydrateOutcome> HydrateLegacyAsync(string databaseKey, string destination, CancellationToken cancellationToken)
+    {
+        var state = await _store.GetAsync(databaseKey, cancellationToken);
+        var legacyCold = state switch
+        {
+            DatabaseStorageState found => found.Legacy && found.Tier == StorageTier.Cold,
+            TierStateMissing => false,
+            TierStorageFailure => false,
+        };
+        if (state is TierStorageFailure stateFailure)
+        {
+            return stateFailure;
+        }
+
+        if (!legacyCold)
+        {
+            return new TierNotInColdStore(databaseKey);
+        }
+
+        var manifestRead = await _s3.GetBytesAsync(LegacyManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
+        return manifestRead switch
+        {
+            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
+            S3NotFound => new TierSnapshotCorrupt(databaseKey, "The legacy cold manifest is missing."),
+            S3Error error => new TierStorageFailure($"Reading the legacy tier manifest failed: {error.Code} {error.Detail}"),
+        };
+    }
+
+    private async ValueTask<TieredManifest?> ReadManifestAsync(string manifestKey, string databaseKey, CancellationToken cancellationToken)
+    {
+        var read = await _s3.GetBytesAsync(manifestKey, MaxManifestBytes, cancellationToken);
+        return read switch
+        {
+            S3ObjectBytes bytes => ParseManifest(databaseKey, bytes.Content),
+            S3NotFound => null,
+            S3Error => null,
         };
     }
 
@@ -334,11 +415,30 @@ public sealed partial class TieredStorageService : IDisposable
         string databaseKey,
         string destination,
         byte[] manifestBytes,
+        string fallbackSnapshotKey,
         CancellationToken cancellationToken)
     {
         if (ParseManifest(databaseKey, manifestBytes) is not { } manifest)
         {
             return new TierSnapshotCorrupt(databaseKey, "The tier manifest is unreadable or does not match the database.");
+        }
+
+        var tombstone = await _engine.GetDatabaseTombstoneAsync(databaseKey, cancellationToken);
+        TierHydrateOutcome? buried = tombstone switch
+        {
+            DatabaseTombstone found when found.Hlc >= manifest.Hlc => new TierTombstoned(databaseKey, found.Hlc, manifest.Hlc),
+            DatabaseTombstone => null,
+            DatabaseTombstoneMissing => null,
+            StorageFailure failure => new TierStorageFailure($"Reading the database tombstone failed: {failure.Detail}"),
+        };
+        if (buried is { } stopped)
+        {
+            if (stopped is TierTombstoned)
+            {
+                await EnqueuePurgeAsync(NodePrefix(NodeId, databaseKey), "tombstoned cold snapshot", cancellationToken);
+            }
+
+            return stopped;
         }
 
         var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
@@ -353,12 +453,13 @@ public sealed partial class TieredStorageService : IDisposable
             return stop;
         }
 
+        var snapshotKey = manifest.SnapshotKey is { Length: > 0 } recorded ? recorded : fallbackSnapshotKey;
         Directory.CreateDirectory(WorkDirectory);
-        var zstPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid()}.download.zst");
+        var zstPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.download.zst");
         try
         {
             var limit = Math.Min(manifest.CompressedBytes, _config.MaxSnapshotBytes);
-            var downloaded = await _s3.GetObjectToFileAsync(SnapshotKey(databaseKey), zstPath, limit, cancellationToken);
+            var downloaded = await _s3.GetObjectToFileAsync(snapshotKey, zstPath, limit, cancellationToken);
             return downloaded switch
             {
                 S3ObjectDownloaded file => await VerifyAndInflateAsync(manifest, file, destination, cancellationToken),

@@ -17,6 +17,22 @@ public static class WebhookEventTypes
 
     public const string BackupCompleted = "backup.completed";
 
+    public const string BackupFailed = "backup.failed";
+
+    public const string BackupRestored = "backup.restored";
+
+    public const string BackupDeleted = "backup.deleted";
+
+    public const string DatabaseCreated = "database.created";
+
+    public const string DatabaseDeleted = "database.deleted";
+
+    public const string CollectionCreated = "collection.created";
+
+    public const string CollectionDeleted = "collection.deleted";
+
+    public const string ProjectDeleted = "project.deleted";
+
     public const string BillingUpdated = "billing.updated";
 
     public const string Ping = "webhook.ping";
@@ -29,8 +45,18 @@ public static class WebhookEventTypes
         FileUploaded,
         FileDeleted,
         BackupCompleted,
+        BackupFailed,
+        BackupRestored,
+        BackupDeleted,
+        DatabaseCreated,
+        DatabaseDeleted,
+        CollectionCreated,
+        CollectionDeleted,
+        ProjectDeleted,
         BillingUpdated,
     ];
+
+    public static IReadOnlyList<string> Collection { get; } = [CollectionCreated, CollectionDeleted];
 
     public static IReadOnlyList<string> Document { get; } = [DocumentCreated, DocumentUpdated, DocumentDeleted];
 
@@ -113,6 +139,13 @@ public sealed record DocumentEventData(
 public sealed record FileEventData(string Bucket, string Key, long? SizeBytes);
 
 public sealed record BackupEventData(string DatabaseId, string ObjectKey, long RawBytes, long CompressedBytes, string RawSha256);
+
+public sealed record LifecycleEventData(
+    string? Database = null,
+    string? Collection = null,
+    string? BackupId = null,
+    long? RestoreEpoch = null,
+    string? Reason = null);
 
 public sealed record BillingEventData(string UserId, string PlanSlug, string Status);
 
@@ -248,9 +281,9 @@ public readonly union WebhookAttemptOutcome(WebhookAttemptDelivered, WebhookAtte
 
 public static class WebhookPayloads
 {
-    public static string NewEventId() => $"evt_{Ulid.NewUlid()}";
+    public static string NewEventId(DateTimeOffset now) => $"evt_{Ulid.NewUlid(now)}";
 
-    public static string NewDeliveryId() => Ulid.NewUlid().ToString();
+    public static string NewDeliveryId(DateTimeOffset now) => Ulid.NewUlid(now).ToString();
 
     public static string Serialize<TData>(string eventId, string eventType, string projectId, DateTimeOffset createdAt, TData data) =>
         JsonSerializer.Serialize(

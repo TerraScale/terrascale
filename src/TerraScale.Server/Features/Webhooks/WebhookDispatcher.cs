@@ -348,8 +348,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private async ValueTask<WebhookTestOutcome> PingAsync(WebhookRecord hook, CancellationToken cancellationToken)
     {
         var now = _time.GetUtcNow();
-        var deliveryId = WebhookPayloads.NewDeliveryId();
-        var eventId = WebhookPayloads.NewEventId();
+        var deliveryId = WebhookPayloads.NewDeliveryId(now);
+        var eventId = WebhookPayloads.NewEventId(now);
         var payload = WebhookPayloads.Serialize(
             eventId,
             WebhookEventTypes.Ping,

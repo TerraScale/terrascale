@@ -198,6 +198,17 @@ public sealed partial class ReplicationCoordinator
         await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
     }
 
+    public async ValueTask<bool> AdoptRestoreTieWinnerAsync(string winnerNode, string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
+    {
+        if (_discovery.Find(winnerNode) is not { } peer)
+        {
+            _active.RequestCatchUp(databaseKey);
+            return false;
+        }
+
+        return await AdoptPeerRestoreAsync(peer, databaseKey, restoreEpoch, locallyCold: false, cancellationToken, force: true);
+    }
+
     private RestoreEpochView? RecordEpochFailure(PeerDescriptor peer, StorageFailure failure)
     {
         _discovery.RecordLocalIssue(peer.Node, failure.Detail);
@@ -209,11 +220,12 @@ public sealed partial class ReplicationCoordinator
         string databaseKey,
         long restoreEpoch,
         bool locallyCold,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool force = false)
     {
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
         var recheck = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
-        var alreadyAdopted = recheck switch
+        var alreadyAdopted = !force && recheck switch
         {
             RestoreEpochView view => view.LocalApplied >= restoreEpoch && !view.LocallyCold,
             StorageFailure => false,

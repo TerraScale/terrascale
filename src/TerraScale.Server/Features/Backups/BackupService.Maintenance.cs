@@ -1,0 +1,235 @@
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Backups;
+
+public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName);
+
+public readonly record struct BackupScheduleResult(int Created, int Skipped, int Failed, int Pruned);
+
+public sealed partial class BackupService
+{
+    private const int ScheduleScanPage = 500;
+
+    private const int MaxScheduleTargets = 100_000;
+
+    private static readonly string[] StaleWorkSuffixes = [".tmp", ".fetch.zst", ".restore.sqlite", ".sqlite", ".sqlite.zst", ".tiering-tmp"];
+
+    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(CancellationToken cancellationToken)
+    {
+        var created = 0;
+        var skipped = 0;
+        var failed = 0;
+        var pruned = 0;
+        var now = _timeProvider.GetUtcNow();
+        var freshness = _config.ScheduleInterval * 0.9;
+        await foreach (var target in EnumerateScheduleTargetsAsync(cancellationToken))
+        {
+            var listed = await _store.ListAsync(target.ProjectId, target.DatabaseName, cancellationToken);
+            if (listed is not BackupListResponse existing)
+            {
+                failed++;
+                continue;
+            }
+
+            var latest = existing.Items.Where(static b => b.Status == BackupStatus.Completed).Select(static b => b.CreatedAt).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
+            if (now - latest < freshness)
+            {
+                skipped++;
+                continue;
+            }
+
+            pruned += await ApplyRetentionAsync(existing.Items, reserveSlot: true, cancellationToken);
+            var outcome = await CreateBackupAsync(target.ProjectId, target.DatabaseName, "scheduled", cancellationToken);
+            switch (outcome)
+            {
+                case BackupInfo:
+                    created++;
+                    break;
+                case BackupConflict:
+                    skipped++;
+                    break;
+                case BackupInvalid invalid:
+                    failed++;
+                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, invalid.Message);
+                    break;
+                case BackupTooLarge tooLarge:
+                    failed++;
+                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, tooLarge.Message);
+                    break;
+                case BackupStorageFailure storage:
+                    failed++;
+                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, storage.Message);
+                    break;
+            }
+        }
+
+        LogScheduleCompleted(_logger, created, skipped, failed, pruned);
+        return new BackupScheduleResult(created, skipped, failed, pruned);
+    }
+
+    public async ValueTask<int> ReconcileRestoreEpochsAsync(Action<string> requestCatchUp, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(requestCatchUp);
+        var reconciled = 0;
+        foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
+        {
+            if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal) || !Identifiers.IsValidDocumentId(databaseKey))
+            {
+                continue;
+            }
+
+            var local = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken) switch
+            {
+                long epoch => epoch,
+                StorageFailure => -1L,
+            };
+            if (local < 0)
+            {
+                continue;
+            }
+
+            var authoritative = await _store.GetRestoreEpochAsync(databaseKey, cancellationToken);
+            switch (authoritative)
+            {
+                case RestoreEpochInfo info when local < info.Epoch:
+                    requestCatchUp(databaseKey);
+                    reconciled++;
+                    break;
+                case RestoreEpochInfo info when local > info.Epoch:
+                    var raised = await _store.RaiseEpochAsync(databaseKey, local, _engine.NodeId, _engine.Clock.Current(), _timeProvider, cancellationToken);
+                    if (raised is BackupStorageFailure raiseFailure)
+                    {
+                        LogReconcileFailed(_logger, databaseKey, raiseFailure.Message);
+                    }
+                    else
+                    {
+                        reconciled++;
+                    }
+
+                    break;
+                case RestoreEpochInfo:
+                    break;
+                case BackupStorageFailure failure:
+                    LogReconcileFailed(_logger, databaseKey, failure.Message);
+                    break;
+            }
+        }
+
+        if (reconciled > 0)
+        {
+            LogReconciled(_logger, reconciled);
+        }
+
+        return reconciled;
+    }
+
+    private async ValueTask<BackupCreateOutcome?> CheckPerDatabaseCapAsync(string projectId, string databaseName, CancellationToken cancellationToken)
+    {
+        var listed = await _store.ListAsync(projectId, databaseName, cancellationToken);
+        return listed switch
+        {
+            BackupListResponse response when response.Items.Count(static b => b.Status == BackupStatus.Completed) >= _config.MaxPerDatabase =>
+                new BackupConflict($"Database already has {_config.MaxPerDatabase} backups (TS_BACKUPS_MAX_PER_DB); delete an older backup first."),
+            BackupListResponse => null,
+            BackupStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<int> ApplyRetentionAsync(IReadOnlyList<BackupInfo> items, bool reserveSlot, CancellationToken cancellationToken)
+    {
+        var cutoff = _config.RetentionDays > 0 ? _timeProvider.GetUtcNow() - TimeSpan.FromDays(_config.RetentionDays) : DateTimeOffset.MinValue;
+        var keep = Math.Max(1, Math.Min(_config.RetentionCount, _config.MaxPerDatabase) - (reserveSlot ? 1 : 0));
+        var scheduled = items
+            .Where(static b => string.Equals(b.Label, "scheduled", StringComparison.Ordinal) || b.Status == BackupStatus.Failed)
+            .OrderByDescending(static b => b.CreatedAt)
+            .ToList();
+        var pruned = 0;
+        for (var i = 0; i < scheduled.Count; i++)
+        {
+            var backup = scheduled[i];
+            var expired = backup.Status == BackupStatus.Failed || i >= keep || backup.CreatedAt < cutoff;
+            if (!expired)
+            {
+                continue;
+            }
+
+            var deleted = await DeleteFoundAsync(backup, cancellationToken);
+            pruned += deleted switch
+            {
+                BackupDeletedResponse => 1,
+                BackupNotFound => 0,
+                BackupStorageFailure => 0,
+            };
+        }
+
+        return pruned;
+    }
+
+    private async IAsyncEnumerable<ScheduledBackupTarget> EnumerateScheduleTargetsAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        for (var offset = 0; offset < MaxScheduleTargets; offset += ScheduleScanPage)
+        {
+            var page = await _engine.QueryAsync(
+                SystemStore.SystemDb,
+                "databases",
+                new QueryRequest(Limit: ScheduleScanPage, Offset: offset),
+                cancellationToken);
+            if (page is not QueryResponse response)
+            {
+                yield break;
+            }
+
+            foreach (var document in response.Items)
+            {
+                if (SystemDocuments.ReadString(document, "project_id") is { Length: > 0 } projectId
+                    && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name)
+                {
+                    yield return new ScheduledBackupTarget(projectId, name);
+                }
+            }
+
+            if (response.Items.Count < ScheduleScanPage)
+            {
+                yield break;
+            }
+        }
+    }
+
+    private void SweepWorkDirectory()
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(_config.WorkDirectory))
+            {
+                var name = Path.GetFileName(file);
+                if (StaleWorkSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.Ordinal)))
+                {
+                    Infrastructure.ObjectStorage.S3Streams.DeleteQuietly(file);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogSweepFailed(_logger, _config.WorkDirectory, ex.Message);
+        }
+    }
+
+    [LoggerMessage(EventId = 7520, Level = LogLevel.Information, Message = "Scheduled backups finished: {Created} created, {Skipped} skipped, {Failed} failed, {Pruned} pruned")]
+    private static partial void LogScheduleCompleted(ILogger logger, int created, int skipped, int failed, int pruned);
+
+    [LoggerMessage(EventId = 7521, Level = LogLevel.Warning, Message = "Scheduled backup of {ProjectId}/{DatabaseName} failed: {Reason}")]
+    private static partial void LogScheduledFailed(ILogger logger, string projectId, string databaseName, string reason);
+
+    [LoggerMessage(EventId = 7522, Level = LogLevel.Information, Message = "Reconciled {Count} restore epoch(s) at startup")]
+    private static partial void LogReconciled(ILogger logger, int count);
+
+    [LoggerMessage(EventId = 7523, Level = LogLevel.Warning, Message = "Reconciling the restore epoch of {DatabaseKey} failed: {Reason}")]
+    private static partial void LogReconcileFailed(ILogger logger, string databaseKey, string reason);
+
+    [LoggerMessage(EventId = 7524, Level = LogLevel.Warning, Message = "Sweeping stale backup work files in {Directory} failed: {Reason}")]
+    private static partial void LogSweepFailed(ILogger logger, string directory, string reason);
+}

@@ -537,6 +537,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
             return;
         }
 
+        if (status is ReplicationStatusResponse view)
+        {
+            RememberPeerView(peer.Node, view);
+        }
+
         _discovery.Record(peer.Node, null);
         for (var i = 0; i < databases.Count; i++)
         {

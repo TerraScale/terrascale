@@ -39,6 +39,7 @@ public static class TieredStorageRegistration
     {
         services.TryAddSingleton<BackupStore>();
         services.TryAddSingleton<TieredStorageStore>();
+        services.TryAddSingleton<PendingS3TaskStore>();
         services.TryAddSingleton<TieredStorageService>();
         services.TryAddSingleton<TieredBlobStore>();
         services.AddHostedService<TieredEvictionWorker>();

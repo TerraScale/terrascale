@@ -52,6 +52,8 @@ public sealed record TieredManifest(
     string Format = TieredManifest.CurrentFormat)
 {
     public const string CurrentFormat = "zstd-1";
+
+    public string? SnapshotKey { get; init; }
 }
 
 public sealed record DatabaseStorageState(
@@ -67,7 +69,14 @@ public sealed record DatabaseStorageState(
     string? S3Key,
     DateTimeOffset? LastEvictedAt,
     string? LastEvictedNode,
-    long RestoreEpoch);
+    long RestoreEpoch)
+{
+    public string NodeId { get; init; } = string.Empty;
+
+    public string? ManifestKey { get; init; }
+
+    public bool Legacy { get; init; }
+}
 
 public readonly record struct TierDisabled(string Message);
 
@@ -84,6 +93,8 @@ public readonly record struct TierInvalidDatabase(string DatabaseKey, string Mes
 public readonly record struct TierSnapshotCorrupt(string DatabaseKey, string Reason);
 
 public readonly record struct TierSnapshotStale(string DatabaseKey, long ManifestEpoch, long CurrentEpoch);
+
+public readonly record struct TierTombstoned(string DatabaseKey, long TombstoneHlc, long ManifestHlc);
 
 public readonly record struct TierStorageFailure(string Message);
 
@@ -125,6 +136,7 @@ public readonly union TierHydrateOutcome(
     TierAlreadyHot,
     TierSnapshotCorrupt,
     TierSnapshotStale,
+    TierTombstoned,
     TierDisabled,
     TierStorageFailure);
 
