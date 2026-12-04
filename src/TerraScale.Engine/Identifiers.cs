@@ -31,6 +31,9 @@ public static partial class Identifiers
     public static string IndexName(string collectionName, string indexName) =>
         $"idx_{collectionName}_{indexName}";
 
+    public static string UniqueFieldIndexName(string collectionName, string fieldName) =>
+        $"uq_{collectionName}_f_{fieldName}";
+
     public static string FtsTable(string collectionName) =>
         $"fts_{collectionName}";
 

@@ -204,12 +204,23 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
-        var orderBy = QueryCompiler.BuildOrderBy(schema, request.Sort, "t0", out var sortError);
-        if (sortError is not null || orderBy is null)
+        var orderByOutcome = QueryCompiler.BuildOrderBy(schema, request.Sort, "t0");
+        return orderByOutcome switch
         {
-            return new EngineValidationFailure(sortError ?? "Invalid sort specification.");
-        }
+            QueryCompileError err => new EngineValidationFailure(err.Message),
+            CompiledOrderBy orderBy => await CountAndFetchQueryRowsAsync(conn, schema, request, compiled, orderBy.Sql, schemas, cancellationToken).ConfigureAwait(false),
+        };
+    }
 
+    private static async ValueTask<QueryDocumentsOutcome> CountAndFetchQueryRowsAsync(
+        SqliteConnection conn,
+        CollectionDefinition schema,
+        QueryRequest request,
+        CompiledWhere compiled,
+        string orderBy,
+        Dictionary<string, CollectionDefinition> schemas,
+        CancellationToken cancellationToken)
+    {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var countOutcome = await SqliteAdapter.ScalarAsync(
             conn,
@@ -272,35 +283,69 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
-        var items = rows;
-        if (request.Select is { Count: > 0 } select)
+        if (request.Include is { Count: > 0 } includes && rows.Count > 0)
         {
-            var projected = new StoredDocument[items.Count];
-            for (var i = 0; i < items.Count; i++)
-            {
-                projected[i] = DocumentCodec.ApplySelect(items[i], select);
-            }
-            items = projected;
-        }
-
-        if (request.Include is { Count: > 0 } includes && items.Count > 0)
-        {
-            var hydrated = await HydrateIncludesAsync(conn, schema, items, includes, schemas, depth: 0, cancellationToken).ConfigureAwait(false);
+            var hydrated = await HydrateIncludesAsync(conn, schema, rows, includes, schemas, depth: 0, cancellationToken).ConfigureAwait(false);
             return hydrated switch
             {
-                IReadOnlyList<StoredDocument> expanded => new QueryResponse(expanded, total, request.Limit, request.Offset),
+                IReadOnlyList<StoredDocument> expanded => new QueryResponse(ProjectSelect(expanded, request.Select, includes), total, request.Limit, request.Offset),
                 EngineValidationFailure v => v,
                 StorageFailure f => f,
             };
         }
 
-        return new QueryResponse(items, total, request.Limit, request.Offset);
+        return new QueryResponse(ProjectSelect(rows, request.Select, request.Include), total, request.Limit, request.Offset);
     }
+
+    private static IReadOnlyList<StoredDocument> ProjectSelect(
+        IReadOnlyList<StoredDocument> items,
+        IReadOnlyList<string>? select,
+        IReadOnlyList<IncludeSpec>? includes)
+    {
+        if (select is not { Count: > 0 })
+        {
+            return items;
+        }
+
+        var allowed = new List<string>(select.Count + (includes?.Count ?? 0));
+        allowed.AddRange(select);
+        if (includes is not null)
+        {
+            for (var i = 0; i < includes.Count; i++)
+            {
+                allowed.Add(IncludePropertyName(includes[i]));
+            }
+        }
+
+        var projected = new StoredDocument[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            projected[i] = DocumentCodec.ApplySelect(items[i], allowed);
+        }
+        return projected;
+    }
+
+    private static string IncludePropertyName(IncludeSpec include) =>
+        include.As is { Length: > 0 } aliasName ? aliasName : include.Relation;
+
+    private const int IncludeKeyBatchSize = 400;
 
     private readonly union HydrateOutcome(
         IReadOnlyList<StoredDocument>,
         EngineValidationFailure,
         StorageFailure);
+
+    private readonly record struct IncludePlan(
+        ResolvedRelation Relation,
+        CollectionDefinition TargetSchema,
+        CompiledWhere Where,
+        string OrderBy,
+        string TargetExpression,
+        string PropertyName);
+
+    private readonly union IncludePlanOutcome(IncludePlan, QueryCompileError);
+
+    private readonly union FetchRelatedOutcome(IReadOnlyList<StoredDocument>, StorageFailure);
 
     private static async ValueTask<HydrateOutcome> HydrateIncludesAsync(
         SqliteConnection conn,
@@ -325,92 +370,12 @@ public sealed partial class DocumentEngine
         for (var incIdx = 0; incIdx < includes.Count; incIdx++)
         {
             var include = includes[incIdx];
-            var relOutcome = QueryCompiler.ResolveRelation(schema, include.Relation, schemas);
-            if (relOutcome is QueryCompileError relErr)
+            var planOutcome = PlanInclude(schema, include, schemas);
+            var stepOutcome = planOutcome switch
             {
-                return new EngineValidationFailure(relErr.Message);
-            }
-
-            var rel = relOutcome switch
-            {
-                ResolvedRelation resolved => resolved,
-                QueryCompileError err => throw new UnreachableException(err.Message),
+                QueryCompileError err => (HydrateOutcome?)new EngineValidationFailure(err.Message),
+                IncludePlan plan => await ApplyIncludeAsync(conn, plan, include, documents, working, schemas, depth, cancellationToken).ConfigureAwait(false),
             };
-
-            var targetSchema = schemas[rel.TargetCollection];
-            var propertyName = include.As is { Length: > 0 } aliasName ? aliasName : include.Relation;
-
-            var localValues = new List<string>();
-            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-            for (var i = 0; i < documents.Count; i++)
-            {
-                var key = ExtractKeyString(documents[i], rel.LocalField);
-                if (key is not null && seenKeys.Add(key))
-                {
-                    localValues.Add(key);
-                }
-            }
-
-            if (localValues.Count == 0)
-            {
-                for (var i = 0; i < working.Length; i++)
-                {
-                    working[i][propertyName] = rel.Many ? EmptyArrayElement() : EngineJson.ToElement(null);
-                }
-                continue;
-            }
-
-            var whereOutcome = QueryCompiler.CompileWhere(targetSchema, include.Where, schemas, "t0");
-            if (whereOutcome is QueryCompileError whereErr)
-            {
-                return new EngineValidationFailure(whereErr.Message);
-            }
-            var compiledWhere = whereOutcome switch
-            {
-                CompiledWhere ok => ok,
-                QueryCompileError err => throw new UnreachableException(err.Message),
-            };
-
-            var orderBy = QueryCompiler.BuildOrderBy(targetSchema, include.Sort, "t0", out var sortError);
-            if (sortError is not null || orderBy is null)
-            {
-                return new EngineValidationFailure(sortError ?? "Invalid include sort.");
-            }
-
-            var targetTable = Identifiers.Quote(Identifiers.CollectionTable(targetSchema.Name));
-            var targetExpr = SchemaCompiler.ResolveFieldExpression(targetSchema, rel.TargetField, "t0");
-            var selectCols = DocumentCodec.BuildSelectColumns(targetSchema, "t0");
-            var parameters = new List<(string Name, object? Value)>(compiledWhere.Parameters.Count + localValues.Count);
-            parameters.AddRange(compiledWhere.Parameters);
-            var inPlaceholders = new string[localValues.Count];
-            for (var i = 0; i < localValues.Count; i++)
-            {
-                var pName = $"@_k{i}";
-                inPlaceholders[i] = pName;
-                parameters.Add((pName, localValues[i]));
-            }
-
-            var sql = $"SELECT {selectCols} FROM {targetTable} t0 WHERE {targetExpr} IN ({string.Join(", ", inPlaceholders)}) AND ({compiledWhere.Sql}) ORDER BY {orderBy};";
-            var relatedQuery = await SqliteAdapter.QueryAsync(
-                conn,
-                transaction: null,
-                sql,
-                parameters,
-                reader => DocumentCodec.ReadRow(targetSchema, reader),
-                cancellationToken).ConfigureAwait(false);
-
-            var stepOutcome = await AttachRelatedAsync(
-                conn,
-                targetSchema,
-                rel,
-                include,
-                propertyName,
-                documents,
-                working,
-                relatedQuery,
-                schemas,
-                depth,
-                cancellationToken).ConfigureAwait(false);
             if (stepOutcome is { } failed)
             {
                 return failed;
@@ -425,26 +390,149 @@ public sealed partial class DocumentEngine
         return finalDocs;
     }
 
-    private static async ValueTask<HydrateOutcome?> AttachRelatedAsync(
-        SqliteConnection conn,
-        CollectionDefinition targetSchema,
+    private static IncludePlanOutcome PlanInclude(
+        CollectionDefinition schema,
+        IncludeSpec include,
+        Dictionary<string, CollectionDefinition> schemas)
+    {
+        var relOutcome = QueryCompiler.ResolveRelation(schema, include.Relation, schemas);
+        return relOutcome switch
+        {
+            QueryCompileError err => err,
+            ResolvedRelation rel => PlanIncludeWhere(schema, rel, include, schemas),
+        };
+    }
+
+    private static IncludePlanOutcome PlanIncludeWhere(
+        CollectionDefinition schema,
         ResolvedRelation rel,
         IncludeSpec include,
-        string propertyName,
+        Dictionary<string, CollectionDefinition> schemas)
+    {
+        var targetSchema = schemas[rel.TargetCollection];
+        var whereOutcome = QueryCompiler.CompileWhere(targetSchema, include.Where, schemas, "t0");
+        return whereOutcome switch
+        {
+            QueryCompileError err => err,
+            CompiledWhere where => PlanIncludeKeys(schema, rel, targetSchema, include, where),
+        };
+    }
+
+    private static IncludePlanOutcome PlanIncludeKeys(
+        CollectionDefinition schema,
+        ResolvedRelation rel,
+        CollectionDefinition targetSchema,
+        IncludeSpec include,
+        CompiledWhere where)
+    {
+        var orderOutcome = QueryCompiler.BuildOrderBy(targetSchema, include.Sort, "t0");
+        var localOutcome = SchemaCompiler.ResolveFieldExpression(schema, rel.LocalField, "t0");
+        var targetOutcome = SchemaCompiler.ResolveFieldExpression(targetSchema, rel.TargetField, "t0");
+        return orderOutcome switch
+        {
+            QueryCompileError err => err,
+            CompiledOrderBy orderBy => localOutcome switch
+            {
+                FieldPathError localErr => (IncludePlanOutcome)new QueryCompileError($"Include '{include.Relation}' localField: {localErr.Message}"),
+                FieldExpression => targetOutcome switch
+                {
+                    FieldPathError targetErr => (IncludePlanOutcome)new QueryCompileError($"Include '{include.Relation}' targetField: {targetErr.Message}"),
+                    FieldExpression targetExpr => new IncludePlan(rel, targetSchema, where, orderBy.Sql, targetExpr.Sql, IncludePropertyName(include)),
+                },
+            },
+        };
+    }
+
+    private static async ValueTask<HydrateOutcome?> ApplyIncludeAsync(
+        SqliteConnection conn,
+        IncludePlan plan,
+        IncludeSpec include,
         IReadOnlyList<StoredDocument> documents,
         Dictionary<string, JsonElement>[] working,
-        SqliteQueryOutcome<StoredDocument> relatedQuery,
         Dictionary<string, CollectionDefinition> schemas,
         int depth,
         CancellationToken cancellationToken)
     {
-        return relatedQuery switch
+        var localValues = new List<string>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < documents.Count; i++)
         {
-            SqliteBusy b => (HydrateOutcome)new StorageFailure(b.Detail),
-            SqliteStorageFailure f => (HydrateOutcome)new StorageFailure(f.Detail),
+            var key = ExtractKeyString(documents[i], plan.Relation.LocalField);
+            if (key is not null && seenKeys.Add(key))
+            {
+                localValues.Add(key);
+            }
+        }
+
+        if (localValues.Count == 0)
+        {
+            for (var i = 0; i < working.Length; i++)
+            {
+                working[i][plan.PropertyName] = plan.Relation.Many ? EmptyArrayElement() : EngineJson.ToElement(null);
+            }
+            return null;
+        }
+
+        var fetched = await FetchRelatedAsync(conn, plan, localValues, cancellationToken).ConfigureAwait(false);
+        return fetched switch
+        {
+            StorageFailure f => (HydrateOutcome?)f,
             IReadOnlyList<StoredDocument> rows => await HydrateAndMapRelatedAsync(
-                conn, targetSchema, rel, include, propertyName, documents, working, rows, schemas, depth, cancellationToken).ConfigureAwait(false),
+                conn, plan.TargetSchema, plan.Relation, include, plan.PropertyName, documents, working, rows, schemas, depth, cancellationToken).ConfigureAwait(false),
         };
+    }
+
+    private static async ValueTask<FetchRelatedOutcome> FetchRelatedAsync(
+        SqliteConnection conn,
+        IncludePlan plan,
+        List<string> keys,
+        CancellationToken cancellationToken)
+    {
+        var targetTable = Identifiers.Quote(Identifiers.CollectionTable(plan.TargetSchema.Name));
+        var selectCols = DocumentCodec.BuildSelectColumns(plan.TargetSchema, "t0");
+        var collected = new List<StoredDocument>();
+
+        for (var offset = 0; offset < keys.Count; offset += IncludeKeyBatchSize)
+        {
+            var count = Math.Min(IncludeKeyBatchSize, keys.Count - offset);
+            var parameters = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + count);
+            parameters.AddRange(plan.Where.Parameters);
+            var placeholders = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                var pName = $"@_k{i}";
+                placeholders[i] = pName;
+                parameters.Add((pName, keys[offset + i]));
+            }
+
+            var sql = $"SELECT {selectCols} FROM {targetTable} t0 WHERE {plan.TargetExpression} IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql}) ORDER BY {plan.OrderBy};";
+            var batch = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                sql,
+                parameters,
+                reader => DocumentCodec.ReadRow(plan.TargetSchema, reader),
+                cancellationToken).ConfigureAwait(false);
+
+            var failure = batch switch
+            {
+                IReadOnlyList<StoredDocument> rows => AppendRelatedRows(collected, rows),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
+            }
+        }
+
+        return (IReadOnlyList<StoredDocument>)collected;
+    }
+
+    private static StorageFailure? AppendRelatedRows(List<StoredDocument> target, IReadOnlyList<StoredDocument> rows)
+    {
+        target.AddRange(rows);
+        return null;
     }
 
     private static async ValueTask<HydrateOutcome?> HydrateAndMapRelatedAsync(
@@ -561,18 +649,25 @@ public sealed partial class DocumentEngine
         var selectParts = new List<string>(groupBy.Count + metrics.Count);
         var groupParts = new List<string>(groupBy.Count);
         var outputNames = new List<string>(groupBy.Count + metrics.Count);
+        var seenOutputs = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < groupBy.Count; i++)
         {
             var field = groupBy[i];
-            if (!Identifiers.IsValidFieldPath(field))
+            if (!seenOutputs.Add(field))
             {
-                return new EngineValidationFailure($"GroupBy field '{field}' is invalid.");
+                return new EngineValidationFailure($"GroupBy field '{field}' is duplicated.");
             }
-            var expr = SchemaCompiler.ResolveFieldExpression(schema, field, "t0");
-            selectParts.Add(expr);
-            groupParts.Add(expr);
-            outputNames.Add(field);
+            var resolved = SchemaCompiler.ResolveFieldExpression(schema, field, "t0");
+            var groupError = resolved switch
+            {
+                FieldExpression expr => AddGroupColumn(selectParts, groupParts, outputNames, field, expr.Sql),
+                FieldPathError err => new EngineValidationFailure($"GroupBy {err.Message}"),
+            };
+            if (groupError is { } failedGroup)
+            {
+                return failedGroup;
+            }
         }
 
         for (var i = 0; i < metrics.Count; i++)
@@ -582,43 +677,82 @@ public sealed partial class DocumentEngine
             {
                 return new EngineValidationFailure($"Metric alias '{metric.As}' is invalid.");
             }
-            string expr;
+            if (!seenOutputs.Add(metric.As))
+            {
+                return new EngineValidationFailure($"Metric alias '{metric.As}' collides with another output column.");
+            }
             if (metric.Function == AggregateFunction.Count && string.IsNullOrEmpty(metric.Field))
             {
-                expr = "COUNT(*)";
+                selectParts.Add("COUNT(*)");
+                outputNames.Add(metric.As);
+                continue;
             }
-            else
+            if (metric.Field is not { } fPath)
             {
-                if (metric.Field is not { } fPath || !Identifiers.IsValidFieldPath(fPath))
-                {
-                    return new EngineValidationFailure($"Metric '{metric.As}' requires a valid field.");
-                }
-                var colExpr = SchemaCompiler.ResolveFieldExpression(schema, fPath, "t0");
-                expr = metric.Function switch
-                {
-                    AggregateFunction.Count => $"COUNT({colExpr})",
-                    AggregateFunction.Sum => $"SUM({colExpr})",
-                    AggregateFunction.Avg => $"AVG({colExpr})",
-                    AggregateFunction.Min => $"MIN({colExpr})",
-                    AggregateFunction.Max => $"MAX({colExpr})",
-                    _ => throw new UnreachableException(),
-                };
+                return new EngineValidationFailure($"Metric '{metric.As}' requires a field.");
             }
-            selectParts.Add(expr);
-            outputNames.Add(metric.As);
+            var function = metric.Function switch
+            {
+                AggregateFunction.Count => "COUNT",
+                AggregateFunction.Sum => "SUM",
+                AggregateFunction.Avg => "AVG",
+                AggregateFunction.Min => "MIN",
+                AggregateFunction.Max => "MAX",
+                _ => throw new UnreachableException(),
+            };
+            var resolved = SchemaCompiler.ResolveFieldExpression(schema, fPath, "t0");
+            var metricError = resolved switch
+            {
+                FieldExpression expr => AddMetricColumn(selectParts, outputNames, metric.As, $"{function}({expr.Sql})"),
+                FieldPathError err => new EngineValidationFailure($"Metric '{metric.As}': {err.Message}"),
+            };
+            if (metricError is { } failedMetric)
+            {
+                return failedMetric;
+            }
         }
 
         var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
-        if (whereOutcome is QueryCompileError whereErr)
+        return whereOutcome switch
         {
-            return new EngineValidationFailure(whereErr.Message);
-        }
-        var compiled = whereOutcome switch
-        {
-            CompiledWhere ok => ok,
-            QueryCompileError err => throw new UnreachableException(err.Message),
+            QueryCompileError err => new EngineValidationFailure(err.Message),
+            CompiledWhere compiled => await RunAggregateSqlAsync(conn, schema, compiled, selectParts, groupParts, outputNames, cancellationToken).ConfigureAwait(false),
         };
+    }
 
+    private static EngineValidationFailure? AddGroupColumn(
+        List<string> selectParts,
+        List<string> groupParts,
+        List<string> outputNames,
+        string field,
+        string expression)
+    {
+        selectParts.Add(expression);
+        groupParts.Add(expression);
+        outputNames.Add(field);
+        return null;
+    }
+
+    private static EngineValidationFailure? AddMetricColumn(
+        List<string> selectParts,
+        List<string> outputNames,
+        string alias,
+        string expression)
+    {
+        selectParts.Add(expression);
+        outputNames.Add(alias);
+        return null;
+    }
+
+    private static async ValueTask<AggregateDocumentsOutcome> RunAggregateSqlAsync(
+        SqliteConnection conn,
+        CollectionDefinition schema,
+        CompiledWhere compiled,
+        List<string> selectParts,
+        List<string> groupParts,
+        List<string> outputNames,
+        CancellationToken cancellationToken)
+    {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var groupSql = groupParts.Count > 0 ? $" GROUP BY {string.Join(", ", groupParts)}" : string.Empty;
         var sql = $"SELECT {string.Join(", ", selectParts)} FROM {table} t0 WHERE {compiled.Sql}{groupSql};";
@@ -686,12 +820,11 @@ public sealed partial class DocumentEngine
 
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
-        var selectCols = DocumentCodec.BuildSelectColumns(schema, "t0");
 
         var countOutcome = await SqliteAdapter.ScalarAsync(
             conn,
             transaction: null,
-            $"SELECT COUNT(*) FROM {fts} f WHERE {fts} MATCH @q;",
+            $"SELECT COUNT(*) FROM {fts} f INNER JOIN {table} t0 ON t0.id = f.doc_id WHERE {fts} MATCH @q;",
             [("@q", ftsQuery)],
             cancellationToken).ConfigureAwait(false);
 
@@ -768,18 +901,38 @@ public sealed partial class DocumentEngine
 
     private static string? ExtractKeyString(StoredDocument doc, string fieldPath)
     {
-        if (fieldPath == "id")
+        var systemKey = fieldPath switch
         {
-            return doc.Id;
+            "id" => doc.Id,
+            "createdAt" => QueryCompiler.FormatTimestamp(doc.CreatedAt),
+            "updatedAt" => QueryCompiler.FormatTimestamp(doc.UpdatedAt),
+            _ => null,
+        };
+        if (systemKey is not null)
+        {
+            return systemKey;
         }
-        if (!doc.Data.TryGetValue(fieldPath, out var val))
+
+        var segments = fieldPath.Split('.');
+        if (!doc.Data.TryGetValue(segments[0], out var current))
         {
             return null;
         }
-        return val.ValueKind switch
+        for (var i = 1; i < segments.Length; i++)
         {
-            JsonValueKind.String => val.GetString(),
-            JsonValueKind.Number => val.GetRawText(),
+            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segments[i], out var next))
+            {
+                return null;
+            }
+            current = next;
+        }
+
+        return current.ValueKind switch
+        {
+            JsonValueKind.String => current.GetString(),
+            JsonValueKind.Number => current.GetRawText(),
+            JsonValueKind.True => "1",
+            JsonValueKind.False => "0",
             _ => null,
         };
     }

@@ -38,7 +38,12 @@ public sealed record FieldDefinition(
     string? RefCollection = null,
     OnDeleteAction OnDelete = OnDeleteAction.Restrict,
     string? DefaultValue = null,
-    bool Searchable = false);
+    bool Searchable = false,
+    double? Min = null,
+    double? Max = null,
+    int? MinLength = null,
+    int? MaxLength = null,
+    IReadOnlyList<string>? AllowedValues = null);
 
 public sealed record RelationDefinition(
     string Name,
@@ -67,6 +72,8 @@ public sealed record CreateCollectionRequest(
     IReadOnlyList<RelationDefinition>? Relations = null);
 
 public sealed record AddFieldRequest(FieldDefinition Field);
+
+public sealed record AddRelationRequest(RelationDefinition Relation);
 
 public sealed record CreateIndexRequest(
     string Name,

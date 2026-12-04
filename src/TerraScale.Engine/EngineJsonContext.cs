@@ -12,6 +12,7 @@ namespace TerraScale.Engine;
 [JsonSerializable(typeof(IReadOnlyList<CollectionDefinition>))]
 [JsonSerializable(typeof(CreateCollectionRequest))]
 [JsonSerializable(typeof(AddFieldRequest))]
+[JsonSerializable(typeof(AddRelationRequest))]
 [JsonSerializable(typeof(CreateIndexRequest))]
 [JsonSerializable(typeof(FieldDefinition))]
 [JsonSerializable(typeof(IndexDefinition))]

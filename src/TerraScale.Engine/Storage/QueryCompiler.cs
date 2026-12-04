@@ -24,6 +24,10 @@ public readonly record struct ResolvedRelation(
 
 public readonly union ResolveRelationOutcome(ResolvedRelation, QueryCompileError);
 
+public readonly record struct CompiledOrderBy(string Sql);
+
+public readonly union BuildOrderByOutcome(CompiledOrderBy, QueryCompileError);
+
 internal static class QueryCompiler
 {
     public static ResolveRelationOutcome ResolveRelation(
@@ -104,33 +108,35 @@ internal static class QueryCompiler
         };
     }
 
-    public static string? BuildOrderBy(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias, out string? error)
+    public static BuildOrderByOutcome BuildOrderBy(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias)
     {
-        error = null;
         if (sorts is null || sorts.Count == 0)
         {
-            return $"{alias}.id ASC";
+            return new CompiledOrderBy($"{alias}.id ASC");
         }
 
         var parts = new string[sorts.Count];
         for (var i = 0; i < sorts.Count; i++)
         {
             var sort = sorts[i];
-            if (!Identifiers.IsValidFieldPath(sort.Field))
-            {
-                error = $"Sort field '{sort.Field}' is invalid.";
-                return null;
-            }
-            var expr = SchemaCompiler.ResolveFieldExpression(schema, sort.Field, alias);
             var dir = sort.Direction switch
             {
                 SortDirection.Asc => "ASC",
                 SortDirection.Desc => "DESC",
                 _ => throw new UnreachableException(),
             };
-            parts[i] = $"{expr} {dir}";
+            var resolved = SchemaCompiler.ResolveFieldExpression(schema, sort.Field, alias);
+            var error = resolved switch
+            {
+                FieldExpression expr => AssignPart(parts, i, $"{expr.Sql} {dir}"),
+                FieldPathError err => new QueryCompileError($"Sort {err.Message}"),
+            };
+            if (error is { } failed)
+            {
+                return failed;
+            }
         }
-        return string.Join(", ", parts);
+        return new CompiledOrderBy(string.Join(", ", parts));
     }
 
     private readonly record struct CompiledSql(string Sql);
@@ -166,7 +172,6 @@ internal static class QueryCompiler
                 {
                     CompiledSql sql => AddFragment(parts, sql.Sql),
                     QueryCompileError err => (QueryCompileError?)err,
-                    null => throw new UnreachableException(),
                 };
                 if (error is { } failed)
                 {
@@ -187,7 +192,6 @@ internal static class QueryCompiler
             {
                 CompiledSql sql => new CompiledSql($"NOT ({sql.Sql})"),
                 QueryCompileError err => err,
-                null => throw new UnreachableException(),
             };
         }
 
@@ -202,17 +206,28 @@ internal static class QueryCompiler
             {
                 QueryCompileError relErr => relErr,
                 ResolvedRelation rel => CompileRelationExists(schema, rel, node.RelationFilter, allCollections, alias, parameters, counter, depth),
-                null => throw new UnreachableException(),
             };
         }
 
-        if (node.Field is not { } fieldPath || !Identifiers.IsValidFieldPath(fieldPath))
+        if (node.Field is not { } fieldPath)
         {
-            return new QueryCompileError($"Filter field '{node.Field}' is invalid.");
+            return new QueryCompileError($"Operator '{node.Op}' requires a field.");
         }
 
-        var expr = SchemaCompiler.ResolveFieldExpression(schema, fieldPath, alias);
+        var resolved = SchemaCompiler.ResolveFieldExpression(schema, fieldPath, alias);
+        return resolved switch
+        {
+            FieldExpression field => CompileLeaf(node, field.Sql, parameters, counter),
+            FieldPathError err => new QueryCompileError($"Filter {err.Message}"),
+        };
+    }
 
+    private static CompileFragmentOutcome CompileLeaf(
+        FilterNode node,
+        string expr,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
         if (node.Op == FilterOperator.IsNull)
         {
             var expectNull = node.Value is not { ValueKind: JsonValueKind.False };
@@ -302,10 +317,31 @@ internal static class QueryCompiler
     {
         var targetSchema = allCollections[rel.TargetCollection];
         var subAlias = $"t{counter.NextAlias()}";
+        var localResolved = SchemaCompiler.ResolveFieldExpression(schema, rel.LocalField, alias);
+        var targetResolved = SchemaCompiler.ResolveFieldExpression(targetSchema, rel.TargetField, subAlias);
+        return localResolved switch
+        {
+            FieldPathError localErr => new QueryCompileError($"Relation '{rel.Name}' localField: {localErr.Message}"),
+            FieldExpression localExpr => targetResolved switch
+            {
+                FieldPathError targetErr => new QueryCompileError($"Relation '{rel.Name}' targetField: {targetErr.Message}"),
+                FieldExpression targetExpr => CompileRelationExistsJoin(
+                    targetSchema, subAlias, $"{targetExpr.Sql} = {localExpr.Sql}", relationFilter, allCollections, parameters, counter, depth),
+            },
+        };
+    }
+
+    private static CompileFragmentOutcome CompileRelationExistsJoin(
+        CollectionDefinition targetSchema,
+        string subAlias,
+        string joinCondition,
+        FilterNode? relationFilter,
+        IReadOnlyDictionary<string, CollectionDefinition> allCollections,
+        List<(string Name, object? Value)> parameters,
+        Counter counter,
+        int depth)
+    {
         var targetTable = Identifiers.Quote(Identifiers.CollectionTable(targetSchema.Name));
-        var localExpr = SchemaCompiler.ResolveFieldExpression(schema, rel.LocalField, alias);
-        var targetExpr = SchemaCompiler.ResolveFieldExpression(targetSchema, rel.TargetField, subAlias);
-        var joinCondition = $"{targetExpr} = {localExpr}";
         if (relationFilter is null)
         {
             return new CompiledSql($"EXISTS (SELECT 1 FROM {targetTable} {subAlias} WHERE {joinCondition})");
@@ -348,6 +384,12 @@ internal static class QueryCompiler
     private static QueryCompileError? AddFragment(List<string> parts, string sql)
     {
         parts.Add($"({sql})");
+        return null;
+    }
+
+    private static QueryCompileError? AssignPart(string[] parts, int index, string sql)
+    {
+        parts[index] = sql;
         return null;
     }
 

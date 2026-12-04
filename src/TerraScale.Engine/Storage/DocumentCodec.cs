@@ -110,6 +110,7 @@ internal static class DocumentCodec
             else
             {
                 extras[kvp.Key] = kvp.Value;
+                searchable.Add(kvp.Key);
             }
         }
 
@@ -120,7 +121,16 @@ internal static class DocumentCodec
             {
                 if (f.DefaultValue is not null)
                 {
-                    columns[f.Name] = f.DefaultValue;
+                    var defaultOutcome = SchemaCompiler.CoerceDefault(f);
+                    var defaultError = defaultOutcome switch
+                    {
+                        DefaultLiteral literal => AssignColumn(columns, f.Name, literal.Value),
+                        SchemaValidationError err => new DocumentValidationError(err.Message),
+                    };
+                    if (defaultError is { } failedDefault)
+                    {
+                        return failedDefault;
+                    }
                 }
                 else if (f.Required)
                 {
@@ -152,7 +162,7 @@ internal static class DocumentCodec
         if (schema.Mode == CollectionMode.Schemaless)
         {
             var raw = reader.GetString(3);
-            MergeJsonObject(raw, data);
+            MergeJsonObject(raw, data, overwrite: true);
             return new StoredDocument(id, createdAt, updatedAt, data);
         }
 
@@ -181,7 +191,7 @@ internal static class DocumentCodec
         if (schema.Mode == CollectionMode.Hybrid)
         {
             var extraRaw = reader.GetString(colOffset + schema.Fields.Count);
-            MergeJsonObject(extraRaw, data);
+            MergeJsonObject(extraRaw, data, overwrite: false);
         }
 
         return new StoredDocument(id, createdAt, updatedAt, data);
@@ -238,7 +248,7 @@ internal static class DocumentCodec
                 : new CoercedValue(null);
         }
 
-        return field.Type switch
+        CoerceOutcome coerced = field.Type switch
         {
             FieldType.Text or FieldType.Ref => value.ValueKind == JsonValueKind.String
                 ? new CoercedValue(value.GetString())
@@ -259,6 +269,14 @@ internal static class DocumentCodec
             FieldType.Json => new CoercedValue(value.GetRawText()),
             _ => throw new UnreachableException(),
         };
+
+        return coerced switch
+        {
+            DocumentValidationError err => err,
+            CoercedValue ok => SchemaCompiler.CheckConstraints(field, ok.Value) is { } violation
+                ? new DocumentValidationError(violation)
+                : ok,
+        };
     }
 
     private static DocumentValidationError? AssignColumn(Dictionary<string, object?> columns, string name, object? value)
@@ -267,24 +285,33 @@ internal static class DocumentCodec
         return null;
     }
 
-    private static void MergeJsonObject(string json, Dictionary<string, JsonElement> target)
+    private static int MergeJsonObject(string json, Dictionary<string, JsonElement> target, bool overwrite)
     {
         var parsed = EngineJson.ParseElement(json);
-        _ = parsed switch
+        return parsed switch
         {
-            JsonElement element when element.ValueKind == JsonValueKind.Object => CopyObject(element, target),
+            JsonElement element when element.ValueKind == JsonValueKind.Object => CopyObject(element, target, overwrite),
             JsonElement => 0,
             JsonParseFailed => 0,
         };
     }
 
-    private static int CopyObject(JsonElement element, Dictionary<string, JsonElement> target)
+    private static int CopyObject(JsonElement element, Dictionary<string, JsonElement> target, bool overwrite)
     {
+        var copied = 0;
         foreach (var prop in element.EnumerateObject())
         {
-            target[prop.Name] = prop.Value.Clone();
+            if (overwrite)
+            {
+                target[prop.Name] = prop.Value.Clone();
+                copied++;
+            }
+            else if (target.TryAdd(prop.Name, prop.Value.Clone()))
+            {
+                copied++;
+            }
         }
-        return 0;
+        return copied;
     }
 
     private static JsonElement ParseOrString(string raw)

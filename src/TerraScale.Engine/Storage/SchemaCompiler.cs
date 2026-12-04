@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine.Storage;
@@ -7,6 +9,20 @@ namespace TerraScale.Engine.Storage;
 public readonly record struct SchemaValidationError(string Message);
 
 public readonly union ValidateSchemaOutcome(CollectionDefinition, SchemaValidationError);
+
+public readonly record struct FieldExpression(string Sql);
+
+public readonly record struct FieldPathError(string Message);
+
+public readonly union ResolveFieldOutcome(FieldExpression, FieldPathError);
+
+public readonly record struct DefaultLiteral(object? Value);
+
+public readonly union CoerceDefaultOutcome(DefaultLiteral, SchemaValidationError);
+
+public readonly record struct DdlSql(string Sql);
+
+public readonly union BuildDdlOutcome(DdlSql, SchemaValidationError);
 
 internal static class SchemaCompiler
 {
@@ -72,7 +88,28 @@ internal static class SchemaCompiler
             {
                 return new SchemaValidationError($"Field '{field.Name}' specifies refCollection but its type is not Ref.");
             }
+
+            if (ValidateConstraints(field) is { } constraintError)
+            {
+                return constraintError;
+            }
+
+            if (field.DefaultValue is not null)
+            {
+                var coercedDefault = CoerceDefault(field);
+                var defaultError = coercedDefault switch
+                {
+                    DefaultLiteral => (SchemaValidationError?)null,
+                    SchemaValidationError err => err,
+                };
+                if (defaultError is { } failedDefault)
+                {
+                    return failedDefault;
+                }
+            }
         }
+
+        var definition = new CollectionDefinition(request.Name, request.Mode, fields, indexes, relations);
 
         var seenIndexes = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < indexes.Count; i++)
@@ -86,20 +123,21 @@ internal static class SchemaCompiler
             {
                 return new SchemaValidationError($"Duplicate index '{idx.Name}'.");
             }
-            if (idx.Fields.Count == 0)
+            if (idx.Fields is null || idx.Fields.Count == 0)
             {
                 return new SchemaValidationError($"Index '{idx.Name}' must include at least one field.");
             }
             for (var j = 0; j < idx.Fields.Count; j++)
             {
-                var fieldPath = idx.Fields[j];
-                if (!Identifiers.IsValidFieldPath(fieldPath))
+                var resolved = ResolveFieldExpression(definition, idx.Fields[j], string.Empty);
+                var indexError = resolved switch
                 {
-                    return new SchemaValidationError($"Index '{idx.Name}' has invalid field '{fieldPath}'.");
-                }
-                if (request.Mode == CollectionMode.Schema && fieldPath != "id" && !seenFields.Contains(fieldPath))
+                    FieldExpression => (SchemaValidationError?)null,
+                    FieldPathError err => new SchemaValidationError($"Index '{idx.Name}': {err.Message}"),
+                };
+                if (indexError is { } failedIndex)
                 {
-                    return new SchemaValidationError($"Index '{idx.Name}' references unknown field '{fieldPath}' on strict Schema collection.");
+                    return failedIndex;
                 }
             }
         }
@@ -108,28 +146,113 @@ internal static class SchemaCompiler
         for (var i = 0; i < relations.Count; i++)
         {
             var rel = relations[i];
-            if (!Identifiers.IsValidName(rel.Name))
+            if (ValidateRelation(definition, rel, existingCollections) is { } relationError)
             {
-                return new SchemaValidationError($"Relation name '{rel.Name}' is invalid.");
+                return relationError;
             }
             if (!seenRelations.Add(rel.Name))
             {
                 return new SchemaValidationError($"Duplicate relation '{rel.Name}'.");
             }
-            if (!Identifiers.IsValidName(rel.TargetCollection))
-            {
-                return new SchemaValidationError($"Relation '{rel.Name}' has invalid targetCollection.");
-            }
-            if (!Identifiers.IsValidFieldPath(rel.LocalField) || !Identifiers.IsValidFieldPath(rel.TargetField))
-            {
-                return new SchemaValidationError($"Relation '{rel.Name}' has invalid localField or targetField.");
-            }
         }
 
-        return new CollectionDefinition(request.Name, request.Mode, fields, indexes, relations);
+        return definition;
     }
 
-    public static string BuildCreateTableSql(CollectionDefinition schema)
+    public static SchemaValidationError? ValidateRelation(
+        CollectionDefinition source,
+        RelationDefinition rel,
+        IReadOnlyDictionary<string, CollectionDefinition> existingCollections)
+    {
+        if (!Identifiers.IsValidName(rel.Name))
+        {
+            return new SchemaValidationError($"Relation name '{rel.Name}' is invalid.");
+        }
+        if (!Identifiers.IsValidName(rel.TargetCollection))
+        {
+            return new SchemaValidationError($"Relation '{rel.Name}' has invalid targetCollection.");
+        }
+        if (!Identifiers.IsValidFieldPath(rel.LocalField) || !Identifiers.IsValidFieldPath(rel.TargetField))
+        {
+            return new SchemaValidationError($"Relation '{rel.Name}' has invalid localField or targetField.");
+        }
+
+        var localResolved = ResolveFieldExpression(source, rel.LocalField, string.Empty);
+        var localError = localResolved switch
+        {
+            FieldExpression => (SchemaValidationError?)null,
+            FieldPathError err => new SchemaValidationError($"Relation '{rel.Name}' localField: {err.Message}"),
+        };
+        if (localError is { } failedLocal)
+        {
+            return failedLocal;
+        }
+
+        var target = rel.TargetCollection == source.Name
+            ? source
+            : existingCollections.GetValueOrDefault(rel.TargetCollection);
+        if (target is null)
+        {
+            return null;
+        }
+
+        var targetResolved = ResolveFieldExpression(target, rel.TargetField, string.Empty);
+        return targetResolved switch
+        {
+            FieldExpression => null,
+            FieldPathError err => new SchemaValidationError($"Relation '{rel.Name}' targetField: {err.Message}"),
+        };
+    }
+
+    public static CoerceDefaultOutcome CoerceDefault(FieldDefinition field)
+    {
+        if (field.DefaultValue is not { } raw)
+        {
+            return new DefaultLiteral(null);
+        }
+
+        var parsed = field.Type switch
+        {
+            FieldType.Text => (CoerceDefaultOutcome)new DefaultLiteral(raw),
+            FieldType.Whole => long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole)
+                ? new DefaultLiteral(whole)
+                : new SchemaValidationError($"Field '{field.Name}' defaultValue must be an integer."),
+            FieldType.Real => double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) && double.IsFinite(real)
+                ? new DefaultLiteral(real)
+                : new SchemaValidationError($"Field '{field.Name}' defaultValue must be a finite number."),
+            FieldType.Bool => ParseBoolDefault(field, raw),
+            FieldType.DateTime => DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
+                ? new DefaultLiteral(QueryCompiler.FormatTimestamp(dt))
+                : new SchemaValidationError($"Field '{field.Name}' defaultValue must be an ISO-8601 date-time string."),
+            FieldType.Json => EngineJson.ParseElement(raw) switch
+            {
+                JsonElement => new DefaultLiteral(raw),
+                JsonParseFailed => new SchemaValidationError($"Field '{field.Name}' defaultValue must be valid JSON."),
+            },
+            FieldType.Ref => Identifiers.IsValidDocumentId(raw)
+                ? new DefaultLiteral(raw)
+                : new SchemaValidationError($"Field '{field.Name}' defaultValue must be a valid document id."),
+            _ => throw new UnreachableException(),
+        };
+
+        return parsed switch
+        {
+            SchemaValidationError err => err,
+            DefaultLiteral literal => CheckConstraints(field, literal.Value) is { } violation
+                ? new SchemaValidationError($"Field '{field.Name}' defaultValue violates constraints: {violation}")
+                : literal,
+        };
+    }
+
+    public static string? CheckConstraints(FieldDefinition field, object? value) => value switch
+    {
+        long whole => CheckRange(field, whole),
+        double real => CheckRange(field, real),
+        string text when field.Type == FieldType.Text => CheckText(field, text),
+        _ => null,
+    };
+
+    public static BuildDdlOutcome BuildCreateTableSql(CollectionDefinition schema)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var sb = new StringBuilder();
@@ -146,7 +269,16 @@ internal static class SchemaCompiler
         {
             for (var i = 0; i < schema.Fields.Count; i++)
             {
-                sb.Append(",\n  ").Append(BuildColumnDdl(schema.Fields[i]));
+                var column = BuildColumnDdl(schema.Fields[i]);
+                var error = column switch
+                {
+                    DdlSql ddl => AppendColumn(sb, ddl.Sql),
+                    SchemaValidationError err => err,
+                };
+                if (error is { } failed)
+                {
+                    return failed;
+                }
             }
             if (schema.Mode == CollectionMode.Hybrid)
             {
@@ -155,16 +287,52 @@ internal static class SchemaCompiler
         }
 
         sb.Append("\n);");
-        return sb.ToString();
+        return new DdlSql(sb.ToString());
     }
 
-    public static string BuildAddColumnSql(string collectionName, FieldDefinition field)
+    public static BuildDdlOutcome BuildAddColumnSql(string collectionName, FieldDefinition field)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
-        return $"ALTER TABLE {table} ADD COLUMN {BuildColumnDdl(field)};";
+        var column = BuildColumnDdl(field, includeUnique: false);
+        return column switch
+        {
+            DdlSql ddl => new DdlSql($"ALTER TABLE {table} ADD COLUMN {ddl.Sql};"),
+            SchemaValidationError err => err,
+        };
     }
 
-    public static string BuildCreateIndexSql(CollectionDefinition schema, IndexDefinition index)
+    public static string BuildUniqueFieldIndexSql(string collectionName, FieldDefinition field)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
+        var idxName = Identifiers.Quote(Identifiers.UniqueFieldIndexName(collectionName, field.Name));
+        var col = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
+        return $"CREATE UNIQUE INDEX IF NOT EXISTS {idxName} ON {table} ({col});";
+    }
+
+    public static string BuildHybridBackfillTypeCheckSql(string collectionName, FieldDefinition field)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
+        var allowed = field.Type switch
+        {
+            FieldType.Text or FieldType.DateTime or FieldType.Ref => "'text'",
+            FieldType.Whole => "'integer'",
+            FieldType.Real => "'integer', 'real'",
+            FieldType.Bool => "'true', 'false'",
+            FieldType.Json => "'text', 'integer', 'real', 'true', 'false', 'object', 'array'",
+            _ => throw new UnreachableException(),
+        };
+        return $"SELECT COUNT(*) FROM {table} WHERE json_type(_extra, @path) IS NOT NULL AND json_type(_extra, @path) NOT IN ('null', {allowed});";
+    }
+
+    public static string BuildHybridBackfillSql(string collectionName, FieldDefinition field)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
+        var col = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
+        var source = field.Type == FieldType.Json ? "(_extra -> @path)" : "json_extract(_extra, @path)";
+        return $"UPDATE {table} SET {col} = CASE WHEN json_type(_extra, @path) = 'null' THEN {col} ELSE {source} END, _extra = json_remove(_extra, @path) WHERE json_type(_extra, @path) IS NOT NULL;";
+    }
+
+    public static BuildDdlOutcome BuildCreateIndexSql(CollectionDefinition schema, IndexDefinition index)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var idxName = Identifiers.Quote(Identifiers.IndexName(schema.Name, index.Name));
@@ -172,9 +340,18 @@ internal static class SchemaCompiler
         var expressions = new string[index.Fields.Count];
         for (var i = 0; i < index.Fields.Count; i++)
         {
-            expressions[i] = ResolveIndexExpression(schema, index.Fields[i]);
+            var resolved = ResolveFieldExpression(schema, index.Fields[i], string.Empty);
+            var error = resolved switch
+            {
+                FieldExpression expr => AssignExpression(expressions, i, expr.Sql),
+                FieldPathError err => new SchemaValidationError($"Index '{index.Name}': {err.Message}"),
+            };
+            if (error is { } failed)
+            {
+                return failed;
+            }
         }
-        return $"CREATE {unique}INDEX IF NOT EXISTS {idxName} ON {table} ({string.Join(", ", expressions)});";
+        return new DdlSql($"CREATE {unique}INDEX IF NOT EXISTS {idxName} ON {table} ({string.Join(", ", expressions)});");
     }
 
     public static string BuildDropIndexSql(string collectionName, string indexName)
@@ -201,7 +378,7 @@ internal static class SchemaCompiler
         return $"DROP TABLE IF EXISTS {fts};";
     }
 
-    public static string BuildColumnDdl(FieldDefinition field)
+    public static BuildDdlOutcome BuildColumnDdl(FieldDefinition field, bool includeUnique = true)
     {
         var col = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
         var sqlType = field.Type switch
@@ -222,19 +399,56 @@ internal static class SchemaCompiler
         {
             sb.Append(" NOT NULL");
         }
-        if (field.Unique)
+        if (field.Unique && includeUnique)
         {
             sb.Append(" UNIQUE");
         }
+
+        var checks = new List<string>();
         if (field.Type == FieldType.Bool)
         {
-            sb.Append(" CHECK (").Append(col).Append(" IS NULL OR ").Append(col).Append(" IN (0, 1))");
+            checks.Add($"{col} IN (0, 1)");
         }
-        if (field.DefaultValue is not null)
+        if (field.Type == FieldType.Json)
         {
-            var escaped = field.DefaultValue.Replace("'", "''", StringComparison.Ordinal);
-            sb.Append(" DEFAULT '").Append(escaped).Append('\'');
+            checks.Add($"json_valid({col})");
         }
+        if (field.Type is FieldType.Whole or FieldType.Real)
+        {
+            if (field.Min is { } min)
+            {
+                checks.Add($"{col} >= {FormatReal(min)}");
+            }
+            if (field.Max is { } max)
+            {
+                checks.Add($"{col} <= {FormatReal(max)}");
+            }
+        }
+        if (field.Type == FieldType.Text)
+        {
+            if (field.MinLength is { } minLength)
+            {
+                checks.Add($"length({col}) >= {minLength.ToString(CultureInfo.InvariantCulture)}");
+            }
+            if (field.MaxLength is { } maxLength)
+            {
+                checks.Add($"length({col}) <= {maxLength.ToString(CultureInfo.InvariantCulture)}");
+            }
+            if (field.AllowedValues is { Count: > 0 } allowed)
+            {
+                var literals = new string[allowed.Count];
+                for (var i = 0; i < allowed.Count; i++)
+                {
+                    literals[i] = SqlStringLiteral(allowed[i]);
+                }
+                checks.Add($"{col} IN ({string.Join(", ", literals)})");
+            }
+        }
+        if (checks.Count > 0)
+        {
+            sb.Append(" CHECK (").Append(col).Append(" IS NULL OR (").Append(string.Join(" AND ", checks)).Append("))");
+        }
+
         if (field.Type == FieldType.Ref && field.RefCollection is not null)
         {
             var refTable = Identifiers.Quote(Identifiers.CollectionTable(field.RefCollection));
@@ -247,75 +461,197 @@ internal static class SchemaCompiler
             };
             sb.Append(" REFERENCES ").Append(refTable).Append("(id) ON DELETE ").Append(onDelete);
         }
-        return sb.ToString();
+
+        if (field.DefaultValue is null)
+        {
+            return new DdlSql(sb.ToString());
+        }
+        var coerced = CoerceDefault(field);
+        return coerced switch
+        {
+            DefaultLiteral literal => new DdlSql(sb.Append(" DEFAULT ").Append(FormatDefaultLiteral(literal.Value)).ToString()),
+            SchemaValidationError err => err,
+        };
     }
 
-    public static string ResolveFieldExpression(CollectionDefinition schema, string fieldPath, string alias)
+    public static ResolveFieldOutcome ResolveFieldExpression(CollectionDefinition schema, string fieldPath, string alias)
     {
-        var prefix = string.IsNullOrEmpty(alias) ? string.Empty : $"{alias}.";
-        if (fieldPath == "id")
+        if (!Identifiers.IsValidFieldPath(fieldPath))
         {
-            return $"{prefix}id";
-        }
-        if (fieldPath == "createdAt")
-        {
-            return $"{prefix}_created_at";
-        }
-        if (fieldPath == "updatedAt")
-        {
-            return $"{prefix}_updated_at";
+            return new FieldPathError($"Field '{fieldPath}' is invalid.");
         }
 
+        var prefix = string.IsNullOrEmpty(alias) ? string.Empty : $"{alias}.";
         var dotIndex = fieldPath.IndexOf('.', StringComparison.Ordinal);
         var rootField = dotIndex >= 0 ? fieldPath[..dotIndex] : fieldPath;
         var restPath = dotIndex >= 0 ? fieldPath[(dotIndex + 1)..] : null;
 
-        if (schema.Mode != CollectionMode.Schemaless)
+        var systemColumn = rootField switch
         {
-            for (var i = 0; i < schema.Fields.Count; i++)
-            {
-                var field = schema.Fields[i];
-                if (field.Name == rootField)
-                {
-                    var col = $"{prefix}{Identifiers.Quote(Identifiers.FieldColumn(field.Name))}";
-                    if (restPath is null)
-                    {
-                        return col;
-                    }
-                    return $"json_extract({col}, '$.{restPath}')";
-                }
-            }
+            "id" => "id",
+            "createdAt" => "_created_at",
+            "updatedAt" => "_updated_at",
+            _ => null,
+        };
+        if (systemColumn is not null)
+        {
+            return restPath is null
+                ? new FieldExpression($"{prefix}{systemColumn}")
+                : new FieldPathError($"Field '{rootField}' does not support nested paths.");
         }
 
-        var jsonCol = schema.Mode == CollectionMode.Schemaless ? $"{prefix}_data" : $"{prefix}_extra";
-        return $"json_extract({jsonCol}, '$.{fieldPath}')";
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            return new FieldExpression($"json_extract({prefix}_data, '$.{fieldPath}')");
+        }
+
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            var field = schema.Fields[i];
+            if (field.Name != rootField)
+            {
+                continue;
+            }
+            var col = $"{prefix}{Identifiers.Quote(Identifiers.FieldColumn(field.Name))}";
+            if (restPath is null)
+            {
+                return new FieldExpression(col);
+            }
+            return field.Type == FieldType.Json
+                ? new FieldExpression($"json_extract({col}, '$.{restPath}')")
+                : new FieldPathError($"Field '{rootField}' of type {field.Type} does not support nested paths.");
+        }
+
+        return schema.Mode == CollectionMode.Schema
+            ? new FieldPathError($"Unknown field '{rootField}' on strict Schema collection '{schema.Name}'.")
+            : new FieldExpression($"json_extract({prefix}_extra, '$.{fieldPath}')");
     }
 
-    private static string ResolveIndexExpression(CollectionDefinition schema, string fieldPath)
+    private static SchemaValidationError? ValidateConstraints(FieldDefinition field)
     {
-        if (fieldPath == "id")
+        var numeric = field.Type is FieldType.Whole or FieldType.Real;
+        if ((field.Min is not null || field.Max is not null) && !numeric)
         {
-            return "id";
+            return new SchemaValidationError($"Field '{field.Name}' may only declare min/max when its type is Whole or Real.");
         }
-        if (fieldPath == "createdAt")
+        if (field.Min is { } min && !double.IsFinite(min))
         {
-            return "_created_at";
+            return new SchemaValidationError($"Field '{field.Name}' min must be a finite number.");
         }
-        if (fieldPath == "updatedAt")
+        if (field.Max is { } max && !double.IsFinite(max))
         {
-            return "_updated_at";
+            return new SchemaValidationError($"Field '{field.Name}' max must be a finite number.");
         }
-        if (schema.Mode != CollectionMode.Schemaless && !fieldPath.Contains('.', StringComparison.Ordinal))
+        if (field.Min is { } lo && field.Max is { } hi && lo > hi)
         {
-            for (var i = 0; i < schema.Fields.Count; i++)
+            return new SchemaValidationError($"Field '{field.Name}' min must be less than or equal to max.");
+        }
+
+        var textual = field.Type == FieldType.Text;
+        if ((field.MinLength is not null || field.MaxLength is not null || field.AllowedValues is not null) && !textual)
+        {
+            return new SchemaValidationError($"Field '{field.Name}' may only declare minLength/maxLength/allowedValues when its type is Text.");
+        }
+        if (field.MinLength is < 0)
+        {
+            return new SchemaValidationError($"Field '{field.Name}' minLength must be non-negative.");
+        }
+        if (field.MaxLength is < 0)
+        {
+            return new SchemaValidationError($"Field '{field.Name}' maxLength must be non-negative.");
+        }
+        if (field.MinLength is { } minLength && field.MaxLength is { } maxLength && minLength > maxLength)
+        {
+            return new SchemaValidationError($"Field '{field.Name}' minLength must be less than or equal to maxLength.");
+        }
+        if (field.AllowedValues is { } allowed)
+        {
+            if (allowed.Count == 0)
             {
-                if (schema.Fields[i].Name == fieldPath)
+                return new SchemaValidationError($"Field '{field.Name}' allowedValues must not be empty.");
+            }
+            for (var i = 0; i < allowed.Count; i++)
+            {
+                if (allowed[i] is null)
                 {
-                    return Identifiers.Quote(Identifiers.FieldColumn(fieldPath));
+                    return new SchemaValidationError($"Field '{field.Name}' allowedValues must not contain null.");
                 }
             }
         }
-        var jsonCol = schema.Mode == CollectionMode.Schemaless ? "_data" : "_extra";
-        return $"json_extract({jsonCol}, '$.{fieldPath}')";
+        return null;
     }
+
+    private static CoerceDefaultOutcome ParseBoolDefault(FieldDefinition field, string raw)
+    {
+        if (raw is "1" || string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return new DefaultLiteral(1L);
+        }
+        if (raw is "0" || string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase))
+        {
+            return new DefaultLiteral(0L);
+        }
+        return new SchemaValidationError($"Field '{field.Name}' defaultValue must be true or false.");
+    }
+
+    private static string? CheckRange(FieldDefinition field, double value)
+    {
+        if (field.Min is { } min && value < min)
+        {
+            return $"Field '{field.Name}' must be greater than or equal to {FormatReal(min)}.";
+        }
+        if (field.Max is { } max && value > max)
+        {
+            return $"Field '{field.Name}' must be less than or equal to {FormatReal(max)}.";
+        }
+        return null;
+    }
+
+    private static string? CheckText(FieldDefinition field, string value)
+    {
+        var length = CountCharacters(value);
+        if (field.MinLength is { } minLength && length < minLength)
+        {
+            return $"Field '{field.Name}' must be at least {minLength.ToString(CultureInfo.InvariantCulture)} characters long.";
+        }
+        if (field.MaxLength is { } maxLength && length > maxLength)
+        {
+            return $"Field '{field.Name}' must be at most {maxLength.ToString(CultureInfo.InvariantCulture)} characters long.";
+        }
+        if (field.AllowedValues is { Count: > 0 } allowed && !allowed.Contains(value, StringComparer.Ordinal))
+        {
+            return $"Field '{field.Name}' must be one of: {string.Join(", ", allowed)}.";
+        }
+        return null;
+    }
+
+    private static int CountCharacters(string value) =>
+        value.EnumerateRunes().Count();
+
+    private static SchemaValidationError? AppendColumn(StringBuilder sb, string ddl)
+    {
+        sb.Append(",\n  ").Append(ddl);
+        return null;
+    }
+
+    private static SchemaValidationError? AssignExpression(string[] target, int index, string sql)
+    {
+        target[index] = sql;
+        return null;
+    }
+
+    private static string FormatDefaultLiteral(object? value) => value switch
+    {
+        null => "NULL",
+        long whole => whole.ToString(CultureInfo.InvariantCulture),
+        double real => FormatReal(real),
+        string text => SqlStringLiteral(text),
+        _ => throw new UnreachableException(),
+    };
+
+    private static string FormatReal(double value) =>
+        value.ToString("R", CultureInfo.InvariantCulture);
+
+    private static string SqlStringLiteral(string value) =>
+        $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
 }

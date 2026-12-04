@@ -182,34 +182,26 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await using (conn)
         {
             var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (schemasOutcome is StorageFailure err)
+            return schemasOutcome switch
             {
-                return err;
-            }
-            var schemas = ExtractSchemas(schemasOutcome);
-            if (!schemas.TryGetValue(collectionName, out var schema))
-            {
-                return new CollectionNotFound(collectionName);
-            }
-
-            await using var tx = conn.BeginTransaction();
-            var writeOutcome = await InsertInTransactionAsync(conn, tx, schema, payload, explicitId, cancellationToken).ConfigureAwait(false);
-            if (writeOutcome is StoredDocument doc)
-            {
-                var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
-                return commitOutcome switch
-                {
-                    int => doc,
-                    SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-                    SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-                    SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-                    SqliteBusy b => new StorageFailure(b.Detail),
-                    SqliteStorageFailure f => new StorageFailure(f.Detail),
-                };
-            }
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return writeOutcome;
+                StorageFailure f => f,
+                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
+                    await InsertAndCommitAsync(conn, schema, payload, explicitId, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+            };
         }
+    }
+
+    private async ValueTask<WriteDocumentOutcome> InsertAndCommitAsync(
+        SqliteConnection conn,
+        CollectionDefinition schema,
+        JsonElement payload,
+        string? explicitId,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var writeOutcome = await InsertInTransactionAsync(conn, tx, schema, payload, explicitId, cancellationToken).ConfigureAwait(false);
+        return await CommitWriteAsync(tx, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> RunUpdateAsync(
@@ -223,34 +215,27 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await using (conn)
         {
             var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (schemasOutcome is StorageFailure err)
+            return schemasOutcome switch
             {
-                return err;
-            }
-            var schemas = ExtractSchemas(schemasOutcome);
-            if (!schemas.TryGetValue(collectionName, out var schema))
-            {
-                return new CollectionNotFound(collectionName);
-            }
-
-            await using var tx = conn.BeginTransaction();
-            var writeOutcome = await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial, cancellationToken).ConfigureAwait(false);
-            if (writeOutcome is StoredDocument doc)
-            {
-                var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
-                return commitOutcome switch
-                {
-                    int => doc,
-                    SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-                    SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-                    SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-                    SqliteBusy b => new StorageFailure(b.Detail),
-                    SqliteStorageFailure f => new StorageFailure(f.Detail),
-                };
-            }
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return writeOutcome;
+                StorageFailure f => f,
+                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
+                    await UpdateAndCommitAsync(conn, schema, id, payload, partial, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+            };
         }
+    }
+
+    private async ValueTask<WriteDocumentOutcome> UpdateAndCommitAsync(
+        SqliteConnection conn,
+        CollectionDefinition schema,
+        string id,
+        JsonElement payload,
+        bool partial,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var writeOutcome = await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial, cancellationToken).ConfigureAwait(false);
+        return await CommitWriteAsync(tx, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> RunUpsertAsync(
@@ -263,41 +248,83 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await using (conn)
         {
             var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (schemasOutcome is StorageFailure err)
+            return schemasOutcome switch
             {
-                return err;
-            }
-            var schemas = ExtractSchemas(schemasOutcome);
-            if (!schemas.TryGetValue(collectionName, out var schema))
-            {
-                return new CollectionNotFound(collectionName);
-            }
-
-            await using var tx = conn.BeginTransaction();
-            var existingOutcome = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-            var writeOutcome = existingOutcome switch
-            {
-                StoredDocument => await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial: false, cancellationToken).ConfigureAwait(false),
-                DocumentNotFound => await InsertInTransactionAsync(conn, tx, schema, payload, id, cancellationToken).ConfigureAwait(false),
-                StorageFailure f => (WriteDocumentOutcome)f,
+                StorageFailure f => f,
+                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
+                    await UpsertAndCommitAsync(conn, schema, id, payload, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
             };
-
-            if (writeOutcome is StoredDocument doc)
-            {
-                var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
-                return commitOutcome switch
-                {
-                    int => doc,
-                    SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-                    SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-                    SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-                    SqliteBusy b => new StorageFailure(b.Detail),
-                    SqliteStorageFailure f => new StorageFailure(f.Detail),
-                };
-            }
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return writeOutcome;
         }
+    }
+
+    private async ValueTask<WriteDocumentOutcome> UpsertAndCommitAsync(
+        SqliteConnection conn,
+        CollectionDefinition schema,
+        string id,
+        JsonElement payload,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var writeOutcome = await UpsertInTransactionAsync(conn, tx, schema, id, payload, cancellationToken).ConfigureAwait(false);
+        return await CommitWriteAsync(tx, writeOutcome, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<WriteDocumentOutcome> UpsertInTransactionAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string id,
+        JsonElement payload,
+        CancellationToken cancellationToken)
+    {
+        var existingOutcome = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        return existingOutcome switch
+        {
+            StoredDocument => await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial: false, cancellationToken).ConfigureAwait(false),
+            DocumentNotFound => await InsertInTransactionAsync(conn, tx, schema, payload, id, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<WriteDocumentOutcome> CommitWriteAsync(
+        SqliteTransaction tx,
+        WriteDocumentOutcome writeOutcome,
+        CancellationToken cancellationToken)
+    {
+        return writeOutcome switch
+        {
+            StoredDocument doc => await CommitDocumentAsync(tx, doc, cancellationToken).ConfigureAwait(false),
+            CollectionNotFound nf => await RollbackWithAsync(tx, nf).ConfigureAwait(false),
+            DocumentNotFound dnf => await RollbackWithAsync(tx, dnf).ConfigureAwait(false),
+            EngineValidationFailure v => await RollbackWithAsync(tx, v).ConfigureAwait(false),
+            UniqueConstraintFailure u => await RollbackWithAsync(tx, u).ConfigureAwait(false),
+            ForeignKeyFailure fk => await RollbackWithAsync(tx, fk).ConfigureAwait(false),
+            StorageFailure s => await RollbackWithAsync(tx, s).ConfigureAwait(false),
+        };
+    }
+
+    private static async ValueTask<WriteDocumentOutcome> CommitDocumentAsync(
+        SqliteTransaction tx,
+        StoredDocument doc,
+        CancellationToken cancellationToken)
+    {
+        var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+        return commitOutcome switch
+        {
+            int => doc,
+            SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+            SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<WriteDocumentOutcome> RollbackWithAsync(SqliteTransaction tx, WriteDocumentOutcome failure)
+    {
+        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+        return failure;
     }
 
     private static async ValueTask<DeleteDocumentOutcome> RunDeleteAsync(
@@ -309,34 +336,39 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await using (conn)
         {
             var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (schemasOutcome is StorageFailure err)
+            return schemasOutcome switch
             {
-                return err;
-            }
-            var schemas = ExtractSchemas(schemasOutcome);
-            if (!schemas.TryGetValue(collectionName, out var schema))
-            {
-                return new CollectionNotFound(collectionName);
-            }
-
-            await using var tx = conn.BeginTransaction();
-            var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-            if (deleteOutcome is DocumentDeleted deleted)
-            {
-                var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
-                return commitOutcome switch
-                {
-                    int => deleted,
-                    SqliteUniqueViolation u => new StorageFailure(u.Detail),
-                    SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-                    SqliteConstraintViolation c => new StorageFailure(c.Detail),
-                    SqliteBusy b => new StorageFailure(b.Detail),
-                    SqliteStorageFailure f => new StorageFailure(f.Detail),
-                };
-            }
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return deleteOutcome;
+                StorageFailure f => f,
+                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
+                    await DeleteAndCommitAsync(conn, schema, id, cancellationToken).ConfigureAwait(false),
+                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+            };
         }
+    }
+
+    private static async ValueTask<DeleteDocumentOutcome> DeleteAndCommitAsync(
+        SqliteConnection conn,
+        CollectionDefinition schema,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        if (deleteOutcome is DocumentDeleted deleted)
+        {
+            var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+            return commitOutcome switch
+            {
+                int => deleted,
+                SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+                SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+        return deleteOutcome;
     }
 
     private async ValueTask<TransactionOutcome> RunTransactionAsync(
@@ -347,134 +379,101 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         await using (conn)
         {
             var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (schemasOutcome is StorageFailure err)
+            return schemasOutcome switch
             {
-                return err;
-            }
-            var schemas = ExtractSchemas(schemasOutcome);
-
-            await using var tx = conn.BeginTransaction();
-            var results = new List<TransactionResultItem>(request.Operations.Count);
-
-            for (var i = 0; i < request.Operations.Count; i++)
-            {
-                var op = request.Operations[i];
-                if (!schemas.TryGetValue(op.Collection, out var schema))
-                {
-                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return new CollectionNotFound(op.Collection);
-                }
-
-                TransactionOutcome? stepFailure = null;
-                switch (op.Op)
-                {
-                    case TransactionOpKind.Create:
-                    {
-                        if (op.Data is not { } data)
-                        {
-                            stepFailure = new EngineValidationFailure($"Operation {i} (Create) requires data.");
-                            break;
-                        }
-                        var writeOutcome = await InsertInTransactionAsync(conn, tx, schema, data, op.Id, cancellationToken).ConfigureAwait(false);
-                        stepFailure = writeOutcome switch
-                        {
-                            StoredDocument doc => AppendTxItem(results, TransactionOpKind.Create, op.Collection, doc.Id, doc),
-                            CollectionNotFound nf => nf,
-                            DocumentNotFound dnf => dnf,
-                            EngineValidationFailure v => v,
-                            UniqueConstraintFailure u => u,
-                            ForeignKeyFailure fk => fk,
-                            StorageFailure s => s,
-                        };
-                        break;
-                    }
-                    case TransactionOpKind.Update:
-                    {
-                        if (op.Id is not { } id || op.Data is not { } data)
-                        {
-                            stepFailure = new EngineValidationFailure($"Operation {i} (Update) requires id and data.");
-                            break;
-                        }
-                        var writeOutcome = await UpdateInTransactionAsync(conn, tx, schema, id, data, partial: true, cancellationToken).ConfigureAwait(false);
-                        stepFailure = writeOutcome switch
-                        {
-                            StoredDocument doc => AppendTxItem(results, TransactionOpKind.Update, op.Collection, doc.Id, doc),
-                            CollectionNotFound nf => nf,
-                            DocumentNotFound dnf => dnf,
-                            EngineValidationFailure v => v,
-                            UniqueConstraintFailure u => u,
-                            ForeignKeyFailure fk => fk,
-                            StorageFailure s => s,
-                        };
-                        break;
-                    }
-                    case TransactionOpKind.Upsert:
-                    {
-                        if (op.Id is not { } id || op.Data is not { } data)
-                        {
-                            stepFailure = new EngineValidationFailure($"Operation {i} (Upsert) requires id and data.");
-                            break;
-                        }
-                        var existing = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-                        var writeOutcome = existing switch
-                        {
-                            StoredDocument => await UpdateInTransactionAsync(conn, tx, schema, id, data, partial: false, cancellationToken).ConfigureAwait(false),
-                            DocumentNotFound => await InsertInTransactionAsync(conn, tx, schema, data, id, cancellationToken).ConfigureAwait(false),
-                            StorageFailure f => (WriteDocumentOutcome)f,
-                        };
-                        stepFailure = writeOutcome switch
-                        {
-                            StoredDocument doc => AppendTxItem(results, TransactionOpKind.Upsert, op.Collection, doc.Id, doc),
-                            CollectionNotFound nf => nf,
-                            DocumentNotFound dnf => dnf,
-                            EngineValidationFailure v => v,
-                            UniqueConstraintFailure u => u,
-                            ForeignKeyFailure fk => fk,
-                            StorageFailure s => s,
-                        };
-                        break;
-                    }
-                    case TransactionOpKind.Delete:
-                    {
-                        if (op.Id is not { } id)
-                        {
-                            stepFailure = new EngineValidationFailure($"Operation {i} (Delete) requires id.");
-                            break;
-                        }
-                        var delOutcome = await DeleteInTransactionAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-                        stepFailure = delOutcome switch
-                        {
-                            DocumentDeleted d => AppendTxItem(results, TransactionOpKind.Delete, op.Collection, d.Id, doc: null),
-                            CollectionNotFound nf => nf,
-                            DocumentNotFound dnf => dnf,
-                            ForeignKeyFailure fk => fk,
-                            StorageFailure s => s,
-                        };
-                        break;
-                    }
-                    default:
-                        throw new UnreachableException();
-                }
-
-                if (stepFailure is { } failed)
-                {
-                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return failed;
-                }
-            }
-
-            var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
-            return commitOutcome switch
-            {
-                int => new TransactionResponse(results),
-                SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-                SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-                SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                StorageFailure f => f,
+                Dictionary<string, CollectionDefinition> schemas => await ExecuteTransactionOperationsAsync(conn, request, schemas, cancellationToken).ConfigureAwait(false),
             };
         }
     }
+
+    private async ValueTask<TransactionOutcome> ExecuteTransactionOperationsAsync(
+        SqliteConnection conn,
+        TransactionRequest request,
+        Dictionary<string, CollectionDefinition> schemas,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var results = new List<TransactionResultItem>(request.Operations.Count);
+
+        for (var i = 0; i < request.Operations.Count; i++)
+        {
+            var op = request.Operations[i];
+            TransactionOutcome? stepFailure = schemas.TryGetValue(op.Collection, out var schema)
+                ? await ExecuteTransactionOperationAsync(conn, tx, schema, op, i, results, cancellationToken).ConfigureAwait(false)
+                : new CollectionNotFound(op.Collection);
+
+            if (stepFailure is { } failed)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failed;
+            }
+        }
+
+        var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+        return commitOutcome switch
+        {
+            int => new TransactionResponse(results),
+            SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+            SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<TransactionOutcome?> ExecuteTransactionOperationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        TransactionOperation op,
+        int index,
+        List<TransactionResultItem> results,
+        CancellationToken cancellationToken)
+    {
+        return op.Op switch
+        {
+            TransactionOpKind.Create => op.Data is { } createData
+                ? RecordWrite(results, op, await InsertInTransactionAsync(conn, tx, schema, createData, op.Id, cancellationToken).ConfigureAwait(false))
+                : new EngineValidationFailure($"Operation {index} (Create) requires data."),
+            TransactionOpKind.Update => op is { Id: { } updateId, Data: { } updateData }
+                ? RecordWrite(results, op, await UpdateInTransactionAsync(conn, tx, schema, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false))
+                : new EngineValidationFailure($"Operation {index} (Update) requires id and data."),
+            TransactionOpKind.Upsert => op is { Id: { } upsertId, Data: { } upsertData }
+                ? RecordWrite(results, op, await UpsertInTransactionAsync(conn, tx, schema, upsertId, upsertData, cancellationToken).ConfigureAwait(false))
+                : new EngineValidationFailure($"Operation {index} (Upsert) requires id and data."),
+            TransactionOpKind.Delete => op.Id is { } deleteId
+                ? RecordDelete(results, op, await DeleteInTransactionAsync(conn, tx, schema, deleteId, cancellationToken).ConfigureAwait(false))
+                : new EngineValidationFailure($"Operation {index} (Delete) requires id."),
+            _ => throw new UnreachableException(),
+        };
+    }
+
+    private static TransactionOutcome? RecordWrite(
+        List<TransactionResultItem> results,
+        TransactionOperation op,
+        WriteDocumentOutcome outcome) => outcome switch
+        {
+            StoredDocument doc => AppendTxItem(results, op.Op, op.Collection, doc.Id, doc),
+            CollectionNotFound nf => nf,
+            DocumentNotFound dnf => dnf,
+            EngineValidationFailure v => v,
+            UniqueConstraintFailure u => u,
+            ForeignKeyFailure fk => fk,
+            StorageFailure s => s,
+        };
+
+    private static TransactionOutcome? RecordDelete(
+        List<TransactionResultItem> results,
+        TransactionOperation op,
+        DeleteDocumentOutcome outcome) => outcome switch
+        {
+            DocumentDeleted d => AppendTxItem(results, op.Op, op.Collection, d.Id, doc: null),
+            CollectionNotFound nf => nf,
+            DocumentNotFound dnf => dnf,
+            ForeignKeyFailure fk => fk,
+            StorageFailure s => s,
+        };
 
     private static TransactionOutcome? AppendTxItem(
         List<TransactionResultItem> results,
@@ -560,14 +559,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return ftsFailed;
         }
 
-        var fetched = await FetchSingleAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
-        return fetched switch
-        {
-            StoredDocument doc => doc,
-            DocumentNotFound nf => nf,
-            StorageFailure f => f,
-            null => throw new UnreachableException(),
-        };
+        return await FetchWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> UpdateInTransactionAsync(
@@ -658,13 +650,22 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return ftsFailed;
         }
 
-        var fetched = await FetchSingleAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
+        return await FetchWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<WriteDocumentOutcome> FetchWrittenAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var fetched = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
         return fetched switch
         {
             StoredDocument doc => doc,
             DocumentNotFound nf => nf,
             StorageFailure f => f,
-            null => throw new UnreachableException(),
         };
     }
 
@@ -852,12 +853,6 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         map[def.Name] = def;
         return null;
     }
-
-    private static Dictionary<string, CollectionDefinition> ExtractSchemas(LoadSchemasOutcome outcome) => outcome switch
-    {
-        Dictionary<string, CollectionDefinition> map => map,
-        StorageFailure f => throw new UnreachableException(f.Detail),
-    };
 
     private readonly union FetchSingleOutcome(StoredDocument, DocumentNotFound, StorageFailure);
 
