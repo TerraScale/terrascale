@@ -63,7 +63,7 @@ Browsers receive the same token in the HTTP-only `ts_session` cookie, so the web
 
 ## 3. Create a project and an API key
 
-Project, database, collection and bucket names match `^[a-z][a-z0-9_]{0,62}$`.
+Project, database, collection, field and bucket names are snake_case, matching `^[a-z][a-z0-9_]{0,62}$`. Creating projects and API keys needs the session token.
 
 ```sh
 curl -s -X POST $TS_URL/projects \
@@ -180,9 +180,30 @@ curl -s -X POST $TS_URL/projects/$TS_PROJECT/databases/main/collections/posts/qu
 }
 ```
 
+## 7. Watch changes live
+
+Open a second terminal and stream the collection over Server-Sent Events, then insert another document:
+
+```sh
+curl -N "$TS_URL/projects/$TS_PROJECT/databases/main/collections/posts/events" \
+  -H "Authorization: Bearer $TS_KEY" \
+  -H 'Accept: text/event-stream'
+```
+
+```
+: subscribed
+
+event: insert
+id: 2:1733220000000456
+data: {"seq":2,"hlc":1733220000000456,"opId":"01JF...","originNode":"local-1","eventType":"insert","database":"main","collection":"posts","documentId":"01JF...","document":{"title":"Second post","views":0},"timestamp":"2026-12-03T10:01:00+00:00"}
+```
+
 ## Next steps
 
-- Model relations with real foreign keys in [Data Model](/data-model).
+- Model relations, constraints and foreign keys in [Data Model](/data-model).
 - Learn filters, includes, aggregations, search and transactions in [Querying](/querying).
 - Use typed clients: [.NET SDK](/sdk-dotnet) or [TypeScript SDK](/sdk-typescript).
+- React to changes with [Realtime](/realtime) and [Webhooks](/webhooks).
+- Back up, restore and tier databases in [Operations](/operations).
+- Compare plans (Free $0, Pro $29/mo, Scale $99/mo) in [Auth & Billing](/auth-and-billing#plans).
 - Explore every endpoint live at `https://terrascale.tech/api/docs`.
