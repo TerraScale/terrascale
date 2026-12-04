@@ -1,0 +1,69 @@
+namespace TerraScale.Sdk;
+
+public sealed class WebhooksClient
+{
+    private readonly SdkTransport _transport;
+    private readonly string _path;
+
+    internal WebhooksClient(SdkTransport transport, string projectId)
+    {
+        _transport = transport;
+        ProjectId = projectId;
+        _path = $"{ProjectsClient.ProjectPath(projectId)}/webhooks";
+    }
+
+    public string ProjectId { get; }
+
+    public Task<CreateWebhookOutcome> CreateAsync(CreateWebhookRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<CreateWebhookRequest, CreatedWebhookResponse, CreateWebhookOutcome>(
+            HttpMethod.Post,
+            _path,
+            request,
+            static body => body,
+            cancellationToken);
+    }
+
+    public Task<ListWebhooksOutcome> ListAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<WebhookListResponse, ListWebhooksOutcome>(_path, static body => body.Webhooks, cancellationToken);
+
+    public Task<GetWebhookOutcome> GetAsync(string webhookId, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<WebhookInfo, GetWebhookOutcome>(WebhookPath(webhookId), static body => body, cancellationToken);
+
+    public Task<UpdateWebhookOutcome> UpdateAsync(
+        string webhookId,
+        UpdateWebhookRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<UpdateWebhookRequest, WebhookInfo, UpdateWebhookOutcome>(
+            HttpMethod.Patch,
+            WebhookPath(webhookId),
+            request,
+            static body => body,
+            cancellationToken);
+    }
+
+    public Task<DeleteWebhookOutcome> DeleteAsync(string webhookId, CancellationToken cancellationToken = default) =>
+        _transport.DeleteAsync<WebhookDeletedResponse, DeleteWebhookOutcome>(WebhookPath(webhookId), static body => body, cancellationToken);
+
+    public Task<TestWebhookOutcome> TestAsync(string webhookId, CancellationToken cancellationToken = default) =>
+        _transport.PostEmptyAsync<WebhookDeliveryInfo, TestWebhookOutcome>($"{WebhookPath(webhookId)}/test", static body => body, cancellationToken);
+
+    public Task<ListWebhookDeliveriesOutcome> ListDeliveriesAsync(
+        string webhookId,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        return _transport.GetAsync<WebhookDeliveryListResponse, ListWebhookDeliveriesOutcome>(
+            SdkPath.WithQuery(
+                $"{WebhookPath(webhookId)}/deliveries",
+                ("limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            static body => body.Deliveries,
+            cancellationToken);
+    }
+
+    private string WebhookPath(string webhookId) => $"{_path}/{SdkPath.Segment(webhookId)}";
+}

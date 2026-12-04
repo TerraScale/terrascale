@@ -1,0 +1,69 @@
+namespace TerraScale.Sdk;
+
+public readonly record struct AnalyticsRange(string Value)
+{
+    public static AnalyticsRange LastHour { get; } = new("1h");
+
+    public static AnalyticsRange LastDay { get; } = new("24h");
+
+    public static AnalyticsRange LastWeek { get; } = new("7d");
+
+    public static AnalyticsRange LastMonth { get; } = new("30d");
+
+    public override string ToString() => Value;
+}
+
+public sealed record LatencySummary(double P50, double P95, double P99, double Avg);
+
+public sealed record AnalyticsTotals(
+    long Requests,
+    long Status2xx,
+    long Status4xx,
+    long Status5xx,
+    double ErrorRate,
+    long BytesIn,
+    long BytesOut,
+    LatencySummary LatencyMs);
+
+public sealed record AnalyticsBucket(
+    DateTimeOffset BucketStart,
+    long Requests,
+    long Errors,
+    long BytesIn,
+    long BytesOut,
+    double P50Ms,
+    double P95Ms,
+    double P99Ms);
+
+public sealed record AnalyticsEndpointStat(
+    string EndpointGroup,
+    long Requests,
+    long Errors,
+    double P95Ms,
+    long BytesOut);
+
+public sealed record AnalyticsStorage(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
+
+public sealed record ProjectAnalytics(
+    string ProjectId,
+    string Range,
+    string? Database,
+    AnalyticsTotals Totals,
+    IReadOnlyList<AnalyticsBucket> Series,
+    IReadOnlyList<AnalyticsEndpointStat> Endpoints,
+    AnalyticsStorage Storage);
+
+public sealed record MetricsSummary(
+    string ProjectId,
+    string Range,
+    long Requests,
+    long Errors,
+    double ErrorRate,
+    double P50Ms,
+    double P95Ms,
+    double P99Ms,
+    long BytesIn,
+    long BytesOut,
+    long HotDbBytes,
+    long ColdDbBytes,
+    long BlobBytes);

@@ -3,7 +3,18 @@ export { AuthClient, type SessionOptions } from './auth.js';
 export { ProjectsClient } from './projects.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
-export { DatabaseClient } from './database.js';
+export { DatabaseClient, type CreateBackupOptions, type DownloadedBackup } from './database.js';
+export { OAuthClientsClient } from './oauth.js';
+export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
+export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';
+export {
+  CollectionSubscription,
+  SseParser,
+  toChangeEvent,
+  type ServerSentEvent,
+  type SubscribeOptions,
+  type SubscriptionOpener,
+} from './realtime.js';
 export {
   CollectionHandle,
   type AggregateInput,
@@ -52,6 +63,7 @@ export {
 } from './filter.js';
 export {
   defineCollection,
+  field,
   isCollectionDef,
   toCreateRequest,
   toFieldDefinition,
@@ -97,19 +109,34 @@ export {
   type TransactionOpKind,
 } from './enums.js';
 export {
+  categorize,
+  categorizeStatus,
   createSdkError,
   fail,
+  isRetryable,
   flatMapResult,
   isSdkError,
   mapResult,
   ok,
   type KnownErrorCode,
   type SdkError,
+  type SdkErrorCategory,
   type SdkErrorCode,
+  type SdkErrorDetails,
   type SdkErrorKind,
   type SdkFailure,
   type SdkResult,
   type SdkSuccess,
 } from './result.js';
-export type { FetchLike, RequestOptions, UploadBody } from './http.js';
+export {
+  BOOKMARK_HEADER,
+  BOOKMARK_STATUS_HEADER,
+  REQUEST_ID_HEADER,
+  isNewerBookmark,
+  parseBookmark,
+  type FetchLike,
+  type ParsedBookmark,
+  type RequestOptions,
+  type UploadBody,
+} from './http.js';
 export type * from './types.js';

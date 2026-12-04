@@ -31,7 +31,7 @@ function parseLength(value: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function toDownloadedObject(key: string, opened: OpenResponse): DownloadedObject {
+export function toDownloadedObject(key: string, opened: OpenResponse): DownloadedObject {
   const { response, classify, release } = opened;
   const read = async <T>(reader: () => Promise<T>): Promise<SdkResult<T>> => {
     try {

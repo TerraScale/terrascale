@@ -1,21 +1,42 @@
+using System.Text.Json.Serialization;
+
 namespace TerraScale.Sdk;
 
 public sealed record HealthResponse(string Status, string Region, string Node);
 
-public sealed record RegionPeer(string Region, string Name, string Url, string Status);
+public static class RegionStatuses
+{
+    public const string Healthy = "healthy";
+
+    public const string Unreachable = "unreachable";
+
+    public const string Pending = "pending";
+}
+
+public sealed record RegionPeer(string Region, string Name, string Url, string Status)
+{
+    [JsonIgnore]
+    public bool IsHealthy => string.Equals(Status, RegionStatuses.Healthy, StringComparison.Ordinal);
+}
 
 public sealed record DiscoveryEndpoints(
     string Auth,
+    [property: JsonPropertyName("oAuth")] string? OAuth,
+    string? OidcConfiguration,
+    string? Jwks,
     string Projects,
+    string? Billing,
     string Discovery,
+    string? Regions,
     string Docs,
-    string? Dashboard = null,
-    string? OAuth = null,
-    string? OidcConfiguration = null,
-    string? Jwks = null,
-    string? Billing = null,
-    string? Regions = null,
-    string? OpenApi = null);
+    string? OpenApi)
+{
+    [JsonPropertyName("openidConfiguration")]
+    public string? OpenidConfigurationAlias { get; init; }
+
+    [JsonIgnore]
+    public string? OpenidConfiguration => OpenidConfigurationAlias ?? OidcConfiguration;
+}
 
 public sealed record DiscoveryResponse(
     string Service,
@@ -24,6 +45,31 @@ public sealed record DiscoveryResponse(
     string PublicUrl,
     IReadOnlyList<RegionPeer> Regions,
     DiscoveryEndpoints Endpoints);
+
+public sealed record OpenIdConfiguration(
+    [property: JsonPropertyName("issuer")] string Issuer,
+    [property: JsonPropertyName("authorization_endpoint")] string AuthorizationEndpoint,
+    [property: JsonPropertyName("token_endpoint")] string TokenEndpoint,
+    [property: JsonPropertyName("userinfo_endpoint")] string UserInfoEndpoint,
+    [property: JsonPropertyName("jwks_uri")] string JwksUri,
+    [property: JsonPropertyName("response_types_supported")] IReadOnlyList<string> ResponseTypesSupported,
+    [property: JsonPropertyName("subject_types_supported")] IReadOnlyList<string> SubjectTypesSupported,
+    [property: JsonPropertyName("id_token_signing_alg_values_supported")] IReadOnlyList<string> IdTokenSigningAlgValuesSupported,
+    [property: JsonPropertyName("scopes_supported")] IReadOnlyList<string> ScopesSupported,
+    [property: JsonPropertyName("token_endpoint_auth_methods_supported")] IReadOnlyList<string> TokenEndpointAuthMethodsSupported,
+    [property: JsonPropertyName("grant_types_supported")] IReadOnlyList<string> GrantTypesSupported,
+    [property: JsonPropertyName("code_challenge_methods_supported")] IReadOnlyList<string> CodeChallengeMethodsSupported,
+    [property: JsonPropertyName("claims_supported")] IReadOnlyList<string> ClaimsSupported);
+
+public sealed record JsonWebKey(
+    [property: JsonPropertyName("kty")] string Kty,
+    [property: JsonPropertyName("use")] string Use,
+    [property: JsonPropertyName("alg")] string Alg,
+    [property: JsonPropertyName("kid")] string Kid,
+    [property: JsonPropertyName("n")] string Modulus,
+    [property: JsonPropertyName("e")] string Exponent);
+
+public sealed record JsonWebKeySet([property: JsonPropertyName("keys")] IReadOnlyList<JsonWebKey> Keys);
 
 public sealed record RegisterRequest(string Email, string Password, string Name);
 
@@ -45,6 +91,24 @@ public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string
 
 public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 
+public sealed record CreateOAuthClientRequest(
+    string Name,
+    IReadOnlyList<string> RedirectUris,
+    string? Scopes = null,
+    bool IsPublic = true);
+
+public sealed record OAuthClientInfo(
+    string Id,
+    string ProjectId,
+    string ClientId,
+    string Name,
+    IReadOnlyList<string> RedirectUris,
+    string Scopes,
+    bool IsPublic,
+    DateTimeOffset CreatedAt);
+
+public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? ClientSecret);
+
 public sealed record CreateDatabaseRequest(string Name);
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
@@ -62,12 +126,6 @@ public sealed record ObjectInfo(
     string Sha256,
     DateTimeOffset UpdatedAt);
 
-internal sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items);
+public sealed record DeletedResponse(string Id, bool Deleted = true);
 
-internal sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items);
-
-internal sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items);
-
-internal sealed record BucketListResponse(IReadOnlyList<BucketInfo> Items);
-
-internal sealed record ObjectListResponse(IReadOnlyList<ObjectInfo> Items);
+internal sealed record ItemsResponse<T>(IReadOnlyList<T> Items);

@@ -73,9 +73,9 @@ public sealed record CreateCollectionRequest(
 
 public sealed record AddFieldRequest(FieldDefinition Field);
 
+public sealed record AddRelationRequest(RelationDefinition Relation);
+
 public sealed record CreateIndexRequest(
     string Name,
     IReadOnlyList<string> Fields,
     bool Unique = false);
-
-internal sealed record CollectionListResponse(IReadOnlyList<CollectionDefinition> Items);

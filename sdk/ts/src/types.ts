@@ -36,6 +36,7 @@ export type WireTransactionOpKind = 'Create' | 'Update' | 'Upsert' | 'Delete';
 export interface ApiError {
   readonly code: string;
   readonly message: string;
+  readonly requestId?: string;
 }
 
 export interface HealthResponse {
@@ -44,19 +45,56 @@ export interface HealthResponse {
   readonly node: string;
 }
 
+export type RegionStatus = 'healthy' | 'unreachable' | 'pending';
+
 export interface RegionPeer {
   readonly region: string;
   readonly name: string;
   readonly url: string;
-  readonly status: string;
+  readonly status: RegionStatus | (string & {});
 }
 
 export interface DiscoveryEndpoints {
   readonly auth: string;
+  readonly oAuth: string;
+  readonly oidcConfiguration: string;
+  readonly openidConfiguration?: string;
+  readonly jwks: string;
   readonly projects: string;
+  readonly billing: string;
   readonly discovery: string;
+  readonly regions: string;
   readonly docs: string;
-  readonly dashboard: string;
+  readonly openApi: string;
+}
+
+export interface OpenIdConfiguration {
+  readonly issuer: string;
+  readonly authorization_endpoint: string;
+  readonly token_endpoint: string;
+  readonly userinfo_endpoint: string;
+  readonly jwks_uri: string;
+  readonly response_types_supported: readonly string[];
+  readonly subject_types_supported: readonly string[];
+  readonly id_token_signing_alg_values_supported: readonly string[];
+  readonly scopes_supported: readonly string[];
+  readonly token_endpoint_auth_methods_supported: readonly string[];
+  readonly grant_types_supported: readonly string[];
+  readonly code_challenge_methods_supported: readonly string[];
+  readonly claims_supported: readonly string[];
+}
+
+export interface JsonWebKey {
+  readonly kty: string;
+  readonly use: string;
+  readonly alg: string;
+  readonly kid: string;
+  readonly n: string;
+  readonly e: string;
+}
+
+export interface JsonWebKeySet {
+  readonly keys: readonly JsonWebKey[];
 }
 
 export interface DiscoveryResponse {
@@ -144,6 +182,29 @@ export interface DeletedResponse {
   readonly deleted: boolean;
 }
 
+export interface CreateOAuthClientRequest {
+  readonly name: string;
+  readonly redirectUris: readonly string[];
+  readonly scopes?: string;
+  readonly isPublic?: boolean;
+}
+
+export interface OAuthClientInfo {
+  readonly id: string;
+  readonly projectId: string;
+  readonly clientId: string;
+  readonly name: string;
+  readonly redirectUris: readonly string[];
+  readonly scopes: string;
+  readonly isPublic: boolean;
+  readonly createdAt: string;
+}
+
+export interface CreatedOAuthClientResponse {
+  readonly client: OAuthClientInfo;
+  readonly clientSecret?: string | null;
+}
+
 export interface ListResponse<T> {
   readonly items: readonly T[];
 }
@@ -157,6 +218,11 @@ export interface FieldDefinition {
   readonly onDelete?: WireOnDeleteAction;
   readonly defaultValue?: string;
   readonly searchable?: boolean;
+  readonly min?: number;
+  readonly max?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly allowedValues?: readonly string[];
 }
 
 export interface RelationDefinition {
@@ -191,6 +257,10 @@ export interface CreateCollectionRequest {
 
 export interface AddFieldRequest {
   readonly field: FieldDefinition;
+}
+
+export interface AddRelationRequest {
+  readonly relation: RelationDefinition;
 }
 
 export interface CreateIndexRequest {
@@ -293,47 +363,289 @@ export interface TransactionResponse {
   readonly results: readonly TransactionResultItem[];
 }
 
+export interface PlanLimits {
+  readonly maxProjects: number;
+  readonly maxDatabasesPerProject: number;
+  readonly maxBucketsPerProject: number;
+  readonly maxStorageBytes: number;
+  readonly maxMonthlyRequests: number;
+}
+
 export interface BillingPlan {
   readonly id: string;
+  readonly slug: string;
   readonly name: string;
-  readonly priceCents?: number;
-  readonly currency?: string;
-  readonly interval?: string;
-  readonly features?: readonly string[];
-  readonly [key: string]: unknown;
+  readonly monthlyPriceCents: number;
+  readonly currency: string;
+  readonly stripePriceId?: string | null;
+  readonly limits: PlanLimits;
 }
 
 export interface BillingSubscription {
+  readonly id: string;
+  readonly userId: string;
+  readonly planSlug: string;
+  readonly planName: string;
   readonly status: string;
-  readonly planId?: string | null;
+  readonly stripeCustomerId?: string | null;
+  readonly stripeSubscriptionId?: string | null;
   readonly currentPeriodEnd?: string | null;
-  readonly cancelAtPeriodEnd?: boolean;
-  readonly [key: string]: unknown;
+  readonly cancelAtPeriodEnd: boolean;
+  readonly limits: PlanLimits;
 }
 
 export interface CheckoutRequest {
-  readonly planId?: string;
-  readonly projectId?: string;
-  readonly successUrl?: string;
-  readonly cancelUrl?: string;
+  readonly planSlug: string;
+  readonly successUrl: string;
+  readonly cancelUrl: string;
 }
 
 export interface CheckoutSession {
+  readonly sessionId: string;
   readonly url: string;
-  readonly id?: string;
-  readonly [key: string]: unknown;
 }
 
 export interface BillingPortalRequest {
-  readonly returnUrl?: string;
+  readonly returnUrl: string;
 }
 
 export interface BillingPortalSession {
   readonly url: string;
-  readonly [key: string]: unknown;
 }
 
 export interface ProjectUsage {
   readonly projectId: string;
+  readonly period: string;
+  readonly planSlug: string;
+  readonly databasesCount: number;
+  readonly bucketsCount: number;
+  readonly objectsCount: number;
+  readonly storageBytes: number;
+  readonly apiKeysCount: number;
+  readonly monthlyRequests: number;
+  readonly limits: PlanLimits;
+}
+
+export type StorageTier = 'hot' | 'cold';
+
+export interface DatabaseStorageStatus {
+  readonly databaseKey: string;
+  readonly projectId: string;
+  readonly databaseName: string;
+  readonly tier: StorageTier | (string & {});
+  readonly tieringEnabled: boolean;
+  readonly localBytes: number;
+  readonly lastSeq: number;
+  readonly maxHlc: number;
+  readonly rawBytes: number;
+  readonly compressedBytes: number;
+  readonly rawSha256?: string | null;
+  readonly s3Key?: string | null;
+  readonly lastEvictedAt?: string | null;
+  readonly lastEvictedNode?: string | null;
+  readonly restoreEpoch: number;
+}
+
+export interface EvictDatabaseResponse {
+  readonly databaseKey: string;
+  readonly databaseName: string;
+  readonly tier: StorageTier | (string & {});
+  readonly s3Key: string;
+  readonly lastSeq: number;
+  readonly maxHlc: number;
+  readonly rawBytes: number;
+  readonly compressedBytes: number;
+  readonly rawSha256: string;
+  readonly compressedSha256: string;
+  readonly restoreEpoch: number;
+  readonly evictedAt: string;
+}
+
+export type BackupStatus = 'completed' | 'failed';
+
+export interface CreateBackupRequest {
+  readonly label?: string;
+}
+
+export interface BackupInfo {
+  readonly id: string;
+  readonly projectId: string;
+  readonly databaseName: string;
+  readonly databaseKey: string;
+  readonly status: BackupStatus | (string & {});
+  readonly storageBackend: 's3' | 'local' | (string & {});
+  readonly objectKey: string;
+  readonly rawBytes: number;
+  readonly compressedBytes: number;
+  readonly rawSha256?: string | null;
+  readonly compressedSha256?: string | null;
+  readonly lastSeq: number;
+  readonly maxHlc: number;
+  readonly createdByNode: string;
+  readonly label?: string | null;
+  readonly createdAt: string;
+}
+
+export interface RestoreBackupResponse {
+  readonly backupId: string;
+  readonly databaseName: string;
+  readonly databaseKey: string;
+  readonly restoreEpoch: number;
+  readonly lastSeq: number;
+  readonly maxHlc: number;
+  readonly rawBytes: number;
+  readonly rawSha256: string;
+  readonly restoredByNode: string;
+  readonly restoredAt: string;
+}
+
+export interface BackupDeletedResponse {
+  readonly id: string;
+  readonly deleted: boolean;
+}
+
+export type AnalyticsRange = '1h' | '24h' | '7d' | '30d';
+
+export interface LatencySummary {
+  readonly p50: number;
+  readonly p95: number;
+  readonly p99: number;
+  readonly avg: number;
+}
+
+export interface AnalyticsTotals {
+  readonly requests: number;
+  readonly status2xx: number;
+  readonly status4xx: number;
+  readonly status5xx: number;
+  readonly errorRate: number;
+  readonly bytesIn: number;
+  readonly bytesOut: number;
+  readonly latencyMs: LatencySummary;
+}
+
+export interface AnalyticsBucket {
+  readonly bucketStart: string;
+  readonly requests: number;
+  readonly errors: number;
+  readonly bytesIn: number;
+  readonly bytesOut: number;
+  readonly p50Ms: number;
+  readonly p95Ms: number;
+  readonly p99Ms: number;
+}
+
+export interface AnalyticsEndpointStat {
+  readonly endpointGroup: string;
+  readonly requests: number;
+  readonly errors: number;
+  readonly p95Ms: number;
+  readonly bytesOut: number;
+}
+
+export interface AnalyticsStorage {
+  readonly hotDbBytes: number;
+  readonly coldDbBytes: number;
+  readonly blobBytes: number;
+  readonly totalBytes: number;
+}
+
+export interface ProjectAnalytics {
+  readonly projectId: string;
+  readonly range: AnalyticsRange | (string & {});
+  readonly database?: string | null;
+  readonly totals: AnalyticsTotals;
+  readonly series: readonly AnalyticsBucket[];
+  readonly endpoints: readonly AnalyticsEndpointStat[];
+  readonly storage: AnalyticsStorage;
+}
+
+export interface MetricsSummary {
+  readonly projectId: string;
+  readonly range: AnalyticsRange | (string & {});
+  readonly requests: number;
+  readonly errors: number;
+  readonly errorRate: number;
+  readonly p50Ms: number;
+  readonly p95Ms: number;
+  readonly p99Ms: number;
+  readonly bytesIn: number;
+  readonly bytesOut: number;
+  readonly hotDbBytes: number;
+  readonly coldDbBytes: number;
+  readonly blobBytes: number;
+}
+
+export interface CreateWebhookRequest {
+  readonly url: string;
+  readonly events: readonly string[];
+  readonly description?: string;
+  readonly enabled?: boolean;
+}
+
+export interface UpdateWebhookRequest {
+  readonly url?: string;
+  readonly events?: readonly string[];
+  readonly enabled?: boolean;
+  readonly description?: string;
+}
+
+export interface WebhookInfo {
+  readonly id: string;
+  readonly projectId: string;
+  readonly url: string;
+  readonly secretPrefix?: string;
+  readonly events: readonly string[];
+  readonly enabled: boolean;
+  readonly description?: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
   readonly [key: string]: unknown;
+}
+
+export interface CreatedWebhookResponse {
+  readonly id: string;
+  readonly projectId: string;
+  readonly url: string;
+  readonly secret: string;
+  readonly secretPrefix: string;
+  readonly events: readonly string[];
+  readonly enabled: boolean;
+  readonly description?: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface WebhookDeliveryInfo {
+  readonly id: string;
+  readonly webhookId?: string;
+  readonly eventType?: string;
+  readonly status?: string;
+  readonly statusCode?: number | null;
+  readonly attempt?: number;
+  readonly durationMs?: number | null;
+  readonly error?: string | null;
+  readonly createdAt?: string;
+  readonly deliveredAt?: string | null;
+  readonly [key: string]: unknown;
+}
+
+export interface WebhookDeletedResponse {
+  readonly deleted: boolean;
+}
+
+export type ChangeEventType = 'insert' | 'update' | 'delete' | 'overflow';
+
+export interface CollectionChangeEvent<T = Record<string, unknown>> {
+  readonly eventId: string;
+  readonly seq: number;
+  readonly hlc: string;
+  readonly opId: string;
+  readonly originNode: string;
+  readonly eventType: ChangeEventType | (string & {});
+  readonly database: string;
+  readonly collection: string;
+  readonly documentId: string;
+  readonly document?: T | null;
+  readonly timestamp: string;
 }

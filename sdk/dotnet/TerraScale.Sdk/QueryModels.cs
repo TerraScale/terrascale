@@ -122,8 +122,6 @@ public sealed record TransactionResultItem(
 
 public sealed record TransactionResponse(IReadOnlyList<TransactionResultItem> Results);
 
-public sealed record DeletedResponse(string Id, bool Deleted = true);
-
 public sealed record TypedDocument<T>(
     string Id,
     DateTimeOffset CreatedAt,

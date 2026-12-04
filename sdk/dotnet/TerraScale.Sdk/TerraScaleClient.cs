@@ -8,7 +8,19 @@ public sealed class TerraScaleClientOptions
 
     public HttpClient? HttpClient { get; init; }
 
+    public HttpMessageHandler? HttpMessageHandler { get; init; }
+
+    public bool DisposeHandler { get; init; }
+
+    public IReadOnlyDictionary<string, string>? DefaultHeaders { get; init; }
+
+    public string? Bookmark { get; init; }
+
+    public bool ForwardBookmarks { get; init; } = true;
+
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(100);
+
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }
 
 public sealed class TerraScaleClient : IDisposable
@@ -18,7 +30,7 @@ public sealed class TerraScaleClient : IDisposable
     private int _disposed;
 
     public TerraScaleClient(TerraScaleClientOptions options)
-        : this(CreateBaseAddress(options), CreateLease(options), options.Token)
+        : this(CreateTransportFactory(options), CreateLease(options))
     {
     }
 
@@ -32,25 +44,35 @@ public sealed class TerraScaleClient : IDisposable
     {
     }
 
-    private TerraScaleClient(Uri baseAddress, SdkHttpLease lease, string? token)
-        : this(lease, new SdkTransport(lease.HttpClient, baseAddress, token), baseAddress)
+    public TerraScaleClient(Uri baseUrl, HttpMessageHandler handler, string? token = null, bool disposeHandler = false)
+        : this(new TerraScaleClientOptions { BaseUrl = baseUrl, HttpMessageHandler = handler, Token = token, DisposeHandler = disposeHandler })
     {
     }
 
-    private TerraScaleClient(SdkHttpLease lease, SdkTransport transport, Uri baseAddress)
+    private TerraScaleClient(Func<HttpClient, SdkTransport> transportFactory, SdkHttpLease lease)
+        : this(lease, transportFactory(lease.HttpClient))
+    {
+    }
+
+    private TerraScaleClient(SdkHttpLease lease, SdkTransport transport)
     {
         _lease = lease;
         _transport = transport;
-        BaseUrl = baseAddress;
         Discovery = new DiscoveryClient(transport);
         Auth = new AuthClient(transport);
         Projects = new ProjectsClient(transport);
+        OAuthClients = new OAuthClientsClient(transport);
         Billing = new BillingClient(transport);
+        Analytics = new AnalyticsClient(transport);
     }
 
-    public Uri BaseUrl { get; }
+    public Uri BaseUrl => _transport.BaseAddress;
 
-    public string? Token => _transport.Token;
+    public string? Token => _transport.Session.Token;
+
+    public string? LastBookmark => _transport.Session.Bookmarks.Current;
+
+    public IReadOnlyList<KeyValuePair<string, string>> DefaultHeaders => _transport.Session.Headers;
 
     public DiscoveryClient Discovery { get; }
 
@@ -58,33 +80,56 @@ public sealed class TerraScaleClient : IDisposable
 
     public ProjectsClient Projects { get; }
 
+    public OAuthClientsClient OAuthClients { get; }
+
     public BillingClient Billing { get; }
+
+    public AnalyticsClient Analytics { get; }
 
     public DatabaseClient Database(string projectId, string database)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         ArgumentException.ThrowIfNullOrEmpty(database);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         return new DatabaseClient(_transport, projectId, database);
     }
 
     public FilesClient Files(string projectId)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         return new FilesClient(_transport, projectId);
+    }
+
+    public WebhooksClient Webhooks(string projectId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ThrowIfDisposed();
+        return new WebhooksClient(_transport, projectId);
     }
 
     public TerraScaleClient WithToken(string? token)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return new TerraScaleClient(_lease.Acquire(), _transport.WithToken(token), BaseUrl);
+        ThrowIfDisposed();
+        return new TerraScaleClient(_lease.Acquire(), _transport.WithSession(_transport.Session.WithToken(token)));
+    }
+
+    public TerraScaleClient WithHeaders(IEnumerable<KeyValuePair<string, string>> headers)
+    {
+        ThrowIfDisposed();
+        return new TerraScaleClient(_lease.Acquire(), _transport.WithSession(_transport.Session.WithHeaders(headers)));
     }
 
     public void SetToken(string? token)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _transport.Token = token;
+        ThrowIfDisposed();
+        _transport.Session.Token = token;
+    }
+
+    public void SetBookmark(string? bookmark)
+    {
+        ThrowIfDisposed();
+        _transport.Session.Bookmarks.Set(bookmark);
     }
 
     public void Dispose()
@@ -95,6 +140,8 @@ public sealed class TerraScaleClient : IDisposable
         }
     }
 
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
     private static SdkHttpLease CreateLease(TerraScaleClientOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -103,7 +150,26 @@ public sealed class TerraScaleClient : IDisposable
             return new SdkHttpLease(callerClient, ownsHttpClient: false);
         }
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero);
-        return new SdkHttpLease(new HttpClient { Timeout = options.Timeout }, ownsHttpClient: true);
+        var client = options.HttpMessageHandler is { } handler
+            ? new HttpClient(handler, options.DisposeHandler) { Timeout = options.Timeout }
+            : new HttpClient { Timeout = options.Timeout };
+        return new SdkHttpLease(client, ownsHttpClient: true);
+    }
+
+    private static Func<HttpClient, SdkTransport> CreateTransportFactory(TerraScaleClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var baseAddress = CreateBaseAddress(options);
+        ArgumentNullException.ThrowIfNull(options.TimeProvider);
+        var headers = new List<KeyValuePair<string, string>>();
+        foreach (var header in options.DefaultHeaders ?? new Dictionary<string, string>())
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(header.Key);
+            ArgumentNullException.ThrowIfNull(header.Value);
+            headers.Add(header);
+        }
+        var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks);
+        return client => new SdkTransport(client, baseAddress, session, options.TimeProvider);
     }
 
     private static Uri CreateBaseAddress(TerraScaleClientOptions options)
