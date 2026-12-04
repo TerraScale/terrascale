@@ -10,7 +10,13 @@ public readonly record struct SecretDecryptFailed(string Reason);
 
 public readonly union DecryptSecretOutcome(string, SecretDecryptFailed);
 
-public sealed class CryptoService(ServerConfig config)
+public readonly record struct PasswordWorkBusy(TimeSpan RetryAfter);
+
+public readonly union PasswordHashOutcome(string, PasswordWorkBusy);
+
+public readonly union PasswordVerifyOutcome(bool, PasswordWorkBusy);
+
+public sealed class CryptoService(ServerConfig config) : IDisposable
 {
     public const string TokenHashContext = "terrascale:token-hash:v1";
     public const string SecretEncryptionContext = "terrascale:secret-enc:v1";
@@ -21,25 +27,75 @@ public sealed class CryptoService(ServerConfig config)
     private const string ArgonPrefix = "$argon2id$";
     private const int NonceSize = 12;
     private const int TagSize = 16;
+    private const int PkceChallengeLength = 43;
+    private const int MinPkceVerifierLength = 43;
+    private const int MaxPkceVerifierLength = 128;
+    private const string DummyPassword = "terrascale-timing-equalizer";
+
+    private static readonly TimeSpan PasswordGateWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PasswordBusyRetryAfter = TimeSpan.FromSeconds(2);
+
+    private readonly SemaphoreSlim _passwordGate = new(Math.Clamp(Environment.ProcessorCount, 2, 8));
+    private readonly Lazy<string> _dummyHash = new(() => ComputeHash(DummyPassword), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private readonly byte[] _tokenHashKey = DeriveSubkey(config.MasterKey, TokenHashContext);
     private readonly byte[] _secretEncryptionKey = DeriveSubkey(config.MasterKey, SecretEncryptionContext);
     private readonly byte[] _consentSigningKey = DeriveSubkey(config.MasterKey, ConsentSigningContext);
 
-    public string HashPassword(string password)
+    public async ValueTask<PasswordHashOutcome> HashPasswordAsync(string password, CancellationToken cancellationToken)
+    {
+        if (!await _passwordGate.WaitAsync(PasswordGateWait, cancellationToken))
+        {
+            return new PasswordWorkBusy(PasswordBusyRetryAfter);
+        }
+
+        try
+        {
+            return ComputeHash(password);
+        }
+        finally
+        {
+            _passwordGate.Release();
+        }
+    }
+
+    public async ValueTask<PasswordVerifyOutcome> VerifyPasswordAsync(string hash, string password, CancellationToken cancellationToken)
+    {
+        if (!await _passwordGate.WaitAsync(PasswordGateWait, cancellationToken))
+        {
+            return new PasswordWorkBusy(PasswordBusyRetryAfter);
+        }
+
+        try
+        {
+            if (!IsWellFormedHash(hash) || password.Length == 0)
+            {
+                VerifyCore(_dummyHash.Value, password.Length == 0 ? DummyPassword : password);
+                return false;
+            }
+
+            return VerifyCore(hash, password);
+        }
+        finally
+        {
+            _passwordGate.Release();
+        }
+    }
+
+    public void Dispose() => _passwordGate.Dispose();
+
+    private static string ComputeHash(string password)
     {
         Span<char> hash = stackalloc char[Argon2id.HashSize];
         Argon2id.ComputeHash(hash, Encoding.UTF8.GetBytes(password), ArgonIterations, ArgonMemoryBytes);
         return new string(hash.TrimEnd('\0'));
     }
 
-    public bool VerifyPassword(string hash, string password)
-    {
-        if (password.Length == 0 || hash.Length > Argon2id.HashSize || !hash.StartsWith(ArgonPrefix, StringComparison.Ordinal))
-        {
-            return false;
-        }
+    private static bool IsWellFormedHash(string hash) =>
+        hash.Length is > 0 and <= Argon2id.HashSize && hash.StartsWith(ArgonPrefix, StringComparison.Ordinal);
 
+    private static bool VerifyCore(string hash, string password)
+    {
         Span<char> padded = stackalloc char[Argon2id.HashSize];
         padded.Clear();
         hash.CopyTo(padded);
@@ -148,9 +204,17 @@ public sealed class CryptoService(ServerConfig config)
         return true;
     }
 
+    public static bool IsValidPkceVerifier(string codeVerifier) =>
+        codeVerifier.Length is >= MinPkceVerifierLength and <= MaxPkceVerifierLength
+        && codeVerifier.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '~');
+
+    public static bool IsValidS256Challenge(string codeChallenge) =>
+        codeChallenge.Length == PkceChallengeLength
+        && codeChallenge.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
     public static bool VerifyPkceS256(string codeVerifier, string codeChallenge)
     {
-        if (codeVerifier.Length is < 43 or > 128 || codeChallenge.Length == 0)
+        if (!IsValidPkceVerifier(codeVerifier) || !IsValidS256Challenge(codeChallenge))
         {
             return false;
         }

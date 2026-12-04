@@ -81,9 +81,9 @@ public sealed class OAuthAuthorizeEndpoint(RequestAuth auth, AuthStore authStore
         {
             return new AuthorizeRequestInvalid("unsupported_response_type", "response_type must be 'code'.");
         }
-        if (AuthHttp.QueryValue(HttpContext, "code_challenge") is not { Length: >= 43 and <= 128 } codeChallenge)
+        if (AuthHttp.QueryValue(HttpContext, "code_challenge") is not { } codeChallenge || !CryptoService.IsValidS256Challenge(codeChallenge))
         {
-            return new AuthorizeRequestInvalid("invalid_request", "code_challenge must be a 43 to 128 character S256 challenge.");
+            return new AuthorizeRequestInvalid("invalid_request", "code_challenge must be a 43 character base64url S256 challenge.");
         }
         if (AuthHttp.QueryValue(HttpContext, "code_challenge_method") is not AuthStore.PkceMethod)
         {

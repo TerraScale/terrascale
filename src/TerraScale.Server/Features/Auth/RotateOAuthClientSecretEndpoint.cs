@@ -1,0 +1,48 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth;
+
+public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Post("/projects/{projectId}/oauth/clients/{clientId}/rotate-secret");
+        AuthenticateInHandler();
+        Tags("OAuth");
+        Produces<CreatedOAuthClientResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        AuthHttp.NoStore(HttpContext);
+        var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
+        var clientId = AuthHttp.RouteValue(HttpContext, "clientId");
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            OwnerSessionGranted => await RotateAsync(projectId, clientId, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> RotateAsync(string projectId, string clientId, CancellationToken cancellationToken)
+    {
+        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, cancellationToken);
+        return rotated switch
+        {
+            CreatedOAuthClientResponse response => Results.Json(response, ServerJson.Options),
+            OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
+            OAuthClientIsPublic pub => RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "public_client",
+                $"OAuth client '{pub.ClientId}' is public and has no secret to rotate."),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+}

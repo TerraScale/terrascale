@@ -1,0 +1,44 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth;
+
+public sealed class UpdateOAuthClientEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore) : Endpoint<UpdateOAuthClientRequest, IResult>
+{
+    public override void Configure()
+    {
+        Patch("/projects/{projectId}/oauth/clients/{clientId}");
+        AuthenticateInHandler();
+        Tags("OAuth");
+        Produces<OAuthClientInfo>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(UpdateOAuthClientRequest request, CancellationToken cancellationToken)
+    {
+        var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
+        var clientId = AuthHttp.RouteValue(HttpContext, "clientId");
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        return access switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            OwnerSessionGranted => await UpdateAsync(projectId, clientId, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> UpdateAsync(string projectId, string clientId, UpdateOAuthClientRequest request, CancellationToken cancellationToken)
+    {
+        var updated = await authStore.UpdateOAuthClientAsync(projectId, clientId, request, cancellationToken);
+        return updated switch
+        {
+            OAuthClientInfo client => Results.Json(client, ServerJson.Options),
+            OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
+            SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+}

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Server.Infrastructure;
@@ -38,7 +39,7 @@ public static class AuthHttp
         && !url.Any(char.IsControl);
 
     public static void AppendSessionCookie(HttpContext context, string token) =>
-        context.Response.Cookies.Append(RequestAuth.SessionCookieName, token, SessionCookieOptions(context, AuthStore.SessionLifetime));
+        context.Response.Cookies.Append(RequestAuth.SessionCookieName, token, SessionCookieOptions(context, SystemStore.SessionLifetime));
 
     public static void DeleteSessionCookie(HttpContext context) =>
         context.Response.Cookies.Delete(RequestAuth.SessionCookieName, SessionCookieOptions(context, maxAge: null));
@@ -57,12 +58,58 @@ public static class AuthHttp
     public static IResult OAuthError(int statusCode, string errorCode, string description) =>
         Results.Json(new OAuthErrorResponse(errorCode, description), ServerJson.Options, statusCode: statusCode);
 
+    public static string? SessionCookie(HttpContext context) =>
+        context.Request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var cookie) && cookie is { Length: > 0 } ? cookie : null;
+
+    public static async ValueTask RevokePriorSessionAsync(HttpContext context, SystemStore systemStore, string issuedToken, CancellationToken cancellationToken)
+    {
+        if (SessionCookie(context) is { } prior && !string.Equals(prior, issuedToken, StringComparison.Ordinal))
+        {
+            await systemStore.RevokeSessionAsync(prior, cancellationToken);
+        }
+    }
+
+    public static IResult Busy(HttpContext context, TimeSpan retryAfter)
+    {
+        SetRetryAfter(context, retryAfter);
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status503ServiceUnavailable,
+            "auth_busy",
+            "Authentication is temporarily saturated. Retry shortly.");
+    }
+
+    public static IResult Throttled(HttpContext context, TimeSpan retryAfter)
+    {
+        var seconds = SetRetryAfter(context, retryAfter);
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status429TooManyRequests,
+            "rate_limited",
+            $"Too many sign-in attempts for this account. Retry after {seconds} seconds.");
+    }
+
+    public static void NoStore(HttpContext context)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.Pragma = "no-cache";
+    }
+
+    private static long SetRetryAfter(HttpContext context, TimeSpan retryAfter)
+    {
+        var seconds = Math.Max(1L, (long)Math.Ceiling(retryAfter.TotalSeconds));
+        context.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+        return seconds;
+    }
+
+    private static bool UseSecureCookies(HttpContext context) =>
+        context.Request.IsHttps
+        || context.RequestServices.GetRequiredService<ServerConfig>().PublicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
     private static CookieOptions SessionCookieOptions(HttpContext context, TimeSpan? maxAge) =>
         new()
         {
             HttpOnly = true,
             SameSite = SameSiteMode.Lax,
-            Secure = context.Request.IsHttps,
+            Secure = UseSecureCookies(context),
             Path = "/",
             MaxAge = maxAge,
         };
@@ -72,7 +119,7 @@ public static class AuthHttp
         {
             HttpOnly = true,
             SameSite = SameSiteMode.Lax,
-            Secure = context.Request.IsHttps,
+            Secure = UseSecureCookies(context),
             Path = SocialStateCookiePath,
             MaxAge = maxAge,
         };

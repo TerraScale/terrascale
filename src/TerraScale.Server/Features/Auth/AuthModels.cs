@@ -45,7 +45,7 @@ public sealed record OAuthClientInfo(
 
 public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? ClientSecret);
 
-public sealed record OAuthClientListResponse(IReadOnlyList<OAuthClientInfo> Items);
+public sealed record OAuthClientListResponse(IReadOnlyList<OAuthClientInfo> Items, string? NextCursor = null);
 
 public sealed record OAuthTokenRequest(
     [property: JsonPropertyName("grant_type")] string? GrantType = null,
