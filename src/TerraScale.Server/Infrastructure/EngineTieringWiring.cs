@@ -205,7 +205,7 @@ public static class EngineTieringWiring
     private static Func<Task> BeginTieAdoption(ReplicationCoordinator coordinator, RestoreEpochInfo winner, string winnerNode, CancellationToken stopping)
     {
         coordinator.BeginTieAdoption(winner.DatabaseKey, new PendingTieWinner(winner.Epoch, winnerNode, winner.RestoredHlc));
-        return async () => await coordinator.AdoptRestoreTieWinnerAsync(winnerNode, winner.DatabaseKey, winner.Epoch, winner.RestoredHlc, stopping);
+        return async () => await coordinator.AdoptRestoreTieWinnerAsync(winnerNode, winner.DatabaseKey, winner.Epoch, winner.RestoredHlc, stopping, registerPending: false);
     }
 
     private static RestoreEpochInfo? ParseEpoch(string? payload)

@@ -1,3 +1,5 @@
+using TerraScale.Engine;
+
 namespace TerraScale.Server.Features.Replication;
 
 public readonly record struct PendingTieWinner(long Epoch, string RestoredByNode, long RestoredHlc);
@@ -87,6 +89,41 @@ public sealed partial class ReplicationCoordinator
         }
 
         return await AdoptPeerRestoreAsync(winner, databaseKey, pending.Epoch, locallyCold, cancellationToken, force: true);
+    }
+
+    private bool ShouldSkipRestoreAdoption(
+        RestoreEpochViewOutcome recheck,
+        string databaseKey,
+        string sourceNode,
+        long restoreEpoch,
+        bool force) => recheck switch
+    {
+        RestoreEpochView view => ShouldSkipForView(view, databaseKey, sourceNode, restoreEpoch, force),
+        StorageFailure => false,
+    };
+
+    private bool ShouldSkipForView(
+        RestoreEpochView view,
+        string databaseKey,
+        string sourceNode,
+        long restoreEpoch,
+        bool force)
+    {
+        var highestKnown = Math.Max(view.LocalApplied, view.Authoritative);
+        if (highestKnown > restoreEpoch)
+        {
+            SettleTieAdoption(databaseKey, sourceNode, highestKnown);
+            return true;
+        }
+
+        if (!force)
+        {
+            return view.LocalApplied >= restoreEpoch && !view.LocallyCold;
+        }
+
+        return PendingTieFor(databaseKey) is not { } pending
+            || pending.Epoch != restoreEpoch
+            || !string.Equals(pending.RestoredByNode, sourceNode, StringComparison.Ordinal);
     }
 
     private static bool Outranks(PendingTieWinner candidate, PendingTieWinner existing)

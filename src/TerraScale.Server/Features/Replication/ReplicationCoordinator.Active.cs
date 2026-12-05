@@ -211,16 +211,31 @@ public sealed partial class ReplicationCoordinator
         string databaseKey,
         long restoreEpoch,
         long restoredHlc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool registerPending = true)
     {
-        BeginTieAdoption(databaseKey, new PendingTieWinner(restoreEpoch, winnerNode, restoredHlc));
+        var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
+        var superseded = view switch
+        {
+            RestoreEpochView current => current.LocalApplied > restoreEpoch || current.Authoritative > restoreEpoch,
+            StorageFailure => false,
+        };
+        if (superseded)
+        {
+            return true;
+        }
+
+        if (registerPending)
+        {
+            BeginTieAdoption(databaseKey, new PendingTieWinner(restoreEpoch, winnerNode, restoredHlc));
+        }
+
         if (_discovery.Find(winnerNode) is not { } peer)
         {
             _active.RequestCatchUp(databaseKey);
             return false;
         }
 
-        var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
         var locallyCold = view switch
         {
             RestoreEpochView found => found.LocallyCold,
@@ -245,12 +260,7 @@ public sealed partial class ReplicationCoordinator
     {
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
         var recheck = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
-        var alreadyAdopted = !force && recheck switch
-        {
-            RestoreEpochView view => view.LocalApplied >= restoreEpoch && !view.LocallyCold,
-            StorageFailure => false,
-        };
-        if (alreadyAdopted)
+        if (ShouldSkipRestoreAdoption(recheck, databaseKey, peer.Node, restoreEpoch, force))
         {
             return true;
         }
