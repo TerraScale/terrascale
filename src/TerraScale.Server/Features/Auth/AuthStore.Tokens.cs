@@ -324,9 +324,26 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<RefreshTokenRevokeOutcome> RevokeFamilyByIdAsync(string familyId, CancellationToken cancellationToken)
+    public ValueTask<RefreshTokenRevokeOutcome> RevokeUserRefreshTokensAsync(string userId, CancellationToken cancellationToken) =>
+        RevokeAllMatchingAsync(new FilterNode(FilterOperator.And, Children: [Eq("user_id", userId), Eq("revoked", false)]), 0, cancellationToken);
+
+    private async ValueTask<RefreshTokenRevokeOutcome> RevokeAllMatchingAsync(FilterNode filter, int revokedSoFar, CancellationToken cancellationToken)
     {
-        var filter = new FilterNode(FilterOperator.And, Children: [Eq(FamilyIdField, familyId), Eq("revoked", false)]);
+        var batch = await RevokeMatchingAsync(filter, cancellationToken);
+        return batch switch
+        {
+            RefreshTokenRevoked { Revoked: >= MaxFamilyTokensRevoked } full =>
+                await RevokeAllMatchingAsync(filter, revokedSoFar + full.Revoked, cancellationToken),
+            RefreshTokenRevoked partial => new RefreshTokenRevoked(revokedSoFar + partial.Revoked),
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private ValueTask<RefreshTokenRevokeOutcome> RevokeFamilyByIdAsync(string familyId, CancellationToken cancellationToken) =>
+        RevokeMatchingAsync(new FilterNode(FilterOperator.And, Children: [Eq(FamilyIdField, familyId), Eq("revoked", false)]), cancellationToken);
+
+    private async ValueTask<RefreshTokenRevokeOutcome> RevokeMatchingAsync(FilterNode filter, CancellationToken cancellationToken)
+    {
         var family = await FindManyAsync(RefreshTokensCol, new QueryRequest(Where: filter, Limit: MaxFamilyTokensRevoked), cancellationToken);
         if (family is SystemStorageError familyFailure)
         {

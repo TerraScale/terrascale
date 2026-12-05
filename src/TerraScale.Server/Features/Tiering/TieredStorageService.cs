@@ -436,6 +436,12 @@ public sealed partial class TieredStorageService : IDisposable
             if (stopped is TierTombstoned)
             {
                 await EnqueuePurgeAsync(NodePrefix(NodeId, databaseKey), "tombstoned cold snapshot", cancellationToken);
+                var cleared = await _store.DeleteAsync(databaseKey, cancellationToken);
+                return cleared switch
+                {
+                    TierStateSaved => stopped,
+                    TierStorageFailure failure => new TierStorageFailure($"Clearing the tombstoned residency row failed: {failure.Message}"),
+                };
             }
 
             return stopped;

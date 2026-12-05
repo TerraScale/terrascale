@@ -24,11 +24,18 @@ public sealed partial class ReadinessProbe(
     DocumentEngine engine,
     IHostApplicationLifetime lifetime,
     ILogger<ReadinessProbe> logger,
+    TimeProvider timeProvider,
     S3HealthProbe? objectStorage = null)
 {
     public const long MinFreeBytes = 50L * 1024 * 1024;
 
     public const string ProbeFileName = ".ready-probe";
+
+    private static readonly TimeSpan WritableCacheWindow = TimeSpan.FromSeconds(1);
+
+    private readonly Lock _writableGate = new();
+
+    private long _writableUntilTimestamp;
 
     public async ValueTask<ReadyResult> CheckAsync(CancellationToken cancellationToken)
     {
@@ -91,15 +98,39 @@ public sealed partial class ReadinessProbe(
 
     private bool DataDirectoryWritable()
     {
-        var path = Path.Combine(config.DataDirectory, ProbeFileName);
+        var now = timeProvider.GetTimestamp();
+        lock (_writableGate)
+        {
+            if (_writableUntilTimestamp != 0 && now < _writableUntilTimestamp)
+            {
+                return true;
+            }
+        }
+
+        if (!ProbeWrite())
+        {
+            return false;
+        }
+
+        var until = now + (long)(WritableCacheWindow.TotalSeconds * timeProvider.TimestampFrequency);
+        lock (_writableGate)
+        {
+            _writableUntilTimestamp = Math.Max(_writableUntilTimestamp, until);
+        }
+
+        return true;
+    }
+
+    private bool ProbeWrite()
+    {
+        var path = Path.Combine(config.DataDirectory, $"{ProbeFileName}.{Guid.NewGuid():N}.tmp");
         try
         {
-            using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.WriteThrough))
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.WriteThrough))
             {
                 stream.WriteByte(1);
             }
 
-            File.Delete(path);
             return true;
         }
         catch (IOException ex)
@@ -111,6 +142,24 @@ public sealed partial class ReadinessProbe(
         {
             LogSystemUnavailable(logger, ex.Message);
             return false;
+        }
+        finally
+        {
+            DeleteQuietly(path);
+        }
+    }
+
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 

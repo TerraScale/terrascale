@@ -27,6 +27,10 @@ public readonly union CreateCheckoutSessionOutcome(CheckoutSessionResponse, Stri
 
 public readonly union CreatePortalSessionOutcome(PortalSessionResponse, StripeNotConfigured, StripeApiFailure);
 
+public readonly record struct SubscriptionCancelled(string SubscriptionId, string Status);
+
+public readonly union CancelSubscriptionOutcome(SubscriptionCancelled, StripeNotConfigured, StripeApiFailure);
+
 public readonly union VerifyWebhookOutcome(VerifiedStripeEvent, StripeNotConfigured, StripeInvalidSignature);
 
 public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider)
@@ -163,6 +167,41 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
             return session.Url is { Length: > 0 } url
                 ? new PortalSessionResponse(url)
                 : new StripeApiFailure("Stripe returned a portal session without a URL.");
+        }
+        catch (StripeException ex)
+        {
+            return ToApiFailure(ex);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new StripeApiFailure("Stripe request timed out.");
+        }
+    }
+
+    public async ValueTask<CancelSubscriptionOutcome> CancelSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken)
+    {
+        if (_client is not { } client)
+        {
+            return new StripeNotConfigured("Stripe billing is not configured.");
+        }
+
+        var service = new SubscriptionService(client);
+        try
+        {
+            var cancelled = await service.CancelAsync(
+                subscriptionId,
+                new SubscriptionCancelOptions(),
+                new RequestOptions { IdempotencyKey = $"ts-cancel-{subscriptionId}" },
+                cancellationToken);
+            return new SubscriptionCancelled(cancelled.Id, cancelled.Status ?? "canceled");
+        }
+        catch (StripeException ex) when (ex.StripeError is { Code: "resource_missing" })
+        {
+            return new SubscriptionCancelled(subscriptionId, "canceled");
         }
         catch (StripeException ex)
         {

@@ -147,10 +147,17 @@ public sealed partial class BackupService
             .OrderByDescending(static b => b.CreatedAt)
             .ToList();
         var pruned = 0;
-        for (var i = 0; i < scheduled.Count; i++)
+        var completedRank = 0;
+        foreach (var backup in scheduled)
         {
-            var backup = scheduled[i];
-            var expired = backup.Status == BackupStatus.Failed || i >= keep || backup.CreatedAt < cutoff;
+            var completed = backup.Status == BackupStatus.Completed;
+            var expired = backup.Status == BackupStatus.Failed
+                || (completed && (completedRank >= keep || backup.CreatedAt < cutoff));
+            if (completed)
+            {
+                completedRank++;
+            }
+
             if (!expired)
             {
                 continue;

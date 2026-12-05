@@ -48,7 +48,8 @@ public static class RequestBodyLimits
     public const long StripeWebhookBytes = 256L * 1024;
     public const long UploadOverheadBytes = 1L * 1024 * 1024;
 
-    public static long UploadBytes(long maxObjectBytes) => maxObjectBytes + UploadOverheadBytes;
+    public static long UploadBytes(long maxObjectBytes) =>
+        maxObjectBytes >= long.MaxValue - UploadOverheadBytes ? long.MaxValue : Math.Max(0, maxObjectBytes) + UploadOverheadBytes;
 
     public static long For(HttpRequest request, long maxObjectBytes)
     {
@@ -86,11 +87,11 @@ public static class RequestBodyLimits
         var segments = path.Split('/', 6, StringSplitOptions.None);
         return segments.Length == 6
             && segments[0].Length == 0
-            && string.Equals(segments[1], "projects", StringComparison.Ordinal)
+            && string.Equals(segments[1], "projects", StringComparison.OrdinalIgnoreCase)
             && segments[2].Length > 0
-            && string.Equals(segments[3], "buckets", StringComparison.Ordinal)
+            && string.Equals(segments[3], "buckets", StringComparison.OrdinalIgnoreCase)
             && segments[4].Length > 0
-            && segments[5].StartsWith("objects/", StringComparison.Ordinal);
+            && segments[5].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool StartsWith(string path, string prefix) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);

@@ -118,7 +118,7 @@ internal static partial class OpLogApplier
 
         if (field.OnDelete == OnDeleteAction.Restrict && IncomingWins(entry, parent))
         {
-            return await ResurrectParentAsync(conn, tx, schemas, parentSchema, parentId, snapshot, now, cancellationToken).ConfigureAwait(false);
+            return await ResurrectParentAsync(conn, tx, schemas, parentSchema, entry, parent, parentId, snapshot, now, cancellationToken).ConfigureAwait(false);
         }
 
         return await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false);
@@ -166,6 +166,8 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition parentSchema,
+        OpLogEntry entry,
+        DocVersionRecord parent,
         string parentId,
         DocumentSnapshotPayload childSnapshot,
         string now,
@@ -211,16 +213,30 @@ internal static partial class OpLogApplier
             {
                 SqliteBusy b => (ApplyRemoteOpOutcome)new StorageFailure(b.Detail),
                 SqliteStorageFailure f => (ApplyRemoteOpOutcome)new StorageFailure(f.Detail),
-                IReadOnlyList<OpLogEntry> => (ApplyRemoteOpOutcome)new RemoteOpDeferred(string.Empty, "Deleted parent has no snapshot to restore."),
+                IReadOnlyList<OpLogEntry> => (ApplyRemoteOpOutcome)new RemoteOpDeferred(entry.OpId, "Deleted parent has no snapshot to restore."),
             };
         }
 
         var restored = await WriteSnapshotAsync(conn, tx, schemas, parentSchema, candidate, parentSnapshot, now, 1, cancellationToken).ConfigureAwait(false);
-        if (restored is not RemoteOpApplied)
+        return restored switch
         {
-            return restored;
-        }
+            RemoteOpApplied => await SupersedeParentDeletesAsync(conn, tx, parentSchema, parentId, childSnapshot, cancellationToken).ConfigureAwait(false),
+            RemoteOpSuperseded => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpInvalid => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpDuplicate => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpDeferred deferred => (ApplyRemoteOpOutcome)new RemoteOpDeferred(entry.OpId, deferred.Reason),
+            StorageFailure failure => (ApplyRemoteOpOutcome)failure,
+        };
+    }
 
+    private static async ValueTask<OrphanSettlement> SupersedeParentDeletesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition parentSchema,
+        string parentId,
+        DocumentSnapshotPayload childSnapshot,
+        CancellationToken cancellationToken)
+    {
         var superseded = await SqliteAdapter.ExecuteAsync(
             conn,
             tx,

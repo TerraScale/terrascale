@@ -3,7 +3,8 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<ChangePasswordRequest, IResult>
+public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore)
+    : Endpoint<ChangePasswordRequest, IResult>
 {
     public override void Configure()
     {
@@ -14,6 +15,7 @@ public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemS
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
@@ -25,11 +27,21 @@ public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemS
         var changed = await systemStore.ChangePasswordAsync(user.UserId, RequestAuth.ExtractToken(HttpContext), request, cancellationToken);
         return changed switch
         {
-            PasswordChangedResponse response => Results.Json(response, ServerJson.Options),
+            PasswordChangedResponse response => await RevokeRefreshTokensAsync(user.UserId, response, cancellationToken),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             WrongPassword wrong => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "invalid_credentials", wrong.Message),
             AuthBusy busy => AuthHttp.Busy(HttpContext, busy.RetryAfter),
             UserNotFound => AccountAccess.UserGone(),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> RevokeRefreshTokensAsync(string userId, PasswordChangedResponse response, CancellationToken cancellationToken)
+    {
+        var revoked = await authStore.RevokeUserRefreshTokensAsync(userId, cancellationToken);
+        return revoked switch
+        {
+            RefreshTokenRevoked => Results.Json(response, ServerJson.Options),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

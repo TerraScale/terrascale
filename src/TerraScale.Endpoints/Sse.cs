@@ -6,10 +6,10 @@ namespace TerraScale.Endpoints;
 
 public static class Sse
 {
-    public static IResult Stream(Func<SseClient, CancellationToken, Task> handler)
+    public static IResult Stream(Func<SseClient, CancellationToken, Task> handler, bool cancelOnShutdown = true)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        return new SseResult(handler);
+        return new SseResult(handler, cancelOnShutdown);
     }
 }
 
@@ -176,13 +176,15 @@ public sealed class SseClient : IDisposable
     private static bool ContainsLineBreak(string value) => value.Contains('\n') || value.Contains('\r');
 }
 
-internal sealed class SseResult(Func<SseClient, CancellationToken, Task> handler) : IResult
+internal sealed class SseResult(Func<SseClient, CancellationToken, Task> handler, bool cancelOnShutdown = true) : IResult
 {
     public async Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         var response = httpContext.Response;
-        var stopping = httpContext.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+        var stopping = cancelOnShutdown
+            ? httpContext.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None
+            : CancellationToken.None;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(httpContext.RequestAborted, stopping);
         var cancellationToken = linked.Token;
         response.ContentType = "text/event-stream";

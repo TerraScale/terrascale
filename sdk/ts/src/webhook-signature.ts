@@ -55,6 +55,9 @@ export async function verifyWebhookSignature(
   payload: WebhookPayload,
   options?: VerifyWebhookOptions,
 ): Promise<SdkResult<VerifiedWebhookSignature>> {
+  if (typeof secret !== 'string' || secret.length === 0) {
+    return fail(createSdkError('invalid', 'missing_secret', 'A non-empty webhook signing secret is required.'));
+  }
   if (signatureHeader === null || signatureHeader === undefined || signatureHeader.trim() === '') {
     return fail(createSdkError('invalid', 'signature_missing', 'The X-TerraScale-Signature header is missing.'));
   }

@@ -17,7 +17,7 @@ public sealed record RealtimeEventFeed(Func<SseClient, CancellationToken, Task> 
         addProduces(typeof(RealtimeChangePayload), StatusCodes.Status200OK, "text/event-stream");
     }
 
-    public Task ExecuteAsync(HttpContext httpContext) => Sse.Stream(Handler).ExecuteAsync(httpContext);
+    public Task ExecuteAsync(HttpContext httpContext) => Sse.Stream(Handler, cancelOnShutdown: false).ExecuteAsync(httpContext);
 }
 
 public readonly union CollectionEventsResult(

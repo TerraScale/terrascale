@@ -12,6 +12,7 @@ using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
@@ -64,6 +65,13 @@ builder.Services.AddSingleton<OidcKeyService>();
 builder.Services.AddSingleton<SocialAuthAdapter>();
 builder.Services.AddSingleton<BillingStore>();
 builder.Services.AddSingleton<StripeAdapter>();
+builder.Services.AddSingleton(sp => new ReadinessProbe(
+    sp.GetRequiredService<ServerConfig>(),
+    sp.GetRequiredService<DocumentEngine>(),
+    sp.GetRequiredService<IHostApplicationLifetime>(),
+    sp.GetRequiredService<ILogger<ReadinessProbe>>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetService<S3HealthProbe>()));
 
 builder.Services.AddHttpClient();
 builder.Services.AddTerraScaleObjectStorage();

@@ -156,7 +156,7 @@ public sealed class TerraScaleClient : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero);
         var client = options.HttpMessageHandler is { } handler
             ? new HttpClient(handler, options.DisposeHandler) { Timeout = options.Timeout }
-            : new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = PooledConnectionLifetime }, disposeHandler: true) { Timeout = options.Timeout };
+            : new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = PooledConnectionLifetime, UseCookies = false }, disposeHandler: true) { Timeout = options.Timeout };
         return new SdkHttpLease(client, ownsHttpClient: true);
     }
 

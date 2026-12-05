@@ -19,6 +19,8 @@ public sealed class RealtimeStreamSession(
 {
     private const int CatchupPage = 1_000;
 
+    private static readonly TimeSpan TerminalFlushTimeout = TimeSpan.FromSeconds(2);
+
     private readonly HashSet<long> _caughtUp = [];
     private string? _lastEventId;
     private long _epoch;
@@ -196,7 +198,17 @@ public sealed class RealtimeStreamSession(
         {
             var json = JsonSerializer.Serialize(new RealtimeTerminationPayload(termination.Reason, _lastEventId), ServerJson.Options);
             TimeSpan? retry = string.Equals(termination.EventType, RealtimeEventTypes.Shutdown, StringComparison.Ordinal) ? hub.Config.ShutdownRetry : null;
-            await sse.SendEventAsync(termination.EventType, [json], retry: retry, cancellationToken: cancellationToken);
+            using var flushDeadline = new CancellationTokenSource(TerminalFlushTimeout, timeProvider);
+            using var flush = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, flushDeadline.Token);
+            try
+            {
+                await sse.SendEventAsync(termination.EventType, [json], retry: retry, cancellationToken: flush.Token);
+            }
+            catch (OperationCanceledException) when (flushDeadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
             return;
         }
 

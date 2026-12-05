@@ -50,6 +50,45 @@ public sealed partial class DocumentEngine
         };
     }
 
+    private async ValueTask<OpenExistingOutcome> OpenExistingLockedAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new DatabaseAbsent(databaseKey);
+        }
+
+        var hydrated = false;
+        if (!DatabaseExists(databaseKey))
+        {
+            if (Volatile.Read(ref _coldHydrator) is not { } hydrator)
+            {
+                return new DatabaseAbsent(databaseKey);
+            }
+
+            var outcome = await HydrateLockedAsync(databaseKey, DatabasePath(databaseKey), hydrator, cancellationToken).ConfigureAwait(false);
+            var stop = outcome switch
+            {
+                DbHydrated => (OpenExistingOutcome?)null,
+                DbNotInColdStore => new DatabaseAbsent(databaseKey),
+                StorageFailure f => new SqliteStorageFailure($"Cold database '{databaseKey}' could not be hydrated: {f.Detail}"),
+            };
+            if (stop is { } stopped)
+            {
+                return stopped;
+            }
+
+            hydrated = true;
+        }
+
+        var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken, hydratedHint: hydrated).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => conn,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
     private async ValueTask<T> RunReadAsync<T>(
         SqliteConnection conn,
         Func<ReadScope, ValueTask<T>> body,

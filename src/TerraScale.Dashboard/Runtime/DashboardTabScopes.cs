@@ -57,6 +57,37 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         };
     }
 
+    public ValueTask<DatastarResponse> RespondStreamAsync(
+        HttpContext context,
+        string tabKey,
+        Func<DashboardTabScope, ValueTask<DatastarResponse>> onScope,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(onScope);
+        return RespondAsync(context, tabKey, scope => AuthorizeStreamAsync(context, scope, onScope, cancellationToken), cancellationToken);
+    }
+
+    private static async ValueTask<DatastarResponse> AuthorizeStreamAsync(
+        HttpContext context,
+        DashboardTabScope scope,
+        Func<DashboardTabScope, ValueTask<DatastarResponse>> onScope,
+        CancellationToken cancellationToken)
+    {
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            return await onScope(scope);
+        }
+
+        var found = await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken);
+        return found switch
+        {
+            ProjectInfo => await onScope(scope),
+            ApiFailure when !scope.Tab.ProjectScoped && DashboardUrls.Query(context, ProjectQuery).Length == 0 => await onScope(scope with { ProjectId = null }),
+            ApiFailure => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
+        };
+    }
+
     public static string? ProjectIdOf(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

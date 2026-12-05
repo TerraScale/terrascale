@@ -37,7 +37,9 @@ public sealed class OpenIdConfigurationEndpoint(ServerConfig config) : EndpointW
             ClientAuthMethods,
             GrantTypes,
             CodeChallengeMethods,
-            Claims);
+            Claims,
+            $"{baseUrl}/oauth/revoke",
+            ClientAuthMethods);
         return ValueTask.FromResult(Results.Json(document, ServerJson.Options));
     }
 }

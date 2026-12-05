@@ -30,7 +30,7 @@ public sealed class HealthStreamEndpoint(DashboardTabScopes scopes, DashboardLiv
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, HealthView.Key, scope => ValueTask.FromResult(live.Periodic(
+        scopes.RespondStreamAsync(HttpContext, HealthView.Key, scope => ValueTask.FromResult(live.Periodic(
             HealthView.Interval,
             (writer, _, ct) => HealthView.RenderAsync(writer, scope, options, timeProvider.GetUtcNow(), ct))), cancellationToken);
 }

@@ -82,7 +82,7 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
         }
 
         var path = request.Path.Value;
-        if (path is null || !path.StartsWith(ProjectsPrefix, StringComparison.Ordinal))
+        if (path is null || !path.StartsWith(ProjectsPrefix, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -116,7 +116,7 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
     }
 
     private static bool IsNonBillableSegment(ReadOnlySpan<char> resource, string segment) =>
-        resource.StartsWith(segment, StringComparison.Ordinal)
+        resource.StartsWith(segment, StringComparison.OrdinalIgnoreCase)
         && (resource.Length == segment.Length || resource[segment.Length] == '/');
 
     private static bool IsStorageWriteRequest(HttpRequest request)
@@ -126,17 +126,18 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
             return false;
         }
 
-        var path = request.Path.Value ?? string.Empty;
-        if (!path.Contains("/databases/", StringComparison.Ordinal))
+        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        if (!path.Contains("/databases/", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        return !path.EndsWith("/query", StringComparison.Ordinal)
-            && !path.EndsWith("/search", StringComparison.Ordinal)
-            && !path.EndsWith("/aggregate", StringComparison.Ordinal)
-            && !path.EndsWith("/evict", StringComparison.Ordinal)
-            && !path.EndsWith("/hydrate", StringComparison.Ordinal);
+        return !path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/evict", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/hydrate", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/bulk/delete", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool HasCredentials(HttpRequest request) =>

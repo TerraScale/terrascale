@@ -8,7 +8,7 @@ import { registerUser } from "./oauth.ts";
 
 const stripeId = (prefix: string): string => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 
-const subscriptionEvent = (type: string, userId: string, status: string, subscriptionId: string, customerId: string, planSlug: string): string =>
+export const subscriptionEvent = (type: string, userId: string, status: string, subscriptionId: string, customerId: string, planSlug: string): string =>
   JSON.stringify({
     id: stripeId("evt"),
     object: "event",
@@ -29,7 +29,7 @@ const subscriptionEvent = (type: string, userId: string, status: string, subscri
     },
   });
 
-const checkoutEvent = (userId: string, paymentStatus: string, subscriptionId = stripeId("sub"), customerId = stripeId("cus")): string =>
+export const checkoutEvent = (userId: string, paymentStatus: string, subscriptionId = stripeId("sub"), customerId = stripeId("cus")): string =>
   JSON.stringify({
     id: `evt_${randomUUID().replaceAll("-", "")}`,
     object: "event",
@@ -53,7 +53,7 @@ const checkoutEvent = (userId: string, paymentStatus: string, subscriptionId = s
     },
   });
 
-const signature = (payload: string): string => {
+export const signature = (payload: string): string => {
   const timestamp = Math.floor(Date.now() / 1000);
   const digest = createHmac("sha256", serverLimits.stripeWebhookSecret).update(`${timestamp}.${payload}`).digest("hex");
   return `t=${timestamp},v1=${digest}`;

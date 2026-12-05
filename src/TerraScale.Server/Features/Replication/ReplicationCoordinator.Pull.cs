@@ -94,6 +94,12 @@ public sealed partial class ReplicationCoordinator
             return PullStep.Stopped(since);
         }
 
+        if (current.PendingTieBreak)
+        {
+            await RetryPendingTieAsync(peer, databaseKey, current.LocallyCold, cancellationToken);
+            return PullStep.Stopped(since);
+        }
+
         var authoritative = response.Exists == true;
         if (response.Entries.Count == 0)
         {

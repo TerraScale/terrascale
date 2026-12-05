@@ -1,17 +1,10 @@
 using Microsoft.Net.Http.Headers;
 using TerraScale.Endpoints;
-using TerraScale.Engine;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Health;
 
-public sealed class ReadyEndpoint(
-    ServerConfig config,
-    DocumentEngine engine,
-    IHostApplicationLifetime lifetime,
-    ILogger<ReadinessProbe> logger,
-    IServiceProvider services) : EndpointWithoutRequest<IResult>
+public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -25,7 +18,6 @@ public sealed class ReadyEndpoint(
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers[HeaderNames.CacheControl] = "no-store";
-        var probe = new ReadinessProbe(config, engine, lifetime, logger, services.GetService<S3HealthProbe>());
         var result = await probe.CheckAsync(cancellationToken);
         return result switch
         {

@@ -1,9 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore, StripeAdapter stripe)
+    : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -14,10 +16,39 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore) 
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
+        Produces<ApiError>(StatusCodes.Status502BadGateway);
     }
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        AccountAccess.WithUserAsync(auth, HttpContext, user => DeleteAsync(user, cancellationToken), cancellationToken);
+        AccountAccess.WithUserAsync(auth, HttpContext, user => SettleBillingAsync(user, cancellationToken), cancellationToken);
+
+    private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
+    {
+        var subscription = await billingStore.GetSubscriptionAsync(user.UserId, cancellationToken);
+        return subscription switch
+        {
+            SubscriptionInfo { StripeSubscriptionId: { Length: > 0 } subscriptionId } info when BillingStore.HoldsBillableSubscription(info) =>
+                await CancelThenDeleteAsync(user, subscriptionId, cancellationToken),
+            SubscriptionInfo => await DeleteAsync(user, cancellationToken),
+            BillingNotFound => await DeleteAsync(user, cancellationToken),
+            BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> CancelThenDeleteAsync(AuthenticatedUser user, string subscriptionId, CancellationToken cancellationToken)
+    {
+        var cancelled = await stripe.CancelSubscriptionAsync(subscriptionId, cancellationToken);
+        return cancelled switch
+        {
+            SubscriptionCancelled => await DeleteAsync(user, cancellationToken),
+            StripeNotConfigured => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "subscription_active",
+                "Cancel your active subscription before deleting your account."),
+            StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", f.Message),
+        };
+    }
 
     private async ValueTask<IResult> DeleteAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {

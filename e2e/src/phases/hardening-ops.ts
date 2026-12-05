@@ -3,6 +3,7 @@ import type { Step } from "../runner.ts";
 import { accountLifecycleSteps, paginationBillingSteps, projectKeySteps } from "./hardening-account.ts";
 import { realtimeScopeSteps, tieringDiscoverySteps, webhookSteps } from "./hardening-events.ts";
 import { filesHttpSteps, limitsHeadersSteps } from "./hardening-files.ts";
+import { signoffSteps } from "./hardening-signoff.ts";
 
 export async function hardeningOpsPhase(ctx: Context, step: Step): Promise<void> {
   await webhookSteps(ctx.http, step);
@@ -13,4 +14,5 @@ export async function hardeningOpsPhase(ctx: Context, step: Step): Promise<void>
   await accountLifecycleSteps(ctx.http, step);
   await projectKeySteps(ctx.http, step);
   await paginationBillingSteps(ctx.http, step);
+  await signoffSteps(ctx, step);
 }

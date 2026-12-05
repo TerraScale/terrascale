@@ -29,7 +29,7 @@ public sealed class KeysStreamEndpoint(DashboardTabScopes scopes, DashboardLiveF
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, KeysView.Key, scope => ValueTask.FromResult(live.Stream(
+        scopes.RespondStreamAsync(HttpContext, KeysView.Key, scope => ValueTask.FromResult(live.Stream(
             scope,
             (writer, trigger, ct) => KeysView.RenderAsync(writer, scope, trigger, timeProvider.GetUtcNow(), ct),
             KeysView.Relevant)), cancellationToken);

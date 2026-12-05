@@ -35,7 +35,7 @@ public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, Dashboard
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, AnalyticsView.Key, scope =>
+        scopes.RespondStreamAsync(HttpContext, AnalyticsView.Key, scope =>
         {
             var view = WorkspaceView.FromRequest(HttpContext, AnalyticsView.Key);
             return ValueTask.FromResult(live.Stream(

@@ -14,6 +14,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         Produces<ProjectListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -22,6 +23,10 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         return caller switch
         {
             AuthenticatedUser user => await ListForOwnerAsync(user.UserId, CursorPagination.Parse(HttpContext.Request), cancellationToken),
+            AuthenticatedApiKey key when !key.Scopes.HasFlag(ApiKeyScopes.Read) => RequestAuth.ErrorResult(
+                StatusCodes.Status403Forbidden,
+                "insufficient_scope",
+                $"This API key lacks the '{ApiKeyScopePolicy.Describe(ApiKeyScopes.Read)}' scope required for this operation."),
             AuthenticatedApiKey key => await SingleProjectForKeyAsync(key.ProjectId, cancellationToken),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
         };

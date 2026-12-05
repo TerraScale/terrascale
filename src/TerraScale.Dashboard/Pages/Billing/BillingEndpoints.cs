@@ -31,7 +31,7 @@ public sealed class BillingStreamEndpoint(DashboardTabScopes scopes, DashboardLi
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, BillingView.Key, scope =>
+        scopes.RespondStreamAsync(HttpContext, BillingView.Key, scope =>
         {
             var checkout = BillingView.CheckoutOf(HttpContext);
             return ValueTask.FromResult(live.Stream(

@@ -106,10 +106,10 @@ public sealed class RequestMetricsMiddleware(
             return false;
         }
 
-        var path = request.Path.Value ?? string.Empty;
-        return path.EndsWith("/query", StringComparison.Ordinal)
-            || path.EndsWith("/search", StringComparison.Ordinal)
-            || path.EndsWith("/aggregate", StringComparison.Ordinal);
+        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        return path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async ValueTask CompleteQuietlyAsync(CountingResponseBodyFeature feature, bool streaming)
@@ -140,8 +140,8 @@ public sealed class RequestMetricsMiddleware(
             return true;
         }
 
-        var path = request.Path.Value ?? string.Empty;
-        if (path.EndsWith("/events", StringComparison.Ordinal) || path.EndsWith("/stream", StringComparison.Ordinal))
+        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        if (path.EndsWith("/events", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -206,7 +206,7 @@ public readonly record struct MetricsRoute(string ProjectId, string? Database, s
     {
         route = default;
         var value = path.Value;
-        if (value is null || !value.StartsWith("/projects/", StringComparison.Ordinal))
+        if (value is null || !value.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -227,7 +227,7 @@ public readonly record struct MetricsRoute(string ProjectId, string? Database, s
 
         var group = EndpointGroups.Classify(span, ranges[..count]);
         string? database = null;
-        if (count >= 4 && span[ranges[2]].SequenceEqual("databases"))
+        if (count >= 4 && span[ranges[2]].Equals("databases", StringComparison.OrdinalIgnoreCase))
         {
             var name = span[ranges[3]].ToString();
             database = Identifiers.IsValidName(name) ? name : null;
@@ -274,7 +274,7 @@ public static class EndpointGroups
         }
 
         var section = path[segments[2]];
-        if (section.SequenceEqual("databases"))
+        if (section.Equals("databases", StringComparison.OrdinalIgnoreCase))
         {
             return ClassifyDatabase(path, segments);
         }
@@ -300,7 +300,7 @@ public static class EndpointGroups
         }
 
         var sub = path[segments[4]];
-        if (sub.SequenceEqual("collections"))
+        if (sub.Equals("collections", StringComparison.OrdinalIgnoreCase))
         {
             return segments.Length < 7 ? Collections : ClassifyCollection(path[segments[6]]);
         }
@@ -322,5 +322,5 @@ public static class EndpointGroups
             ?? Collections;
 
     private static string? Match(ReadOnlySpan<char> segment, string first, string second, string group) =>
-        segment.SequenceEqual(first) || segment.SequenceEqual(second) ? group : null;
+        segment.Equals(first, StringComparison.OrdinalIgnoreCase) || segment.Equals(second, StringComparison.OrdinalIgnoreCase) ? group : null;
 }

@@ -81,15 +81,16 @@ public sealed partial class DocumentEngine
         BulkApply apply,
         CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidName(collectionName) || !DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidName(collectionName))
         {
             return new CollectionNotFound(collectionName ?? string.Empty);
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunBulkOnConnectionAsync(conn, databaseKey, collectionName, where, apply, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

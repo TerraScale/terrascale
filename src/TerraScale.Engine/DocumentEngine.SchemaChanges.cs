@@ -19,15 +19,11 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure("Invalid collection or field name.");
         }
 
-        if (!DatabaseExists(databaseKey))
-        {
-            return new CollectionNotFound(collectionName);
-        }
-
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName, (schemas, schema) => PlanDropField(schemas, schema, fieldName), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -45,15 +41,11 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure("Invalid collection or relation name.");
         }
 
-        if (!DatabaseExists(databaseKey))
-        {
-            return new CollectionNotFound(collectionName);
-        }
-
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName, (_, schema) => PlanDropRelation(schema, relationName), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -65,14 +57,15 @@ public sealed partial class DocumentEngine
         string collectionName,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidName(collectionName) || !DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidName(collectionName))
         {
             return new CollectionNotFound(collectionName ?? string.Empty);
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunListIndexesAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

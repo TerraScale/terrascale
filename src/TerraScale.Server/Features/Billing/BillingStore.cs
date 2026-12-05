@@ -92,6 +92,21 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
         };
     }
 
+    public async ValueTask<SubscriptionOutcome> GetSubscriptionAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => ToSubscriptionInfo(doc),
+            BillingNotFound nf => nf,
+            BillingStorageError s => s,
+        };
+    }
+
+    public static bool HoldsBillableSubscription(SubscriptionInfo info) =>
+        info.StripeSubscriptionId is { Length: > 0 }
+        && info.Status is ActiveStatus or TrialingStatus or PastDueStatus;
+
     public async ValueTask<SubscriptionOutcome> SetStripeCustomerIdAsync(
         string userId,
         string stripeCustomerId,

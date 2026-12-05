@@ -68,15 +68,11 @@ public sealed partial class DocumentEngine
             return invalid;
         }
 
-        if (!DatabaseExists(databaseKey))
-        {
-            return new CollectionNotFound(collectionName);
-        }
-
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunConditionalUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, expected, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -101,15 +97,11 @@ public sealed partial class DocumentEngine
             return invalid;
         }
 
-        if (!DatabaseExists(databaseKey))
-        {
-            return new CollectionNotFound(collectionName);
-        }
-
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunConditionalDeleteAsync(conn, databaseKey, collectionName, id, expected, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

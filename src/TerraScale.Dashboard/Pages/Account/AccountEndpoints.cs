@@ -67,8 +67,8 @@ public sealed class AccountPasswordEndpoint(DashboardTabScopes scopes, TimeProvi
         WorkspaceView view,
         CancellationToken cancellationToken)
     {
-        var current = form["current"];
-        var password = form["password"];
+        var current = form.Raw("current");
+        var password = form.Raw("password");
         if (current.Length == 0)
         {
             return WorkspaceResponses.Invalid("Enter your current password.");
@@ -79,7 +79,7 @@ public sealed class AccountPasswordEndpoint(DashboardTabScopes scopes, TimeProvi
             return WorkspaceResponses.Invalid($"New passwords use {AccountView.MinPasswordLength} to {AccountView.MaxPasswordLength} characters.");
         }
 
-        if (!string.Equals(password, form["confirm"], StringComparison.Ordinal))
+        if (!string.Equals(password, form.Raw("confirm"), StringComparison.Ordinal))
         {
             return WorkspaceResponses.Invalid("The new password and its confirmation do not match.");
         }

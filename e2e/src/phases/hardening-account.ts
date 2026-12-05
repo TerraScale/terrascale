@@ -54,6 +54,7 @@ export async function accountLifecycleSteps(http: HttpClient, step: Step): Promi
   };
   let primary = "";
   let password = "";
+  let oauthClientId = "";
   const newPassword = "even-better-horse-battery-staple";
 
   await step("account: PATCH /auth/me renames the user and rejects an empty name", async () => {
@@ -86,6 +87,7 @@ export async function accountLifecycleSteps(http: HttpClient, step: Step): Promi
     const projectId = await createProject(http, primary, "revoke_proj");
     const client = expectJson(await http.post(`/projects/${projectId}/oauth/clients`, { name: "Revoke App", redirectUris: [redirectUri] }, { token: primary }), 201, "POST oauth client");
     const clientId = str(obj(client["client"], "client")["clientId"], "clientId");
+    oauthClientId = clientId;
     const refresh = await refreshTokenFor(http, me(), primary, clientId);
     const xff = { headers: { "x-forwarded-for": me().address } };
     const revoked = expectJson(await http.form("/oauth/revoke", { token: refresh, token_type_hint: "refresh_token", client_id: clientId }, xff), 200, "POST /oauth/revoke");
@@ -97,7 +99,7 @@ export async function accountLifecycleSteps(http: HttpClient, step: Step): Promi
     equal(expectJson(await http.form("/oauth/revoke", { token: refresh, token_type_hint: "id_token", client_id: clientId }, xff), 400, "revoke bad hint")["error"], "unsupported_token_type", "bad hint error");
   });
 
-  await step("account: POST /auth/password rejects a wrong current password, revokes other sessions and swaps credentials", async () => {
+  await step("account: POST /auth/password rejects a wrong current password, revokes other sessions and refresh tokens, and swaps credentials", async () => {
     expectError(
       await http.post("/auth/password", { currentPassword: "wrong-password-entirely", newPassword }, { token: primary, headers: { "x-forwarded-for": me().address } }),
       403,
@@ -105,6 +107,7 @@ export async function accountLifecycleSteps(http: HttpClient, step: Step): Promi
       "POST /auth/password wrong current",
     );
     const other = await loginToken(http, me(), password, "pre-change login");
+    const stolenRefresh = await refreshTokenFor(http, me(), primary, oauthClientId);
     const changed = expectJson(
       await http.post("/auth/password", { currentPassword: password, newPassword }, { token: primary, headers: { "x-forwarded-for": me().address } }),
       200,
@@ -113,6 +116,8 @@ export async function accountLifecycleSteps(http: HttpClient, step: Step): Promi
     equal(changed["changed"], true, "password changed");
     ok(num(changed["revokedSessions"], "revokedSessions") >= 1, "password change must revoke other sessions");
     expectStatus(await http.get("/auth/me", { token: other }), 401, "old session after password change");
+    const replay = await http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: stolenRefresh, client_id: oauthClientId }, { headers: { "x-forwarded-for": me().address } });
+    equal(expectJson(replay, 400, "refresh after password change")["error"], "invalid_grant", "refresh token revoked by password change");
     expectError(await login(http, me(), password), 401, "invalid_credentials", "login with old password");
     primary = await loginToken(http, me(), newPassword, "login with new password");
     password = newPassword;

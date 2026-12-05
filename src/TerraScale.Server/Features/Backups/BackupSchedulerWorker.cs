@@ -33,15 +33,27 @@ public sealed partial class BackupSchedulerWorker(
             using var timer = new PeriodicTimer(config.ScheduleInterval, timeProvider);
             do
             {
-                if (IsScheduleOwner())
-                {
-                    await backups.RunScheduledBackupsAsync(stoppingToken);
-                }
+                await RunTickAsync(stoppingToken);
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+    }
+
+    private async ValueTask RunTickAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            if (IsScheduleOwner())
+            {
+                await backups.RunScheduledBackupsAsync(stoppingToken);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogTickFailed(logger, ex);
         }
     }
 
@@ -66,4 +78,7 @@ public sealed partial class BackupSchedulerWorker(
 
     [LoggerMessage(EventId = 7525, Level = LogLevel.Information, Message = "Scheduled backups enabled every {IntervalHours}h (keep {RetentionCount}, max {RetentionDays} days)")]
     private static partial void LogScheduleEnabled(ILogger logger, double intervalHours, int retentionCount, int retentionDays);
+
+    [LoggerMessage(EventId = 7527, Level = LogLevel.Warning, Message = "Scheduled backup tick failed; retrying on the next interval")]
+    private static partial void LogTickFailed(ILogger logger, Exception exception);
 }

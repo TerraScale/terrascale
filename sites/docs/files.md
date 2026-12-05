@@ -158,9 +158,10 @@ Keys are rejected with `400 invalid_key` when they:
 - are empty or longer than 512 characters
 - contain a NUL byte
 - contain an empty, `.` or `..` path segment, such as `a//b`, `./a` or `../secrets`
+- contain a backslash (`\`), so `reports\q1.txt` can never alias `reports/q1.txt`
 - resolve outside the bucket directory after normalization
 
-Backslashes are normalized to `/` and a leading `/` is ignored. Path traversal is impossible by construction: every key resolves strictly inside its own project and bucket.
+A leading `/` is ignored. Path traversal is impossible by construction: every key resolves strictly inside its own project and bucket.
 
 ## Errors
 

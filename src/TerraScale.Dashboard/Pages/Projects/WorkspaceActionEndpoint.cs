@@ -78,7 +78,7 @@ public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, Dashboa
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
         var view = WorkspaceView.FromRequest(HttpContext, TabKey);
-        return scopes.RespondAsync(
+        return scopes.RespondStreamAsync(
             HttpContext,
             TabKey,
             scope => ValueTask.FromResult(live.Stream(

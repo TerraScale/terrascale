@@ -50,6 +50,13 @@ public static class DatastarResults
         return new((writer, cancellationToken) => writer.RedirectAsync(url, cancellationToken));
     }
 
+    public static DatastarResponse Status(int statusCode, string message)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(statusCode, StatusCodes.Status400BadRequest);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        return new(statusCode, message);
+    }
+
     public static DatastarResponse Script(string script, bool autoRemove = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
@@ -60,6 +67,10 @@ public static class DatastarResults
 public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
 {
     private readonly Func<HttpContext, CancellationToken, ValueTask<Func<DatastarWriter, CancellationToken, ValueTask>>> prepare;
+
+    private readonly int rejectStatus;
+
+    private readonly string? rejectMessage;
 
     public DatastarResponse(Func<DatastarWriter, CancellationToken, ValueTask> handler)
     {
@@ -73,6 +84,13 @@ public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
         this.prepare = prepare;
     }
 
+    internal DatastarResponse(int statusCode, string message)
+    {
+        prepare = static (_, _) => ValueTask.FromResult<Func<DatastarWriter, CancellationToken, ValueTask>>(static (_, _) => ValueTask.CompletedTask);
+        rejectStatus = statusCode;
+        rejectMessage = message;
+    }
+
     static void IEndpointResponse<DatastarResponse>.DescribeResponses(Action<Type?, int, string?> addProduces)
     {
         ArgumentNullException.ThrowIfNull(addProduces);
@@ -82,6 +100,11 @@ public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
     public DatastarResponse Then(Func<DatastarWriter, CancellationToken, ValueTask> next)
     {
         ArgumentNullException.ThrowIfNull(next);
+        if (rejectMessage is not null)
+        {
+            return this;
+        }
+
         var first = prepare;
         return new(async (context, cancellationToken) =>
         {
@@ -97,6 +120,15 @@ public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
     public async Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
+        if (rejectMessage is { } message)
+        {
+            httpContext.Response.StatusCode = rejectStatus;
+            httpContext.Response.Headers.CacheControl = "no-store";
+            httpContext.Response.ContentType = "text/plain; charset=utf-8";
+            await httpContext.Response.WriteAsync(message, httpContext.RequestAborted).ConfigureAwait(false);
+            return;
+        }
+
         var services = httpContext.RequestServices;
         var handler = await prepare(httpContext, httpContext.RequestAborted).ConfigureAwait(false);
         var renderer = services.GetRequiredService<RazorFragmentRenderer>();

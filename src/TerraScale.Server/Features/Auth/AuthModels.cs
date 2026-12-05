@@ -15,7 +15,9 @@ public sealed record OpenIdConfigurationResponse(
     [property: JsonPropertyName("token_endpoint_auth_methods_supported")] IReadOnlyList<string> TokenEndpointAuthMethodsSupported,
     [property: JsonPropertyName("grant_types_supported")] IReadOnlyList<string> GrantTypesSupported,
     [property: JsonPropertyName("code_challenge_methods_supported")] IReadOnlyList<string> CodeChallengeMethodsSupported,
-    [property: JsonPropertyName("claims_supported")] IReadOnlyList<string> ClaimsSupported);
+    [property: JsonPropertyName("claims_supported")] IReadOnlyList<string> ClaimsSupported,
+    [property: JsonPropertyName("revocation_endpoint")] string RevocationEndpoint,
+    [property: JsonPropertyName("revocation_endpoint_auth_methods_supported")] IReadOnlyList<string> RevocationEndpointAuthMethodsSupported);
 
 public sealed record JwkKey(
     [property: JsonPropertyName("kty")] string Kty,

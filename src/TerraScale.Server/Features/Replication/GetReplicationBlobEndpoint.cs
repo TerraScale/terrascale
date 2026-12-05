@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -7,7 +8,8 @@ namespace TerraScale.Server.Features.Replication;
 public sealed class GetReplicationBlobEndpoint(
     PeerAuth peerAuth,
     FileBlobStore blobs,
-    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
+    ReplicationWireMetrics metrics,
+    TieredBlobStore? tiered = null) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -35,7 +37,9 @@ public sealed class GetReplicationBlobEndpoint(
         var projectId = RouteValue("projectId");
         var bucket = RouteValue("bucket");
         var key = RouteValue("key");
-        var opened = await blobs.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken);
+        var opened = tiered is { } tieredStore
+            ? await tieredStore.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken)
+            : await blobs.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken);
         return opened switch
         {
             OpenedBlob blob => Stream(blob),

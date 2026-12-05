@@ -78,7 +78,6 @@ public static class EngineTieringWiring
             TierDisabled => new DbNotInColdStore(databaseKey),
             TierSnapshotCorrupt corrupt => new StorageFailure($"Cold snapshot corrupt for '{databaseKey}': {corrupt.Reason}"),
             TierSnapshotStale stale => new StorageFailure($"Cold snapshot stale for '{databaseKey}' (manifest epoch {stale.ManifestEpoch} < current {stale.CurrentEpoch})."),
-            TierTombstoned when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but was deleted after its snapshot."),
             TierTombstoned => new DbNotInColdStore(databaseKey),
             TierStorageFailure failure => new StorageFailure(failure.Message),
         };
@@ -181,7 +180,7 @@ public static class EngineTieringWiring
             EpochTieNone => null,
             EpochTieWon won => async () => await backupStore.ReassertEpochAsync(won.Ours, stopping),
             EpochTieLost lost when lost.Winner.RestoredByNode is { Length: > 0 } winner =>
-                async () => await coordinator.AdoptRestoreTieWinnerAsync(winner, lost.Winner.DatabaseKey, lost.Winner.Epoch, stopping),
+                BeginTieAdoption(coordinator, lost.Winner, winner, stopping),
             EpochTieLost lost => () =>
             {
                 coordinator.RequestCatchUp(lost.Winner.DatabaseKey);
@@ -201,6 +200,12 @@ public static class EngineTieringWiring
                 }
             }, CancellationToken.None);
         }
+    }
+
+    private static Func<Task> BeginTieAdoption(ReplicationCoordinator coordinator, RestoreEpochInfo winner, string winnerNode, CancellationToken stopping)
+    {
+        coordinator.BeginTieAdoption(winner.DatabaseKey, new PendingTieWinner(winner.Epoch, winnerNode, winner.RestoredHlc));
+        return async () => await coordinator.AdoptRestoreTieWinnerAsync(winnerNode, winner.DatabaseKey, winner.Epoch, winner.RestoredHlc, stopping);
     }
 
     private static RestoreEpochInfo? ParseEpoch(string? payload)

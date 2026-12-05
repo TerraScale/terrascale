@@ -83,7 +83,7 @@ public sealed partial class ReplicationCoordinator
             var local = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
             return local switch
             {
-                long epoch => new RestoreEpochView(databaseKey, epoch, authoritativeEpoch, LocallyCold: false),
+                long epoch => new RestoreEpochView(databaseKey, epoch, authoritativeEpoch, LocallyCold: false, HasPendingTie(databaseKey, epoch)),
                 StorageFailure failure => failure,
             };
         }
@@ -93,8 +93,8 @@ public sealed partial class ReplicationCoordinator
             : new LocalNotCold(databaseKey);
         return cold switch
         {
-            LocalColdDatabase found => new RestoreEpochView(databaseKey, found.RestoreEpoch, authoritativeEpoch, LocallyCold: true),
-            LocalNotCold => new RestoreEpochView(databaseKey, 0, authoritativeEpoch, LocallyCold: false),
+            LocalColdDatabase found => new RestoreEpochView(databaseKey, found.RestoreEpoch, authoritativeEpoch, LocallyCold: true, HasPendingTie(databaseKey, found.RestoreEpoch)),
+            LocalNotCold => new RestoreEpochView(databaseKey, 0, authoritativeEpoch, LocallyCold: false, HasPendingTie(databaseKey, 0)),
             StorageFailure failure => failure,
         };
     }
@@ -127,6 +127,7 @@ public sealed partial class ReplicationCoordinator
     private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
     {
         ForgetDatabase(deleted.DatabaseKey);
+        ForgetPendingTie(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
     }
 
@@ -190,6 +191,13 @@ public sealed partial class ReplicationCoordinator
                 return;
             }
         }
+        else if (current.PendingTieBreak)
+        {
+            if (!await RetryPendingTieAsync(peer, databaseKey, current.LocallyCold, cancellationToken))
+            {
+                return;
+            }
+        }
         else if (current.LocallyCold)
         {
             return;
@@ -198,15 +206,27 @@ public sealed partial class ReplicationCoordinator
         await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
     }
 
-    public async ValueTask<bool> AdoptRestoreTieWinnerAsync(string winnerNode, string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
+    public async ValueTask<bool> AdoptRestoreTieWinnerAsync(
+        string winnerNode,
+        string databaseKey,
+        long restoreEpoch,
+        long restoredHlc,
+        CancellationToken cancellationToken)
     {
+        BeginTieAdoption(databaseKey, new PendingTieWinner(restoreEpoch, winnerNode, restoredHlc));
         if (_discovery.Find(winnerNode) is not { } peer)
         {
             _active.RequestCatchUp(databaseKey);
             return false;
         }
 
-        return await AdoptPeerRestoreAsync(peer, databaseKey, restoreEpoch, locallyCold: false, cancellationToken, force: true);
+        var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
+        var locallyCold = view switch
+        {
+            RestoreEpochView found => found.LocallyCold,
+            StorageFailure => false,
+        };
+        return await AdoptPeerRestoreAsync(peer, databaseKey, restoreEpoch, locallyCold, cancellationToken, force: true);
     }
 
     private RestoreEpochView? RecordEpochFailure(PeerDescriptor peer, StorageFailure failure)
@@ -234,6 +254,8 @@ public sealed partial class ReplicationCoordinator
         {
             return true;
         }
+
+        var adoptingCold = locallyCold || recheck is RestoreEpochView { LocallyCold: true };
 
         var tempPath = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore");
         var downloaded = await _client.DownloadSnapshotAsync(peer, databaseKey, tempPath, cancellationToken);
@@ -271,11 +293,12 @@ public sealed partial class ReplicationCoordinator
                 return false;
             }
 
-            if (locallyCold && Volatile.Read(ref _restoreAdoptedListener) is { } adopted)
+            if (adoptingCold && Volatile.Read(ref _restoreAdoptedListener) is { } adopted)
             {
                 await adopted(databaseKey, cancellationToken);
             }
 
+            SettleTieAdoption(databaseKey, peer.Node, restoreEpoch);
             _active.Touch(databaseKey);
             Pulse(databaseKey);
             return true;

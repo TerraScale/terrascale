@@ -18,9 +18,9 @@ public readonly record struct LocalNotCold(string DatabaseKey);
 
 public readonly union LocalColdOutcome(LocalColdDatabase, LocalNotCold, StorageFailure);
 
-public readonly record struct RestoreEpochView(string DatabaseKey, long LocalApplied, long Authoritative, bool LocallyCold)
+public readonly record struct RestoreEpochView(string DatabaseKey, long LocalApplied, long Authoritative, bool LocallyCold, bool PendingTieBreak = false)
 {
-    public bool AwaitingAdoption => Authoritative > LocalApplied;
+    public bool AwaitingAdoption => Authoritative > LocalApplied || PendingTieBreak;
 }
 
 public readonly union RestoreEpochViewOutcome(RestoreEpochView, StorageFailure);

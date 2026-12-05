@@ -36,7 +36,7 @@ public sealed class WebhooksStreamEndpoint(DashboardTabScopes scopes, DashboardL
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, WebhooksView.Key, scope =>
+        scopes.RespondStreamAsync(HttpContext, WebhooksView.Key, scope =>
         {
             var selected = WebhooksView.SelectedOf(HttpContext);
             return ValueTask.FromResult(live.Stream(
