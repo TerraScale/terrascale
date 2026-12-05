@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { authPhase } from "./src/phases/auth.ts";
+import { browserPhase } from "./src/phases/browser.ts";
 import { billingPhase } from "./src/phases/billing.ts";
 import { dashboardPhase } from "./src/phases/dashboard.ts";
 import { deployContractPhase } from "./src/phases/deploy-contract.ts";
@@ -13,6 +14,7 @@ import { oauthPhase } from "./src/phases/oauth.ts";
 import { platformPhase } from "./src/phases/platform.ts";
 import { realtimeOpsPhase } from "./src/phases/realtime-analytics-webhooks.ts";
 import { sdksPhase } from "./src/phases/sdks.ts";
+import { sdksAdvancedPhase } from "./src/phases/sdks-advanced.ts";
 import { securityPhase } from "./src/phases/security.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { webuiPhase } from "./src/phases/webui.ts";
@@ -32,9 +34,11 @@ const phases = {
   realtime_ops: realtimeOpsPhase,
   dashboard: dashboardPhase,
   sdks: sdksPhase,
+  sdks_advanced: sdksAdvancedPhase,
   engine_advanced: engineAdvancedPhase,
   hardening_ops: hardeningOpsPhase,
   deploy_contract: deployContractPhase,
+  browser: browserPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;

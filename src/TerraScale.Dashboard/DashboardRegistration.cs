@@ -10,6 +10,8 @@ public static class DashboardRegistration
 
     public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(5);
 
+    private static SocketsHttpHandler CookielessHandler() => new() { UseCookies = false };
+
     extension(IServiceCollection services)
     {
         public IServiceCollection AddTerraScaleDashboard(DashboardOptions options)
@@ -17,8 +19,10 @@ public static class DashboardRegistration
             ArgumentNullException.ThrowIfNull(options);
             services.AddSingleton(options);
             services.TryAddSingleton(TimeProvider.System);
-            services.AddHttpClient(DashboardSdkFactory.HttpClientName, client => client.Timeout = ApiTimeout);
-            services.AddHttpClient(DashboardSdkFactory.UploadHttpClientName, client => client.Timeout = UploadTimeout);
+            services.AddHttpClient(DashboardSdkFactory.HttpClientName, client => client.Timeout = ApiTimeout)
+                .ConfigurePrimaryHttpMessageHandler(CookielessHandler);
+            services.AddHttpClient(DashboardSdkFactory.UploadHttpClientName, client => client.Timeout = UploadTimeout)
+                .ConfigurePrimaryHttpMessageHandler(CookielessHandler);
             services.AddSingleton<DashboardSdkFactory>();
             services.AddSingleton<DashboardSession>();
             services.AddSingleton<DashboardLiveFeed>();

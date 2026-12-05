@@ -79,7 +79,9 @@ public static class DashboardTabs
     }
 
     public static string ActionUrl(string tab, string action, string? projectId) =>
-        WithProject($"/app/_/{Uri.EscapeDataString(tab)}/{Uri.EscapeDataString(action)}", projectId);
+        WithProject($"/app/_/{Uri.EscapeDataString(tab)}/{EscapeSegments(action)}", projectId);
+
+    private static string EscapeSegments(string path) => string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
 
     private static string WithProject(string path, string? projectId) =>
         projectId is { Length: > 0 } ? $"{path}?projectId={Uri.EscapeDataString(projectId)}" : path;

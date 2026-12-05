@@ -201,8 +201,30 @@ export async function oauthPhase(ctx: Context, step: Step): Promise<void> {
     refreshToken = str(body["refresh_token"], "refresh_token");
     str(body["id_token"], "id_token");
     equal(body["token_type"], "Bearer", "token_type");
-    const replay = await exchange(code, consentPkce.verifier);
-    equal(expectJson(replay, 400, "authorization code replay")["error"], "invalid_grant", "code replay error");
+  });
+
+  await step("RFC 6749 §4.1.2: replaying a redeemed code is rejected and revokes every refresh token minted from it", async () => {
+    const started = await startConsent("openid offline_access", "state-replay");
+    const code = await approve(started.form, "state-replay");
+    const minted = expectJson(await exchange(code, started.pkce.verifier), 200, "POST /oauth/token before replay");
+    const mintedRefresh = str(minted["refresh_token"], "replay-family refresh_token");
+    const replay = await exchange(code, started.pkce.verifier);
+    const replayBody = expectJson(replay, 400, "authorization code replay");
+    equal(replayBody["error"], "invalid_grant", "code replay error");
+    ok(String(replayBody["error_description"] ?? "").includes("revoked"), `code replay description was ${String(replayBody["error_description"])}`);
+    const revoked = await http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: mintedRefresh, client_id: clientId });
+    equal(expectJson(revoked, 400, "refresh token minted before code replay")["error"], "invalid_grant", "code replay revoked family error");
+    const second = await exchange(code, started.pkce.verifier);
+    equal(expectJson(second, 400, "second authorization code replay")["error"], "invalid_grant", "second code replay error");
+  });
+
+  await step("the original fresh code's refresh token is untouched by another code's replay", async () => {
+    const body = expectJson(
+      await http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId }),
+      200,
+      "POST /oauth/token refresh_token from an unrelated family",
+    );
+    refreshToken = str(body["refresh_token"], "unrelated family rotated refresh_token");
   });
 
   await step("replaying an already-used /oauth/consent token is rejected and issues no code", async () => {

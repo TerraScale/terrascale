@@ -293,6 +293,10 @@
   pointer-events: none;
 }
 
+body:has(.modal-backdrop) .toast-region {
+  z-index: 80;
+}
+
 .toast {
   display: flex;
   align-items: center;
