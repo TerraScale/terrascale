@@ -529,6 +529,12 @@ hr {
   transition: color var(--transition);
 }
 
+a.tab {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .tab:hover {
   color: var(--text);
 }
@@ -649,12 +655,6 @@ pre.code-block {
   background: var(--surface-2);
   color: var(--text-secondary);
   font-size: 13.5px;
-}
-
-.alert-error {
-  border-color: rgba(239, 68, 68, 0.45);
-  background: var(--danger-soft);
-  color: #fecaca;
 }
 
 .alert-ok {

@@ -1,8 +1,8 @@
 <div class="live-region @Class" data-live-region="@Id">
-    <div id="@Id" class="live-region-body" aria-live="polite">@ChildContent</div>
+    <div id="@Id" class="live-region-body">@ChildContent</div>
     @if (StreamUrl is { Length: > 0 })
     {
-        <div class="live-region-link" hidden data-init="@StreamExpression" data-indicator="@IndicatorSignal"></div>
+        <div class="live-region-link" hidden data-indicator="@IndicatorSignal" data-on:datastar-fetch="@RetryExpression" data-init="@StreamExpression"></div>
     }
     @if (PollAttributes is { } poll)
     {
@@ -33,7 +33,10 @@
     public RenderFragment? ChildContent { get; set; }
 
     private string StreamExpression =>
-        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 1000}})";
+        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retry: 'always', retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 100000}})";
+
+    private string RetryExpression =>
+        $"evt.detail.el === el && (evt.detail.type === 'retrying' || evt.detail.type === 'retries-failed') && (${IndicatorSignal} = false)";
 
     private Dictionary<string, object>? PollAttributes
     {

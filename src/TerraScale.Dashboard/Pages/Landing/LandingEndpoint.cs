@@ -4,7 +4,7 @@ using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Dashboard.Pages.Landing;
 
-public sealed class LandingEndpoint(DashboardSdkFactory sdk, DashboardSession session, DashboardOptions options, TimeProvider timeProvider)
+public sealed class LandingEndpoint(DashboardSdkFactory sdk, DashboardSession session, DashboardOptions options, LandingHealthCache healthCache)
     : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -18,7 +18,7 @@ public sealed class LandingEndpoint(DashboardSdkFactory sdk, DashboardSession se
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var client = sdk.Anonymous(HttpContext);
-        var discoveryTask = client.Discovery.GetDiscoveryAsync(cancellationToken);
+        var healthTask = healthCache.GetAsync(HttpContext, cancellationToken).AsTask();
         var plansTask = client.Billing.ListPlansAsync(cancellationToken);
         var signedIn = await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
@@ -26,7 +26,7 @@ public sealed class LandingEndpoint(DashboardSdkFactory sdk, DashboardSession se
             DashboardAnonymous => false,
             DashboardUnavailable => false,
         };
-        var health = LandingHealth.From(await discoveryTask, options, timeProvider.GetUtcNow());
+        var health = await healthTask;
         var (plans, plansError) = PlansOf(await plansTask);
         HttpContext.Response.Headers.CacheControl = "no-cache";
         return RazorResults.Page<LandingPage>(DashboardResponses.Parameters(

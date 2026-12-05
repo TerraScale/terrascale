@@ -28,7 +28,7 @@
                             <div class="muted">@DashboardFormat.Date(bucket.CreatedAt)</div>
                         </td>
                         <td>
-                            <form action="@Model.ActionUrl("buckets/delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("buckets/delete"), $"Delete bucket {bucket.Name}? It must be empty.")">
+                            <form action="@Model.ActionUrl("buckets/delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("buckets/delete"), $"Delete bucket {bucket.Name} and ALL objects inside it? This cannot be undone.")">
                                 <input type="hidden" name="bucket" value="@bucket.Name" />
                                 <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                             </form>

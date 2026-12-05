@@ -51,7 +51,46 @@ public sealed class ProjectsCreateEndpoint(DashboardTabScopes scopes, TimeProvid
         var created = await scope.Client.Projects.CreateAsync(name, cancellationToken);
         return created switch
         {
-            ProjectInfo project => WorkspaceResponses.Success("Project created", $"{project.Name} is ready ({project.Id}).", ProjectsView.For(scope, timeProvider)),
+            ProjectInfo project => Created(project),
+            ApiFailure failure => WorkspaceResponses.Failure(failure, ProjectsView.For(scope, timeProvider)),
+        };
+    }
+
+    private DatastarResponse Created(ProjectInfo project)
+    {
+        DashboardCookies.SetProject(HttpContext, project.Id);
+        return DatastarResults.Redirect(DashboardTabs.PageUrl(ProjectsView.Key, project.Id));
+    }
+}
+
+public sealed class ProjectsRenameEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => ProjectsView.Key;
+
+    protected override string ActionPath => "rename";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken)
+    {
+        var target = form["target"];
+        var name = form["name"];
+        if (target.Length == 0)
+        {
+            return WorkspaceResponses.Invalid("Choose a project to rename.");
+        }
+
+        if (!SchemaForms.IsName(name))
+        {
+            return WorkspaceResponses.Invalid("Project names start with a lowercase letter and use a-z, 0-9 or _.");
+        }
+
+        var renamed = await scope.Client.Projects.UpdateProjectAsync(target, name, cancellationToken);
+        return renamed switch
+        {
+            ProjectInfo => DatastarResults.Redirect(DashboardTabs.PageUrl(ProjectsView.Key, scope.ProjectId)),
             ApiFailure failure => WorkspaceResponses.Failure(failure, ProjectsView.For(scope, timeProvider)),
         };
     }
@@ -87,7 +126,7 @@ public sealed class ProjectsDeleteEndpoint(DashboardTabScopes scopes, TimeProvid
     {
         if (!string.Equals(target, scope.ProjectId, StringComparison.Ordinal))
         {
-            return WorkspaceResponses.Success("Project deleted", $"Project {target} and its data were removed.", ProjectsView.For(scope, timeProvider));
+            return DatastarResults.Redirect(DashboardTabs.PageUrl(ProjectsView.Key, scope.ProjectId));
         }
 
         DashboardCookies.ClearProject(HttpContext);

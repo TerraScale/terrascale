@@ -31,12 +31,20 @@ public static class DashboardCookies
     public static void ClearProject(HttpContext context) =>
         context.Response.Cookies.Delete(Project, Options(context, maxAge: null, httpOnly: true));
 
+    public static bool IsSecure(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.Request.IsHttps
+            || (context.RequestServices?.GetService(typeof(DashboardOptions)) is DashboardOptions options
+                && options.PublicUri.AbsoluteUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static CookieOptions Options(HttpContext context, TimeSpan? maxAge, bool httpOnly) =>
         new()
         {
             HttpOnly = httpOnly,
             SameSite = SameSiteMode.Lax,
-            Secure = context.Request.IsHttps,
+            Secure = IsSecure(context),
             Path = "/",
             MaxAge = maxAge,
             IsEssential = true,

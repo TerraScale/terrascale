@@ -21,13 +21,15 @@ public sealed record ExplorerState(
     public const int DefaultLimit = 25;
     public const int MaxLimit = 200;
 
-    public static IReadOnlyList<(string Value, string Label)> SortOptions { get; } =
+    public static IReadOnlyList<(string Value, string Label)> SystemSortOptions { get; } =
     [
         ("-createdAt", "Newest first (createdAt desc)"),
         ("createdAt", "Oldest first (createdAt asc)"),
         ("-updatedAt", "Recently updated (updatedAt desc)"),
         ("updatedAt", "Least recently updated (updatedAt asc)"),
     ];
+
+    public const string InSeparatorHint = "Separate values with commas.";
 
     public static IReadOnlyList<(string Value, string Label)> FilterOps { get; } =
     [
@@ -37,10 +39,36 @@ public sealed record ExplorerState(
         ("gte", "≥"),
         ("lt", "<"),
         ("lte", "≤"),
+        ("in", "in list"),
+        ("notIn", "not in list"),
         ("contains", "contains"),
+        ("iContains", "contains (any case)"),
         ("startsWith", "starts with"),
         ("isNull", "is null"),
+        ("isNotNull", "is not null"),
     ];
+
+    public static IReadOnlyList<(string Value, string Label)> SortOptionsFor(CollectionDefinition? definition)
+    {
+        if (definition is null)
+        {
+            return SystemSortOptions;
+        }
+
+        var options = new List<(string Value, string Label)>(SystemSortOptions);
+        foreach (var field in definition.Fields)
+        {
+            if (field.Type is FieldType.Json)
+            {
+                continue;
+            }
+
+            options.Add((field.Name, $"{field.Name} ascending"));
+            options.Add(($"-{field.Name}", $"{field.Name} descending"));
+        }
+
+        return options;
+    }
 
     public string IncludeText => string.Join(", ", Include);
 

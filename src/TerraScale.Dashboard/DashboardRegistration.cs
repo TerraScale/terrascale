@@ -23,6 +23,8 @@ public static class DashboardRegistration
             services.AddSingleton<DashboardSession>();
             services.AddSingleton<DashboardLiveFeed>();
             services.AddSingleton<DashboardTabScopes>();
+            services.AddSingleton<DashboardAssets>();
+            services.AddSingleton<Pages.Landing.LandingHealthCache>();
             GeneratedEndpoints.AddTerraScaleEndpoints(services);
             return services;
         }

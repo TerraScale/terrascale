@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Projects;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Datastar;
@@ -15,11 +16,11 @@ public sealed class AnalyticsTabEndpoint(DashboardTabScopes scopes, TimeProvider
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, AnalyticsView.Key, scope =>
-        {
-            AnalyticsView.Remember(HttpContext, scope);
-            return ValueTask.FromResult(AnalyticsView.Fragment(scope, timeProvider.GetUtcNow()));
-        }, cancellationToken);
+        scopes.RespondAsync(
+            HttpContext,
+            AnalyticsView.Key,
+            scope => ValueTask.FromResult(AnalyticsView.Fragment(scope, WorkspaceView.FromRequest(HttpContext, AnalyticsView.Key), timeProvider.GetUtcNow())),
+            cancellationToken);
 }
 
 public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TimeProvider timeProvider)
@@ -36,10 +37,10 @@ public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, Dashboard
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
         scopes.RespondAsync(HttpContext, AnalyticsView.Key, scope =>
         {
-            AnalyticsView.Remember(HttpContext, scope);
+            var view = WorkspaceView.FromRequest(HttpContext, AnalyticsView.Key);
             return ValueTask.FromResult(live.Stream(
                 scope,
-                (writer, trigger, ct) => AnalyticsView.RenderAsync(writer, scope, trigger, timeProvider.GetUtcNow(), ct),
+                (writer, trigger, ct) => AnalyticsView.RenderAsync(writer, scope, view, trigger, timeProvider.GetUtcNow(), ct),
                 AnalyticsView.Relevant));
         }, cancellationToken);
 }

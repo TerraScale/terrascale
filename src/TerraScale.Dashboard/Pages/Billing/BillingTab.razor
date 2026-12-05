@@ -1,11 +1,25 @@
 @using TerraScale.Dashboard.Pages.Keys
 <div class="stack-lg" data-tab="billing" data-plan="@Model.CurrentSlug">
+    @if (Model.Checkout == BillingView.CheckoutSuccess)
+    {
+        <div class="alert alert-ok" role="status" id="billing-checkout-banner">
+            <strong>Checkout complete.</strong>
+            <span>Stripe confirmed your payment. Your plan updates here as soon as the subscription webhook arrives.</span>
+        </div>
+    }
+    else if (Model.Checkout == BillingView.CheckoutCanceled)
+    {
+        <div class="alert alert-warn" role="status" id="billing-checkout-banner">
+            <strong>Checkout canceled.</strong>
+            <span>No charge was made. Your current plan is unchanged.</span>
+        </div>
+    }
     <ErrorBanner Error="@Model.SubscriptionError" />
     <section class="card stack" id="billing-subscription">
         <SectionHeader Title="Subscription" Kicker="Account plan" Subtitle="Your plan applies to every project you own.">
             <Actions>
                 <form method="post" action="@Model.PortalUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                    <button type="submit" class="btn btn-secondary btn-sm">Manage billing in Stripe</button>
+                    <button type="submit" class="btn btn-secondary btn-sm" disabled="@(!Model.CanOpenPortal)" title="@(Model.CanOpenPortal ? null : PortalHint)">Manage billing in Stripe</button>
                 </form>
             </Actions>
         </SectionHeader>
@@ -17,7 +31,7 @@
                 <span class="stat-sub">@StatusDetail</span>
             </div>
             <StatCard Label="Stripe customer" Value="@(Model.HasStripeCustomer ? "Linked" : "Not linked")" Subtitle="@(Model.StripeEnabled ? "Stripe checkout enabled" : "Stripe is not configured on this deployment")" Tone="@(Model.HasStripeCustomer ? DashboardTones.Ok : DashboardTones.Muted)" />
-            <StatCard Label="Live" Value="Streaming" Subtitle="@Model.LiveLabel" Tone="@DashboardTones.Ok" />
+            <StatCard Label="Last refresh" Value="@(Model.Usage?.Period ?? "This month")" Subtitle="@Model.LiveLabel" Tone="@DashboardTones.Muted" />
         </div>
     </section>
 
@@ -38,11 +52,11 @@
                     </div>
                     <strong class="stat-value plan-price">@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</strong>
                     <ul class="stack-sm muted">
-                        <li>@DashboardFormat.Count(plan.Limits.MaxProjects) projects</li>
-                        <li>@DashboardFormat.Count(plan.Limits.MaxDatabasesPerProject) databases per project</li>
-                        <li>@DashboardFormat.Count(plan.Limits.MaxBucketsPerProject) buckets per project</li>
-                        <li>@DashboardFormat.Bytes(plan.Limits.MaxStorageBytes) storage</li>
-                        <li>@DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests) requests / month</li>
+                        <li>@BillingView.Limit(plan.Limits.MaxProjects, Count) projects</li>
+                        <li>@BillingView.Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
+                        <li>@BillingView.Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
+                        <li>@BillingView.Limit(plan.Limits.MaxStorageBytes, Bytes) storage</li>
+                        <li>@BillingView.Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month</li>
                     </ul>
                     @if (current)
                     {
@@ -51,16 +65,20 @@
                     else if (plan.MonthlyPriceCents == 0)
                     {
                         <form method="post" action="@Model.PortalUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                            <button type="submit" class="btn btn-ghost btn-block">Downgrade in billing portal</button>
+                            <button type="submit" class="btn btn-ghost btn-block" disabled="@(!Model.CanOpenPortal)">Downgrade in billing portal</button>
                         </form>
+                        @if (!Model.CanOpenPortal)
+                        {
+                            <span class="field-hint">@PortalHint</span>
+                        }
                     }
                     else
                     {
                         <form method="post" action="@Model.CheckoutUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
                             <input type="hidden" name="planSlug" value="@plan.Slug" />
-                            <button type="submit" class="btn btn-primary btn-block">@($"Upgrade to {plan.Name}")</button>
+                            <button type="submit" class="btn btn-primary btn-block" disabled="@(!Model.CanCheckout(plan))">@($"Upgrade to {plan.Name}")</button>
                         </form>
-                        @if (!Model.StripeEnabled || plan.StripePriceId is not { Length: > 0 })
+                        @if (!Model.CanCheckout(plan))
                         {
                             <span class="field-hint">Stripe checkout is not configured for this plan yet.</span>
                         }
@@ -80,7 +98,7 @@
                 <StatCard Label="Buckets" Value="@Of(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" Tone="@DashboardTones.Accent" Id="billing-usage-buckets" />
                 <StatCard Label="Objects" Value="@DashboardFormat.Count(usage.ObjectsCount)" Subtitle="Files across all buckets" Tone="@DashboardTones.Info" Id="billing-usage-objects" />
                 <StatCard Label="API keys" Value="@DashboardFormat.Count(usage.ApiKeysCount)" Subtitle="Active project keys" Tone="@DashboardTones.Info" Id="billing-usage-keys" />
-                <StatCard Label="Storage" Value="@($"{DashboardFormat.Bytes(usage.StorageBytes)} / {DashboardFormat.Bytes(usage.Limits.MaxStorageBytes)}")" Ratio="@Ratio(usage.StorageBytes, usage.Limits.MaxStorageBytes)" Tone="@DashboardTones.Accent" Id="billing-usage-storage" />
+                <StatCard Label="Storage" Value="@($"{DashboardFormat.Bytes(usage.StorageBytes)} / {BillingView.Limit(usage.Limits.MaxStorageBytes, Bytes)}")" Ratio="@Ratio(usage.StorageBytes, usage.Limits.MaxStorageBytes)" Tone="@DashboardTones.Accent" Id="billing-usage-storage" />
                 <StatCard Label="Monthly requests" Value="@Of(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Subtitle="@usage.Period" Ratio="@Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Tone="@DashboardTones.Accent" Id="billing-usage-requests" />
             </div>
         }
@@ -105,7 +123,17 @@
         : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
         : $"Renews {DashboardFormat.Date(end)}";
 
-    private static string Of(long used, long limit) => $"{DashboardFormat.Count(used)} / {DashboardFormat.Count(limit)}";
+    private string PortalHint => Model.StripeEnabled
+        ? "The billing portal opens after your first Stripe checkout."
+        : "Stripe is not configured on this deployment.";
+
+    private static string Count(long value) => DashboardFormat.Count(value);
+
+    private static string Bytes(long value) => DashboardFormat.Bytes(value);
+
+    private static string Compact(long value) => DashboardFormat.Compact(value);
+
+    private static string Of(long used, long limit) => $"{DashboardFormat.Count(used)} / {BillingView.Limit(limit, Count)}";
 
     private static double? Ratio(long used, long limit) => limit > 0 ? (double)used / limit : null;
 }

@@ -1,46 +1,55 @@
+@inject DashboardAssets StaticAssets
 <DocumentShell Title="@($"{Tab.Label} · TerraScale Console")" BodyClass="app-page">
-    <div class="app-shell" data-signals="@Signals">
-        <aside class="sidebar">
-            <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="/assets/logo-terrascale-white.svg" alt="TerraScale" /></a>
-            <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")">
-                <label class="field-label" for="ts-project">Project</label>
-                @if (Projects.Count == 0)
-                {
-                    <span class="muted sidebar-empty">No projects yet</span>
-                }
-                else
-                {
-                    <select id="ts-project" name="projectId" class="select" data-on:change="el.form.submit()">
-                        @foreach (var project in Projects)
-                        {
-                            <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
-                        }
-                    </select>
-                    <noscript><button type="submit" class="btn btn-secondary btn-sm">Switch</button></noscript>
-                }
-            </form>
-            <nav class="sidebar-nav" aria-label="Console">
-                @foreach (var section in Sections)
-                {
-                    <div class="sidebar-section">@section</div>
-                    @foreach (var item in DashboardTabs.All.Where(t => t.Section == section))
+    <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@Toast.ErrorExpression">
+        <aside class="sidebar" id="ts-sidebar">
+            <div class="sidebar-top">
+                <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+                <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="$navOpen ? 'true' : 'false'" data-on:click="$navOpen = !$navOpen">
+                    <span aria-hidden="true">☰</span>
+                    <span data-text="$navOpen ? 'Close' : 'Menu'">Menu</span>
+                </button>
+            </div>
+            <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="$navOpen">
+                <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")">
+                    <label class="field-label" for="ts-project">Project</label>
+                    @if (Projects.Count == 0)
                     {
-                        <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)">
-                            <span class="nav-icon" aria-hidden="true">@item.Icon</span>
-                            <span>@item.Label</span>
-                        </a>
+                        <span class="muted sidebar-empty">No projects yet</span>
                     }
-                }
-            </nav>
-            <div class="sidebar-footer">
-                <div class="user-chip">
-                    <span class="avatar" aria-hidden="true">@User.Initials</span>
-                    <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
-                </div>
-                <form method="post" action="@DashboardUrls.Logout">
-                    <button type="submit" class="btn btn-ghost btn-sm btn-block">Sign out</button>
+                    else
+                    {
+                        <select id="ts-project" name="projectId" class="select" data-on:change="el.form.submit()">
+                            @foreach (var project in Projects)
+                            {
+                                <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
+                            }
+                        </select>
+                        <noscript><button type="submit" class="btn btn-secondary btn-sm">Switch</button></noscript>
+                    }
                 </form>
-                <span class="badge badge-muted mono">@Options.Region · @Options.Node</span>
+                <nav class="sidebar-nav" aria-label="Console">
+                    @foreach (var section in Sections)
+                    {
+                        <div class="sidebar-section">@section</div>
+                        @foreach (var item in DashboardTabs.All.Where(t => t.Section == section))
+                        {
+                            <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)">
+                                <span class="nav-icon" aria-hidden="true">@item.Icon</span>
+                                <span>@item.Label</span>
+                            </a>
+                        }
+                    }
+                </nav>
+                <div class="sidebar-footer">
+                    <div class="user-chip">
+                        <span class="avatar" aria-hidden="true">@User.Initials</span>
+                        <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
+                    </div>
+                    <form method="post" action="@DashboardUrls.Logout">
+                        <button type="submit" class="btn btn-ghost btn-sm btn-block">Sign out</button>
+                    </form>
+                    <span class="badge badge-muted mono">@Options.Region · @Options.Node</span>
+                </div>
             </div>
         </aside>
         <main id="ts-main" class="workspace" data-tab="@Tab.Key">
@@ -54,10 +63,20 @@
                     {
                         <span class="badge badge-accent mono" title="Active project">@active.Name · @active.Id</span>
                     }
-                    <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
-                        <span class="live-dot" aria-hidden="true"></span>
-                        <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : 'Connecting…'")">Connecting…</span>
-                    </span>
+                    @if (Tab.ProjectScoped && ActiveProject is null)
+                    {
+                        <span class="live-pill" role="status">
+                            <span class="live-dot" aria-hidden="true"></span>
+                            <span>Idle</span>
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
+                            <span class="live-dot" aria-hidden="true"></span>
+                            <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : 'Connecting…'")">Connecting…</span>
+                        </span>
+                    }
                 </div>
             </header>
             <div class="workspace-body">
@@ -90,7 +109,7 @@
 </DocumentShell>
 
 @code {
-    private static readonly string[] Sections = [DashboardTabs.WorkspaceSection, DashboardTabs.PlatformSection];
+    private static readonly string[] Sections = [DashboardTabs.WorkspaceSection, DashboardTabs.PlatformSection, DashboardTabs.AccountSection];
 
     [Parameter, EditorRequired]
     public DashboardUser User { get; set; } = default!;
@@ -118,6 +137,7 @@
     private string Signals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
     {
         [DashboardTabs.LiveSignal] = false,
+        ["navOpen"] = false,
         ["projectId"] = ActiveProjectId ?? string.Empty,
         ["tab"] = Tab.Key,
     });

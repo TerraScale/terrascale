@@ -35,107 +35,150 @@ public sealed class KeysStreamEndpoint(DashboardTabScopes scopes, DashboardLiveF
             KeysView.Relevant)), cancellationToken);
 }
 
-public sealed class CreateApiKeyActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
+public abstract class KeysActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
 {
+    protected abstract string ActionPath { get; }
+
+    protected TimeProvider Clock => timeProvider;
+
     public override void Configure()
     {
-        Post("/app/_/keys/api-keys/create");
+        Post($"/app/_/keys/{ActionPath}");
         AllowAnonymous();
         Tags("Dashboard");
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, KeysView.Key, scope => ConsoleActions.WithProject(scope, projectId => CreateAsync(scope, projectId, cancellationToken)), cancellationToken);
+        scopes.RespondAsync(
+            HttpContext,
+            KeysView.Key,
+            scope => ConsoleActions.WithProject(scope, projectId => RunAsync(scope, projectId, cancellationToken)),
+            cancellationToken);
 
-    private async ValueTask<DatastarResponse> CreateAsync(DashboardTabScope scope, string projectId, CancellationToken cancellationToken)
+    protected abstract ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        CancellationToken cancellationToken);
+
+    protected DatastarResponse Fragment(DashboardTabScope scope) => KeysView.Fragment(scope, timeProvider.GetUtcNow());
+
+    protected DatastarResponse Done(DashboardTabScope scope, string message, string title) =>
+        ConsoleActions.Then(Fragment(scope), DashboardTones.Ok, message, title);
+
+    protected DatastarResponse Reveal(DashboardTabScope scope, SecretReveal reveal, string message, string title, string? resetFormId = null)
     {
-        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
-        var name = form["name"];
-        if (name.Length is 0 or > 100)
-        {
-            return DashboardResponses.Toast(DashboardTones.Warn, "Give the API key a name of 1 to 100 characters.", "Name required");
-        }
-
-        return await scope.Client.Projects.CreateApiKeyAsync(projectId, name, cancellationToken) switch
-        {
-            CreatedApiKeyResponse created => Created(scope, created),
-            ApiFailure failure => DashboardErrorMapper.Toast(failure),
-        };
+        var fragment = Fragment(scope).Then(reveal.PatchAsync);
+        return ConsoleActions.Then(resetFormId is { Length: > 0 } formId ? DashboardResponses.ThenReset(fragment, formId) : fragment, DashboardTones.Ok, message, title);
     }
 
-    private DatastarResponse Created(DashboardTabScope scope, CreatedApiKeyResponse created)
+    protected static DatastarResponse Invalid(string message, string title) => DashboardResponses.Toast(DashboardTones.Warn, message, title);
+
+    private async ValueTask<DatastarResponse> RunAsync(DashboardTabScope scope, string projectId, CancellationToken cancellationToken)
     {
-        var reveal = new SecretReveal(
-            $"API key '{created.Key.Name}' created",
-            "Use this key as a Bearer token from your servers. Keep it out of browsers and source control.",
-            "API key",
-            created.Secret,
-            [new SecretDetail("Key ID", created.Key.Id), new SecretDetail("Prefix", created.Key.Prefix)]);
-        return ConsoleActions.Then(
-            KeysView.Fragment(scope, timeProvider.GetUtcNow()).Then(reveal.PatchAsync),
-            DashboardTones.Ok,
-            $"API key '{created.Key.Name}' is ready.",
-            "Key created");
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        return await ExecuteAsync(scope, projectId, form, cancellationToken);
     }
 }
 
-public sealed class RevokeApiKeyActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
+public sealed class CreateApiKeyActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
 {
-    public override void Configure()
+    protected override string ActionPath => "api-keys/create";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
-        Post("/app/_/keys/api-keys/revoke");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
+        var name = form["name"];
+        if (name.Length is 0 or > KeysView.MaxNameLength)
+        {
+            return Invalid($"Give the API key a name of 1 to {KeysView.MaxNameLength} characters.", "Name required");
+        }
+
+        var scopesRequested = ConsoleActions.FormValues(HttpContext, "scopes").Where(value => KeysView.ApiKeyScopeOptions.Contains(value, StringComparer.Ordinal)).ToArray();
+        if (!KeysView.TryExpiry(form["expiresInDays"], Clock.GetUtcNow(), out var expiresAt))
+        {
+            return Invalid("Choose one of the listed expiry options.", "Expiry not supported");
+        }
+
+        var outcome = await scope.Client.Projects.CreateApiKeyAsync(
+            projectId,
+            name,
+            scopesRequested.Length > 0 ? scopesRequested : null,
+            expiresAt,
+            cancellationToken);
+        return outcome switch
+        {
+            CreatedApiKeyResponse created => Reveal(
+                scope,
+                KeysView.ApiKeyReveal($"API key '{created.Key.Name}' created", created),
+                $"API key '{created.Key.Name}' is ready.",
+                "Key created",
+                KeysView.ApiKeyFormId),
+            ApiFailure failure => DashboardErrorMapper.Toast(failure),
+        };
     }
+}
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, KeysView.Key, scope => ConsoleActions.WithProject(scope, projectId => RevokeAsync(scope, projectId, cancellationToken)), cancellationToken);
+public sealed class RotateApiKeyActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
+{
+    protected override string ActionPath => "api-keys/rotate";
 
-    private async ValueTask<DatastarResponse> RevokeAsync(DashboardTabScope scope, string projectId, CancellationToken cancellationToken)
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
-        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var keyId = form["keyId"];
         if (keyId.Length == 0)
         {
-            return DashboardResponses.Toast(DashboardTones.Warn, "Choose the API key to revoke.", "Key required");
+            return Invalid("Choose the API key to rotate.", "Key required");
+        }
+
+        return await scope.Client.Projects.RotateApiKeyAsync(projectId, keyId, cancellationToken) switch
+        {
+            CreatedApiKeyResponse rotated => Reveal(
+                scope,
+                KeysView.ApiKeyReveal($"API key '{rotated.Key.Name}' rotated", rotated),
+                $"The old secret for '{rotated.Key.Name}' no longer works.",
+                "Key rotated"),
+            ApiFailure failure => DashboardErrorMapper.Toast(failure),
+        };
+    }
+}
+
+public sealed class RevokeApiKeyActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
+{
+    protected override string ActionPath => "api-keys/revoke";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
+    {
+        var keyId = form["keyId"];
+        if (keyId.Length == 0)
+        {
+            return Invalid("Choose the API key to revoke.", "Key required");
         }
 
         return await scope.Client.Projects.RevokeApiKeyAsync(projectId, keyId, cancellationToken) switch
         {
-            DeletedResponse => ConsoleActions.Then(KeysView.Fragment(scope, timeProvider.GetUtcNow()), DashboardTones.Ok, "The API key was revoked.", "Key revoked"),
+            DeletedResponse => Done(scope, "The API key was revoked.", "Key revoked"),
             ApiFailure failure => DashboardErrorMapper.Toast(failure),
         };
     }
 }
 
-public sealed class CreateOAuthClientActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
+public sealed class CreateOAuthClientActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
 {
-    public override void Configure()
-    {
-        Post("/app/_/keys/oauth/create");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
-    }
+    protected override string ActionPath => "oauth/create";
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, KeysView.Key, scope => ConsoleActions.WithProject(scope, projectId => CreateAsync(scope, projectId, cancellationToken)), cancellationToken);
-
-    private async ValueTask<DatastarResponse> CreateAsync(DashboardTabScope scope, string projectId, CancellationToken cancellationToken)
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
-        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var name = form["name"];
         var redirectUris = KeysView.ParseRedirectUris(form.Raw("redirectUris"));
-        if (name.Length is 0 or > 100)
+        if (name.Length is 0 or > KeysView.MaxNameLength)
         {
-            return DashboardResponses.Toast(DashboardTones.Warn, "Give the application a name of 1 to 100 characters.", "Name required");
+            return Invalid($"Give the application a name of 1 to {KeysView.MaxNameLength} characters.", "Name required");
         }
 
         if (redirectUris.Count == 0)
         {
-            return DashboardResponses.Toast(DashboardTones.Warn, "Add at least one redirect URI.", "Redirect URI required");
+            return Invalid("Add at least one redirect URI.", "Redirect URI required");
         }
 
         var scopesRequested = ConsoleActions.FormValues(HttpContext, "scopes");
@@ -156,47 +199,97 @@ public sealed class CreateOAuthClientActionEndpoint(DashboardTabScopes scopes, T
 
     private DatastarResponse Created(DashboardTabScope scope, CreatedOAuthClientResponse created)
     {
-        var fragment = KeysView.Fragment(scope, timeProvider.GetUtcNow());
         if (created.ClientSecret is not { Length: > 0 } secret)
         {
-            return ConsoleActions.Then(fragment, DashboardTones.Ok, $"Public client {created.Client.ClientId} is ready. Use PKCE with /oauth/authorize.", "OAuth application created");
+            return ConsoleActions.Then(
+                DashboardResponses.ThenReset(Fragment(scope), KeysView.OAuthFormId),
+                DashboardTones.Ok,
+                $"Public client {created.Client.ClientId} is ready. Use PKCE with /oauth/authorize.",
+                "OAuth application created");
         }
 
-        var reveal = new SecretReveal(
-            $"OAuth application '{created.Client.Name}' created",
-            "Store the client secret on your server and send it to /oauth/token with the client ID.",
-            "Client secret",
-            secret,
-            [new SecretDetail("Client ID", created.Client.ClientId), new SecretDetail("Redirect URIs", string.Join(", ", created.Client.RedirectUris))]);
-        return ConsoleActions.Then(fragment.Then(reveal.PatchAsync), DashboardTones.Ok, $"Confidential client {created.Client.ClientId} is ready.", "OAuth application created");
+        return Reveal(
+            scope,
+            KeysView.OAuthReveal($"OAuth application '{created.Client.Name}' created", created.Client, secret),
+            $"Confidential client {created.Client.ClientId} is ready.",
+            "OAuth application created",
+            KeysView.OAuthFormId);
     }
 }
 
-public sealed class DeleteOAuthClientActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
+public sealed class UpdateOAuthClientActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
 {
-    public override void Configure()
+    protected override string ActionPath => "oauth/update";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
-        Post("/app/_/keys/oauth/delete");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
+        var clientId = form["clientId"];
+        var name = form["name"];
+        var redirectUris = KeysView.ParseRedirectUris(form.Raw("redirectUris"));
+        if (clientId.Length == 0)
+        {
+            return Invalid("Choose the OAuth application to edit.", "Client required");
+        }
+
+        if (name.Length is 0 or > KeysView.MaxNameLength)
+        {
+            return Invalid($"Give the application a name of 1 to {KeysView.MaxNameLength} characters.", "Name required");
+        }
+
+        if (redirectUris.Count == 0)
+        {
+            return Invalid("Add at least one redirect URI.", "Redirect URI required");
+        }
+
+        var request = new UpdateOAuthClientRequest(name, redirectUris);
+        return await scope.Client.OAuthClients.UpdateAsync(projectId, clientId, request, cancellationToken) switch
+        {
+            OAuthClientInfo updated => Done(scope, $"'{updated.Name}' now allows {updated.RedirectUris.Count} redirect URIs.", "Application updated"),
+            ApiFailure failure => DashboardErrorMapper.Toast(failure),
+        };
     }
+}
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, KeysView.Key, scope => ConsoleActions.WithProject(scope, projectId => DeleteAsync(scope, projectId, cancellationToken)), cancellationToken);
+public sealed class RotateOAuthSecretActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
+{
+    protected override string ActionPath => "oauth/rotate-secret";
 
-    private async ValueTask<DatastarResponse> DeleteAsync(DashboardTabScope scope, string projectId, CancellationToken cancellationToken)
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
-        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var clientId = form["clientId"];
         if (clientId.Length == 0)
         {
-            return DashboardResponses.Toast(DashboardTones.Warn, "Choose the OAuth application to delete.", "Client required");
+            return Invalid("Choose the OAuth application whose secret should rotate.", "Client required");
+        }
+
+        return await scope.Client.OAuthClients.RotateSecretAsync(projectId, clientId, cancellationToken) switch
+        {
+            CreatedOAuthClientResponse { ClientSecret: { Length: > 0 } secret } rotated => Reveal(
+                scope,
+                KeysView.OAuthReveal($"Client secret for '{rotated.Client.Name}' rotated", rotated.Client, secret),
+                $"The previous secret for {rotated.Client.ClientId} no longer works.",
+                "Secret rotated"),
+            CreatedOAuthClientResponse rotated => Invalid($"{rotated.Client.ClientId} is a public client and has no secret to rotate.", "No secret"),
+            ApiFailure failure => DashboardErrorMapper.Toast(failure),
+        };
+    }
+}
+
+public sealed class DeleteOAuthClientActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : KeysActionEndpoint(scopes, timeProvider)
+{
+    protected override string ActionPath => "oauth/delete";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken)
+    {
+        var clientId = form["clientId"];
+        if (clientId.Length == 0)
+        {
+            return Invalid("Choose the OAuth application to delete.", "Client required");
         }
 
         return await scope.Client.OAuthClients.DeleteOAuthClientAsync(projectId, clientId, cancellationToken) switch
         {
-            DeletedResponse => ConsoleActions.Then(KeysView.Fragment(scope, timeProvider.GetUtcNow()), DashboardTones.Ok, $"OAuth application {clientId} was deleted.", "Application deleted"),
+            DeletedResponse => Done(scope, $"OAuth application {clientId} was deleted.", "Application deleted"),
             ApiFailure failure => DashboardErrorMapper.Toast(failure),
         };
     }

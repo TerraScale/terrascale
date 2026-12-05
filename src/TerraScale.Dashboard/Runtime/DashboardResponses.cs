@@ -46,6 +46,26 @@ public static class DashboardResponses
             cancellationToken);
     }
 
+    public static ValueTask ResetFormAsync(DatastarWriter writer, string formId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(formId);
+        return writer.ExecuteScriptAsync($"document.getElementById({DashboardJson.JsString(formId)})?.reset();", autoRemove: true, cancellationToken);
+    }
+
+    public static string CopyText(string sourceExpression, string label = "Copy") =>
+        $"(navigator.clipboard ? navigator.clipboard.writeText(({sourceExpression}).textContent.trim()) : Promise.reject(new Error('clipboard unavailable')))"
+        + $".then(() => {{ el.textContent = 'Copied'; setTimeout(() => el.textContent = {DashboardJson.JsString(label)}, 1800); }})"
+        + $".catch(() => {{ el.textContent = 'Copy failed'; setTimeout(() => el.textContent = {DashboardJson.JsString(label)}, 2400); }})";
+
+    public static DatastarResponse ThenReset(DatastarResponse response, string formId)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        return response.Then((writer, cancellationToken) => ResetFormAsync(writer, formId, cancellationToken));
+    }
+
+    public const string EscapeCloses = "evt.key === 'Escape' && el.remove()";
+
     public static ValueTask PatchTabAsync<TComponent>(
         DatastarWriter writer,
         IReadOnlyDictionary<string, object?>? parameters,

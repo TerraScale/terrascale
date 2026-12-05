@@ -11,7 +11,7 @@ public sealed class FilesTabEndpoint(DashboardTabScopes scopes, TimeProvider tim
     protected override string TabKey => FilesView.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        FilesView.RenderAsync(writer, scope, view[FilesView.BucketField], timeProvider.GetUtcNow(), null, null, cancellationToken);
+        FilesView.RenderAsync(writer, scope, view[FilesView.BucketField], FilesView.PrefixOf(view), timeProvider.GetUtcNow(), null, null, cancellationToken);
 }
 
 public sealed class FilesStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TimeProvider timeProvider)
@@ -29,7 +29,7 @@ public sealed class FilesStreamEndpoint(DashboardTabScopes scopes, DashboardLive
         WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken) =>
-        FilesView.RenderAsync(writer, scope, view[FilesView.BucketField], timeProvider.GetUtcNow(), trigger, null, cancellationToken);
+        FilesView.RenderAsync(writer, scope, view[FilesView.BucketField], FilesView.PrefixOf(view), timeProvider.GetUtcNow(), trigger, null, cancellationToken);
 }
 
 public abstract class FilesActionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
@@ -53,7 +53,7 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, TimeProvide
             return ValueTask.FromResult(WorkspaceResponses.Invalid("Bucket names start with a lowercase letter and use a-z, 0-9 or _."));
         }
 
-        return ChangeAsync(FilesFor(scope, projectId), bucket, form, FilesView.For(scope, bucket, timeProvider), cancellationToken);
+        return ChangeAsync(FilesFor(scope, projectId), bucket, form, FilesView.For(scope, bucket, FilesView.PrefixOf(view), timeProvider), cancellationToken);
     }
 
     protected virtual FilesClient FilesFor(DashboardTabScope scope, string projectId) => scope.Client.Files(projectId);
@@ -146,7 +146,7 @@ public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdk
         var uploaded = await files.UploadAsync(bucket, key, content, ContentTypeOf(upload.ContentType), cancellationToken);
         return uploaded switch
         {
-            ObjectInfo stored => WorkspaceResponses.Success("Uploaded", $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).", render),
+            ObjectInfo stored => WorkspaceResponses.Success("Uploaded", $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).", render, FilesView.UploadFormId),
             ApiFailure failure => WorkspaceResponses.Failure(failure, render),
         };
     }

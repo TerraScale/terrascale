@@ -110,16 +110,18 @@ public static class SchemaForms
         var onDelete = Enum.TryParse<OnDeleteAction>(form["onDelete"], ignoreCase: true, out var parsedOnDelete) && Enum.IsDefined(parsedOnDelete)
             ? parsedOnDelete
             : OnDeleteAction.Restrict;
-        var allowed = form["allowedValues"].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var defaultValue = form["defaultValue"];
+        var numeric = type is FieldType.Whole or FieldType.Real;
+        var text = type == FieldType.Text;
+        var allowed = text ? form["allowedValues"].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
+        var defaultValue = type is FieldType.Ref or FieldType.Json ? string.Empty : form["defaultValue"];
         return CollectionSchemaBuilder.DefineField(name, type, field =>
         {
             var configured = field
                 .Required(Flag(form, "required"))
                 .Unique(Flag(form, "unique"))
-                .Searchable(Flag(form, "searchable"))
-                .Range(min, max)
-                .Length(minLength, maxLength)
+                .Searchable(text && Flag(form, "searchable"))
+                .Range(numeric ? min : null, numeric ? max : null)
+                .Length(text ? minLength : null, text ? maxLength : null)
                 .AllowedValues(allowed)
                 .DefaultValue(defaultValue.Length > 0 ? defaultValue : null);
             return type == FieldType.Ref ? configured.RefCollection(refCollection, onDelete) : configured;

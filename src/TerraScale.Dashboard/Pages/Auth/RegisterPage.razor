@@ -1,6 +1,6 @@
 <AuthLayout PageTitle="Create account · TerraScale" Heading="Create your TerraScale account" Subtitle="The Free plan includes 3 projects and the full platform.">
     <SocialButtons Options="@Options" Next="@Next" />
-    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Register, Next)" data-signals="{busy: false}" data-on:submit="$busy = true">
+    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Register, Next)" data-signals="{busy: false}" data-on:submit="if ($busy) { return; } $busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($busy = false)">
         <ErrorBanner Error="@Error" />
         <input type="hidden" name="next" value="@Next" />
         <label class="field">

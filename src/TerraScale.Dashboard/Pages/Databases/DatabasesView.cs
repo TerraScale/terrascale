@@ -19,8 +19,25 @@ public sealed record DatabasesModel(
     DatabaseDetail? Detail,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
-    DashboardLiveEvent? LastEvent)
+    DashboardLiveEvent? LastEvent,
+    DiscoveryCapabilities? Capabilities)
 {
+    public static bool CanEvict(DatabaseStorageStatus? storage) =>
+        storage is { TieringEnabled: true } && !string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
+
+    public static bool CanHydrate(DatabaseStorageStatus? storage) =>
+        storage is not null && string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
+
+    public string BackupSchedule => Capabilities?.Backups switch
+    {
+        null => "Backup policy unknown",
+        { Enabled: false } => "Backups disabled on this deployment",
+        { Scheduled: true } backups => $"Scheduled backups on · keeps {backups.MaxPerDatabase} per database",
+        { } backups => $"Manual backups only · keeps {backups.MaxPerDatabase} per database",
+    };
+
+    public bool BackupsScheduled => Capabilities?.Backups is { Enabled: true, Scheduled: true };
+
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(DatabasesView.Key, action, ProjectId);
 
     public string SelectUrl(string database) => DatabasesView.SelectUrl(ProjectId, database);
@@ -36,6 +53,12 @@ public static class DatabasesView
 {
     public const string Key = "databases";
     public const string DatabaseField = "db";
+    public const string CreateFormId = "databases-create-form";
+    public const string BackupFormId = "database-backup-form";
+    public const string CollectionFormId = "schema-create-collection";
+    public const string FieldFormId = "schema-add-field";
+    public const string RelationFormId = "schema-add-relation";
+    public const string IndexFormId = "schema-create-index";
 
     public static string SelectUrl(string projectId, string database) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database));
@@ -71,11 +94,18 @@ public static class DatabasesView
         var projectId = scope.RequireProjectId;
         if (projectId.Length == 0)
         {
-            return new DatabasesModel(projectId, [], null, actionError, now, trigger);
+            return new DatabasesModel(projectId, [], null, actionError, now, trigger, null);
         }
 
-        var listed = await scope.Client.Projects.ListDatabasesAsync(projectId, cancellationToken);
-        return listed switch
+        var listedTask = scope.Client.Projects.ListDatabasesAsync(projectId, cancellationToken);
+        var discoveryTask = scope.Client.Discovery.GetDiscoveryAsync(cancellationToken);
+        await Task.WhenAll(listedTask, discoveryTask);
+        var capabilities = await discoveryTask switch
+        {
+            DiscoveryResponse discovery => discovery.Capabilities,
+            ApiFailure => null,
+        };
+        return await listedTask switch
         {
             IReadOnlyList<DatabaseInfo> databases => new DatabasesModel(
                 projectId,
@@ -83,8 +113,9 @@ public static class DatabasesView
                 await DetailAsync(scope.Client, projectId, Select(databases, requested), cancellationToken),
                 actionError,
                 now,
-                trigger),
-            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger),
+                trigger,
+                capabilities),
+            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, capabilities),
         };
     }
 

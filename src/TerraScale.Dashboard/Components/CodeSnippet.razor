@@ -10,8 +10,7 @@
 </div>
 
 @code {
-    private const string CopyExpression =
-        "navigator.clipboard && navigator.clipboard.writeText(el.closest('.code-snippet').querySelector('code').textContent).then(() => { el.textContent = 'Copied'; })";
+    private static readonly string CopyExpression = DashboardResponses.CopyText("el.closest('.code-snippet').querySelector('code')");
 
     [Parameter, EditorRequired]
     public string Code { get; set; } = string.Empty;

@@ -25,6 +25,9 @@ public static class ExplorerView
 {
     public const string Key = "explorer";
     public const string LiveRoute = "/app/_/explorer/live";
+    public const string InsertFormId = "explorer-insert";
+    public const string PatchMode = "patch";
+    public const string ReplaceMode = "replace";
 
     private static readonly string[] SystemFields = ["id", "createdAt", "updatedAt"];
 
@@ -91,11 +94,15 @@ public static class ExplorerView
         var resolved = state.For(database, definition?.Name ?? string.Empty);
         var result = definition is null
             ? new ExplorerResult(null, collectionsError)
-            : await RunAsync(db.Collection(definition.Name), resolved, cancellationToken);
+            : await RunAsync(db.Collection(definition.Name), resolved, definition, cancellationToken);
         return new ExplorerModel(projectId, resolved, databases, collections, definition, result.Page, actionError ?? result.Error, now, trigger);
     }
 
-    public static async Task<ExplorerResult> RunAsync(CollectionClient collection, ExplorerState state, CancellationToken cancellationToken)
+    public static async Task<ExplorerResult> RunAsync(
+        CollectionClient collection,
+        ExplorerState state,
+        CollectionDefinition? definition,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(collection);
         ArgumentNullException.ThrowIfNull(state);
@@ -110,7 +117,7 @@ public static class ExplorerView
         }
 
         var query = collection.Query().Limit(state.Limit).Offset(state.Offset);
-        if (FilterOf(state) is { } filter)
+        if (FilterOf(state, definition) is { } filter)
         {
             query = query.Where(filter);
         }
@@ -129,7 +136,7 @@ public static class ExplorerView
         };
     }
 
-    public static FilterNode? FilterOf(ExplorerState state)
+    public static FilterNode? FilterOf(ExplorerState state, CollectionDefinition? definition)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (state.FilterField.Length == 0)
@@ -139,21 +146,57 @@ public static class ExplorerView
 
         var field = state.FilterField;
         var text = state.FilterValue;
+        var type = definition?.Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal))?.Type;
         var op = state.FilterOp;
-        return op == "neq" ? Filter.Neq(field, Value(text))
-            : op == "gt" ? Filter.Gt(field, Value(text))
-            : op == "gte" ? Filter.Gte(field, Value(text))
-            : op == "lt" ? Filter.Lt(field, Value(text))
-            : op == "lte" ? Filter.Lte(field, Value(text))
+        return op == "neq" ? Filter.Neq(field, Value(text, type))
+            : op == "gt" ? Filter.Gt(field, Value(text, type))
+            : op == "gte" ? Filter.Gte(field, Value(text, type))
+            : op == "lt" ? Filter.Lt(field, Value(text, type))
+            : op == "lte" ? Filter.Lte(field, Value(text, type))
+            : op == "in" ? Filter.In(field, Values(text, type))
+            : op == "notIn" ? Filter.NotIn(field, Values(text, type))
             : op == "contains" ? Filter.Contains(field, text)
+            : op == "iContains" ? Filter.IContains(field, text)
             : op == "startsWith" ? Filter.StartsWith(field, text)
             : op == "isNull" ? Filter.IsNull(field)
-            : Filter.Eq(field, Value(text));
+            : op == "isNotNull" ? Filter.IsNotNull(field)
+            : Filter.Eq(field, Value(text, type));
     }
 
-    public static FilterValue Value(string text)
+    public static FilterValue[] Values(string text, FieldType? type)
     {
         ArgumentNullException.ThrowIfNull(text);
+        return [.. text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(value => Value(value, type))];
+    }
+
+    public static FilterValue Value(string text, FieldType? type)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (type is FieldType.Text or FieldType.Ref or FieldType.DateTime)
+        {
+            return text;
+        }
+
+        if (type is FieldType.Bool)
+        {
+            return bool.TryParse(text, out var flag) ? flag : text;
+        }
+
+        if (type is FieldType.Whole)
+        {
+            return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole) ? whole : text;
+        }
+
+        if (type is FieldType.Real)
+        {
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : text;
+        }
+
+        return Guess(text);
+    }
+
+    private static FilterValue Guess(string text)
+    {
         if (string.Equals(text, "null", StringComparison.Ordinal))
         {
             return FilterValue.Null;

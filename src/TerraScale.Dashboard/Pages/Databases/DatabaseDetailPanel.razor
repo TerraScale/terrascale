@@ -4,16 +4,25 @@
             <h3 class="card-title">Tiered S3 storage · <span class="mono">@Detail.Name</span></h3>
             <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate on the next read.</p>
         </div>
-        <form action="@Model.ActionUrl("evict")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("evict"), $"Evict {Detail.Name} to S3 cold storage?")">
-            <input type="hidden" name="db" value="@Detail.Name" />
-            <button type="submit" class="btn btn-secondary btn-sm">Evict to S3</button>
-        </form>
+        <div class="row">
+            @if (DatabasesModel.CanHydrate(Detail.Storage))
+            {
+                <form action="@Model.ActionUrl("hydrate")" method="post" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("hydrate"))">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <button type="submit" class="btn btn-primary btn-sm">Hydrate now</button>
+                </form>
+            }
+            <form action="@Model.ActionUrl("evict")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("evict"), $"Evict {Detail.Name} to S3 cold storage?")">
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <button type="submit" class="btn btn-secondary btn-sm" disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" title="@EvictHint">Evict to S3</button>
+            </form>
+        </div>
     </div>
     <ErrorBanner Error="@Detail.StorageError" />
     @if (Detail.Storage is { } storage)
     {
         <div class="row">
-            <Badge Tone="@StorageText.TierTone(storage.Tier)" Dot="true" Text="@StorageText.Tier(storage.Tier)" />
+            <Badge Tone="@StorageText.TierTone(storage.Tier)" Dot="true" Text="@(storage.Tier == StorageTiers.Cold ? "Cold · S3" : "Hot · local disk")" />
             <Badge Tone="@(storage.TieringEnabled ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(storage.TieringEnabled ? "S3 tiering enabled" : "S3 tiering disabled")" />
             <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"restore epoch {storage.RestoreEpoch}")" />
         </div>
@@ -25,7 +34,7 @@
         </div>
         @if (storage.S3Key is { Length: > 0 } s3Key)
         {
-            <span class="muted mono truncate" title="@s3Key">s3://@s3Key</span>
+            <span class="muted"><span class="field-label">Object key</span> <span class="mono truncate" title="@s3Key">@s3Key</span></span>
         }
     }
 </section>
@@ -64,11 +73,23 @@
             {
                 <div class="table-wrap">
                     <table class="table">
-                        <thead><tr><th>Field</th><th>Type</th><th>Constraints</th></tr></thead>
+                        <thead><tr><th>Field</th><th>Type</th><th>Constraints</th><th class="sr-only">Actions</th></tr></thead>
                         <tbody>
                             @foreach (var field in collection.Fields)
                             {
-                                <tr data-field="@field.Name"><td class="mono">@field.Name</td><td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@field.Type.ToString()" /></td><td>@StorageText.Constraints(field)</td></tr>
+                                <tr data-field="@field.Name">
+                                    <td class="mono">@field.Name</td>
+                                    <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@field.Type.ToString()" /></td>
+                                    <td>@StorageText.Constraints(field)</td>
+                                    <td>
+                                        <form action="@Model.ActionUrl("fields/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("fields/drop"), $"Drop field {collection.Name}.{field.Name}? Existing values are removed from every document.")">
+                                            <input type="hidden" name="db" value="@Detail.Name" />
+                                            <input type="hidden" name="collection" value="@collection.Name" />
+                                            <input type="hidden" name="field" value="@field.Name" />
+                                            <button type="submit" class="btn btn-ghost btn-sm">Drop field</button>
+                                        </form>
+                                    </td>
+                                </tr>
                             }
                         </tbody>
                     </table>
@@ -76,9 +97,17 @@
             }
             @foreach (var relation in collection.Relations)
             {
-                <div class="schema-row" data-relation="@relation.Name">
-                    <Badge Tone="@DashboardTones.Accent" Text="relation" />
-                    <span class="mono">@relation.Name: @collection.Name.@relation.LocalField → @relation.TargetCollection.@relation.TargetField @(relation.Many ? "(many)" : "(one)")</span>
+                <div class="schema-row row-between" data-relation="@relation.Name">
+                    <span class="row">
+                        <Badge Tone="@DashboardTones.Accent" Text="relation" />
+                        <span class="mono">@relation.Name: @collection.Name.@relation.LocalField → @relation.TargetCollection.@relation.TargetField @(relation.Many ? "(many)" : "(one)")</span>
+                    </span>
+                    <form action="@Model.ActionUrl("relations/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("relations/drop"), $"Drop relation {collection.Name}.{relation.Name}?")">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <input type="hidden" name="collection" value="@collection.Name" />
+                        <input type="hidden" name="relation" value="@relation.Name" />
+                        <button type="submit" class="btn btn-ghost btn-sm">Drop relation</button>
+                    </form>
                 </div>
             }
             @foreach (var index in collection.Indexes)
@@ -108,4 +137,12 @@
 
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
+
+    private string? EvictHint => Detail.Storage switch
+    {
+        null => "Storage status is unavailable.",
+        { TieringEnabled: false } => "S3 tiering is disabled on this deployment.",
+        { } storage when storage.Tier == StorageTiers.Cold => "Already in cold storage.",
+        { } => null,
+    };
 }

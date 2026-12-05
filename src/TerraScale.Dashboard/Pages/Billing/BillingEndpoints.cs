@@ -16,7 +16,7 @@ public sealed class BillingTabEndpoint(DashboardTabScopes scopes, DashboardOptio
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, BillingView.Key, scope => ValueTask.FromResult(BillingView.Fragment(scope, options, timeProvider.GetUtcNow())), cancellationToken);
+        scopes.RespondAsync(HttpContext, BillingView.Key, scope => ValueTask.FromResult(BillingView.Fragment(scope, options, BillingView.CheckoutOf(HttpContext), timeProvider.GetUtcNow())), cancellationToken);
 }
 
 public sealed class BillingStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options, TimeProvider timeProvider)
@@ -31,10 +31,14 @@ public sealed class BillingStreamEndpoint(DashboardTabScopes scopes, DashboardLi
     }
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, BillingView.Key, scope => ValueTask.FromResult(live.Stream(
-            scope,
-            (writer, trigger, ct) => BillingView.RenderAsync(writer, scope, options, trigger, timeProvider.GetUtcNow(), ct),
-            BillingView.Relevant)), cancellationToken);
+        scopes.RespondAsync(HttpContext, BillingView.Key, scope =>
+        {
+            var checkout = BillingView.CheckoutOf(HttpContext);
+            return ValueTask.FromResult(live.Stream(
+                scope,
+                (writer, trigger, ct) => BillingView.RenderAsync(writer, scope, options, checkout, trigger, timeProvider.GetUtcNow(), ct),
+                BillingView.Relevant));
+        }, cancellationToken);
 }
 
 public sealed class BillingCheckoutActionEndpoint(DashboardTabScopes scopes, DashboardOptions options) : EndpointWithoutRequest<DatastarResponse>
@@ -61,8 +65,8 @@ public sealed class BillingCheckoutActionEndpoint(DashboardTabScopes scopes, Das
 
         var outcome = await scope.Client.Billing.CreateCheckoutAsync(
             planSlug,
-            BillingView.BillingPageUri(options, scope.ProjectId, "success"),
-            BillingView.BillingPageUri(options, scope.ProjectId, "canceled"),
+            BillingView.BillingPageUri(HttpContext, options, scope.ProjectId, BillingView.CheckoutSuccess),
+            BillingView.BillingPageUri(HttpContext, options, scope.ProjectId, BillingView.CheckoutCanceled),
             cancellationToken);
         return outcome switch
         {
@@ -95,7 +99,7 @@ public sealed class BillingPortalActionEndpoint(DashboardTabScopes scopes, Dashb
 
     private async ValueTask<DatastarResponse> PortalAsync(DashboardTabScope scope, CancellationToken cancellationToken)
     {
-        var outcome = await scope.Client.Billing.CreatePortalSessionAsync(BillingView.BillingPageUri(options, scope.ProjectId, null), cancellationToken);
+        var outcome = await scope.Client.Billing.CreatePortalSessionAsync(BillingView.BillingPageUri(HttpContext, options, scope.ProjectId, null), cancellationToken);
         return outcome switch
         {
             BillingPortalSession portal => BillingRedirects.To(portal.Url, "Stripe billing portal"),

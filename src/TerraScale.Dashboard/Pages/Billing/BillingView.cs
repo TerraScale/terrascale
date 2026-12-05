@@ -13,8 +13,13 @@ public sealed record BillingTabModel(
     ProjectUsage? Usage,
     DashboardError? UsageError,
     bool StripeEnabled,
+    string? Checkout,
     string LiveLabel)
 {
+    public bool CanOpenPortal => StripeEnabled && HasStripeCustomer;
+
+    public bool CanCheckout(BillingPlan plan) => StripeEnabled && plan?.StripePriceId is { Length: > 0 };
+
     public string CheckoutUrl => ConsoleActions.Url(BillingView.Key, "checkout", ProjectId);
 
     public string PortalUrl => ConsoleActions.Url(BillingView.Key, "portal", ProjectId);
@@ -30,6 +35,9 @@ public static class BillingView
 {
     public const string Key = "billing";
     public const string FreeSlug = "free";
+    public const string CheckoutQuery = "checkout";
+    public const string CheckoutSuccess = "success";
+    public const string CheckoutCanceled = "canceled";
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal)
     {
@@ -72,13 +80,21 @@ public static class BillingView
                 && Collections.Contains(collection));
     }
 
-    public static DatastarResponse Fragment(DashboardTabScope scope, DashboardOptions options, DateTimeOffset now) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(writer, scope, options, null, now, cancellationToken));
+    public static string? CheckoutOf(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var requested = DashboardUrls.Query(context, CheckoutQuery);
+        return requested is CheckoutSuccess or CheckoutCanceled ? requested : null;
+    }
+
+    public static DatastarResponse Fragment(DashboardTabScope scope, DashboardOptions options, string? checkout, DateTimeOffset now) =>
+        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(writer, scope, options, checkout, null, now, cancellationToken));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,
         DashboardTabScope scope,
         DashboardOptions options,
+        string? checkout,
         DashboardLiveEvent? trigger,
         DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -86,11 +102,15 @@ public static class BillingView
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(options);
         var billing = scope.Client.Billing;
-        var (plans, plansError) = PlansOf(await billing.ListPlansAsync(cancellationToken));
-        var (subscription, subscriptionError) = SubscriptionOf(await billing.GetSubscriptionAsync(cancellationToken));
-        var (usage, usageError) = scope.ProjectId is { Length: > 0 } projectId
-            ? UsageOf(await billing.GetProjectUsageAsync(projectId, cancellationToken))
-            : (null, null);
+        var plansTask = billing.ListPlansAsync(cancellationToken);
+        var subscriptionTask = billing.GetSubscriptionAsync(cancellationToken);
+        var usageTask = scope.ProjectId is { Length: > 0 } projectId
+            ? billing.GetProjectUsageAsync(projectId, cancellationToken)
+            : null;
+        await Task.WhenAll(plansTask, subscriptionTask);
+        var (plans, plansError) = PlansOf(await plansTask);
+        var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
+        var (usage, usageError) = usageTask is null ? (null, null) : UsageOf(await usageTask);
         var model = new BillingTabModel(
             scope.ProjectId,
             plans,
@@ -100,17 +120,19 @@ public static class BillingView
             usage,
             usageError,
             options.StripeEnabled,
+            checkout,
             ConsoleActions.LiveLabel(trigger, now));
         await DashboardResponses.PatchTabAsync<BillingTab>(writer, DashboardResponses.Parameters((nameof(BillingTab.Model), model)), cancellationToken);
     }
 
-    public static Uri BillingPageUri(DashboardOptions options, string? projectId, string? checkout)
+    public static Uri BillingPageUri(HttpContext context, DashboardOptions options, string? projectId, string? checkout)
     {
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(options);
         var query = new List<string>(2);
         if (checkout is { Length: > 0 })
         {
-            query.Add($"checkout={Uri.EscapeDataString(checkout)}");
+            query.Add($"{CheckoutQuery}={Uri.EscapeDataString(checkout)}");
         }
 
         if (projectId is { Length: > 0 })
@@ -119,7 +141,23 @@ public static class BillingView
         }
 
         var path = query.Count > 0 ? $"/app/billing?{string.Join('&', query)}" : "/app/billing";
-        return new Uri(options.PublicUri, path);
+        return new Uri(RequestBase(context) ?? options.PublicUri, path);
+    }
+
+    public static string Limit(long limit, Func<long, string> format)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        return limit < 0 ? "Unlimited" : format(limit);
+    }
+
+    private static Uri? RequestBase(HttpContext context)
+    {
+        var request = context.Request;
+        return request.Host.HasValue
+            && request.Scheme is "http" or "https"
+            && Uri.TryCreate($"{request.Scheme}://{request.Host.Value}/", UriKind.Absolute, out var root)
+            ? root
+            : null;
     }
 
     public static string StatusTone(string status) =>

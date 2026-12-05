@@ -1,13 +1,34 @@
+@inject DashboardAssets StaticAssets
 <DocumentShell Title="TerraScale — Hybrid document & SQL platform" BodyClass="landing-page">
     <header class="site-header">
         <div class="container site-nav">
-            <a class="site-brand" href="/"><img src="/assets/logo-terrascale-white.svg" alt="TerraScale" /></a>
+            <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
             <nav class="site-links" aria-label="Primary">
                 <a href="#platform">Platform</a>
                 <a href="#sdks">SDKs</a>
                 <a href="#pricing">Pricing</a>
-                <a href="@DashboardUrls.ApiDocs">API docs</a>
+                <a href="@DocsUrl">Docs</a>
+                <a href="@DashboardUrls.ApiDocs">API reference</a>
             </nav>
+            <details class="site-menu">
+                <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</summary>
+                <nav class="site-menu-panel" aria-label="Mobile">
+                    <a href="#platform">Platform</a>
+                    <a href="#sdks">SDKs</a>
+                    <a href="#pricing">Pricing</a>
+                    <a href="@DocsUrl">Docs</a>
+                    <a href="@DashboardUrls.ApiDocs">API reference</a>
+                    @if (SignedIn)
+                    {
+                        <a href="@DashboardUrls.AppHome">Open console</a>
+                    }
+                    else
+                    {
+                        <a href="@DashboardUrls.Login">Sign in</a>
+                        <a href="@DashboardUrls.Register">Start free</a>
+                    }
+                </nav>
+            </details>
             <div class="site-actions">
                 @if (SignedIn)
                 {
@@ -26,14 +47,14 @@
         <section class="hero">
             <div class="container hero-grid">
                 <div class="stack-lg">
-                    <LiveRegion Id="@LandingHealthEndpoint.TargetId" StreamUrl="@LandingHealthEndpoint.StreamRoute" IndicatorSignal="landingLive" Class="hero-status">
+                    <LiveRegion Id="@LandingHealthEndpoint.TargetId" PollUrl="@LandingHealthEndpoint.PollRoute" PollFallback="@LandingHealthEndpoint.PollInterval" Class="hero-status">
                         <LandingHealthPill Health="@Health" />
                     </LiveRegion>
                     <h1 class="hero-title">Schema when you want it. Freedom when you don't.</h1>
                     <p class="hero-lead">TerraScale is a multi-region document and SQL platform: schema-full collections with typed fields and relations, schemaless documents, files, auth, realtime and analytics behind one API and two first-party SDKs.</p>
                     <div class="hero-ctas">
                         <a class="btn btn-primary" href="@(SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">@(SignedIn ? "Open console" : "Create a free account")</a>
-                        <a class="btn btn-secondary" href="@DashboardUrls.ApiDocs">Read the API docs</a>
+                        <a class="btn btn-secondary" href="@DocsUrl">Read the docs</a>
                     </div>
                     <div class="hero-stats">
                         <StatCard Label="Live regions" Value="@Health.Regions.ToString(CultureInfo.InvariantCulture)" Subtitle="@($"{Health.Healthy} healthy right now")" Tone="@Health.Tone" />
@@ -107,8 +128,8 @@
                                 <li>@Limit(plan.Limits.MaxProjects, "project", "projects")</li>
                                 <li>@Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
                                 <li>@Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
-                                <li>@DashboardFormat.Bytes(plan.Limits.MaxStorageBytes) storage</li>
-                                <li>@DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests) requests / month</li>
+                                <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
+                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month")</li>
                             </ul>
                             <a class="@(plan.Slug == "pro" ? "btn btn-primary btn-block" : "btn btn-secondary btn-block")" href="@(SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
                         </article>
@@ -122,7 +143,8 @@
         <div class="container row-between">
             <span>© TerraScale · @Options.Region · @Options.Node</span>
             <nav class="row" aria-label="Footer">
-                <a href="@DashboardUrls.ApiDocs">API docs</a>
+                <a href="@DocsUrl">Docs</a>
+                <a href="@DashboardUrls.ApiDocs">API reference</a>
                 <a href="/openapi/terrascale.json">OpenAPI</a>
                 <a href="/discovery">Discovery</a>
                 <a href="@DashboardUrls.Login">Sign in</a>
@@ -132,6 +154,8 @@
 </DocumentShell>
 
 @code {
+    private const string DocsUrl = "https://docs.terrascale.tech";
+
     private sealed record Feature(string Icon, string Title, string Body);
 
     private static readonly Feature[] Features =

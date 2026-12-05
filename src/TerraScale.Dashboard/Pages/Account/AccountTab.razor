@@ -1,0 +1,107 @@
+<div class="stack-lg" data-tab="account" id="account-tab">
+    <ErrorBanner Error="@Model.Error" Id="account-error" />
+    <div class="grid-3">
+        <StatCard Label="Signed in as" Value="@Model.User.DisplayName" Subtitle="@Model.User.Email" Tone="@DashboardTones.Accent" Id="account-user" />
+        <StatCard Label="Active sessions" Value="@DashboardFormat.Count(Model.Sessions.Count)" Subtitle="@($"{Model.OtherSessions} besides this browser")" Tone="@(Model.OtherSessions > 0 ? DashboardTones.Warn : DashboardTones.Ok)" Id="account-sessions-count" />
+        <StatCard Label="Last refresh" Value="@DashboardFormat.Time(Model.RenderedAt)" Subtitle="Sessions update as they change" Tone="@DashboardTones.Muted" Id="account-rendered" />
+    </div>
+
+    <div class="grid-2">
+        <section class="card stack" id="account-profile">
+            <SectionHeader Title="Profile" Kicker="Account" Subtitle="Your display name appears in the console and on OAuth consent screens." />
+            <form action="@Model.ActionUrl("profile")" method="post" class="stack-sm" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("profile"))">
+                <label class="field">
+                    <span class="field-label">Display name</span>
+                    <input class="input" name="name" value="@Model.User.Info.Name" maxlength="@AccountView.MaxNameLength" required autocomplete="name" />
+                </label>
+                <label class="field">
+                    <span class="field-label">Email</span>
+                    <input class="input" type="email" value="@Model.User.Email" readonly aria-readonly="true" />
+                </label>
+                <div><button type="submit" class="btn btn-primary btn-sm">Save profile</button></div>
+            </form>
+        </section>
+
+        <section class="card stack" id="account-password">
+            <SectionHeader Title="Password" Kicker="Security" Subtitle="Changing your password signs out every other session. This browser stays signed in." />
+            <form action="@Model.ActionUrl("password")" method="post" class="stack-sm" id="@AccountView.PasswordFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("password"))">
+                <label class="field">
+                    <span class="field-label">Current password</span>
+                    <input class="input" type="password" name="current" autocomplete="current-password" required />
+                </label>
+                <label class="field">
+                    <span class="field-label">New password</span>
+                    <input class="input" type="password" name="password" autocomplete="new-password" minlength="@AccountView.MinPasswordLength" maxlength="@AccountView.MaxPasswordLength" required />
+                </label>
+                <label class="field">
+                    <span class="field-label">Confirm new password</span>
+                    <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@AccountView.MinPasswordLength" maxlength="@AccountView.MaxPasswordLength" required />
+                </label>
+                <div><button type="submit" class="btn btn-primary btn-sm">Change password</button></div>
+            </form>
+        </section>
+    </div>
+
+    <section class="card stack" id="account-sessions">
+        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider.">
+            <Actions>
+                <form action="@Model.ActionUrl("sessions/revoke-others")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/revoke-others"), "Sign out every other session? This browser stays signed in.")">
+                    <button type="submit" class="btn btn-secondary btn-sm" disabled="@(Model.OtherSessions == 0)">Sign out other sessions</button>
+                </form>
+                <form action="@Model.ActionUrl("sessions/logout-all")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/logout-all"), "Sign out everywhere, including this browser?")">
+                    <button type="submit" class="btn btn-ghost btn-sm">Sign out everywhere</button>
+                </form>
+            </Actions>
+        </SectionHeader>
+        <DataTable TItem="AccountSession" Items="@Model.Sessions" Id="account-sessions-table" Caption="Active sessions" EmptyTitle="No sessions listed" EmptyMessage="Sessions appear here once you sign in.">
+            <Header>
+                <th>Session</th>
+                <th>Signed in</th>
+                <th>Expires</th>
+                <th class="sr-only">Actions</th>
+            </Header>
+            <Row Context="session">
+                <tr data-session-id="@session.Id">
+                    <td>
+                        <span class="row">
+                            <span class="mono">@ShortId(session.Id)</span>
+                            @if (session.Current)
+                            {
+                                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="This browser" />
+                            }
+                        </span>
+                    </td>
+                    <td class="muted">@DashboardFormat.Date(session.CreatedAt)</td>
+                    <td class="muted">@DashboardFormat.Date(session.ExpiresAt)</td>
+                    <td>
+                        @if (!session.Current)
+                        {
+                            <form action="@Model.ActionUrl("sessions/revoke")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/revoke"), "Sign out this session?")">
+                                <input type="hidden" name="sessionId" value="@session.Id" />
+                                <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                            </form>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+
+    <section class="card stack danger-zone" id="account-delete" data-signals:delete-confirm__ifmissing="''">
+        <SectionHeader Title="Delete account" Kicker="Danger zone" Subtitle="Permanently deletes your account, every project you own and all of their databases, files, keys and webhooks. This cannot be undone." />
+        <form action="@Model.ActionUrl("delete")" method="post" class="stack-sm" data-on:submit__prevent="@($"!({Model.DeleteGuard}) && {WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), "Delete your TerraScale account and all of its projects permanently?")}")">
+            <label class="field">
+                <span class="field-label">Type <span class="mono">@Model.User.Email</span> to confirm</span>
+                <input class="input mono" name="confirm" autocomplete="off" spellcheck="false" required data-bind:delete-confirm />
+            </label>
+            <div><button type="submit" class="btn btn-danger btn-sm" data-attr:disabled="@Model.DeleteGuard">Delete my account</button></div>
+        </form>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public AccountModel Model { get; set; } = default!;
+
+    private static string ShortId(string id) => id.Length > 14 ? $"{id[..14]}…" : id;
+}

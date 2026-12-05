@@ -46,13 +46,13 @@ public sealed class ExplorerStreamEndpoint(DashboardTabScopes scopes, DashboardL
         ExplorerView.RenderAsync(writer, scope, ExplorerState.From(view), timeProvider.GetUtcNow(), trigger, null, cancellationToken);
 }
 
-public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
+public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes) : WorkspaceActionEndpoint(scopes)
 {
     protected override string TabKey => ExplorerView.Key;
 
     protected override string ActionPath => "query";
 
-    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+    protected override ValueTask<DatastarResponse> ExecuteAsync(
         DashboardTabScope scope,
         DashboardForm form,
         WorkspaceView view,
@@ -60,22 +60,12 @@ public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, TimeProvide
     {
         if (scope.ProjectId is not { Length: > 0 } projectId)
         {
-            return NeedProject();
+            return ValueTask.FromResult(NeedProject());
         }
 
         var state = ExplorerState.From(view) with { Offset = 0 };
-        var model = await ExplorerView.LoadAsync(scope, state, timeProvider.GetUtcNow(), null, null, cancellationToken);
-        var pageUrl = model.State.PageUrl(projectId);
-        if (model.Error is { } error)
-        {
-            return WorkspaceResponses.Failure(error, (writer, banner, ct) => PatchAsync(writer, model with { Error = banner }, ct));
-        }
-
-        return DatastarResults.Redirect(pageUrl);
+        return ValueTask.FromResult(DatastarResults.Redirect(state.PageUrl(projectId)));
     }
-
-    private static ValueTask PatchAsync(DatastarWriter writer, ExplorerModel model, CancellationToken cancellationToken) =>
-        DashboardResponses.PatchTabAsync<ExplorerTab>(writer, DashboardResponses.Parameters((nameof(ExplorerTab.Model), model)), cancellationToken);
 }
 
 public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
@@ -130,7 +120,7 @@ public sealed class ExplorerInsertEndpoint(DashboardTabScopes scopes, TimeProvid
 
     private static DatastarResponse Inserted(InsertDocumentOutcome outcome, string collection, WorkspaceRender render) => outcome switch
     {
-        StoredDocument document => WorkspaceResponses.Success("Document inserted", $"{collection}/{document.Id} created at {DashboardFormat.Time(document.CreatedAt)}.", render),
+        StoredDocument document => WorkspaceResponses.Success("Document inserted", $"{collection}/{document.Id} created at {DashboardFormat.Time(document.CreatedAt)}.", render, ExplorerView.InsertFormId),
         ApiFailure failure => WorkspaceResponses.Failure(failure, render),
     };
 }
@@ -152,12 +142,20 @@ public sealed class ExplorerUpdateEndpoint(DashboardTabScopes scopes, TimeProvid
         }
 
         var input = ExplorerSamples.Parse(form.Raw("json"));
+        var replace = string.Equals(form["mode"], ExplorerView.ReplaceMode, StringComparison.Ordinal);
         return input switch
         {
+            JsonObject document when replace => Replaced(await collection.UpsertAsync(id, document, cancellationToken), collection.Name, render),
             JsonObject changes => Updated(await collection.UpdateAsync(id, changes, cancellationToken), collection.Name, render),
             DocumentInputInvalid invalid => WorkspaceResponses.Invalid(invalid.Message),
         };
     }
+
+    private static DatastarResponse Replaced(UpsertDocumentOutcome outcome, string collection, WorkspaceRender render) => outcome switch
+    {
+        StoredDocument document => WorkspaceResponses.Success("Document replaced", $"{collection}/{document.Id} replaced with PUT at {DashboardFormat.Time(document.UpdatedAt)}.", render),
+        ApiFailure failure => WorkspaceResponses.Failure(failure, render),
+    };
 
     private static DatastarResponse Updated(UpdateDocumentOutcome outcome, string collection, WorkspaceRender render) => outcome switch
     {

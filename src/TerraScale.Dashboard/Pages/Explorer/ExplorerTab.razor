@@ -48,16 +48,29 @@
                         </datalist>
                     </label>
                     <label class="field">
-                        <span class="field-label">Sort (system fields)</span>
+                        <span class="field-label">Sort</span>
                         <select class="select" name="sort">
-                            @foreach (var (value, label) in ExplorerState.SortOptions)
+                            @foreach (var (value, label) in ExplorerState.SortOptionsFor(definition))
                             {
                                 <option value="@value" selected="@(value == Model.State.Sort)">@label</option>
                             }
                         </select>
                     </label>
                     <label class="field"><span class="field-label">Limit</span><input class="input" name="limit" type="number" min="1" max="@ExplorerState.MaxLimit" value="@Model.State.Limit" /></label>
-                    <label class="field"><span class="field-label">Filter field</span><input class="input" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" /></label>
+                    <label class="field">
+                        <span class="field-label">Filter field</span>
+                        <input class="input" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" list="explorer-fields" />
+                        <datalist id="explorer-fields">
+                            @foreach (var name in ExplorerView.System)
+                            {
+                                <option value="@name">system</option>
+                            }
+                            @foreach (var field in definition.Fields)
+                            {
+                                <option value="@field.Name">@field.Type</option>
+                            }
+                        </datalist>
+                    </label>
                     <div class="form-grid-2">
                         <label class="field">
                             <span class="field-label">Operator</span>
@@ -68,21 +81,21 @@
                                 }
                             </select>
                         </label>
-                        <label class="field"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" /></label>
+                        <label class="field"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" title="@ExplorerState.InSeparatorHint" /></label>
                     </div>
                 </div>
-                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Search uses the collection full-text index and ignores filters and includes.</span>
+                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Values compare using the field type, so Text fields always match as text. Use commas for "in list". Search uses the collection full-text index and ignores filters and includes.</span>
                 <div class="row">
                     <button type="submit" class="btn btn-primary btn-sm">Run query</button>
                     <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)">Reset</a>
                 </div>
             </form>
-            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="explorer-insert" data-ignore-morph data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
+            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="@ExplorerView.InsertFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
                 <strong>Insert document</strong>
                 <ExplorerStateFields State="@Model.State" />
                 <label class="field">
                     <span class="field-label">JSON body · @StorageText.ModeLabel(definition.Mode)</span>
-                    <textarea class="textarea mono" name="json" rows="9" required>@ExplorerSamples.For(definition)</textarea>
+                    <textarea class="textarea mono" name="json" rows="9" required data-ignore-morph>@ExplorerSamples.For(definition)</textarea>
                 </label>
                 <span class="field-hint">@ExplorerSamples.Hint(definition)</span>
                 <div><button type="submit" class="btn btn-primary btn-sm">Insert</button></div>

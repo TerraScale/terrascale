@@ -14,6 +14,7 @@ public static class DashboardTabs
     public const string LiveSignal = "tsLive";
     public const string WorkspaceSection = "Workspace";
     public const string PlatformSection = "Platform";
+    public const string AccountSection = "Account";
 
     public static IReadOnlyList<DashboardTab> All { get; } =
     [
@@ -26,6 +27,7 @@ public static class DashboardTabs
         new("analytics", "Analytics", PlatformSection, "◔", "Request volume, latency and error rates per project.", true),
         new("webhooks", "Webhooks", PlatformSection, "⇄", "Signed event deliveries to your endpoints.", true),
         new("health", "Discovery & Health", PlatformSection, "♥", "Cluster regions, node health and discovery endpoints.", false),
+        new("account", "Account settings", AccountSection, "◉", "Profile, password, active sessions and account deletion.", false),
     ];
 
     public static DashboardTab Default => All[0];
@@ -55,7 +57,7 @@ public static class DashboardTabs
     public static string StreamUrl(string tab, string? projectId) => WithProject($"/app/_/stream/{Uri.EscapeDataString(tab)}", projectId);
 
     public static IReadOnlyList<string> PageQueryKeys { get; } =
-        ["db", "col", "bucket", "q", "include", "sort", "limit", "offset", "field", "op", "value", "range", "webhookId"];
+        ["db", "col", "bucket", "prefix", "q", "include", "sort", "limit", "offset", "field", "op", "value", "range", "webhookId", "checkout"];
 
     public const int MaxPageQueryValueLength = 512;
 

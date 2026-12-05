@@ -1,20 +1,53 @@
 <div id="@DashboardTabs.ToastId" class="toast-region" aria-live="polite">
     @if (Message is { Length: > 0 })
     {
-        <div class="toast toast-@Tone" role="status">
-            <div class="toast-body">
-                @if (Title is { Length: > 0 })
-                {
-                    <strong>@Title</strong>
-                }
-                <span>@Message</span>
+        @if (IsError)
+        {
+            <div class="toast toast-@Tone" role="alert">
+                <div class="toast-body">
+                    @if (Title is { Length: > 0 })
+                    {
+                        <strong>@Title</strong>
+                    }
+                    <span>@Message</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss notification" data-on:click="el.closest('.toast').remove()">Dismiss</button>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" data-on:click="el.closest('.toast').remove()">Dismiss</button>
-        </div>
+        }
+        else
+        {
+            <div class="toast toast-@Tone" role="status" data-init__delay.4s="el.remove()">
+                <div class="toast-body">
+                    @if (Title is { Length: > 0 })
+                    {
+                        <strong>@Title</strong>
+                    }
+                    <span>@Message</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss notification" data-on:click="el.closest('.toast').remove()">Dismiss</button>
+            </div>
+        }
     }
 </div>
 
 @code {
+    public const string ErrorExpression =
+        "(evt.detail.type === 'error' || evt.detail.type === 'retries-failed') && !(evt.detail.el && evt.detail.el.classList && evt.detail.el.classList.contains('live-region-link')) && (() => { "
+        + "const region = document.getElementById('ts-toast'); if (!region) { return; } "
+        + "const status = Number((evt.detail.argsRaw && evt.detail.argsRaw.status) || 0); "
+        + "const message = status === 403 ? 'The console rejected this request (403). Your session or CSRF check may have expired; reload the page and try again.' "
+        + ": status === 413 ? 'That upload or form is larger than this server accepts (413).' "
+        + ": status === 401 ? 'Your session has expired. Sign in again to continue.' "
+        + ": status >= 500 ? 'The console hit a server error (HTTP ' + status + '). Try again in a moment.' "
+        + ": status >= 400 ? 'The request failed with HTTP ' + status + '.' "
+        + ": 'The console could not reach the server. Check your connection and try again.'; "
+        + "const toast = document.createElement('div'); toast.className = 'toast toast-danger'; toast.setAttribute('role', 'alert'); "
+        + "const body = document.createElement('div'); body.className = 'toast-body'; "
+        + "const title = document.createElement('strong'); title.textContent = 'Request failed'; "
+        + "const text = document.createElement('span'); text.textContent = message; body.append(title, text); "
+        + "const close = document.createElement('button'); close.type = 'button'; close.className = 'btn btn-ghost btn-sm'; close.textContent = 'Dismiss'; "
+        + "close.addEventListener('click', () => toast.remove()); toast.append(body, close); region.replaceChildren(toast); })()";
+
     [Parameter]
     public string Tone { get; set; } = DashboardTones.Info;
 
@@ -23,4 +56,6 @@
 
     [Parameter]
     public string? Message { get; set; }
+
+    private bool IsError => Tone is DashboardTones.Danger or DashboardTones.Warn;
 }

@@ -131,6 +131,43 @@ public sealed class DatabasesEvictEndpoint(DashboardTabScopes scopes, TimeProvid
     }
 }
 
+public sealed class DatabasesHydrateEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => DatabasesView.Key;
+
+    protected override string ActionPath => "hydrate";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken)
+    {
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            return NeedProject();
+        }
+
+        var name = form[DatabasesView.DatabaseField];
+        if (name.Length == 0)
+        {
+            return WorkspaceResponses.Invalid("Choose a database to hydrate.");
+        }
+
+        var hydrated = await scope.Client.Database(projectId, name).HydrateAsync(cancellationToken);
+        return hydrated switch
+        {
+            HydrateDatabaseResponse result => WorkspaceResponses.Success(
+                result.Hydrated ? "Hydrated from S3" : "Already hot",
+                result.Hydrated
+                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored to local disk."
+                    : $"{result.DatabaseName} was already on local disk.",
+                DatabasesView.For(scope, name, timeProvider)),
+            ApiFailure failure => WorkspaceResponses.Failure(failure, DatabasesView.For(scope, name, timeProvider)),
+        };
+    }
+}
+
 public sealed class DatabaseBackupCreateEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
 {
     protected override string TabKey => DatabasesView.Key;
@@ -161,7 +198,8 @@ public sealed class DatabaseBackupCreateEndpoint(DashboardTabScopes scopes, Time
             BackupInfo backup => WorkspaceResponses.Success(
                 "Backup created",
                 $"{DashboardFormat.Bytes(backup.CompressedBytes)} snapshot at seq {backup.LastSeq} ({backup.Id}).",
-                DatabasesView.For(scope, name, timeProvider)),
+                DatabasesView.For(scope, name, timeProvider),
+                DatabasesView.BackupFormId),
             ApiFailure failure => WorkspaceResponses.Failure(failure, DatabasesView.For(scope, name, timeProvider)),
         };
     }

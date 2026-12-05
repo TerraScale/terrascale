@@ -62,7 +62,8 @@ public sealed class CollectionCreateEndpoint(DashboardTabScopes scopes, TimeProv
         CollectionDefinition created => WorkspaceResponses.Success(
             "Collection created",
             $"{created.Name} ({StorageText.ModeLabel(created.Mode)}) with {created.Fields.Count} fields.",
-            render),
+            render,
+            DatabasesView.CollectionFormId),
         ApiFailure failure => WorkspaceResponses.Failure(failure, render),
     };
 }
@@ -108,7 +109,7 @@ public sealed class FieldAddEndpoint(DashboardTabScopes scopes, TimeProvider tim
 
     private static DatastarResponse Added(AddFieldOutcome outcome, FieldDefinition field, WorkspaceRender render) => outcome switch
     {
-        CollectionDefinition updated => WorkspaceResponses.Success("Field added", $"{updated.Name}.{field.Name} ({field.Type}): {StorageText.Constraints(field)}.", render),
+        CollectionDefinition updated => WorkspaceResponses.Success("Field added", $"{updated.Name}.{field.Name} ({field.Type}): {StorageText.Constraints(field)}.", render, DatabasesView.FieldFormId),
         ApiFailure failure => WorkspaceResponses.Failure(failure, render),
     };
 }
@@ -136,7 +137,7 @@ public sealed class RelationAddEndpoint(DashboardTabScopes scopes, TimeProvider 
         var added = await database.AddRelationAsync(collection, name, target, localField, targetField, SchemaForms.Flag(form, "many"), cancellationToken);
         return added switch
         {
-            CollectionDefinition => WorkspaceResponses.Success("Relation added", $"{collection}.{name}: {localField} → {target}.{targetField}. Use include={name} in the Explorer.", render),
+            CollectionDefinition => WorkspaceResponses.Success("Relation added", $"{collection}.{name}: {localField} → {target}.{targetField}. Use include={name} in the Explorer.", render, DatabasesView.RelationFormId),
             ApiFailure failure => WorkspaceResponses.Failure(failure, render),
         };
     }
@@ -163,7 +164,7 @@ public sealed class IndexCreateEndpoint(DashboardTabScopes scopes, TimeProvider 
         var created = await database.Collection(collection).CreateIndexAsync(name, fields, SchemaForms.Flag(form, "unique"), cancellationToken);
         return created switch
         {
-            CollectionDefinition => WorkspaceResponses.Success("Index created", $"{collection}.{name} on {string.Join(", ", fields)}.", render),
+            CollectionDefinition => WorkspaceResponses.Success("Index created", $"{collection}.{name} on {string.Join(", ", fields)}.", render, DatabasesView.IndexFormId),
             ApiFailure failure => WorkspaceResponses.Failure(failure, render),
         };
     }
@@ -190,6 +191,58 @@ public sealed class IndexDropEndpoint(DashboardTabScopes scopes, TimeProvider ti
         return dropped switch
         {
             DeletedResponse => WorkspaceResponses.Success("Index dropped", $"{collection}.{index} was removed.", render),
+            ApiFailure failure => WorkspaceResponses.Failure(failure, render),
+        };
+    }
+}
+
+public sealed class FieldDropEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : DatabaseSchemaEndpoint(scopes, timeProvider)
+{
+    protected override string ActionPath => "fields/drop";
+
+    protected override async ValueTask<DatastarResponse> ChangeAsync(
+        DatabaseClient database,
+        string collection,
+        DashboardForm form,
+        WorkspaceRender render,
+        CancellationToken cancellationToken)
+    {
+        var field = form["field"];
+        if (!SchemaForms.IsFieldName(field))
+        {
+            return WorkspaceResponses.Invalid("Choose a field to drop.");
+        }
+
+        var dropped = await database.DropFieldAsync(collection, field, cancellationToken);
+        return dropped switch
+        {
+            CollectionDefinition updated => WorkspaceResponses.Success("Field dropped", $"{updated.Name}.{field} was removed; {updated.Fields.Count} fields remain.", render),
+            ApiFailure failure => WorkspaceResponses.Failure(failure, render),
+        };
+    }
+}
+
+public sealed class RelationDropEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : DatabaseSchemaEndpoint(scopes, timeProvider)
+{
+    protected override string ActionPath => "relations/drop";
+
+    protected override async ValueTask<DatastarResponse> ChangeAsync(
+        DatabaseClient database,
+        string collection,
+        DashboardForm form,
+        WorkspaceRender render,
+        CancellationToken cancellationToken)
+    {
+        var relation = form["relation"];
+        if (!SchemaForms.IsName(relation))
+        {
+            return WorkspaceResponses.Invalid("Choose a relation to drop.");
+        }
+
+        var dropped = await database.DropRelationAsync(collection, relation, cancellationToken);
+        return dropped switch
+        {
+            CollectionDefinition updated => WorkspaceResponses.Success("Relation dropped", $"{updated.Name}.{relation} was removed.", render),
             ApiFailure failure => WorkspaceResponses.Failure(failure, render),
         };
     }

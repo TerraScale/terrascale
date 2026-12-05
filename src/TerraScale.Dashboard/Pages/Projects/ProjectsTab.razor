@@ -4,7 +4,7 @@
     <div class="grid-3">
         <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="Owned by your account" Tone="@DashboardTones.Accent" Id="projects-total" />
         <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active?.Id ?? "Create a project to begin")" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Info" Id="projects-live" />
+        <StatCard Label="Last refresh" Value="@(Model.LastEvent?.Kind ?? "Up to date")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Info" Id="projects-live" />
     </div>
     <div class="grid-2">
         <section class="card stack" id="projects-create">
@@ -14,7 +14,7 @@
                     <p class="card-sub">Lowercase letters, digits and underscores; TerraScale assigns the project id.</p>
                 </div>
             </div>
-            <form action="@Model.ActionUrl("create")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+            <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="projects-create-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
                 <input class="input" name="name" placeholder="acme_production" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Project name" />
                 <button type="submit" class="btn btn-primary">Create project</button>
             </form>
@@ -50,7 +50,16 @@
         </Header>
         <Row Context="project">
             <tr data-project-id="@project.Id">
-                <td><strong>@project.Name</strong></td>
+                <td>
+                    <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
+                        <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
+                        <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("rename"))">
+                            <input type="hidden" name="target" value="@project.Id" />
+                            <input class="input" name="name" value="@project.Name" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="@($"New name for {project.Name}")" />
+                            <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+                        </form>
+                    </details>
+                </td>
                 <td class="mono">@project.Id</td>
                 <td>@DashboardFormat.Date(project.CreatedAt)</td>
                 <td>

@@ -13,20 +13,30 @@ public static class LandingSnippets
 
         var db = client.Database("prj_7Hq2", "main");
 
-        await db.CreateCollectionAsync("customers", new CollectionSchemaBuilder()
-            .Schema()
-            .Text("full_name", required: true)
-            .Text("email_address", required: true, unique: true));
+        CreateCollectionOutcome[] created =
+        [
+            await db.CreateCollectionAsync("customers", new CollectionSchemaBuilder()
+                .Schema()
+                .Text("full_name", required: true)
+                .Text("email_address", required: true, unique: true)),
+            await db.CreateCollectionAsync("orders", new CollectionSchemaBuilder()
+                .Hybrid()
+                .Whole("order_number", required: true, unique: true)
+                .Ref("customer_id", "customers", OnDeleteAction.Cascade, required: true)
+                .Real("total_amount", required: true)
+                .Relation("customer", "customers", "customer_id")
+                .Index("by_customer", "customer_id")),
+            await db.CreateCollectionAsync("events", new CollectionSchemaBuilder().Schemaless()),
+        ];
 
-        await db.CreateCollectionAsync("orders", new CollectionSchemaBuilder()
-            .Hybrid()
-            .Whole("order_number", required: true, unique: true)
-            .Ref("customer_id", "customers", OnDeleteAction.Cascade, required: true)
-            .Real("total_amount", required: true)
-            .Relation("customer", "customers", "customer_id")
-            .Index("by_customer", "customer_id"));
-
-        await db.CreateCollectionAsync("events", new CollectionSchemaBuilder().Schemaless());
+        foreach (var outcome in created)
+        {
+            Console.WriteLine(outcome switch
+            {
+                CollectionDefinition collection => $"{collection.Name} ready ({collection.Mode})",
+                ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            });
+        }
 
         var page = await db.Collection("orders").Query()
             .Where(Filter.Gte("total_amount", 100))
@@ -74,9 +84,12 @@ public static class LandingSnippets
 
         const events = defineCollection({ name: "events", mode: "schemaless" });
 
-        await db.createCollection(customers);
-        await db.createCollection(orders);
-        await db.createCollection(events);
+        for (const definition of [customers, orders, events]) {
+          const result = await db.createCollection(definition);
+          if (!result.ok) {
+            throw new Error(`${definition.name}: ${result.error.code} ${result.error.message}`);
+          }
+        }
 
         const created = await db.collection(orders).insert({
           order_number: 1042,

@@ -1,5 +1,6 @@
 using System.Globalization;
 using TerraScale.Dashboard.Pages.Keys;
+using TerraScale.Dashboard.Pages.Projects;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints.Datastar;
 
@@ -14,12 +15,13 @@ public sealed record AnalyticsTabModel(
     DashboardError? AnalyticsError,
     MetricsSummary? Summary,
     DashboardError? SummaryError,
+    DashboardError? DatabasesError,
     string LiveLabel)
 {
-    public string RangeUrl(string range) => ConsoleActions.Url("tabs", AnalyticsView.Key, ProjectId, (AnalyticsView.RangeQuery, range));
+    public string RangeUrl(string range) => AnalyticsView.PageUrl(ProjectId, range, Database);
 
     public string DatabaseChangeExpression =>
-        $"@get({DashboardJson.JsString(ConsoleActions.Url("tabs", AnalyticsView.Key, ProjectId))} + '&{AnalyticsView.DatabaseQuery}=' + encodeURIComponent(el.value || '{AnalyticsView.AllDatabases}'))";
+        $"window.location.assign({DashboardJson.JsString(AnalyticsView.PageUrl(ProjectId, Range, null))} + (el.value && el.value !== '{AnalyticsView.AllDatabases}' ? '&{AnalyticsView.DatabaseQuery}=' + encodeURIComponent(el.value) : ''))";
 
     public IReadOnlyList<string> SeriesLabels =>
         Analytics is { } analytics ? [.. analytics.Series.Select(bucket => AnalyticsView.BucketLabel(bucket.BucketStart, Range))] : [];
@@ -106,26 +108,31 @@ public static class AnalyticsView
         return Kinds.Contains(live.Kind);
     }
 
-    public static void Remember(HttpContext context, DashboardTabScope scope)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        if (DashboardUrls.Query(context, RangeQuery) is { Length: > 0 } range && Ranges.Contains(range, StringComparer.Ordinal))
-        {
-            ViewSelections.Set(scope, RangeQuery, range);
-        }
+    public static string PageUrl(string projectId, string range, string? database) =>
+        WorkspaceExpressions.WithQuery(
+            DashboardTabs.PageUrl(Key, projectId),
+            (RangeQuery, range == Ranges[0] ? null : range),
+            (DatabaseQuery, database));
 
-        if (DashboardUrls.Query(context, DatabaseQuery) is { Length: > 0 } database)
-        {
-            ViewSelections.Set(scope, DatabaseQuery, database);
-        }
+    public static string RangeOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return view[RangeQuery] is { Length: > 0 } requested && Ranges.Contains(requested, StringComparer.Ordinal) ? requested : Ranges[0];
     }
 
-    public static DatastarResponse Fragment(DashboardTabScope scope, DateTimeOffset now) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(writer, scope, null, now, cancellationToken));
+    public static string? DatabaseOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return view[DatabaseQuery] is { Length: > 0 } selected && selected != AllDatabases ? selected : null;
+    }
+
+    public static DatastarResponse Fragment(DashboardTabScope scope, WorkspaceView view, DateTimeOffset now) =>
+        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(writer, scope, view, null, now, cancellationToken));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,
         DashboardTabScope scope,
+        WorkspaceView view,
         DashboardLiveEvent? trigger,
         DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -137,12 +144,16 @@ public static class AnalyticsView
             return;
         }
 
-        var range = ViewSelections.Get(scope, RangeQuery) is { } stored && Ranges.Contains(stored, StringComparer.Ordinal) ? stored : Ranges[0];
-        var database = ViewSelections.Get(scope, DatabaseQuery) is { Length: > 0 } selected && selected != AllDatabases ? selected : null;
+        var range = RangeOf(view);
+        var database = DatabaseOf(view);
         var analyticsRange = new AnalyticsRange(range);
-        var databases = DatabasesOf(await scope.Client.Projects.ListDatabasesAsync(projectId, cancellationToken));
-        var (analytics, analyticsError) = AnalyticsOf(await scope.Client.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken));
-        var (summary, summaryError) = SummaryOf(await scope.Client.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken));
+        var databasesTask = scope.Client.Projects.ListDatabasesAsync(projectId, cancellationToken);
+        var analyticsTask = scope.Client.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken);
+        var summaryTask = scope.Client.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken);
+        await Task.WhenAll(databasesTask, analyticsTask, summaryTask);
+        var (databases, databasesError) = DatabasesOf(await databasesTask);
+        var (analytics, analyticsError) = AnalyticsOf(await analyticsTask);
+        var (summary, summaryError) = SummaryOf(await summaryTask);
         var model = new AnalyticsTabModel(
             projectId,
             range,
@@ -152,6 +163,7 @@ public static class AnalyticsView
             analyticsError,
             database is null ? summary : null,
             summaryError,
+            databasesError,
             ConsoleActions.LiveLabel(trigger, now));
         await DashboardResponses.PatchTabAsync<AnalyticsTab>(writer, DashboardResponses.Parameters((nameof(AnalyticsTab.Model), model)), cancellationToken);
     }
@@ -161,10 +173,10 @@ public static class AnalyticsView
 
     public static string Milliseconds(double value) => string.Create(CultureInfo.InvariantCulture, $"{value:0.#} ms");
 
-    private static IReadOnlyList<DatabaseInfo> DatabasesOf(ListDatabasesOutcome outcome) => outcome switch
+    private static (IReadOnlyList<DatabaseInfo> Databases, DashboardError? Error) DatabasesOf(ListDatabasesOutcome outcome) => outcome switch
     {
-        IReadOnlyList<DatabaseInfo> items => [.. items.OrderBy(static database => database.Name, StringComparer.Ordinal)],
-        ApiFailure => [],
+        IReadOnlyList<DatabaseInfo> items => ([.. items.OrderBy(static database => database.Name, StringComparer.Ordinal)], null),
+        ApiFailure failure => ([], DashboardErrorMapper.Map(failure) with { Title = "Databases unavailable" }),
     };
 
     private static (ProjectAnalytics? Analytics, DashboardError? Error) AnalyticsOf(GetAnalyticsOutcome outcome) => outcome switch

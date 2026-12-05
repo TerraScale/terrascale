@@ -3,6 +3,7 @@
     <RootNamespace>TerraScale.Dashboard</RootNamespace>
     <AssemblyName>TerraScale.Dashboard</AssemblyName>
     <IsPackable>false</IsPackable>
+    <StaticWebAssetBasePath>/</StaticWebAssetBasePath>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

@@ -10,12 +10,17 @@ public delegate ValueTask WorkspaceRender(DatastarWriter writer, DashboardError?
 
 public static class WorkspaceResponses
 {
-    public static DatastarResponse Success(string title, string message, WorkspaceRender render)
+    public static DatastarResponse Success(string title, string message, WorkspaceRender render, string? resetFormId = null)
     {
         ArgumentNullException.ThrowIfNull(render);
         return DatastarResults.Stream(async (writer, cancellationToken) =>
         {
             await render(writer, null, cancellationToken);
+            if (resetFormId is { Length: > 0 })
+            {
+                await DashboardResponses.ResetFormAsync(writer, resetFormId, cancellationToken);
+            }
+
             await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, message, title, cancellationToken);
         });
     }

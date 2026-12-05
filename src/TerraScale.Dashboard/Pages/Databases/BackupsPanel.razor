@@ -3,8 +3,9 @@
         <div>
             <h3 class="card-title">Backups</h3>
             <p class="card-sub">Consistent Zstd snapshots with SHA-256 checksums. Restoring bumps the restore epoch and replays from the snapshot.</p>
+            <Badge Tone="@(Model.BackupsScheduled ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@Model.BackupSchedule" />
         </div>
-        <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("backups/create"))">
+        <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" id="@DatabasesView.BackupFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("backups/create"))">
             <input type="hidden" name="db" value="@Detail.Name" />
             <input class="input" name="label" placeholder="before-migration" maxlength="120" aria-label="Backup label" />
             <button type="submit" class="btn btn-primary btn-sm">Create backup</button>

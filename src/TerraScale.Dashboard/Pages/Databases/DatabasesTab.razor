@@ -11,7 +11,8 @@
         <div class="split-sidebar stack">
             <section class="card stack" id="databases-create">
                 <h3 class="card-title">Create database</h3>
-                <form action="@Model.ActionUrl("create")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+                <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="@DatabasesView.CreateFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+                    <input type="hidden" name="db" value="@Model.Detail?.Name" />
                     <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
                     <button type="submit" class="btn btn-primary btn-sm">Create</button>
                 </form>

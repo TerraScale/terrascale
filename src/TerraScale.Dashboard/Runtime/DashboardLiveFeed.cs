@@ -48,6 +48,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         });
         try
         {
+            await MarkLiveAsync(writer, cancellationToken);
             await render(writer, null, cancellationToken);
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -84,6 +85,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
     {
         try
         {
+            await MarkLiveAsync(writer, cancellationToken);
             await render(writer, null, cancellationToken);
             using var timer = new PeriodicTimer(interval, timeProvider);
             while (await timer.WaitForNextTickAsync(cancellationToken))
@@ -96,6 +98,14 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
             return;
         }
     }
+
+    public static ValueTask MarkLiveAsync(DatastarWriter writer, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return writer.PatchSignalsAsync(LiveSignals, cancellationToken: cancellationToken);
+    }
+
+    private static readonly string LiveSignals = $"{{\"{DashboardTabs.LiveSignal}\":true}}";
 
     private static async ValueTask<bool> WaitAsync(ChannelReader<DashboardLiveEvent> reader, CancellationToken wait, CancellationToken request)
     {

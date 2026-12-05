@@ -1,3 +1,4 @@
+@inject DashboardAssets StaticAssets
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6,12 +7,14 @@
     <meta name="color-scheme" content="dark" />
     <title>@Title</title>
     <meta name="description" content="@Description" />
-    <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
-    <link rel="stylesheet" href="/app.css" />
-    <link rel="stylesheet" href="/site.css" />
-    <link rel="stylesheet" href="/console.css" />
-    <link rel="stylesheet" href="/components.css" />
-    <script type="module" src="/datastar.js"></script>
+    <link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
+    @foreach (var sheet in Stylesheets)
+    {
+        <link rel="stylesheet" href="@StaticAssets[sheet]" />
+    }
+    <script type="importmap">@((MarkupString)StaticAssets.ImportMap(DashboardAssets.DatastarScript))</script>
+    <link rel="modulepreload" href="@StaticAssets[DashboardAssets.DatastarScript]" />
+    <script type="module">import "/datastar.js";</script>
     @HeadContent
 </head>
 <body class="@BodyClass">
@@ -20,6 +23,8 @@
 </html>
 
 @code {
+    private static readonly string[] Stylesheets = ["app.css", "site.css", "console.css", "components.css"];
+
     [Parameter]
     public string Title { get; set; } = "TerraScale";
 

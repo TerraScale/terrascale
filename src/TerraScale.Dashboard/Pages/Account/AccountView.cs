@@ -1,0 +1,64 @@
+using TerraScale.Dashboard.Pages.Projects;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints.Datastar;
+
+namespace TerraScale.Dashboard.Pages.Account;
+
+public sealed record AccountModel(
+    DashboardUser User,
+    string? ProjectId,
+    IReadOnlyList<AccountSession> Sessions,
+    DashboardError? Error,
+    DateTimeOffset RenderedAt)
+{
+    public string ActionUrl(string action) => DashboardTabs.ActionUrl(AccountView.Key, action, ProjectId);
+
+    public int OtherSessions => Sessions.Count(static session => !session.Current);
+
+    public string DeleteGuard =>
+        $"$deleteConfirm.trim().toLowerCase() !== {DashboardJson.JsString(User.Email.Trim().ToLowerInvariant())}";
+}
+
+public static class AccountView
+{
+    public const string Key = "account";
+    public const string PasswordFormId = "account-password-form";
+    public const int MinPasswordLength = 8;
+    public const int MaxPasswordLength = 256;
+    public const int MaxNameLength = 100;
+
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "sessions", "users" };
+
+    public static bool Relevant(DashboardLiveEvent live)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        return string.Equals(live.Kind, DashboardLiveKinds.SystemChange, StringComparison.Ordinal)
+            && live.Collection is { } collection
+            && Collections.Contains(collection);
+    }
+
+    public static async ValueTask RenderAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        DateTimeOffset now,
+        DashboardError? actionError,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        var listed = await scope.Client.Auth.ListSessionsAsync(cancellationToken);
+        var model = listed switch
+        {
+            IReadOnlyList<AccountSession> sessions => new AccountModel(
+                scope.User,
+                scope.ProjectId,
+                [.. sessions.OrderByDescending(static session => session.Current).ThenByDescending(static session => session.CreatedAt)],
+                actionError,
+                now),
+            ApiFailure failure => new AccountModel(scope.User, scope.ProjectId, [], actionError ?? DashboardErrorMapper.Map(failure), now),
+        };
+        await DashboardResponses.PatchTabAsync<AccountTab>(writer, DashboardResponses.Parameters((nameof(AccountTab.Model), model)), cancellationToken);
+    }
+
+    public static WorkspaceRender For(DashboardTabScope scope, TimeProvider timeProvider) =>
+        (writer, error, cancellationToken) => RenderAsync(writer, scope, timeProvider.GetUtcNow(), error, cancellationToken);
+}

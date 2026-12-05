@@ -1,5 +1,5 @@
 @using TerraScale.Dashboard.Pages.Keys
-<section class="card stack" data-webhook-id="@Model.Webhook?.Id">
+<section class="card stack" id="webhook-deliveries" data-webhook-id="@Model.Webhook?.Id">
     <SectionHeader Title="Delivery log" Kicker="@(Model.Webhook?.Url ?? "No webhook selected")" Subtitle="Signed attempts with retries, HTTP status and duration. Updates live as deliveries land.">
         <Actions>
             @if (Model.Webhook is not null)
@@ -26,6 +26,7 @@
                 <th>Duration</th>
                 <th>Last error</th>
                 <th>Created</th>
+                <th class="sr-only">Actions</th>
             </Header>
             <Row Context="delivery">
                 <tr data-delivery-id="@delivery.Id" data-status="@delivery.Status">
@@ -36,6 +37,16 @@
                     <td class="mono" data-duration-ms="@delivery.LastDurationMs">@(delivery.LastDurationMs is { } ms ? $"{ms.ToString(CultureInfo.InvariantCulture)} ms" : "—")</td>
                     <td class="muted truncate" title="@delivery.LastError">@(delivery.LastError ?? "—")</td>
                     <td class="muted">@DashboardFormat.Time(delivery.CreatedAt)</td>
+                    <td>
+                        @if (WebhookDeliveriesModel.CanRedeliver(delivery))
+                        {
+                            <form method="post" action="@Model.RedeliverUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.RedeliverUrl)">
+                                <input type="hidden" name="target" value="@delivery.WebhookId" />
+                                <input type="hidden" name="deliveryId" value="@delivery.Id" />
+                                <button type="submit" class="btn btn-ghost btn-sm">Redeliver</button>
+                            </form>
+                        }
+                    </td>
                 </tr>
             </Row>
         </DataTable>

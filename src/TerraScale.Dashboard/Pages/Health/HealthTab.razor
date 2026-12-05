@@ -6,7 +6,7 @@
         <StatCard Label="Liveness" Value="@(Model.Health?.Status ?? "unreachable")" Subtitle="GET /health" Tone="@HealthView.StatusTone(Model.Health)" Id="health-liveness" />
         <StatCard Label="Readiness" Value="@(Model.Readiness?.Status ?? "not ready")" Subtitle="@(Model.ReadinessError?.Message ?? "GET /ready")" Tone="@HealthView.StatusTone(Model.Readiness)" Id="health-readiness" />
         <StatCard Label="Healthy regions" Value="@($"{Model.HealthyRegions} / {Model.Regions.Count}")" Subtitle="Peers with a successful replication sync" Tone="@(Model.HealthyRegions == Model.Regions.Count ? DashboardTones.Ok : DashboardTones.Warn)" Ratio="@(Model.Regions.Count > 0 ? (double)Model.HealthyRegions / Model.Regions.Count : null)" Id="health-regions" />
-        <StatCard Label="Live" Value="Streaming" Subtitle="@($"{Model.LiveLabel} · every {HealthView.Interval.TotalSeconds:0}s")" Tone="@DashboardTones.Ok" />
+        <StatCard Label="Last refresh" Value="@Model.LiveLabel" Subtitle="@($"Polled every {HealthView.Interval.TotalSeconds:0}s while this tab is open")" Tone="@DashboardTones.Muted" Id="health-refresh" />
     </div>
 
     <section class="card stack" id="health-peers">
@@ -33,6 +33,33 @@
                     </td>
                     <td class="mono muted truncate">@peer.Url</td>
                     <td><Badge Tone="@HealthView.PeerTone(peer.Status)" Text="@peer.Status" Dot="true" /></td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+
+    <section class="card stack" id="health-capabilities">
+        <SectionHeader Title="Capabilities" Kicker="/discovery" Subtitle="Features this deployment advertises to SDKs, including limits enforced on every request." />
+        <DataTable TItem="CapabilityRow" Items="@Model.Capabilities" Id="health-capabilities-table" Caption="Deployment capabilities" EmptyTitle="No capabilities reported" EmptyMessage="This node did not include a capabilities block in its discovery document.">
+            <Header>
+                <th>Capability</th>
+                <th>Status</th>
+                <th>Details</th>
+            </Header>
+            <Row Context="capability">
+                <tr data-capability="@capability.Name">
+                    <td><strong>@capability.Name</strong></td>
+                    <td>
+                        @if (capability.Enabled is { } enabled)
+                        {
+                            <Badge Tone="@(enabled ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(enabled ? "Enabled" : "Disabled")" Dot="true" />
+                        }
+                        else
+                        {
+                            <Badge Tone="@DashboardTones.Info" Text="Enforced" />
+                        }
+                    </td>
+                    <td class="muted">@capability.Detail</td>
                 </tr>
             </Row>
         </DataTable>

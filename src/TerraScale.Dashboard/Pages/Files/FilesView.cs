@@ -4,7 +4,7 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Files;
 
-public sealed record BucketDetail(string Name, IReadOnlyList<ObjectInfo> Objects, DashboardError? Error)
+public sealed record BucketDetail(string Name, string Prefix, IReadOnlyList<ObjectInfo> Objects, DashboardError? Error)
 {
     public long TotalBytes => Objects.Sum(static o => o.SizeBytes);
 }
@@ -29,6 +29,16 @@ public static class FilesView
 {
     public const string Key = "files";
     public const string BucketField = "bucket";
+    public const string PrefixField = "prefix";
+    public const string UploadFormId = "files-upload";
+    public const int MaxPrefixLength = 512;
+
+    public static string PrefixOf(Projects.WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var prefix = view[PrefixField];
+        return prefix.Length > MaxPrefixLength || prefix.Any(char.IsControl) ? string.Empty : prefix;
+    }
 
     public static string SelectUrl(string projectId, string bucket) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (BucketField, bucket));
@@ -37,25 +47,27 @@ public static class FilesView
         DatastarWriter writer,
         DashboardTabScope scope,
         string requestedBucket,
+        string prefix,
         DateTimeOffset now,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        var model = await LoadAsync(scope, requestedBucket, now, trigger, actionError, cancellationToken);
+        var model = await LoadAsync(scope, requestedBucket, prefix, now, trigger, actionError, cancellationToken);
         await DashboardResponses.PatchTabAsync<FilesTab>(
             writer,
             DashboardResponses.Parameters((nameof(FilesTab.Model), model)),
             cancellationToken);
     }
 
-    public static WorkspaceRender For(DashboardTabScope scope, string bucket, TimeProvider timeProvider) =>
-        (writer, error, cancellationToken) => RenderAsync(writer, scope, bucket, timeProvider.GetUtcNow(), null, error, cancellationToken);
+    public static WorkspaceRender For(DashboardTabScope scope, string bucket, string prefix, TimeProvider timeProvider) =>
+        (writer, error, cancellationToken) => RenderAsync(writer, scope, bucket, prefix, timeProvider.GetUtcNow(), null, error, cancellationToken);
 
     private static async ValueTask<FilesModel> LoadAsync(
         DashboardTabScope scope,
         string requested,
+        string prefix,
         DateTimeOffset now,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
@@ -74,7 +86,7 @@ public static class FilesView
             IReadOnlyList<BucketInfo> buckets => new FilesModel(
                 projectId,
                 buckets,
-                await DetailAsync(files, Select(buckets, requested), cancellationToken),
+                await DetailAsync(files, Select(buckets, requested), prefix, cancellationToken),
                 actionError,
                 now,
                 trigger),
@@ -86,18 +98,18 @@ public static class FilesView
         buckets.FirstOrDefault(b => string.Equals(b.Name, requested, StringComparison.Ordinal))?.Name
             ?? (buckets.Count > 0 ? buckets[0].Name : null);
 
-    private static async Task<BucketDetail?> DetailAsync(FilesClient files, string? bucket, CancellationToken cancellationToken)
+    private static async Task<BucketDetail?> DetailAsync(FilesClient files, string? bucket, string prefix, CancellationToken cancellationToken)
     {
         if (bucket is null)
         {
             return null;
         }
 
-        var listed = await files.ListObjectsAsync(bucket, cancellationToken: cancellationToken);
+        var listed = await files.ListObjectsAsync(bucket, prefix.Length > 0 ? prefix : null, cancellationToken);
         return listed switch
         {
-            IReadOnlyList<ObjectInfo> objects => new BucketDetail(bucket, [.. objects.OrderByDescending(static o => o.UpdatedAt)], null),
-            ApiFailure failure => new BucketDetail(bucket, [], DashboardErrorMapper.Map(failure)),
+            IReadOnlyList<ObjectInfo> objects => new BucketDetail(bucket, prefix, [.. objects.OrderByDescending(static o => o.UpdatedAt)], null),
+            ApiFailure failure => new BucketDetail(bucket, prefix, [], DashboardErrorMapper.Map(failure)),
         };
     }
 }

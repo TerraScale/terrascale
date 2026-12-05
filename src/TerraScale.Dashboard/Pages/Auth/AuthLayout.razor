@@ -1,7 +1,8 @@
+@inject DashboardAssets StaticAssets
 <DocumentShell Title="@PageTitle" BodyClass="auth-page">
     <main class="auth-shell">
         <div class="auth-card">
-            <a class="auth-brand" href="/"><img src="/assets/logo-terrascale-white.svg" alt="TerraScale" /></a>
+            <a class="auth-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
             <h1 class="auth-title">@Heading</h1>
             @if (Subtitle is { Length: > 0 })
             {

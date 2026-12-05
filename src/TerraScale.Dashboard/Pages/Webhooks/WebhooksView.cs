@@ -1,4 +1,5 @@
 using TerraScale.Dashboard.Pages.Keys;
+using TerraScale.Dashboard.Pages.Projects;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints.Datastar;
 
@@ -10,11 +11,16 @@ public sealed record WebhookDeliveriesModel(
     IReadOnlyList<WebhookDeliveryInfo> Deliveries,
     DashboardError? Error)
 {
-    public string RefreshUrl => ConsoleActions.Url(WebhooksView.Key, "deliveries", ProjectId, (WebhooksView.WebhookQuery, Webhook?.Id));
+    public string RefreshUrl => WebhooksView.FragmentUrl(ProjectId, Webhook?.Id);
 
-    public int Delivered => Deliveries.Count(static delivery => delivery.Status == WebhooksView.Delivered);
+    public string RedeliverUrl => WebhooksView.ActionUrl("redeliver", ProjectId, Webhook?.Id);
 
-    public int Failed => Deliveries.Count(static delivery => delivery.Status == WebhooksView.FailedStatus);
+    public int Delivered => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Delivered);
+
+    public int Failed => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Failed);
+
+    public static bool CanRedeliver(WebhookDeliveryInfo delivery) =>
+        delivery.Status is WebhookDeliveryStatuses.Failed or WebhookDeliveryStatuses.Delivered;
 }
 
 public sealed record WebhooksTabModel(
@@ -24,68 +30,67 @@ public sealed record WebhooksTabModel(
     WebhookDeliveriesModel Deliveries,
     string LiveLabel)
 {
-    public string CreateUrl => ConsoleActions.Url(WebhooksView.Key, "create", ProjectId);
+    private string? SelectedId => Deliveries.Webhook?.Id;
 
-    public string ToggleUrl => ConsoleActions.Url(WebhooksView.Key, "toggle", ProjectId);
+    public string CreateUrl => WebhooksView.ActionUrl("create", ProjectId, SelectedId);
 
-    public string TestUrl => ConsoleActions.Url(WebhooksView.Key, "test", ProjectId);
+    public string UpdateUrl => WebhooksView.ActionUrl("update", ProjectId, SelectedId);
 
-    public string DeleteUrl => ConsoleActions.Url(WebhooksView.Key, "delete", ProjectId);
+    public string ToggleUrl => WebhooksView.ActionUrl("toggle", ProjectId, SelectedId);
 
-    public string DeliveriesUrl(string webhookId) => ConsoleActions.Url(WebhooksView.Key, "deliveries", ProjectId, (WebhooksView.WebhookQuery, webhookId));
+    public string TestUrl => WebhooksView.ActionUrl("test", ProjectId, SelectedId);
+
+    public string RotateUrl => WebhooksView.ActionUrl("rotate-secret", ProjectId, SelectedId);
+
+    public string DeleteUrl => WebhooksView.ActionUrl("delete", ProjectId, SelectedId);
+
+    public string DeliveriesUrl(string webhookId) => WebhooksView.PageUrl(ProjectId, webhookId);
 
     public int EnabledCount => Webhooks.Count(static webhook => webhook.Enabled);
 
-    public bool IsSelected(WebhookInfo webhook) => string.Equals(Deliveries.Webhook?.Id, webhook?.Id, StringComparison.Ordinal);
+    public bool IsSelected(WebhookInfo webhook) => string.Equals(SelectedId, webhook?.Id, StringComparison.Ordinal);
 }
 
 public static class WebhooksView
 {
     public const string Key = "webhooks";
     public const string WebhookQuery = "webhookId";
-    public const string DeliveriesId = "webhook-deliveries";
-    public const string DeliveriesSelector = "#webhook-deliveries";
-    public const string Delivered = "delivered";
-    public const string FailedStatus = "failed";
+    public const string CreateFormId = "webhooks-create-form";
     public const int DeliveryLimit = 25;
 
     public static readonly IReadOnlyList<string> Events =
     [
-        "document.created",
-        "document.updated",
-        "document.deleted",
-        "file.uploaded",
-        "file.deleted",
-        "backup.completed",
-        "billing.updated",
+        WebhookEventTypes.DocumentCreated,
+        WebhookEventTypes.DocumentUpdated,
+        WebhookEventTypes.DocumentDeleted,
+        WebhookEventTypes.FileUploaded,
+        WebhookEventTypes.FileDeleted,
+        WebhookEventTypes.BackupCompleted,
+        WebhookEventTypes.BackupFailed,
+        WebhookEventTypes.BackupRestored,
+        WebhookEventTypes.BackupDeleted,
+        WebhookEventTypes.DatabaseCreated,
+        WebhookEventTypes.DatabaseDeleted,
+        WebhookEventTypes.CollectionCreated,
+        WebhookEventTypes.CollectionDeleted,
+        WebhookEventTypes.ProjectDeleted,
+        WebhookEventTypes.BillingUpdated,
     ];
-
-    private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
-    {
-        DashboardLiveKinds.DocumentInsert,
-        DashboardLiveKinds.DocumentUpdate,
-        DashboardLiveKinds.DocumentDelete,
-        DashboardLiveKinds.FileUploaded,
-        DashboardLiveKinds.FileDeleted,
-        DashboardLiveKinds.BackupCompleted,
-        DashboardLiveKinds.BillingUpdated,
-        DashboardLiveKinds.ProjectDeleted,
-    };
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "webhooks", "webhook_deliveries", "projects" };
 
     private static readonly Dictionary<string, string> StatusTones = new(StringComparer.Ordinal)
     {
-        [Delivered] = DashboardTones.Ok,
-        ["pending"] = DashboardTones.Info,
-        ["retrying"] = DashboardTones.Warn,
-        [FailedStatus] = DashboardTones.Danger,
+        [WebhookDeliveryStatuses.Delivered] = DashboardTones.Ok,
+        [WebhookDeliveryStatuses.Pending] = DashboardTones.Info,
+        [WebhookDeliveryStatuses.Retrying] = DashboardTones.Warn,
+        [WebhookDeliveryStatuses.Failed] = DashboardTones.Danger,
     };
 
     public static bool Relevant(DashboardLiveEvent live)
     {
         ArgumentNullException.ThrowIfNull(live);
-        return Kinds.Contains(live.Kind)
+        return string.Equals(live.Kind, DashboardLiveKinds.ProjectDeleted, StringComparison.Ordinal)
             || (string.Equals(live.Kind, DashboardLiveKinds.SystemChange, StringComparison.Ordinal)
                 && live.Collection is { } collection
                 && Collections.Contains(collection));
@@ -93,22 +98,28 @@ public static class WebhooksView
 
     public static string StatusTone(string status) => StatusTones.TryGetValue(status, out var tone) ? tone : DashboardTones.Muted;
 
-    public static void Select(DashboardTabScope scope, string? webhookId) => ViewSelections.Set(scope, WebhookQuery, webhookId);
+    public static string PageUrl(string projectId, string? webhookId) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (WebhookQuery, webhookId));
 
-    public static void Remember(HttpContext context, DashboardTabScope scope)
+    public static string FragmentUrl(string projectId, string? webhookId) =>
+        ConsoleActions.Url("tabs", Key, projectId, (WebhookQuery, webhookId));
+
+    public static string ActionUrl(string action, string projectId, string? webhookId) =>
+        ConsoleActions.Url(Key, action, projectId, (WebhookQuery, webhookId));
+
+    public static string? SelectedOf(HttpContext context)
     {
-        if (DashboardUrls.Query(context, WebhookQuery) is { Length: > 0 } webhookId)
-        {
-            Select(scope, webhookId);
-        }
+        ArgumentNullException.ThrowIfNull(context);
+        return DashboardUrls.Query(context, WebhookQuery) is { Length: > 0 } selected ? selected : null;
     }
 
-    public static DatastarResponse Fragment(DashboardTabScope scope, DateTimeOffset now) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(writer, scope, null, now, cancellationToken));
+    public static DatastarResponse Fragment(DashboardTabScope scope, string? selectedId, DateTimeOffset now) =>
+        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(writer, scope, selectedId, null, now, cancellationToken));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,
         DashboardTabScope scope,
+        string? selectedId,
         DashboardLiveEvent? trigger,
         DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -122,7 +133,6 @@ public static class WebhooksView
 
         var client = scope.Client.Webhooks(projectId);
         var (webhooks, error) = WebhooksOf(await client.ListAsync(cancellationToken));
-        var selectedId = ViewSelections.Get(scope, WebhookQuery);
         var selected = webhooks.FirstOrDefault(webhook => string.Equals(webhook.Id, selectedId, StringComparison.Ordinal))
             ?? (webhooks.Count > 0 ? webhooks[0] : null);
         var deliveries = await LoadDeliveriesAsync(client, projectId, selected, cancellationToken);

@@ -5,7 +5,7 @@
             <div class="tabs" role="tablist" aria-label="Time range">
                 @foreach (var range in AnalyticsView.Ranges)
                 {
-                    <button type="button" role="tab" class="@(range == Model.Range ? "tab active" : "tab")" aria-selected="@(range == Model.Range ? "true" : "false")" data-range-option="@range" data-on:click="@ConsoleActions.Get(Model.RangeUrl(range))">@range</button>
+                    <a role="tab" class="@(range == Model.Range ? "tab active" : "tab")" aria-selected="@(range == Model.Range ? "true" : "false")" aria-current="@(range == Model.Range ? "page" : null)" data-range-option="@range" href="@Model.RangeUrl(range)">@range</a>
                 }
             </div>
             <select class="select" aria-label="Database" data-on:change="@Model.DatabaseChangeExpression">
@@ -18,6 +18,7 @@
         </Actions>
     </SectionHeader>
 
+    <ErrorBanner Error="@Model.DatabasesError" />
     <ErrorBanner Error="@Model.AnalyticsError" />
     <ErrorBanner Error="@Model.SummaryError" />
 
