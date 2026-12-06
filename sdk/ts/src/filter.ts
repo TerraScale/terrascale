@@ -156,11 +156,13 @@ export function createFilterHelpers<TField extends string = string, TRelation ex
 
 export const filter: FilterHelpers = createFilterHelpers();
 
+const SHARED_HELPERS: FilterHelpers = Object.freeze(createFilterHelpers());
+
 export function resolveFilter<TField extends string, TRelation extends string>(
   input: FilterInput<TField, TRelation>,
 ): FilterNode {
   if (typeof input === 'function') {
-    return input(createFilterHelpers<TField, TRelation>());
+    return input(SHARED_HELPERS as FilterHelpers<TField, TRelation>);
   }
   return compileNode(input as unknown as Readonly<Record<string, unknown>>);
 }
@@ -213,7 +215,14 @@ function isPlainObject(value: unknown): value is Readonly<Record<string, unknown
 }
 
 function definedEntries(value: Readonly<Record<string, unknown>>): [string, unknown][] {
-  return Object.entries(value).filter((entry) => entry[1] !== undefined);
+  const entries: [string, unknown][] = [];
+  for (const key of Object.keys(value)) {
+    const item = value[key];
+    if (item !== undefined) {
+      entries.push([key, item]);
+    }
+  }
+  return entries;
 }
 
 function raw(key: string, value: unknown): FilterNode {

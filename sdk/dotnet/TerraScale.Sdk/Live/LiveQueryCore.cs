@@ -3,8 +3,14 @@ using System.Text.Json.Nodes;
 
 namespace TerraScale.Sdk;
 
+internal sealed record LiveRowsFull(IReadOnlyList<LiveRow<StoredDocument>> Rows, bool Exact);
+
+internal sealed record LiveRowsIncremental(LiveJournal Journal);
+
+internal readonly union LiveRowsSource(LiveRowsFull, LiveRowsIncremental);
+
 internal sealed record LiveRowsSnapshot(
-    IReadOnlyList<LiveRow<StoredDocument>> Rows,
+    LiveRowsSource Source,
     IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> Patches,
     bool HasData,
     long? Total,
@@ -251,6 +257,7 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
     private readonly CollectionClient _collection;
     private IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> _patches = NoPatches;
     private bool _digestTrusted = true;
+    private bool _lastPublishExact;
 
     public LiveRowsCore(LiveClient session, string name, CollectionClient collection, JsonObject spec, ILiveRowsView view)
         : base(session, name, collection.Name, spec, view)
@@ -290,10 +297,33 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
 
     protected override void PublishSnapshotLocked()
     {
-        var confirmed = _store.Rows();
-        var visible = _overlay.Apply(confirmed, _patches, out var patches);
+        var exact = _overlay.IsEmpty;
+        var journal = _store.Journal;
+        LiveRowsSource source;
+        IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> patches;
+        bool hasRows;
+        if (exact && _lastPublishExact && !journal.Full)
+        {
+            source = new LiveRowsIncremental(journal);
+            patches = _patches;
+            hasRows = _store.Order.Count > 0;
+        }
+        else
+        {
+            var visible = _overlay.Apply(_store.Rows(), _patches, out patches);
+            source = new LiveRowsFull(visible, exact);
+            hasRows = visible.Count > 0;
+        }
         _patches = NoPatches;
-        _view.Publish(new LiveRowsSnapshot(visible, patches, _store.HasData || visible.Count > 0, _store.Total, Status, Watermark, Error));
+        try
+        {
+            _view.Publish(new LiveRowsSnapshot(source, patches, _store.HasData || hasRows, _store.Total, Status, Watermark, Error));
+        }
+        finally
+        {
+            journal.Restart();
+            _lastPublishExact = exact;
+        }
     }
 
     protected override void AbortPending()

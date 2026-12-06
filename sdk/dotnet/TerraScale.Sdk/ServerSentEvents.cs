@@ -1,6 +1,4 @@
-using System.Buffers;
 using System.Globalization;
-using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
 
@@ -40,28 +38,35 @@ internal sealed class ServerSentEventReader : IDisposable
 
     private const string DefaultEventType = "message";
 
-    private readonly PipeReader _reader;
+    private const int InitialBufferSize = 16 * 1024;
+
+    private const int MinimumReadSize = 4 * 1024;
+
+    private readonly Stream _stream;
     private readonly Action? _onActivity;
     private readonly PooledBufferWriter _data = new();
-    private PooledBufferWriter? _scratch;
+    private byte[] _buffer = new byte[InitialBufferSize];
+    private int _start;
+    private int _end;
+    private int _scanned;
     private string? _eventType;
     private bool _hasData;
     private bool _bomChecked;
     private bool _skipLineFeed;
+    private bool _completed;
     private bool _disposed;
+    private bool _lineSeen;
     private int? _retry;
     private string? _lastEventId;
 
     public ServerSentEventReader(Stream stream, Action? onActivity = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        _reader = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: false));
+        _stream = stream;
         _onActivity = onActivity;
     }
 
     public string? LastEventId => _lastEventId;
-
-    private static ReadOnlySpan<byte> LineBreaks => "\r\n"u8;
 
     private static ReadOnlySpan<byte> ByteOrderMark => [0xEF, 0xBB, 0xBF];
 
@@ -72,26 +77,40 @@ internal sealed class ServerSentEventReader : IDisposable
             return;
         }
         _disposed = true;
-        _reader.Complete();
+        _stream.Dispose();
         _data.Dispose();
-        _scratch?.Dispose();
     }
 
-    public async Task<SseReadOutcome> NextAsync(CancellationToken cancellationToken)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    public ValueTask<SseReadOutcome> NextAsync(CancellationToken cancellationToken)
     {
         if (_disposed)
         {
-            return new SseStreamEnded("disposed");
+            return new(new SseStreamEnded("disposed"));
         }
         _eventType = null;
         _data.Clear();
         _hasData = false;
-        while (true)
+        if (cancellationToken.IsCancellationRequested)
         {
-            ReadResult result;
+            return new(new SseStreamEnded("cancelled"));
+        }
+        return DrainBuffered() is { } ready ? new(ready) : ReadMoreAsync(cancellationToken);
+    }
+
+    private async ValueTask<SseReadOutcome> ReadMoreAsync(CancellationToken cancellationToken)
+    {
+        while (!_completed)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new SseStreamEnded("cancelled");
+            }
+            PrepareSpace();
+            int read;
             try
             {
-                result = await _reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                read = await _stream.ReadAsync(_buffer.AsMemory(_end), cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -113,87 +132,134 @@ internal sealed class ServerSentEventReader : IDisposable
             {
                 return new SseStreamEnded("disposed");
             }
-
-            if (result.IsCanceled)
+            if (read <= 0)
             {
-                _reader.AdvanceTo(result.Buffer.Start);
-                return new SseStreamEnded("cancelled");
+                _completed = true;
             }
-            var buffer = result.Buffer;
-            if (!_bomChecked)
+            else
             {
-                if (!result.IsCompleted && buffer.Length < ByteOrderMark.Length && IsByteOrderMarkPrefix(buffer))
-                {
-                    _reader.AdvanceTo(buffer.Start, buffer.End);
-                    continue;
-                }
-                _bomChecked = true;
-                if (StartsWithByteOrderMark(buffer))
-                {
-                    buffer = buffer.Slice(ByteOrderMark.Length);
-                }
+                _end += read;
             }
-            while (TryReadLine(ref buffer, out var line))
+            if (DrainBuffered() is { } ready)
             {
-                if (ProcessLine(line) is { } dispatched)
-                {
-                    _reader.AdvanceTo(buffer.Start);
-                    return dispatched;
-                }
+                return ready;
             }
-            if (result.IsCompleted)
-            {
-                if (!buffer.IsEmpty)
-                {
-                    _ = ProcessLine(buffer);
-                }
-                _reader.AdvanceTo(buffer.End);
-                return new SseStreamEnded("end_of_stream");
-            }
-            _reader.AdvanceTo(buffer.Start, buffer.End);
         }
+        if (_start < _end)
+        {
+            var tail = _buffer.AsSpan(_start, _end - _start);
+            _start = _end;
+            _ = ProcessLine(tail);
+        }
+        return new SseStreamEnded("end_of_stream");
     }
 
-    private bool TryReadLine(ref ReadOnlySequence<byte> buffer, out ReadOnlySequence<byte> line)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private void PrepareSpace()
     {
-        var reader = new SequenceReader<byte>(buffer);
-        if (_skipLineFeed && !reader.End)
+        if (_start == _end)
         {
-            _ = reader.IsNext(LineFeed, advancePast: true);
-            _skipLineFeed = false;
+            _start = 0;
+            _end = 0;
+            _scanned = 0;
         }
-        if (!reader.TryReadToAny(out line, LineBreaks, advancePastDelimiter: false))
+        if (_buffer.Length - _end >= MinimumReadSize)
         {
-            buffer = buffer.Slice(reader.Position);
+            return;
+        }
+        var pending = _end - _start;
+        var target = _buffer;
+        if (pending + MinimumReadSize > _buffer.Length)
+        {
+            target = new byte[Math.Max(_buffer.Length * 2, pending + MinimumReadSize)];
+        }
+        _buffer.AsSpan(_start, pending).CopyTo(target);
+        _scanned = Math.Max(_scanned - _start, 0);
+        _buffer = target;
+        _start = 0;
+        _end = pending;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private ServerSentEvent? DrainBuffered()
+    {
+        _lineSeen = false;
+        var ready = DrainLines();
+        if (_lineSeen)
+        {
+            _onActivity?.Invoke();
+        }
+        return ready;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    private ServerSentEvent? DrainLines()
+    {
+        if (!_bomChecked && !CheckByteOrderMark())
+        {
+            return null;
+        }
+        var buffer = _buffer;
+        while (_start < _end)
+        {
+            if (_skipLineFeed)
+            {
+                _skipLineFeed = false;
+                if (buffer[_start] == LineFeed)
+                {
+                    _start++;
+                    continue;
+                }
+            }
+            var from = Math.Max(_scanned, _start);
+            var index = buffer.AsSpan(from, _end - from).IndexOfAny(CarriageReturn, LineFeed);
+            if (index < 0)
+            {
+                _scanned = _end;
+                return null;
+            }
+            var end = from + index;
+            var next = end + 1;
+            if (buffer[end] == CarriageReturn)
+            {
+                if (next == _end)
+                {
+                    _skipLineFeed = true;
+                }
+                else if (buffer[next] == LineFeed)
+                {
+                    next++;
+                }
+            }
+            var line = buffer.AsSpan(_start, end - _start);
+            _start = next;
+            _lineSeen = true;
+            if (ProcessLine(line) is { } dispatched)
+            {
+                return dispatched;
+            }
+        }
+        return null;
+    }
+
+    private bool CheckByteOrderMark()
+    {
+        var available = _buffer.AsSpan(_start, _end - _start);
+        if (!_completed && available.Length < ByteOrderMark.Length && ByteOrderMark.StartsWith(available))
+        {
             return false;
         }
-        _ = reader.TryRead(out var terminator);
-        if (terminator == CarriageReturn && !reader.IsNext(LineFeed, advancePast: true) && reader.End)
+        _bomChecked = true;
+        if (available.StartsWith(ByteOrderMark))
         {
-            _skipLineFeed = true;
+            _start += ByteOrderMark.Length;
         }
-        buffer = buffer.Slice(reader.Position);
         return true;
     }
 
-    private ServerSentEvent? ProcessLine(ReadOnlySequence<byte> line)
-    {
-        if (line.IsSingleSegment)
-        {
-            return ProcessLine(line.FirstSpan);
-        }
-        var scratch = _scratch ??= new PooledBufferWriter((int)Math.Min(line.Length, int.MaxValue));
-        scratch.Clear();
-        foreach (var segment in line)
-        {
-            scratch.Write(segment.Span);
-        }
-        return ProcessLine(scratch.WrittenSpan);
-    }
-
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private ServerSentEvent? ProcessLine(ReadOnlySpan<byte> line)
     {
-        _onActivity?.Invoke();
         if (line.IsEmpty)
         {
             if (_hasData && _data.WrittenCount > 0)
@@ -247,6 +313,7 @@ internal sealed class ServerSentEventReader : IDisposable
         return null;
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     private static string EventTypeOf(ReadOnlySpan<byte> value) =>
         value switch
         {
@@ -262,25 +329,6 @@ internal sealed class ServerSentEventReader : IDisposable
             _ => Encoding.UTF8.GetString(value),
         };
 
-    private static bool IsByteOrderMarkPrefix(ReadOnlySequence<byte> buffer)
-    {
-        Span<byte> head = stackalloc byte[3];
-        var length = (int)Math.Min(buffer.Length, head.Length);
-        buffer.Slice(0, length).CopyTo(head);
-        return ByteOrderMark.StartsWith(head[..length]);
-    }
-
-    private static bool StartsWithByteOrderMark(ReadOnlySequence<byte> buffer)
-    {
-        if (buffer.Length < ByteOrderMark.Length)
-        {
-            return false;
-        }
-        Span<byte> head = stackalloc byte[3];
-        buffer.Slice(0, head.Length).CopyTo(head);
-        return head.SequenceEqual(ByteOrderMark);
-    }
-
     public static ChangeParseOutcome ToChangeEvent(ServerSentEvent sse, ReadOnlySpan<byte> utf8Data, string? fallbackId)
     {
         ChangeEventWire? wire;
@@ -295,7 +343,8 @@ internal sealed class ServerSentEventReader : IDisposable
         return ToChangeEvent(sse, wire, fallbackId);
     }
 
-    private static ChangeParseOutcome ToChangeEvent(ServerSentEvent sse, ChangeEventWire? wire, string? fallbackId)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    internal static ChangeParseOutcome ToChangeEvent(ServerSentEvent sse, ChangeEventWire? wire, string? fallbackId)
     {
         if (wire is null)
         {
@@ -334,6 +383,7 @@ internal sealed class ServerSentEventReader : IDisposable
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     internal static (long Seq, long Hlc) ParseEventId(string eventId)
     {
         var text = eventId.AsSpan();
@@ -356,17 +406,23 @@ internal sealed class ServerSentEventReader : IDisposable
 
 internal sealed class IdleWatchdog : IDisposable
 {
+    private static readonly TimeSpan MinimumRearm = TimeSpan.FromMilliseconds(1);
+
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _target;
+    private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _timeout;
     private readonly ITimer? _timer;
+    private long _lastActivity;
     private bool _fired;
     private bool _disposed;
 
     public IdleWatchdog(TimeProvider timeProvider, TimeSpan timeout, CancellationTokenSource target)
     {
         _target = target;
+        _timeProvider = timeProvider;
         _timeout = timeout;
+        _lastActivity = timeProvider.GetTimestamp();
         if (IsEnabled(timeout))
         {
             _timer = timeProvider.CreateTimer(static state => ((IdleWatchdog)state!).Fire(), this, timeout, Timeout.InfiniteTimeSpan);
@@ -386,16 +442,9 @@ internal sealed class IdleWatchdog : IDisposable
 
     public static bool IsEnabled(TimeSpan timeout) => timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan;
 
-    public void Touch()
-    {
-        lock (_gate)
-        {
-            if (!_disposed)
-            {
-                _timer?.Change(_timeout, Timeout.InfiniteTimeSpan);
-            }
-        }
-    }
+    public long LastActivity => Volatile.Read(ref _lastActivity);
+
+    public void Touch() => Volatile.Write(ref _lastActivity, _timeProvider.GetTimestamp());
 
     public void Dispose()
     {
@@ -412,6 +461,13 @@ internal sealed class IdleWatchdog : IDisposable
         {
             if (_disposed)
             {
+                return;
+            }
+            var idle = _timeProvider.GetElapsedTime(Volatile.Read(ref _lastActivity));
+            if (idle < _timeout)
+            {
+                var remaining = _timeout - idle;
+                _timer!.Change(remaining < MinimumRearm ? MinimumRearm : remaining, Timeout.InfiniteTimeSpan);
                 return;
             }
             _fired = true;

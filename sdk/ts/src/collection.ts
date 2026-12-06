@@ -14,7 +14,7 @@ import {
   type SortInput,
 } from './query.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
-import { createSdkError, fail, ok, type SdkResult } from './result.js';
+import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 import {
   toCreateRequest,
   toFieldDefinition,
@@ -95,6 +95,48 @@ export function expectedVersion(value: string | Date | undefined): string | unde
     return undefined;
   }
   return value instanceof Date ? value.toISOString() : value;
+}
+
+export function documentPayloadError(value: unknown, label: string): SdkError | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? undefined
+    : createSdkError('invalid', 'invalid_document', `${label} must be a JSON object.`);
+}
+
+function unsetError(message: string): SdkResult<never> {
+  return fail(createSdkError('invalid', 'validation_error', message));
+}
+
+export function mergeUnsetPatch<T extends object>(patch: T, unset: readonly string[] | undefined): SdkResult<T> {
+  const payloadError = documentPayloadError(patch, 'Update patch');
+  if (payloadError !== undefined) {
+    return fail(payloadError);
+  }
+  const existing: unknown = Object.hasOwn(patch, '$unset') ? (patch as Readonly<Record<string, unknown>>)['$unset'] : undefined;
+  if (existing !== undefined && !Array.isArray(existing)) {
+    return unsetError('"$unset" must be an array of field names.');
+  }
+  if (unset !== undefined && !Array.isArray(unset)) {
+    return unsetError('The "unset" option must be an array of field names.');
+  }
+  const current: readonly unknown[] = existing ?? [];
+  const extra: readonly unknown[] = unset ?? [];
+  if (current.length === 0 && extra.length === 0) {
+    return ok(patch);
+  }
+  const merged = new Set<string>();
+  for (const list of [current, extra]) {
+    for (const entry of list) {
+      if (typeof entry !== 'string' || entry.trim().length === 0) {
+        return unsetError('"$unset" entries must be non-empty field name strings.');
+      }
+      merged.add(entry);
+    }
+  }
+  if (extra.length === 0 && merged.size === current.length) {
+    return ok(patch);
+  }
+  return ok({ ...patch, $unset: [...merged] });
 }
 
 function joined(values: readonly string[] | undefined): string | undefined {
@@ -203,6 +245,10 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   insert(data: TShape['insert'], options?: RequestOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+    const payloadError = documentPayloadError(data, 'Document');
+    if (payloadError !== undefined) {
+      return Promise.resolve(fail(payloadError));
+    }
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'POST',
       path: this.#path('documents'),
@@ -299,12 +345,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     patch: TShape['update'],
     options?: UpdateDocumentOptions<TShape['field']>,
   ): Promise<SdkResult<StoredDocument<TShape['data']>>> {
-    const unset = options?.unset;
+    const body = mergeUnsetPatch(patch, options?.unset);
+    if (!body.ok) {
+      return Promise.resolve(body);
+    }
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PATCH',
       path: this.#path('documents', id),
       query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
-      json: unset === undefined || unset.length === 0 ? patch : { ...(patch as object), $unset: [...unset] },
+      json: body.data,
       options,
     });
   }
@@ -313,6 +362,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     documents: readonly TShape['insert'][],
     options?: RequestOptions,
   ): Promise<SdkResult<BulkInsertResponse<TShape['data']>>> {
+    if (!Array.isArray(documents)) {
+      return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'Bulk insert documents must be an array.')));
+    }
+    for (const document of documents) {
+      const payloadError = documentPayloadError(document, 'Each bulk insert document');
+      if (payloadError !== undefined) {
+        return Promise.resolve(fail(payloadError));
+      }
+    }
     return this.#ctx.transport.json<BulkInsertResponse<TShape['data']>>({
       method: 'POST',
       path: this.#path('bulk', 'insert'),
@@ -326,6 +384,10 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     set: TShape['update'],
     options?: RequestOptions,
   ): Promise<SdkResult<BulkWriteResponse>> {
+    const payloadError = documentPayloadError(set, 'Bulk update patch');
+    if (payloadError !== undefined) {
+      return Promise.resolve(fail(payloadError));
+    }
     return this.#ctx.transport.json<BulkWriteResponse>({
       method: 'POST',
       path: this.#path('bulk', 'update'),
@@ -344,6 +406,10 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   upsert(id: string, data: TShape['insert'], options?: WriteConditionOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+    const payloadError = documentPayloadError(data, 'Document');
+    if (payloadError !== undefined) {
+      return Promise.resolve(fail(payloadError));
+    }
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PUT',
       path: this.#path('documents', id),

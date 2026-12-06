@@ -1,8 +1,10 @@
-import { BOOKMARK_HEADER, describe, parseBookmark, type CallSpec, type ParsedBookmark, type RequestOptions, type RequestPath, type Transport } from '../http.js';
+import { BOOKMARK_HEADER, parseBookmark, type CallSpec, type ParsedBookmark, type RequestOptions, type RequestPath, type Transport } from '../http.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from '../result.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import type { LiveQueryHandle, LiveRow, LiveStore, OverlayMemo, OverlayResult, OverlaySource } from './store.js';
-import { copyRecord, defineOwn, isPlainRecord, vectorCovers, type LiveWatermark } from './wire.js';
+import { copyRecord, defineOwn, isPlainRecord, ownValue, vectorCovers, type LiveWatermark } from './wire.js';
+
+const NOTHING_SETTLED: ReadonlySet<string> = new Set<string>();
 
 export const DEFAULT_SETTLE_TIMEOUT_MS = 30_000;
 
@@ -100,26 +102,11 @@ export function ulid(now: number = Date.now()): string {
 }
 
 export async function writeWithBookmark<T>(transport: Transport, spec: CallSpec): Promise<WriteOutcome<T>> {
-  const opened = await transport.stream({ ...spec, accept: 'application/json' });
-  if (!opened.ok) {
-    return { result: opened, bookmark: null };
+  const response = await transport.jsonWithHeaders<T>(spec.method, spec.path, spec);
+  if (!response.ok) {
+    return { result: response, bookmark: null };
   }
-  const { response, release, classify } = opened.data;
-  let text: string;
-  try {
-    text = await response.text();
-  } catch (cause) {
-    release();
-    return { result: fail(classify(cause)), bookmark: null };
-  }
-  release();
-  const bookmark = response.headers.get(BOOKMARK_HEADER);
-  try {
-    return { result: ok(JSON.parse(text) as T), bookmark };
-  } catch (cause) {
-    const error = createSdkError('parse', 'parse_error', `Failed to parse JSON response: ${describe(cause)}`, response.status, cause);
-    return { result: fail(error), bookmark };
-  }
+  return { result: ok(response.data.data), bookmark: response.data.headers.get(BOOKMARK_HEADER) };
 }
 
 function collectionName(ref: LiveCollectionRef): string {
@@ -140,6 +127,36 @@ function mergeData(data: unknown, patch: Readonly<Record<string, unknown>>, unse
     }
   }
   return next;
+}
+
+function invalidUnset(message: string): SdkError {
+  return createSdkError('invalid', 'validation_error', message);
+}
+
+function collectUnset(source: unknown, label: string, seen: Set<string>, out: string[]): SdkError | null {
+  if (source === undefined) {
+    return null;
+  }
+  if (!Array.isArray(source)) {
+    return invalidUnset(`${label} must be an array of field names.`);
+  }
+  for (let index = 0; index < source.length; index++) {
+    const field: unknown = source[index];
+    if (typeof field !== 'string' || field.trim().length === 0) {
+      return invalidUnset(`${label} entries must be non-empty field names.`);
+    }
+    if (!seen.has(field)) {
+      seen.add(field);
+      out.push(field);
+    }
+  }
+  return null;
+}
+
+function mergeUnset(fromPatch: unknown, fromOptions: unknown): readonly string[] | SdkError {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  return collectUnset(fromPatch, 'patch.$unset', seen, out) ?? collectUnset(fromOptions, 'options.unset', seen, out) ?? out;
 }
 
 function sameList(left: readonly object[], right: readonly object[]): boolean {
@@ -249,8 +266,14 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     options?: LiveUpdateOptions,
   ): LiveMutation<StoredDocument<T>> {
     const name = collectionName(collection);
-    const changes = isPlainRecord(patch) ? copyRecord(patch) : {};
-    const unset = options?.unset ?? [];
+    const record = isPlainRecord(patch) ? patch : undefined;
+    const changes = record === undefined ? {} : copyRecord(record, '$unset');
+    const merged = mergeUnset(record === undefined ? undefined : ownValue(record, '$unset'), options?.unset);
+    if (!Array.isArray(merged)) {
+      const rejected = new PendingMutation<StoredDocument<T>>('update', name, id, { patch: changes });
+      return this.#reject(rejected, merged as SdkError);
+    }
+    const unset: readonly string[] = merged;
     const mutation = new PendingMutation<StoredDocument<T>>('update', name, id, { patch: changes, unset });
     const payload = copyRecord(changes);
     if (unset.length > 0) {
@@ -271,6 +294,12 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
   }
 
   fold<T, K extends string>(store: LiveStore<T, K>, server: readonly LiveRow<T>[]): OverlayResult<T> {
+    if (this.#pending.length === 0) {
+      if (store.memo.size > 0) {
+        store.memo.clear();
+      }
+      return { items: server, pending: false };
+    }
     const relevant = this.#pending.filter(
       (mutation) => mutation.collection === store.collection && (mutation.kind !== 'insert' || mutation.into.has(store)),
     );
@@ -325,6 +354,9 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
   }
 
   observe(watermark: LiveWatermark): ReadonlySet<string> {
+    if (this.#pending.length === 0) {
+      return NOTHING_SETTLED;
+    }
     const settled = new Set<string>();
     for (const mutation of [...this.#pending]) {
       if (mutation.result !== null && mutation.result.ok && this.#covered(mutation, watermark)) {
@@ -334,6 +366,18 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
       }
     }
     return settled;
+  }
+
+  release(collection: string): void {
+    if (this.#closed || this.#host.watches(collection)) {
+      return;
+    }
+    for (const mutation of Array.from(this.#pending)) {
+      if (mutation.collection === collection && mutation.result !== null && mutation.result.ok) {
+        this.#remove(mutation);
+        mutation.finish('settled', mutation.result);
+      }
+    }
   }
 
   close(error: SdkError): void {
@@ -348,12 +392,16 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     }
   }
 
+  #reject<T>(mutation: PendingMutation<T>, error: SdkError): LiveMutation<T> {
+    const result = fail(error);
+    mutation.resolveWritten(result);
+    mutation.finish('failed', result);
+    return mutation;
+  }
+
   #start<T>(mutation: PendingMutation<T>, spec: CallSpec): LiveMutation<T> {
     if (this.#closed) {
-      const result = fail(createSdkError('aborted', 'aborted', 'The live session is closed.'));
-      mutation.resolveWritten(result);
-      mutation.finish('failed', result);
-      return mutation;
+      return this.#reject(mutation, createSdkError('aborted', 'aborted', 'The live session is closed.'));
     }
     const tracked = mutation as unknown as AnyMutation;
     this.#pending.push(tracked);

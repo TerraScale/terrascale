@@ -26,7 +26,7 @@ export {
   type SocialIdentityUnlinked,
 } from './auth-mfa.js';
 export { ProjectsClient, type CreateApiKeyOptions, type ProjectSubscribeOptions } from './projects.js';
-export type { PageOptions } from './pagination.js';
+export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
 export { DatabaseClient, type CreateBackupOptions, type DownloadedBackup } from './database.js';
@@ -175,11 +175,15 @@ export {
   categorizeStatus,
   createSdkError,
   fail,
+  isErr,
+  isOk,
   isRetryable,
   flatMapResult,
   isSdkError,
   mapResult,
+  matchResult,
   ok,
+  unwrapOr,
   type KnownErrorCode,
   type SdkError,
   type SdkErrorCategory,
@@ -199,6 +203,7 @@ export {
   parseBookmark,
   scopedPath,
   type FetchLike,
+  type JsonWithHeaders,
   type ParsedBookmark,
   type RequestOptions,
   type UploadBody,

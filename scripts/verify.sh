@@ -35,7 +35,7 @@ files=()
 if ((${#roots[@]} > 0)); then
   mapfile -d '' files < <(
     find "${roots[@]}" \
-      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name .terrascale-data \) -prune \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache -o -name .terrascale-data \) -prune \
       -o -type f -print0
   )
 fi
@@ -62,8 +62,11 @@ for file in "${files[@]}"; do
     *.cs)
       hits="$(awk -v delim='"""' "$code_comment_awk" "$file")"
       ;;
-    *.ts|*.tsx|*.js|*.mjs)
+    *.ts|*.tsx|*.js|*.mjs|*.go)
       hits="$(awk -v delim='`' "$code_comment_awk" "$file")"
+      ;;
+    *.rs)
+      hits="$(grep -nE '^[[:space:]]*(//|/\*|\*[[:space:]]|\*/|\*$)' "$file" || true)"
       ;;
     *.yml|*.yaml|Makefile|Dockerfile|.dockerignore)
       hits="$(grep -nE '^[[:space:]]*#' "$file" || true)"
@@ -96,7 +99,7 @@ legacy_pattern='[/]v1[/]|[p]ostgres|[n]pgsql|[e]ntityframework|[e]fcore|[d]apper
 leak_files=()
 for file in "${files[@]}"; do
   case "$file" in
-    scripts/verify.sh|*/AGENTS.md|*/package-lock.json|package-lock.json|*/packages.lock.json|packages.lock.json) continue ;;
+    scripts/verify.sh|*/AGENTS.md|*/package-lock.json|package-lock.json|*/packages.lock.json|packages.lock.json|*/Cargo.lock|Cargo.lock) continue ;;
   esac
   leak_files+=("$file")
 done
@@ -133,8 +136,8 @@ if ((${#size_roots[@]} > 0)); then
     fi
   done < <(
     find "${size_roots[@]}" \
-      \( -name node_modules -o -name bin -o -name obj -o -name dist \) -prune \
-      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.ts' -o -name '*.mjs' \) -print0
+      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache \) -prune \
+      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.ts' -o -name '*.mjs' -o -name '*.go' -o -name '*.rs' \) -print0
   )
 fi
 if ((${#oversized[@]} > 0)); then
@@ -217,21 +220,40 @@ if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
 fi
 
 if [[ -f sdk/ts/package.json ]]; then
-  step "sdk/ts build"
-  npm_install sdk/ts
-  (cd sdk/ts && npm run build)
+  step "sdk/ts build & test"
+  if command -v bun >/dev/null 2>&1; then
+    if [[ ! -d sdk/ts/node_modules ]]; then
+      (cd sdk/ts && bun install --frozen-lockfile || bun install)
+    fi
+    (cd sdk/ts && bun test && bun run build && bun run typecheck)
+  else
+    npm_install sdk/ts
+    (cd sdk/ts && npm run build:tsc)
+  fi
 
   step "sdk/ts pack check"
   pack_listing="$(cd sdk/ts && npm pack --dry-run --json --ignore-scripts)"
-  if ! grep -q '"path": "dist/index.js"' <<< "$pack_listing" || ! grep -q '"path": "dist/index.d.ts"' <<< "$pack_listing"; then
+  if ! grep -q '"path": "dist/index.js"' <<< "$pack_listing" || ! grep -q '"path": "dist/index.d.ts"' <<< "$pack_listing" || ! grep -q '"path": "dist/react.js"' <<< "$pack_listing"; then
     printf '%s\n' "$pack_listing" >&2
-    echo "verify: npm pack for sdk/ts is missing dist/index.js or dist/index.d.ts" >&2
+    echo "verify: npm pack for sdk/ts is missing dist/index.js, dist/index.d.ts, or dist/react.js" >&2
     exit 1
   fi
-  if grep -qE '"path": "src/' <<< "$pack_listing"; then
+  if grep -qE '"path": "(src|tests|scripts)/' <<< "$pack_listing"; then
     echo "verify: npm pack for sdk/ts must ship dist only" >&2
     exit 1
   fi
+  echo "ok"
+fi
+
+if [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
+  step "sdk/go vet & build"
+  (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./...)
+  echo "ok"
+fi
+
+if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
+  step "sdk/rust test & clippy"
+  (cd sdk/rust && cargo test --jobs "$(nproc)" && cargo clippy --all-targets -- -D warnings)
   echo "ok"
 fi
 

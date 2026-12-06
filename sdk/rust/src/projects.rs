@@ -1,0 +1,184 @@
+use reqwest::Method;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Map, Value};
+
+use crate::database::Database;
+use crate::enums::{ApiKeyScope, ProjectRole};
+use crate::error::SdkResult;
+use crate::files::Files;
+use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page, PageEnvelope};
+use crate::models_account::{
+    AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse,
+    ProjectInfo, ProjectMemberRoleResponse, ProjectMembersResponse,
+};
+use crate::pagination::PageOptions;
+use crate::path::path_of;
+use crate::realtime::{ChangeSubscription, SubscribeOptions};
+use crate::transport::{Call, RequestOptions, Transport};
+use crate::webhooks::Webhooks;
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateApiKeyOptions {
+    pub scopes: Option<Vec<ApiKeyScope>>,
+    pub expires_at: Option<String>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListAuditLogsOptions {
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+    pub action: Option<String>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone)]
+pub struct Projects {
+    transport: Transport,
+}
+
+impl Projects {
+    pub(crate) fn new(transport: Transport) -> Self {
+        Self { transport }
+    }
+
+    async fn page<T: DeserializeOwned>(&self, path: String, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<T>> {
+        let [limit, cursor] = page.map(PageOptions::query).unwrap_or_default();
+        let call = Call::get(path, options).query(limit.0, limit.1).query(cursor.0, cursor.1);
+        let envelope: PageEnvelope<T> = self.transport.json(call).await?;
+        Ok(envelope.into())
+    }
+
+    pub async fn list_page(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<ProjectInfo>> {
+        self.page(String::from("/projects"), page, options).await
+    }
+
+    pub async fn list(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<ProjectInfo>> {
+        Ok(self.list_page(page, options).await?.items)
+    }
+
+    pub async fn get(&self, project_id: &str, options: Option<&RequestOptions>) -> SdkResult<ProjectInfo> {
+        self.transport.json(Call::get(path_of(&["projects", project_id])?, options)).await
+    }
+
+    pub async fn create(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<ProjectInfo> {
+        self.transport.json(Call::post(String::from("/projects"), options).json(&json!({ "name": name }))?).await
+    }
+
+    pub async fn update(&self, project_id: &str, name: &str, options: Option<&RequestOptions>) -> SdkResult<ProjectInfo> {
+        let call = Call::new(Method::PATCH, path_of(&["projects", project_id])?, options).json(&json!({ "name": name }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn delete(&self, project_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.transport.json(Call::delete(path_of(&["projects", project_id])?, options)).await
+    }
+
+    pub fn subscribe<T: DeserializeOwned>(&self, project_id: &str, mut options: SubscribeOptions) -> SdkResult<ChangeSubscription<T>> {
+        options.after_seq = None;
+        options.last_event_id = None;
+        Ok(ChangeSubscription::new(self.transport.clone(), path_of(&["projects", project_id, "events"])?, options, false))
+    }
+
+    pub async fn list_keys_page(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<ApiKeyInfo>> {
+        self.page(path_of(&["projects", project_id, "keys"])?, page, options).await
+    }
+
+    pub async fn list_keys(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<ApiKeyInfo>> {
+        Ok(self.list_keys_page(project_id, page, options).await?.items)
+    }
+
+    pub async fn create_key(&self, project_id: &str, name: &str, options: Option<&CreateApiKeyOptions>) -> SdkResult<CreatedApiKeyResponse> {
+        let mut body = Map::new();
+        body.insert(String::from("name"), Value::String(name.to_owned()));
+        if let Some(scopes) = options.and_then(|o| o.scopes.as_ref()) {
+            body.insert(String::from("scopes"), json!(scopes));
+        }
+        if let Some(expires) = options.and_then(|o| o.expires_at.as_ref()) {
+            body.insert(String::from("expiresAt"), Value::String(expires.clone()));
+        }
+        let call = Call::post(path_of(&["projects", project_id, "keys"])?, options.map(|o| &o.request)).json(&body)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn rotate_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<CreatedApiKeyResponse> {
+        self.transport.json(Call::post(path_of(&["projects", project_id, "keys", key_id, "rotate"])?, options)).await
+    }
+
+    pub async fn delete_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.transport.json(Call::delete(path_of(&["projects", project_id, "keys", key_id])?, options)).await
+    }
+
+    pub async fn revoke_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.delete_key(project_id, key_id, options).await
+    }
+
+    pub async fn list_databases_page(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<DatabaseInfo>> {
+        self.page(path_of(&["projects", project_id, "databases"])?, page, options).await
+    }
+
+    pub async fn list_databases(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<DatabaseInfo>> {
+        Ok(self.list_databases_page(project_id, page, options).await?.items)
+    }
+
+    pub async fn get_database(&self, project_id: &str, database: &str, options: Option<&RequestOptions>) -> SdkResult<DatabaseDetails> {
+        self.transport.json(Call::get(path_of(&["projects", project_id, "databases", database])?, options)).await
+    }
+
+    pub async fn create_database(&self, project_id: &str, name: &str, options: Option<&RequestOptions>) -> SdkResult<DatabaseInfo> {
+        let call = Call::post(path_of(&["projects", project_id, "databases"])?, options).json(&json!({ "name": name }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn delete_database(&self, project_id: &str, database: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.transport.json(Call::delete(path_of(&["projects", project_id, "databases", database])?, options)).await
+    }
+
+    pub async fn list_members(&self, project_id: &str, options: Option<&RequestOptions>) -> SdkResult<ProjectMembersResponse> {
+        self.transport.json(Call::get(path_of(&["projects", project_id, "members"])?, options)).await
+    }
+
+    pub async fn invite_member(&self, project_id: &str, email: &str, role: ProjectRole, options: Option<&RequestOptions>) -> SdkResult<CreatedProjectInviteResponse> {
+        let call = Call::post(path_of(&["projects", project_id, "members", "invite"])?, options).json(&json!({ "email": email, "role": role }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn accept_invite(&self, token: &str, options: Option<&RequestOptions>) -> SdkResult<AcceptedProjectInviteResponse> {
+        let call = Call::post(path_of(&["projects", "invites", "accept"])?, options).json(&json!({ "token": token }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn update_member_role(&self, project_id: &str, user_id: &str, role: ProjectRole, options: Option<&RequestOptions>) -> SdkResult<ProjectMemberRoleResponse> {
+        let call = Call::new(Method::PATCH, path_of(&["projects", project_id, "members", user_id])?, options).json(&json!({ "role": role }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn remove_member(&self, project_id: &str, user_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.transport.json(Call::delete(path_of(&["projects", project_id, "members", user_id])?, options)).await
+    }
+
+    pub async fn revoke_invite(&self, project_id: &str, invite_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.transport.json(Call::delete(path_of(&["projects", project_id, "invites", invite_id])?, options)).await
+    }
+
+    pub async fn list_audit_logs(&self, project_id: &str, options: Option<&ListAuditLogsOptions>) -> SdkResult<Page<AuditLogEntry>> {
+        let call = Call::get(path_of(&["projects", project_id, "audit"])?, options.map(|o| &o.request))
+            .query("limit", options.and_then(|o| o.limit).map(|l| l.to_string()))
+            .query("cursor", options.and_then(|o| o.cursor.clone()).filter(|c| !c.is_empty()))
+            .query("action", options.and_then(|o| o.action.clone()).filter(|a| !a.is_empty()));
+        let envelope: PageEnvelope<AuditLogEntry> = self.transport.json(call).await?;
+        Ok(envelope.into())
+    }
+
+    pub fn db(&self, project_id: &str, database: &str) -> Database {
+        Database::new(self.transport.clone(), Some(project_id.to_owned()), database.to_owned())
+    }
+
+    pub fn files(&self, project_id: &str) -> Files {
+        Files::new(self.transport.clone(), Some(project_id.to_owned()))
+    }
+
+    pub fn webhooks(&self, project_id: &str) -> Webhooks {
+        Webhooks::new(self.transport.clone(), Some(project_id.to_owned()))
+    }
+}

@@ -76,13 +76,16 @@ internal sealed class SdkTransport(
         }
     }
 
-    public static HttpContent WriteJson(Action<Utf8JsonWriter> write)
+    public static HttpContent WriteJson(Action<Utf8JsonWriter> write) => WriteJson(SdkJson.Options, write);
+
+    public static HttpContent WriteJson(JsonSerializerOptions options, Action<Utf8JsonWriter> write)
     {
+        ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(write);
         var buffer = new PooledBufferWriter();
         try
         {
-            using (var writer = new Utf8JsonWriter(buffer, WriterOptions(SdkJson.Options)))
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions(options)))
             {
                 write(writer);
             }

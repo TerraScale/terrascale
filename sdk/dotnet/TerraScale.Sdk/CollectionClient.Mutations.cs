@@ -110,11 +110,27 @@ public sealed partial class CollectionClient
         CancellationToken cancellationToken = default) =>
         BulkUpdateAsync(where, ToElement(set), cancellationToken);
 
+    public Task<BulkInsertOutcome> BulkInsertAsync(
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> documents,
+        CancellationToken cancellationToken = default) =>
+        SendBulkInsertAsync(BulkInsertContent.Dictionaries(documents), cancellationToken);
+
     public Task<BulkWriteOutcome> BulkDeleteAsync(FilterNode where, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(where);
         return Database.BulkDeleteAsync(Name, new BulkDeleteRequest(where), cancellationToken);
     }
+
+    internal string BulkInsertPath => $"{Path}/bulk/insert";
+
+    private Task<BulkInsertOutcome> SendBulkInsertAsync(HttpContent content, CancellationToken cancellationToken) =>
+        Transport.SendJsonAsync<BulkInsertResponse, BulkInsertOutcome>(
+            HttpMethod.Post,
+            BulkInsertPath,
+            content,
+            SdkWireJsonContext.Default.BulkInsertResponse,
+            static body => body,
+            cancellationToken);
 
     internal string ConditionalDocumentPath(string id, DateTimeOffset? expectedUpdatedAt) =>
         SdkPath.WithQuery(

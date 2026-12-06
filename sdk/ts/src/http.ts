@@ -1,4 +1,7 @@
+import { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
+
+export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -29,6 +32,7 @@ export interface SessionState {
   token: string | null;
   readonly apiKey: string | null;
   bookmark: string | null;
+  parsedBookmark?: ParsedBookmark | null;
 }
 
 export type AuthState = SessionState;
@@ -38,41 +42,6 @@ export const BOOKMARK_HEADER = 'x-terrascale-bookmark';
 export const BOOKMARK_STATUS_HEADER = 'x-terrascale-bookmark-status';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
-
-export interface ParsedBookmark {
-  readonly originNode: string;
-  readonly seq: bigint;
-  readonly hlc: bigint;
-}
-
-export function parseBookmark(raw: string | null | undefined): ParsedBookmark | null {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  const text = raw.trim();
-  const hlcSeparator = text.lastIndexOf(':');
-  if (hlcSeparator <= 0) {
-    return null;
-  }
-  const seqSeparator = text.lastIndexOf(':', hlcSeparator - 1);
-  if (seqSeparator <= 0) {
-    return null;
-  }
-  const originNode = text.slice(0, seqSeparator);
-  const seqText = text.slice(seqSeparator + 1, hlcSeparator);
-  const hlcText = text.slice(hlcSeparator + 1);
-  if (originNode.trim() === '' || !/^[0-9]+$/.test(seqText) || !/^[0-9]+$/.test(hlcText)) {
-    return null;
-  }
-  return { originNode, seq: BigInt(seqText), hlc: BigInt(hlcText) };
-}
-
-export function isNewerBookmark(candidate: ParsedBookmark, current: ParsedBookmark | null): boolean {
-  if (current === null) {
-    return true;
-  }
-  return candidate.hlc > current.hlc || (candidate.hlc === current.hlc && candidate.seq > current.seq);
-}
 
 export interface InvalidPath {
   readonly invalid: SdkError;
@@ -92,6 +61,14 @@ export interface CallSpec {
   readonly options?: RequestOptions | undefined;
 }
 
+export type JsonRequestOptions = Omit<CallSpec, 'method' | 'path'>;
+
+export interface JsonWithHeaders<T> {
+  readonly data: T;
+  readonly headers: Headers;
+  readonly status: number;
+}
+
 export interface OpenResponse {
   readonly response: Response;
   readonly classify: (cause: unknown) => SdkError;
@@ -103,18 +80,54 @@ type PreparedRequest = {
   readonly init: RequestInit & { duplex?: 'half' };
 };
 
+type OpenedResponse = OpenResponse & { readonly stopTimer: () => void };
+
+type HeaderEntry = readonly [string, string];
+
 const MAX_MESSAGE_LENGTH = 500;
 
 const ANY_MEDIA_TYPE = ['*', '*'].join('/');
 
+const JSON_MEDIA_TYPE = 'application/json';
+
+const NOOP = (): void => undefined;
+
+const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
+
 export class Transport {
   readonly #config: TransportConfig;
   readonly #auth: SessionState;
+  readonly #root: string;
+  readonly #fetch: FetchLike;
+  readonly #defaultHeaders: readonly HeaderEntry[];
+  readonly #headerError: SdkError | null;
+  readonly #defaultAccept: boolean;
+  readonly #defaultBookmark: boolean;
+  #bookmarkSource: string | null;
 
   constructor(config: TransportConfig, auth: SessionState) {
     this.#config = config;
     this.#auth = auth;
-    this.#auth.bookmark = parseBookmark(auth.bookmark) === null ? null : (auth.bookmark?.trim() ?? null);
+    this.#root = trimTrailingSlashes(config.baseUrl);
+    this.#fetch = config.fetch ?? defaultFetch;
+    const entries: HeaderEntry[] = [];
+    let headerError: SdkError | null = null;
+    try {
+      new Headers(config.headers).forEach((value, name) => {
+        entries.push([name, value]);
+      });
+    } catch (cause) {
+      headerError = createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause);
+    }
+    this.#defaultHeaders = entries;
+    this.#headerError = headerError;
+    this.#defaultAccept = entries.some(([name]) => name === 'accept');
+    this.#defaultBookmark = entries.some(([name]) => name === BOOKMARK_HEADER);
+    const parsed = parseBookmark(auth.bookmark);
+    const bookmark = parsed === null ? null : (auth.bookmark?.trim() ?? null);
+    auth.bookmark = bookmark;
+    auth.parsedBookmark = parsed;
+    this.#bookmarkSource = bookmark;
   }
 
   get bookmark(): string | null {
@@ -122,14 +135,36 @@ export class Transport {
   }
 
   setBookmark(bookmark: string | null): void {
-    this.#auth.bookmark = bookmark === null || parseBookmark(bookmark) === null ? null : bookmark.trim();
+    const parsed = bookmark === null ? null : parseBookmark(bookmark);
+    this.#storeBookmark(parsed === null || bookmark === null ? null : bookmark.trim(), parsed);
   }
 
   observeBookmark(raw: string | null): void {
-    const candidate = parseBookmark(raw);
-    if (candidate !== null && raw !== null && isNewerBookmark(candidate, parseBookmark(this.#auth.bookmark))) {
-      this.#auth.bookmark = raw.trim();
+    if (raw === null || raw === this.#auth.bookmark) {
+      return;
     }
+    const candidate = parseBookmark(raw);
+    if (candidate !== null && isNewerBookmark(candidate, this.#currentBookmark())) {
+      this.#storeBookmark(raw.trim(), candidate);
+    }
+  }
+
+  #currentBookmark(): ParsedBookmark | null {
+    const auth = this.#auth;
+    const cached = auth.parsedBookmark;
+    if (cached !== undefined && auth.bookmark === this.#bookmarkSource) {
+      return cached;
+    }
+    const parsed = parseBookmark(auth.bookmark);
+    auth.parsedBookmark = parsed;
+    this.#bookmarkSource = auth.bookmark;
+    return parsed;
+  }
+
+  #storeBookmark(bookmark: string | null, parsed: ParsedBookmark | null): void {
+    this.#auth.bookmark = bookmark;
+    this.#auth.parsedBookmark = parsed;
+    this.#bookmarkSource = bookmark;
   }
 
   get baseUrl(): string {
@@ -160,13 +195,17 @@ export class Transport {
   }
 
   async json<T>(spec: CallSpec): Promise<SdkResult<T>> {
-    const opened = await this.#open(spec, 'application/json');
+    const opened = await this.#open(spec, JSON_MEDIA_TYPE);
     if (!opened.ok) {
       return opened;
     }
     const { response, classify, release } = opened.data;
-    const text = await readText(response, classify);
-    release();
+    let text: SdkResult<string>;
+    try {
+      text = await readText(response, classify);
+    } finally {
+      release();
+    }
     if (!text.ok) {
       return text;
     }
@@ -182,12 +221,38 @@ export class Transport {
       return opened;
     }
     const { response, classify, release } = opened.data;
-    const text = await readText(response, classify);
-    release();
+    let text: SdkResult<string>;
+    try {
+      text = await readText(response, classify);
+    } finally {
+      release();
+    }
     if (!text.ok) {
       return text;
     }
     return response.ok ? text : fail(httpError(response, text.data));
+  }
+
+  async jsonWithHeaders<T>(method: HttpMethod, path: RequestPath, options?: JsonRequestOptions): Promise<SdkResult<JsonWithHeaders<T>>> {
+    const opened = await this.#open({ ...options, method, path }, JSON_MEDIA_TYPE);
+    if (!opened.ok) {
+      return opened;
+    }
+    const { response, classify, release } = opened.data;
+    let text: SdkResult<string>;
+    try {
+      text = await readText(response, classify);
+    } finally {
+      release();
+    }
+    if (!text.ok) {
+      return text;
+    }
+    if (!response.ok) {
+      return fail(httpError(response, text.data));
+    }
+    const parsed = parseJson<T>(text.data, response.status);
+    return parsed.ok ? ok({ data: parsed.data, headers: response.headers, status: response.status }) : parsed;
   }
 
   async stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> {
@@ -205,7 +270,7 @@ export class Transport {
     return text.ok ? fail(httpError(response, text.data)) : text;
   }
 
-  async #open(spec: CallSpec, accept: string): Promise<SdkResult<OpenResponse & { readonly stopTimer: () => void }>> {
+  async #open(spec: CallSpec, accept: string): Promise<SdkResult<OpenedResponse>> {
     const external = spec.options?.signal;
     if (external?.aborted === true) {
       return fail(abortedError(external.reason));
@@ -214,20 +279,26 @@ export class Transport {
     if (!prepared.ok) {
       return prepared;
     }
-    const controller = new AbortController();
+    const { url, init } = prepared.data;
     const timeoutMs = resolveTimeout(spec.options?.timeoutMs, this.#config.timeoutMs);
+    if (timeoutMs === null) {
+      if (external === undefined) {
+        return this.#send(url, init, accept, networkError, NOOP, NOOP);
+      }
+      init.signal = external;
+      const classifyExternal = (cause: unknown): SdkError => (external.aborted ? abortedError(external.reason ?? cause) : networkError(cause));
+      return this.#send(url, init, accept, classifyExternal, NOOP, NOOP);
+    }
+    const controller = new AbortController();
     let timedOut = false;
     const onAbort = (): void => {
       controller.abort(external?.reason);
     };
     external?.addEventListener('abort', onAbort, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined =
-      timeoutMs !== null && Number.isFinite(timeoutMs) && timeoutMs > 0
-        ? setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, timeoutMs)
-        : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     const stopTimer = (): void => {
       if (timer !== undefined) {
         clearTimeout(timer);
@@ -244,18 +315,29 @@ export class Transport {
     };
     const classify = (cause: unknown): SdkError => {
       if (timedOut) {
-        return timeoutError(timeoutMs ?? 0, cause);
+        return timeoutError(timeoutMs, cause);
       }
       if (controller.signal.aborted) {
         return abortedError(external?.reason ?? cause);
       }
       return networkError(cause);
     };
-    const fetchFn: FetchLike = this.#config.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    init.signal = controller.signal;
+    return this.#send(url, init, accept, classify, release, stopTimer);
+  }
+
+  async #send(
+    url: string,
+    init: RequestInit,
+    accept: string,
+    classify: (cause: unknown) => SdkError,
+    release: () => void,
+    stopTimer: () => void,
+  ): Promise<SdkResult<OpenedResponse>> {
     try {
-      const response = await fetchFn(prepared.data.url, { ...prepared.data.init, signal: controller.signal });
+      const response = await this.#fetch(url, init);
       this.observeBookmark(response.headers.get(BOOKMARK_HEADER));
-      if (response.ok && accept !== 'application/json') {
+      if (response.ok && accept !== JSON_MEDIA_TYPE) {
         stopTimer();
       }
       return ok({ response, classify, release, stopTimer });
@@ -270,17 +352,25 @@ export class Transport {
     if (typeof path !== 'string') {
       return fail(path.invalid);
     }
+    if (this.#headerError !== null) {
+      return fail(this.#headerError);
+    }
     try {
-      const headers = new Headers(this.#config.headers);
-      if (!headers.has('accept')) {
+      const headers = new Headers();
+      for (const [name, value] of this.#defaultHeaders) {
+        headers.set(name, value);
+      }
+      if (!this.#defaultAccept) {
         headers.set('accept', accept);
       }
-      const bearer = this.#auth.token ?? this.#auth.apiKey;
+      const token = this.#auth.token;
+      const bearer = token !== null && token !== '' ? token : this.#auth.apiKey;
       if (bearer !== null && bearer !== '') {
         headers.set('authorization', `Bearer ${bearer}`);
       }
-      if (this.#config.forwardBookmarks !== false && this.#auth.bookmark !== null && !headers.has(BOOKMARK_HEADER)) {
-        headers.set(BOOKMARK_HEADER, this.#auth.bookmark);
+      const bookmark = this.#auth.bookmark;
+      if (this.#config.forwardBookmarks !== false && bookmark !== null && !this.#defaultBookmark) {
+        headers.set(BOOKMARK_HEADER, bookmark);
       }
       if (spec.options?.headers !== undefined) {
         new Headers(spec.options.headers).forEach((value, key) => {
@@ -296,7 +386,7 @@ export class Transport {
       }
       if (spec.json !== undefined) {
         init.body = JSON.stringify(spec.json);
-        headers.set('content-type', 'application/json');
+        headers.set('content-type', JSON_MEDIA_TYPE);
       } else if (spec.body !== undefined) {
         init.body = spec.body as BodyInit;
         headers.set('content-type', spec.contentType ?? inferContentType(spec.body));
@@ -304,7 +394,7 @@ export class Transport {
           init.duplex = 'half';
         }
       }
-      return ok({ url: buildUrl(this.#config.baseUrl, path, spec.query), init });
+      return ok({ url: appendQuery(`${this.#root}${path}`, spec.query), init });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }
@@ -384,23 +474,65 @@ function invalidPath(message: string): InvalidPath {
   return { invalid: createSdkError('invalid', 'validation_error', message) };
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 function resolveTimeout(requested: number | null | undefined, configured: number | null | undefined): number | null {
-  if (requested !== undefined) {
-    return requested;
+  const value = requested !== undefined ? requested : configured === undefined ? DEFAULT_TIMEOUT_MS : configured;
+  if (value === null || !Number.isFinite(value) || value <= 0 || value > MAX_TIMER_MS) {
+    return null;
   }
-  return configured === undefined ? DEFAULT_TIMEOUT_MS : configured;
+  return value;
 }
 
 export function buildUrl(baseUrl: string, path: string, query?: QueryParams): string {
-  const root = baseUrl.replace(/\/+$/, '');
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(query ?? {})) {
-    if (value !== undefined) {
-      search.append(key, value);
-    }
+  return appendQuery(`${trimTrailingSlashes(baseUrl)}${path}`, query);
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end--;
   }
-  const qs = search.toString();
-  return qs === '' ? `${root}${path}` : `${root}${path}?${qs}`;
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function appendQuery(url: string, query: QueryParams | undefined): string {
+  if (query === undefined) {
+    return url;
+  }
+  let search = '';
+  for (const key in query) {
+    if (!Object.prototype.hasOwnProperty.call(query, key)) {
+      continue;
+    }
+    const value = query[key];
+    if (value === undefined) {
+      continue;
+    }
+    search += `${search === '' ? '?' : '&'}${formEncode(key)}=${formEncode(value)}`;
+  }
+  return search === '' ? url : `${url}${search}`;
+}
+
+const FORM_SAFE = /^[A-Za-z0-9*._-]*$/;
+
+const FORM_UNSAFE = /%20|[!'()~]/g;
+
+function formEscape(match: string): string {
+  return match === '%20' ? '+' : `%${match.charCodeAt(0).toString(16).toUpperCase()}`;
+}
+
+function formEncode(value: string): string {
+  if (FORM_SAFE.test(value)) {
+    return value;
+  }
+  let encoded: string;
+  try {
+    encoded = encodeURIComponent(value);
+  } catch {
+    return new URLSearchParams([['', value]]).toString().slice(1);
+  }
+  return encoded.replace(FORM_UNSAFE, formEscape);
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -454,19 +586,46 @@ async function readText(response: Response, classify: (cause: unknown) => SdkErr
   }
 }
 
+function isBlank(text: string): boolean {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code > 32 && !isUnicodeSpace(code)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isUnicodeSpace(code: number): boolean {
+  if (code < 0xa0) {
+    return false;
+  }
+  return (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
 function parseJson<T>(text: string, status: number): SdkResult<T> {
-  if (text.trim() === '') {
-    return fail(createSdkError('parse', 'parse_error', 'Expected a JSON response body but the body was empty.', status));
+  if (isBlank(text)) {
+    return fail(createSdkError('parse', 'empty_response', 'Expected a JSON response body but the body was empty.', status));
   }
   try {
     return ok(JSON.parse(text) as T);
   } catch (cause) {
-    return fail(createSdkError('parse', 'parse_error', `Failed to parse JSON response: ${describe(cause)}`, status, cause));
+    return fail(createSdkError('parse', 'invalid_json', `Failed to parse JSON response: ${describe(cause)}`, status, cause));
   }
 }
 
 function tryParse(text: string): unknown {
-  if (text.trim() === '') {
+  if (isBlank(text)) {
     return undefined;
   }
   try {

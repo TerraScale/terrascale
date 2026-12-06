@@ -1,0 +1,251 @@
+use futures_core::Stream;
+use futures_util::StreamExt;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::collection::Collection;
+use crate::enums::{FilterOp, SortDirection};
+use crate::error::{SdkError, SdkResult};
+use crate::filter::{combine, FieldName, Filter, FilterNode};
+use crate::models::{IncludeSpec, QueryRequest, QueryResponse, SortSpec, StoredDocument};
+use crate::pagination::stream_cursor_pages;
+use crate::transport::RequestOptions;
+
+#[derive(Debug)]
+pub struct QueryBuilder<T> {
+    collection: Option<Collection<T>>,
+    request: QueryRequest,
+}
+
+impl<T> Clone for QueryBuilder<T> {
+    fn clone(&self) -> Self {
+        Self { collection: self.collection.clone(), request: self.request.clone() }
+    }
+}
+
+impl<T> QueryBuilder<T> {
+    pub fn detached() -> Self {
+        Self { collection: None, request: QueryRequest::default() }
+    }
+
+    pub(crate) fn bound(collection: Collection<T>) -> Self {
+        Self { collection: Some(collection), request: QueryRequest::default() }
+    }
+
+    pub fn request(&self) -> &QueryRequest {
+        &self.request
+    }
+
+    pub fn into_request(self) -> QueryRequest {
+        self.request
+    }
+
+    pub fn filter(mut self, node: FilterNode) -> Self {
+        self.request.filter = Some(combine(FilterOp::And, self.request.filter.take(), node));
+        self
+    }
+
+    pub fn and(self, node: FilterNode) -> Self {
+        self.filter(node)
+    }
+
+    pub fn or(mut self, node: FilterNode) -> Self {
+        self.request.filter = Some(combine(FilterOp::Or, self.request.filter.take(), node));
+        self
+    }
+
+    pub fn not(self, node: FilterNode) -> Self {
+        self.filter(Filter::not(node))
+    }
+
+    pub fn where_relation(self, relation: impl Into<String>, filter: Option<FilterNode>) -> Self {
+        self.filter(Filter::relation(relation, filter))
+    }
+
+    pub fn where_eq(self, field: impl Into<FieldName>, value: impl Into<Value>) -> Self {
+        self.filter(Filter::eq(field, value))
+    }
+
+    pub fn where_neq(self, field: impl Into<FieldName>, value: impl Into<Value>) -> Self {
+        self.filter(Filter::neq(field, value))
+    }
+
+    pub fn where_gt(self, field: impl Into<FieldName>, value: impl Into<Value>) -> Self {
+        self.filter(Filter::gt(field, value))
+    }
+
+    pub fn where_gte(self, field: impl Into<FieldName>, value: impl Into<Value>) -> Self {
+        self.filter(Filter::gte(field, value))
+    }
+
+    pub fn where_lt(self, field: impl Into<FieldName>, value: impl Into<Value>) -> Self {
+        self.filter(Filter::lt(field, value))
+    }
+
+    pub fn where_lte(self, field: impl Into<FieldName>, value: impl Into<Value>) -> Self {
+        self.filter(Filter::lte(field, value))
+    }
+
+    pub fn where_in<I, V>(self, field: impl Into<FieldName>, values: I) -> Self
+    where
+        I: IntoIterator<Item = V>,
+        V: Into<Value>,
+    {
+        self.filter(Filter::in_list(field, values))
+    }
+
+    pub fn where_not_in<I, V>(self, field: impl Into<FieldName>, values: I) -> Self
+    where
+        I: IntoIterator<Item = V>,
+        V: Into<Value>,
+    {
+        self.filter(Filter::not_in(field, values))
+    }
+
+    pub fn where_contains(self, field: impl Into<FieldName>, value: impl Into<String>) -> Self {
+        self.filter(Filter::contains(field, value))
+    }
+
+    pub fn where_i_contains(self, field: impl Into<FieldName>, value: impl Into<String>) -> Self {
+        self.filter(Filter::i_contains(field, value))
+    }
+
+    pub fn where_starts_with(self, field: impl Into<FieldName>, value: impl Into<String>) -> Self {
+        self.filter(Filter::starts_with(field, value))
+    }
+
+    pub fn where_ends_with(self, field: impl Into<FieldName>, value: impl Into<String>) -> Self {
+        self.filter(Filter::ends_with(field, value))
+    }
+
+    pub fn where_is_null(self, field: impl Into<FieldName>) -> Self {
+        self.filter(Filter::is_null(field))
+    }
+
+    pub fn where_is_not_null(self, field: impl Into<FieldName>) -> Self {
+        self.filter(Filter::is_not_null(field))
+    }
+
+    pub fn sort(mut self, field: impl Into<FieldName>, direction: SortDirection) -> Self {
+        self.request.sort.push(SortSpec { field: field.into(), direction: Some(direction) });
+        self
+    }
+
+    pub fn sort_by(mut self, shorthand: &str) -> Self {
+        self.request.sort.push(SortSpec::parse(shorthand));
+        self
+    }
+
+    pub fn include(mut self, include: IncludeSpec) -> Self {
+        self.request.include.push(include);
+        self
+    }
+
+    pub fn include_relation(self, relation: impl Into<String>) -> Self {
+        self.include(IncludeSpec::new(relation))
+    }
+
+    pub fn select<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.request.select = Some(fields.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.request.limit = Some(limit);
+        self
+    }
+
+    pub fn offset(mut self, offset: u32) -> Self {
+        self.request.offset = Some(offset);
+        self
+    }
+
+    pub fn clear_offset(mut self) -> Self {
+        self.request.offset = None;
+        self
+    }
+
+    pub fn cursor(mut self, cursor: Option<&str>) -> Self {
+        self.request.cursor = cursor.filter(|c| !c.is_empty()).map(str::to_owned);
+        self
+    }
+
+    pub fn include_total(mut self, include_total: bool) -> Self {
+        self.request.include_total = Some(include_total);
+        self
+    }
+}
+
+impl<T> QueryBuilder<T> {
+    pub(crate) fn first_builder(&self) -> Self {
+        self.clone().limit(1).include_total(false)
+    }
+
+    pub(crate) fn page_builder(&self, first: bool, cursor: Option<String>) -> Self {
+        if first {
+            return self.clone();
+        }
+        let mut next = self.clone().clear_offset();
+        next.request.cursor = cursor;
+        next
+    }
+}
+
+impl<T> QueryBuilder<T>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+{
+    fn executor(&self) -> SdkResult<&Collection<T>> {
+        self.collection
+            .as_ref()
+            .ok_or_else(|| SdkError::validation_error("Detached query builders describe a query and cannot be run directly."))
+    }
+
+    pub async fn run(&self, options: Option<&RequestOptions>) -> SdkResult<QueryResponse<T>> {
+        self.executor()?.run_query(&self.request, options).await
+    }
+
+    pub async fn first(&self, options: Option<&RequestOptions>) -> SdkResult<Option<StoredDocument<T>>> {
+        let single = self.first_builder();
+        let page = single.run(options).await?;
+        Ok(page.items.into_iter().next())
+    }
+
+    pub fn stream_pages(&self, options: Option<RequestOptions>) -> impl Stream<Item = SdkResult<QueryResponse<T>>> + Send + 'static {
+        let base = self.clone();
+        let initial = base.request.cursor.clone();
+        let mut first = true;
+        stream_cursor_pages(
+            move |cursor: Option<String>| {
+                let builder = base.page_builder(first, cursor);
+                first = false;
+                let options = options.clone();
+                async move { builder.run(options.as_ref()).await }
+            },
+            initial,
+        )
+    }
+
+    pub fn stream_items(&self, options: Option<RequestOptions>) -> impl Stream<Item = SdkResult<StoredDocument<T>>> + Send + 'static {
+        self.stream_pages(options)
+            .scan(false, |failed, page| {
+                if *failed {
+                    return futures_util::future::ready(None);
+                }
+                let items: Vec<SdkResult<StoredDocument<T>>> = match page {
+                    Ok(page) => page.items.into_iter().map(Ok).collect(),
+                    Err(error) => {
+                        *failed = true;
+                        vec![Err(error)]
+                    }
+                };
+                futures_util::future::ready(Some(futures_util::stream::iter(items)))
+            })
+            .flatten()
+    }
+}

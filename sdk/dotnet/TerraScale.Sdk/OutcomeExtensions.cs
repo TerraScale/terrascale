@@ -599,6 +599,41 @@ public static class OutcomeExtensions
         }
     }
 
+    extension<T>(BulkInsertTypedDocumentsOutcome<T> outcome)
+    {
+        public bool IsSuccess => outcome.Failure is null;
+
+        public ApiFailure? Failure => outcome switch
+        {
+            TypedBulkInsertResponse<T> => null,
+            ApiFailure failure => failure,
+        };
+
+        public bool TryGet([NotNullWhen(true)] out TypedBulkInsertResponse<T>? value, out ApiFailure failure)
+        {
+            if (outcome is TypedBulkInsertResponse<T> success)
+            {
+                value = success;
+                failure = default;
+                return true;
+            }
+            value = default;
+            failure = outcome.Failure.GetValueOrDefault();
+            return false;
+        }
+
+        public TResult Match<TResult>(Func<TypedBulkInsertResponse<T>, TResult> onSuccess, Func<ApiFailure, TResult> onFailure)
+        {
+            ArgumentNullException.ThrowIfNull(onSuccess);
+            ArgumentNullException.ThrowIfNull(onFailure);
+            return outcome switch
+            {
+                TypedBulkInsertResponse<T> success => onSuccess(success),
+                ApiFailure failure => onFailure(failure),
+            };
+        }
+    }
+
     extension<T>(SearchTypedDocumentsOutcome<T> outcome)
     {
         public bool IsSuccess => outcome.Failure is null;

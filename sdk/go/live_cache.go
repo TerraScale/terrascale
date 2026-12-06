@@ -1,0 +1,480 @@
+package terrascale
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+type LiveCacheDatabase interface {
+	Live(opts *LiveSessionOptions) *LiveSession
+}
+
+type LiveCacheOptions struct {
+	LiveSessionOptions
+	Grace                time.Duration
+	MaxQueriesPerSession int
+}
+
+type CachedLiveSubscription struct {
+	key    string
+	handle *LiveQuery
+	retain func() func()
+}
+
+func (c *CachedLiveSubscription) Key() string        { return c.key }
+func (c *CachedLiveSubscription) Handle() *LiveQuery { return c.handle }
+func (c *CachedLiveSubscription) Retain() func()     { return c.retain() }
+
+type liveCachePool struct {
+	session  *LiveSession
+	inflight int
+	reserved int
+}
+
+type liveCacheEntry struct {
+	key        string
+	collection string
+	handle     *LiveQuery
+	pool       *liveCachePool
+	sub        *CachedLiveSubscription
+	refs       int
+	timer      *time.Timer
+	gen        uint64
+	disposed   bool
+}
+
+type liveCacheListener struct {
+	fn func()
+}
+
+type LiveQueryCache struct {
+	db       LiveCacheDatabase
+	sessOpts LiveSessionOptions
+	grace    time.Duration
+	capacity int
+	mu       sync.Mutex
+	entries  map[string]*liveCacheEntry
+	pools    []*liveCachePool
+	watchers map[string][]*liveCacheListener
+	closed   bool
+	stopCtx  func() bool
+}
+
+func liveNoopRelease() {}
+
+func liveNoopRetain() func() { return liveNoopRelease }
+
+func NewLiveQueryCache(db LiveCacheDatabase, opts *LiveCacheOptions) *LiveQueryCache {
+	c := &LiveQueryCache{
+		db:       db,
+		grace:    DefaultLiveCacheGrace,
+		capacity: DefaultMaxQueriesPerSession,
+		entries:  make(map[string]*liveCacheEntry),
+		watchers: make(map[string][]*liveCacheListener),
+	}
+	if opts != nil {
+		c.sessOpts = opts.LiveSessionOptions
+		c.grace = liveDuration(opts.Grace, DefaultLiveCacheGrace)
+		if opts.MaxQueriesPerSession >= 1 {
+			c.capacity = opts.MaxQueriesPerSession
+		}
+	}
+	if c.sessOpts.MaxQueries < c.capacity {
+		c.sessOpts.MaxQueries = c.capacity
+	}
+	if ctx := c.sessOpts.Context; ctx != nil {
+		if ctx.Err() != nil {
+			c.closed = true
+		} else {
+			c.stopCtx = context.AfterFunc(ctx, c.Close)
+		}
+	}
+	return c
+}
+
+func (c *LiveQueryCache) Mutate() LiveMutations {
+	return &liveCacheMutator{c: c}
+}
+
+func (c *LiveQueryCache) Closed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *LiveQueryCache) Size() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+func (c *LiveQueryCache) AcquireQuery(collection string, opts *LiveQueryOptions, keyOverride string) *CachedLiveSubscription {
+	var config *LiveQueryOptions
+	key := keyOverride
+	if opts != nil {
+		copied := *opts
+		copied.Name = ""
+		config = &copied
+	}
+	if key == "" {
+		if config == nil {
+			key = CanonicalKey("query", collection, nil)
+		} else {
+			key = CanonicalKey("query", collection, config)
+		}
+	}
+	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
+		h, _ := s.Query(collection, config)
+		return h
+	})
+}
+
+func (c *LiveQueryCache) AcquireDoc(collection, id string, opts *LiveDocOptions, keyOverride string) *CachedLiveSubscription {
+	var config *LiveDocOptions
+	if opts != nil {
+		copied := *opts
+		copied.Name = ""
+		config = &copied
+	}
+	key := keyOverride
+	if key == "" {
+		key = CanonicalKey("doc", collection, liveDocKey{id: id, opts: config})
+	}
+	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
+		h, _ := s.Doc(collection, id, config)
+		return h
+	})
+}
+
+func (c *LiveQueryCache) AcquireAggregate(collection string, opts LiveAggregateOptions, keyOverride string) *CachedLiveSubscription {
+	opts.Name = ""
+	key := keyOverride
+	if key == "" {
+		key = CanonicalKey("aggregate", collection, &opts)
+	}
+	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
+		h, _ := s.Aggregate(collection, opts)
+		return h
+	})
+}
+
+func (c *LiveQueryCache) AcquireSearch(collection, query string, opts *LiveSearchOptions, keyOverride string) *CachedLiveSubscription {
+	var config *LiveSearchOptions
+	if opts != nil {
+		copied := *opts
+		copied.Name = ""
+		config = &copied
+	}
+	key := keyOverride
+	if key == "" {
+		key = CanonicalKey("search", collection, liveSearchKey{query: query, opts: config})
+	}
+	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
+		h, _ := s.Search(collection, query, config)
+		return h
+	})
+}
+
+func (c *LiveQueryCache) InvalidateCollection(collection string) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	var stale []*LiveSession
+	for _, e := range c.entries {
+		if e.collection != collection || e.disposed {
+			continue
+		}
+		session := e.pool.session
+		if session.Closed() {
+			continue
+		}
+		if st := session.Status(); (st == LiveStatusReconnecting || st == LiveStatusError) && !containsSession(stale, session) {
+			stale = append(stale, session)
+		}
+	}
+	listeners := append([]*liveCacheListener(nil), c.watchers[collection]...)
+	c.mu.Unlock()
+	for _, session := range stale {
+		session.Resync()
+	}
+	var panics []any
+	for _, l := range listeners {
+		if v, panicked := callListener(l.fn); panicked {
+			panics = append(panics, v)
+		}
+	}
+	reportLivePanics(c.sessOpts.OnListenerPanic, panics)
+}
+
+func containsSession(list []*LiveSession, s *LiveSession) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *LiveQueryCache) OnInvalidate(collection string, listener func()) func() {
+	c.mu.Lock()
+	if c.closed || listener == nil {
+		c.mu.Unlock()
+		return liveNoopRelease
+	}
+	l := &liveCacheListener{fn: listener}
+	c.watchers[collection] = append(c.watchers[collection], l)
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			list := c.watchers[collection]
+			for i, v := range list {
+				if v == l {
+					next := make([]*liveCacheListener, 0, len(list)-1)
+					next = append(next, list[:i]...)
+					next = append(next, list[i+1:]...)
+					if len(next) == 0 {
+						delete(c.watchers, collection)
+					} else {
+						c.watchers[collection] = next
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
+func (c *LiveQueryCache) ResyncAll() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	pools := append([]*liveCachePool(nil), c.pools...)
+	c.mu.Unlock()
+	for _, p := range pools {
+		p.session.Resync()
+	}
+}
+
+func (c *LiveQueryCache) Close() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	if c.stopCtx != nil {
+		c.stopCtx()
+		c.stopCtx = nil
+	}
+	for _, e := range c.entries {
+		e.disposed = true
+		e.refs = 0
+		c.stopTimerLocked(e)
+	}
+	clear(c.entries)
+	pools := c.pools
+	c.pools = nil
+	clear(c.watchers)
+	c.mu.Unlock()
+	for _, p := range pools {
+		p.session.Close()
+	}
+}
+
+func runDeferred(fns []func()) {
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+func (c *LiveQueryCache) closedSubscription(key string, open func(*LiveSession) *LiveQuery) *CachedLiveSubscription {
+	opts := c.sessOpts
+	session := c.db.Live(&opts)
+	session.Close()
+	return &CachedLiveSubscription{key: key, handle: open(session), retain: liveNoopRetain}
+}
+
+func (c *LiveQueryCache) alive(e *liveCacheEntry) bool {
+	return e != nil && !e.disposed && !e.handle.Closed() && !e.pool.session.Closed()
+}
+
+func (c *LiveQueryCache) acquire(key, collection string, open func(*LiveSession) *LiveQuery) *CachedLiveSubscription {
+	c.mu.Lock()
+	var deferred []func()
+	if e := c.entries[key]; e != nil {
+		if c.alive(e) {
+			c.mu.Unlock()
+			return e.sub
+		}
+		deferred = c.disposeLocked(e, deferred)
+	}
+	if c.closed {
+		c.mu.Unlock()
+		runDeferred(deferred)
+		return c.closedSubscription(key, open)
+	}
+	pool := c.poolLocked()
+	pool.reserved++
+	c.mu.Unlock()
+	runDeferred(deferred)
+	deferred = nil
+	handle := open(pool.session)
+	c.mu.Lock()
+	pool.reserved--
+	if c.closed {
+		c.mu.Unlock()
+		handle.Close()
+		return &CachedLiveSubscription{key: key, handle: handle, retain: liveNoopRetain}
+	}
+	if e := c.entries[key]; e != nil {
+		if c.alive(e) {
+			c.mu.Unlock()
+			handle.Close()
+			c.collect(pool)
+			return e.sub
+		}
+		deferred = c.disposeLocked(e, deferred)
+	}
+	entry := &liveCacheEntry{key: key, collection: collection, handle: handle, pool: pool}
+	entry.sub = &CachedLiveSubscription{key: key, handle: handle, retain: func() func() { return c.retainEntry(entry) }}
+	c.entries[key] = entry
+	c.armLocked(entry)
+	c.mu.Unlock()
+	runDeferred(deferred)
+	return entry.sub
+}
+
+func (c *LiveQueryCache) retainEntry(entry *liveCacheEntry) func() {
+	c.mu.Lock()
+	if entry.disposed || c.closed {
+		c.mu.Unlock()
+		return liveNoopRelease
+	}
+	entry.refs++
+	c.stopTimerLocked(entry)
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() { c.releaseEntry(entry) })
+	}
+}
+
+func (c *LiveQueryCache) releaseEntry(entry *liveCacheEntry) {
+	c.mu.Lock()
+	if entry.disposed {
+		c.mu.Unlock()
+		return
+	}
+	entry.refs = max(0, entry.refs-1)
+	var deferred []func()
+	if entry.refs == 0 {
+		if c.grace == 0 {
+			deferred = c.disposeLocked(entry, nil)
+		} else {
+			c.armLocked(entry)
+		}
+	}
+	c.mu.Unlock()
+	runDeferred(deferred)
+}
+
+func (c *LiveQueryCache) stopTimerLocked(entry *liveCacheEntry) {
+	entry.gen++
+	if entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
+}
+
+func (c *LiveQueryCache) armLocked(entry *liveCacheEntry) {
+	c.stopTimerLocked(entry)
+	gen := entry.gen
+	entry.timer = time.AfterFunc(c.grace, func() {
+		c.mu.Lock()
+		if entry.gen != gen || entry.disposed {
+			c.mu.Unlock()
+			return
+		}
+		entry.timer = nil
+		var deferred []func()
+		if entry.refs == 0 {
+			deferred = c.disposeLocked(entry, nil)
+		}
+		c.mu.Unlock()
+		runDeferred(deferred)
+	})
+}
+
+func (c *LiveQueryCache) disposeLocked(entry *liveCacheEntry, deferred []func()) []func() {
+	if entry.disposed {
+		return deferred
+	}
+	entry.disposed = true
+	entry.refs = 0
+	c.stopTimerLocked(entry)
+	if c.entries[entry.key] == entry {
+		delete(c.entries, entry.key)
+	}
+	handle, pool := entry.handle, entry.pool
+	return append(deferred, func() {
+		handle.Close()
+		c.collect(pool)
+	})
+}
+
+func (c *LiveQueryCache) poolLocked() *liveCachePool {
+	var best *liveCachePool
+	bestSize := -1
+	for i := len(c.pools) - 1; i >= 0; i-- {
+		p := c.pools[i]
+		if p.session.Closed() {
+			c.pools = append(c.pools[:i], c.pools[i+1:]...)
+			continue
+		}
+		size := p.session.Size() + p.reserved
+		if size < c.capacity && size > bestSize {
+			best, bestSize = p, size
+		}
+	}
+	if best != nil {
+		return best
+	}
+	opts := c.sessOpts
+	created := &liveCachePool{session: c.db.Live(&opts)}
+	c.pools = append(c.pools, created)
+	return created
+}
+
+func (c *LiveQueryCache) collect(pool *liveCachePool) {
+	c.mu.Lock()
+	index := -1
+	for i, p := range c.pools {
+		if p == pool {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		c.mu.Unlock()
+		return
+	}
+	closeIt := false
+	if pool.session.Closed() {
+		c.pools = append(c.pools[:index], c.pools[index+1:]...)
+	} else if pool.session.Size() == 0 && pool.inflight == 0 && pool.reserved == 0 {
+		c.pools = append(c.pools[:index], c.pools[index+1:]...)
+		closeIt = true
+	}
+	c.mu.Unlock()
+	if closeIt {
+		pool.session.Close()
+	}
+}

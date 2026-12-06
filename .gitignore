@@ -3,6 +3,8 @@ obj/
 node_modules/
 dist/
 build/
+target/
+.cache/
 .terrascale-data/
 *.user
 *.suo

@@ -15,17 +15,103 @@ internal readonly record struct LiveIntegrityFailed(string Message);
 
 internal readonly union LiveApplyOutcome(LiveApplied, LiveIntegrityFailed);
 
+internal sealed class LiveSlot(string id, string hash, StoredDocument document)
+{
+    public string Id { get; } = id;
+
+    public string Hash { get; set; } = hash;
+
+    public StoredDocument Document { get; set; } = document;
+
+    public object? Projected { get; set; }
+
+    public string? ProjectedHash { get; set; }
+
+    public long ProjectedStamp { get; set; }
+
+    public long Epoch { get; set; }
+}
+
+internal sealed class LiveTouch(bool existed, string? hashBefore)
+{
+    public bool Existed { get; } = existed;
+
+    public string? HashBefore { get; } = hashBefore;
+
+    public bool Repositioned { get; set; }
+}
+
+internal sealed class LiveJournal(LiveStore store)
+{
+    private const int MaxTouched = 64;
+
+    private readonly Dictionary<string, LiveTouch> _touched = new(StringComparer.Ordinal);
+
+    public long Epoch { get; private set; } = 1;
+
+    public bool Full { get; private set; } = true;
+
+    public IReadOnlyList<LiveSlot> Order => store.Order;
+
+    public IReadOnlyDictionary<string, LiveTouch> Touched => _touched;
+
+    public bool Contains(string id) => store.Contains(id);
+
+    public List<LiveRow<StoredDocument>> Rows() => store.Rows();
+
+    public void Restart()
+    {
+        _touched.Clear();
+        Full = false;
+        Epoch++;
+    }
+
+    public void Overflow()
+    {
+        Full = true;
+        _touched.Clear();
+    }
+
+    public LiveTouch? Touch(string id, LiveSlot? before)
+    {
+        if (Full)
+        {
+            return null;
+        }
+        if (_touched.TryGetValue(id, out var touch))
+        {
+            return touch;
+        }
+        if (_touched.Count >= MaxTouched)
+        {
+            Overflow();
+            return null;
+        }
+        touch = new LiveTouch(before is not null, before?.Hash);
+        _touched[id] = touch;
+        return touch;
+    }
+}
+
 internal sealed class LiveStore
 {
-    private readonly List<string> _order = [];
-    private readonly Dictionary<string, LiveWireRow> _rows = new(StringComparer.Ordinal);
+    private readonly List<LiveSlot> _order = [];
+    private readonly Dictionary<string, LiveSlot> _rows = new(StringComparer.Ordinal);
     private bool _resumable = true;
+
+    public LiveStore() => Journal = new LiveJournal(this);
 
     public long? Total { get; private set; }
 
     public string? Digest { get; private set; }
 
     public bool HasData { get; private set; }
+
+    public LiveJournal Journal { get; }
+
+    public IReadOnlyList<LiveSlot> Order => _order;
+
+    public bool Contains(string id) => _rows.ContainsKey(id);
 
     public LiveApplyOutcome Apply(LiveQueryFrame frame)
     {
@@ -34,12 +120,15 @@ internal sealed class LiveStore
             _order.Clear();
             _rows.Clear();
             _resumable = true;
+            Journal.Overflow();
         }
         foreach (var id in frame.Removed)
         {
-            if (_rows.Remove(id))
+            if (_rows.TryGetValue(id, out var slot))
             {
-                _order.Remove(id);
+                Journal.Touch(id, slot);
+                _rows.Remove(id);
+                _order.Remove(slot);
             }
         }
         Dictionary<string, IReadOnlyList<LiveFieldPatch>>? patches = null;
@@ -53,39 +142,55 @@ internal sealed class LiveStore
             {
                 return Fail($"The field patches for row '{change.Id}' could not be applied.");
             }
-            _rows[change.Id] = new LiveWireRow(patched, change.Hash);
+            Touch(existing);
+            existing.Document = patched;
+            existing.Hash = change.Hash;
             patches ??= new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
             patches[change.Id] = change.Patches;
         }
         foreach (var row in frame.Put)
         {
             var id = row.Document.Id;
-            if (!_rows.ContainsKey(id))
+            if (_rows.TryGetValue(id, out var existing))
             {
-                _order.Add(id);
+                Touch(existing);
+                existing.Document = row.Document;
+                existing.Hash = row.Hash;
             }
-            _rows[id] = row;
+            else
+            {
+                var slot = new LiveSlot(id, row.Hash, row.Document);
+                if (Journal.Touch(id, null) is { Existed: true } touch)
+                {
+                    touch.Repositioned = true;
+                }
+                slot.Epoch = Journal.Epoch;
+                _order.Add(slot);
+                _rows[id] = slot;
+            }
             patches?.Remove(id);
         }
         foreach (var move in frame.Moved)
         {
-            var index = _order.IndexOf(move.Id);
-            if (index < 0)
+            if (!_rows.TryGetValue(move.Id, out var slot))
             {
                 return Fail($"A move arrived for unknown row '{move.Id}'.");
             }
+            var index = _order.IndexOf(slot);
             _order.RemoveAt(index);
             if (move.AfterId is not { } afterId)
             {
-                _order.Insert(0, move.Id);
+                Reposition(slot);
+                _order.Insert(0, slot);
                 continue;
             }
-            var after = _order.IndexOf(afterId);
-            if (after < 0)
+            if (!_rows.TryGetValue(afterId, out var anchor) || ReferenceEquals(anchor, slot))
             {
+                _order.Insert(index, slot);
                 return Fail($"Row '{move.Id}' was moved after unknown row '{afterId}'.");
             }
-            _order.Insert(after + 1, move.Id);
+            Reposition(slot);
+            _order.Insert(_order.IndexOf(anchor) + 1, slot);
         }
         if (frame.HasTotal)
         {
@@ -103,7 +208,7 @@ internal sealed class LiveStore
         return patches is null ? LiveApplied.Empty : new LiveApplied(patches);
     }
 
-    public bool Matches(string digest) => string.Equals(LiveWire.Digest(Total, Pairs()), digest, StringComparison.Ordinal);
+    public bool Matches(string digest) => string.Equals(LiveWire.Digest(Total, _order), digest, StringComparison.Ordinal);
 
     public void Invalidate() => _resumable = false;
 
@@ -112,20 +217,34 @@ internal sealed class LiveStore
     public List<LiveRow<StoredDocument>> Rows()
     {
         var rows = new List<LiveRow<StoredDocument>>(_order.Count);
-        foreach (var id in _order)
+        foreach (var slot in _order)
         {
-            var row = _rows[id];
-            rows.Add(new LiveRow<StoredDocument>(id, row.Hash, row.Document));
+            rows.Add(new LiveRow<StoredDocument>(slot.Id, slot.Hash, slot.Document));
         }
         return rows;
+    }
+
+    private void Touch(LiveSlot slot)
+    {
+        Journal.Touch(slot.Id, slot);
+        slot.Epoch = Journal.Epoch;
+    }
+
+    private void Reposition(LiveSlot slot)
+    {
+        if (Journal.Touch(slot.Id, slot) is { } touch)
+        {
+            touch.Repositioned = true;
+        }
+        slot.Epoch = Journal.Epoch;
     }
 
     private List<KeyValuePair<string, string>> Pairs()
     {
         var pairs = new List<KeyValuePair<string, string>>(_order.Count);
-        foreach (var id in _order)
+        foreach (var slot in _order)
         {
-            pairs.Add(new KeyValuePair<string, string>(id, _rows[id].Hash));
+            pairs.Add(new KeyValuePair<string, string>(slot.Id, slot.Hash));
         }
         return pairs;
     }

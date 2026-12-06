@@ -1,0 +1,76 @@
+package terrascale
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type ClientOptions struct {
+	URL              string
+	APIKey           string
+	Token            string
+	HTTPClient       *http.Client
+	Headers          http.Header
+	Timeout          time.Duration
+	Bookmark         string
+	ForwardBookmarks *bool
+}
+
+type Client struct {
+	t *transport
+}
+
+func NewClient(opts ClientOptions) (*Client, error) {
+	raw := strings.TrimSpace(opts.URL)
+	if raw == "" {
+		return nil, validationError("ClientOptions.URL must not be empty.")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, validationError("ClientOptions.URL must be an absolute http or https URL.")
+	}
+	forward := true
+	if opts.ForwardBookmarks != nil {
+		forward = *opts.ForwardBookmarks
+	}
+	cfg := newTransportConfig(raw, opts.HTTPClient, opts.Headers, opts.Timeout, forward)
+	return &Client{t: newTransport(cfg, opts.Token, opts.APIKey, opts.Bookmark)}, nil
+}
+
+func (c *Client) URL() string {
+	return c.t.cfg.root
+}
+
+func (c *Client) Token() string {
+	return c.t.tokenValue()
+}
+
+func (c *Client) SetToken(token string) {
+	c.t.setToken(token)
+}
+
+func (c *Client) WithToken(token string) *Client {
+	return &Client{t: c.t.withToken(token)}
+}
+
+func (c *Client) WithHeaders(headers http.Header) *Client {
+	return &Client{t: c.t.withHeaders(headers)}
+}
+
+func (c *Client) Bookmark() string {
+	return c.t.bookmark.Get()
+}
+
+func (c *Client) SetBookmark(bookmark string) {
+	c.t.bookmark.Set(bookmark)
+}
+
+func (c *Client) ObserveBookmark(bookmark string) bool {
+	return c.t.bookmark.Observe(bookmark)
+}
+
+func (c *Client) CausalBookmark() *CausalBookmark {
+	return c.t.bookmark
+}

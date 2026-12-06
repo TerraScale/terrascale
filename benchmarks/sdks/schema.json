@@ -1,0 +1,15 @@
+{
+  "mode": "Schema",
+  "fields": [
+    { "name": "title", "type": "Text", "required": true, "maxLength": 200, "searchable": true },
+    { "name": "category", "type": "Text", "required": true },
+    { "name": "score", "type": "Whole", "required": true, "min": 0 },
+    { "name": "active", "type": "Bool" },
+    { "name": "views", "type": "Whole", "min": 0 },
+    { "name": "tags", "type": "Json" }
+  ],
+  "indexes": [
+    { "name": "by_category", "fields": ["category"], "unique": false },
+    { "name": "by_score", "fields": ["score"], "unique": false }
+  ]
+}

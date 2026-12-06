@@ -1,0 +1,271 @@
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorKind {
+    Http,
+    Network,
+    Timeout,
+    Aborted,
+    Parse,
+    Invalid,
+}
+
+impl ErrorKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Network => "network",
+            Self::Timeout => "timeout",
+            Self::Aborted => "aborted",
+            Self::Parse => "parse",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorCategory {
+    Validation,
+    Unauthorized,
+    PlanLimitExceeded,
+    Forbidden,
+    NotFound,
+    Conflict,
+    PayloadTooLarge,
+    RateLimited,
+    ServiceUnavailable,
+    Server,
+    Unexpected,
+    Network,
+    Timeout,
+    Aborted,
+    Parse,
+    Invalid,
+}
+
+impl ErrorCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Validation => "validation",
+            Self::Unauthorized => "unauthorized",
+            Self::PlanLimitExceeded => "plan_limit_exceeded",
+            Self::Forbidden => "forbidden",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::PayloadTooLarge => "payload_too_large",
+            Self::RateLimited => "rate_limited",
+            Self::ServiceUnavailable => "service_unavailable",
+            Self::Server => "server",
+            Self::Unexpected => "unexpected",
+            Self::Network => "network",
+            Self::Timeout => "timeout",
+            Self::Aborted => "aborted",
+            Self::Parse => "parse",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+pub const fn categorize_status(status: u16) -> ErrorCategory {
+    match status {
+        400 | 416 | 422 => ErrorCategory::Validation,
+        401 => ErrorCategory::Unauthorized,
+        402 => ErrorCategory::PlanLimitExceeded,
+        403 => ErrorCategory::Forbidden,
+        404 => ErrorCategory::NotFound,
+        409 | 412 => ErrorCategory::Conflict,
+        413 => ErrorCategory::PayloadTooLarge,
+        429 => ErrorCategory::RateLimited,
+        503 => ErrorCategory::ServiceUnavailable,
+        s if s >= 500 => ErrorCategory::Server,
+        _ => ErrorCategory::Unexpected,
+    }
+}
+
+pub const fn categorize(kind: ErrorKind, status: Option<u16>) -> ErrorCategory {
+    match kind {
+        ErrorKind::Network => ErrorCategory::Network,
+        ErrorKind::Timeout => ErrorCategory::Timeout,
+        ErrorKind::Aborted => ErrorCategory::Aborted,
+        ErrorKind::Parse => ErrorCategory::Parse,
+        ErrorKind::Invalid => ErrorCategory::Invalid,
+        ErrorKind::Http => match status {
+            Some(s) => categorize_status(s),
+            None => categorize_status(0),
+        },
+    }
+}
+
+const NON_RETRYABLE_CODES: [&str; 4] = [
+    "feature_unavailable",
+    "billing_not_configured",
+    "provider_not_configured",
+    "tiering_disabled",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkError {
+    pub kind: ErrorKind,
+    pub category: ErrorCategory,
+    pub status: Option<u16>,
+    pub code: String,
+    pub message: String,
+    pub request_id: Option<String>,
+    pub retry_after_seconds: Option<u64>,
+}
+
+pub type SdkResult<T> = Result<T, SdkError>;
+
+impl SdkError {
+    pub fn new(kind: ErrorKind, code: impl Into<String>, message: impl Into<String>, status: Option<u16>) -> Self {
+        Self {
+            kind,
+            category: categorize(kind, status),
+            status,
+            code: code.into(),
+            message: message.into(),
+            request_id: None,
+            retry_after_seconds: None,
+        }
+    }
+
+    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        self.request_id = request_id;
+        self
+    }
+
+    pub fn with_retry_after(mut self, seconds: Option<u64>) -> Self {
+        self.retry_after_seconds = seconds;
+        self
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        if NON_RETRYABLE_CODES.contains(&self.code.as_str()) {
+            return false;
+        }
+        matches!(
+            self.category,
+            ErrorCategory::RateLimited
+                | ErrorCategory::ServiceUnavailable
+                | ErrorCategory::Server
+                | ErrorCategory::Network
+                | ErrorCategory::Timeout
+        )
+    }
+
+    pub fn validation_error(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Invalid, "validation_error", message, None)
+    }
+
+    pub fn invalid_document(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Invalid, "invalid_document", message, None)
+    }
+
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Invalid, "invalid_request", message, None)
+    }
+
+    pub fn empty_response(status: Option<u16>) -> Self {
+        Self::new(
+            ErrorKind::Parse,
+            "empty_response",
+            "Expected a JSON response body but the body was empty.",
+            status,
+        )
+    }
+
+    pub fn invalid_json(detail: impl fmt::Display, status: Option<u16>) -> Self {
+        Self::new(
+            ErrorKind::Parse,
+            "invalid_json",
+            format!("Failed to parse JSON response: {detail}"),
+            status,
+        )
+    }
+
+    pub fn parse_error(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Parse, "parse_error", message, None)
+    }
+
+    pub fn precondition_failed(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Http, "precondition_failed", message, Some(412))
+    }
+
+    pub fn timeout(timeout_ms: u64) -> Self {
+        Self::new(
+            ErrorKind::Timeout,
+            "timeout",
+            format!("Request timed out after {timeout_ms}ms."),
+            None,
+        )
+    }
+
+    pub fn idle_timeout(idle_ms: u64, what: &str) -> Self {
+        Self::new(
+            ErrorKind::Timeout,
+            "idle_timeout",
+            format!("No data or heartbeat received on the {what} for {idle_ms}ms."),
+            None,
+        )
+    }
+
+    pub fn aborted(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Aborted, "aborted", message, None)
+    }
+
+    pub fn network(detail: impl fmt::Display) -> Self {
+        Self::new(
+            ErrorKind::Network,
+            "network_error",
+            format!("Network request failed: {detail}"),
+            None,
+        )
+    }
+
+    pub fn stream_ended(what: &str) -> Self {
+        Self::new(ErrorKind::Network, "stream_ended", format!("The {what} ended."), None)
+    }
+
+    pub fn invalid_event_stream(message: impl Into<String>, status: Option<u16>) -> Self {
+        Self::new(ErrorKind::Parse, "invalid_event_stream", message, status)
+    }
+
+    pub fn from_reqwest(error: &reqwest::Error) -> Self {
+        if error.is_timeout() {
+            return Self::new(ErrorKind::Timeout, "timeout", format!("Request timed out: {error}"), None);
+        }
+        if error.is_builder() || error.is_request() && error.url().is_none() {
+            return Self::invalid_request(format!("Failed to prepare request: {error}"));
+        }
+        Self::network(error)
+    }
+}
+
+impl fmt::Display for SdkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.status {
+            Some(status) => write!(f, "{} ({} {}): {}", self.code, self.kind.as_str(), status, self.message),
+            None => write!(f, "{} ({}): {}", self.code, self.kind.as_str(), self.message),
+        }
+    }
+}
+
+impl std::error::Error for SdkError {}
+
+pub(crate) fn fallback_code(status: u16) -> &'static str {
+    match status {
+        400 => "bad_request",
+        401 => "unauthorized",
+        402 => "plan_limit_exceeded",
+        403 => "forbidden",
+        404 => "not_found",
+        409 => "conflict",
+        412 => "precondition_failed",
+        413 => "payload_too_large",
+        416 => "invalid_range",
+        429 => "rate_limited",
+        503 => "service_unavailable",
+        s if s >= 500 => "server_error",
+        _ => "http_error",
+    }
+}

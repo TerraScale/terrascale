@@ -1,5 +1,6 @@
-import type { OpenResponse, RequestPath, Transport } from './http.js';
-import { createSdkError, isRetryable, type SdkError, type SdkResult } from './result.js';
+import { describe, type OpenResponse, type RequestPath, type Transport } from './http.js';
+import { createSdkError, fail, isRetryable, type SdkError, type SdkResult } from './result.js';
+import { eventIdHlc, parseEventId, SseParser, topLevelHlc, type ServerSentEvent } from './sse.js';
 import type { CollectionChangeEvent } from './types.js';
 import type { RealtimeDocumentEvent } from './types-data.js';
 
@@ -18,125 +19,33 @@ export interface SubscribeOptions {
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
-export interface ServerSentEvent {
-  readonly id: string | undefined;
-  readonly event: string;
-  readonly data: string;
-  readonly retry: number | undefined;
-}
+export { MAX_SSE_LINE_LENGTH, parseEventId, SseParser, type ParsedEventId, type ServerSentEvent } from './sse.js';
 
 export type SubscriptionOpener = (lastEventId: string | undefined, signal: AbortSignal) => Promise<SdkResult<OpenResponse>>;
 
-export class SseParser {
-  readonly #decoder = new TextDecoder('utf-8');
-  #buffer = '';
-  #id: string | undefined;
-  #event: string | undefined;
-  #data: string[] = [];
-  #retry: number | undefined;
-
-  push(chunk: Uint8Array | string): ServerSentEvent[] {
-    this.#buffer += typeof chunk === 'string' ? chunk : this.#decoder.decode(chunk, { stream: true });
-    return this.#drain(false);
-  }
-
-  flush(): ServerSentEvent[] {
-    this.#buffer += this.#decoder.decode();
-    const events = this.#drain(true);
-    if (this.#buffer !== '') {
-      this.#line(this.#buffer, events);
-      this.#buffer = '';
-    }
-    return events;
-  }
-
-  #drain(final: boolean): ServerSentEvent[] {
-    const events: ServerSentEvent[] = [];
-    let start = 0;
-    for (let index = 0; index < this.#buffer.length; index++) {
-      const char = this.#buffer.charCodeAt(index);
-      if (char !== 10 && char !== 13) {
-        continue;
-      }
-      if (char === 13 && index === this.#buffer.length - 1 && !final) {
-        break;
-      }
-      this.#line(this.#buffer.slice(start, index), events);
-      if (char === 13 && this.#buffer.charCodeAt(index + 1) === 10) {
-        index++;
-      }
-      start = index + 1;
-    }
-    this.#buffer = this.#buffer.slice(start);
-    return events;
-  }
-
-  #line(line: string, events: ServerSentEvent[]): void {
-    if (line === '') {
-      if (this.#data.length > 0) {
-        events.push({ id: this.#id, event: this.#event ?? 'message', data: this.#data.join('\n'), retry: this.#retry });
-      }
-      this.#event = undefined;
-      this.#data = [];
-      return;
-    }
-    if (line.startsWith(':')) {
-      return;
-    }
-    const colon = line.indexOf(':');
-    const field = colon < 0 ? line : line.slice(0, colon);
-    let value = colon < 0 ? '' : line.slice(colon + 1);
-    if (value.startsWith(' ')) {
-      value = value.slice(1);
-    }
-    if (field === 'id') {
-      this.#id = value;
-    } else if (field === 'event') {
-      this.#event = value;
-    } else if (field === 'data') {
-      this.#data.push(value);
-    } else if (field === 'retry' && /^[0-9]+$/.test(value)) {
-      this.#retry = Number(value);
-    }
-  }
+function stringField(body: Readonly<Record<string, unknown>>, key: string): string {
+  const value = body[key];
+  return typeof value === 'string' ? value : '';
 }
 
-export interface ParsedEventId {
-  readonly nodeId: string | undefined;
-  readonly restoreEpoch: number | undefined;
-  readonly seq: string;
-  readonly hlc: string | undefined;
+function blankData(data: string): boolean {
+  const first = data.charCodeAt(0);
+  if (first === 123 || first === 91) {
+    return false;
+  }
+  return data.trim() === '';
 }
 
-const DIGITS = /^[0-9]+$/;
-
-export function parseEventId(eventId: string): ParsedEventId | null {
-  const parts = eventId.trim().split(':');
-  if (parts.length >= 4) {
-    const nodeId = parts.slice(0, -3).join(':');
-    const [epoch, seq, hlc] = parts.slice(-3);
-    if (nodeId === '' || epoch === undefined || seq === undefined || hlc === undefined) {
-      return null;
-    }
-    return DIGITS.test(epoch) && DIGITS.test(seq) && DIGITS.test(hlc) ? { nodeId, restoreEpoch: Number(epoch), seq, hlc } : null;
-  }
-  if (parts.length === 3) {
-    return null;
-  }
-  const [seq, hlc] = parts;
-  if (seq === undefined || !DIGITS.test(seq) || (hlc !== undefined && !DIGITS.test(hlc))) {
-    return null;
-  }
-  return { nodeId: undefined, restoreEpoch: undefined, seq, hlc };
-}
+type MutableChange<T> = { -readonly [K in keyof CollectionChangeEvent<T>]: CollectionChangeEvent<T>[K] };
 
 export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | undefined): CollectionChangeEvent<T> | null {
-  if (sse.data.trim() === '') {
+  const data = sse.data;
+  if (blankData(data)) {
     return null;
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(sse.data);
+    raw = JSON.parse(data);
   } catch {
     return null;
   }
@@ -144,37 +53,39 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
     return null;
   }
   const body = raw as Record<string, unknown>;
-  const text = (key: string): string => (typeof body[key] === 'string' ? (body[key] as string) : '');
-  const eventType = sse.event !== '' && sse.event !== 'message' ? sse.event : text('eventType');
+  const declared = sse.event;
+  const eventType = declared !== '' && declared !== 'message' ? declared : stringField(body, 'eventType');
   const overflow = eventType === 'overflow';
-  const payloadId = overflow && text('lastEventId') !== '' ? text('lastEventId') : undefined;
-  const eventId = payloadId ?? sse.id ?? fallbackId ?? '';
-  const parsedId = parseEventId(eventId);
+  const payloadId = overflow ? stringField(body, 'lastEventId') : '';
+  const eventId = payloadId !== '' ? payloadId : (sse.id ?? fallbackId ?? '');
+  const rawSeq = body['seq'];
+  const seq = typeof rawSeq === 'number' ? rawSeq : Number(parseEventId(eventId)?.seq ?? 0);
+  const hlc = eventIdHlc(eventId) ?? exactHlc(data, body['hlc']);
   const document = body['document'];
-  return {
-    eventId,
-    seq: typeof body['seq'] === 'number' ? body['seq'] : Number(parsedId?.seq ?? 0),
-    hlc: parsedId?.hlc ?? exactHlc(sse.data, body['hlc']),
-    opId: text('opId'),
-    originNode: text('originNode'),
-    eventType: eventType === '' ? 'message' : eventType,
-    database: text('database'),
-    collection: text('collection'),
-    documentId: text('documentId'),
-    ...(document === undefined ? {} : { document: document as T | null }),
-    timestamp: text('timestamp'),
-    ...(overflow ? { overflowReason: text('reason') } : {}),
-  };
+  const opId = stringField(body, 'opId');
+  const originNode = stringField(body, 'originNode');
+  const type = eventType === '' ? 'message' : eventType;
+  const database = stringField(body, 'database');
+  const collection = stringField(body, 'collection');
+  const documentId = stringField(body, 'documentId');
+  const timestamp = stringField(body, 'timestamp');
+  const change: MutableChange<T> =
+    document === undefined
+      ? { eventId, seq, hlc, opId, originNode, eventType: type, database, collection, documentId, timestamp }
+      : { eventId, seq, hlc, opId, originNode, eventType: type, database, collection, documentId, document: document as T | null, timestamp };
+  if (overflow) {
+    change.overflowReason = stringField(body, 'reason');
+  }
+  return change;
 }
 
-const HLC_PATTERN = /"hlc"\s*:\s*(?:"([0-9]+)"|([0-9]+))/;
 const MAX_BACKOFF_MS = 30_000;
 const TERMINATION_EVENTS: ReadonlySet<string> = new Set(['shutdown', 'revoked', 'closed']);
 
 function exactHlc(data: string, parsed: unknown): string {
-  const match = HLC_PATTERN.exec(data);
-  if (match !== null) {
-    return match[1] ?? match[2] ?? '0';
+  const exact = topLevelHlc(data);
+  if (exact !== undefined) {
+    return exact;
   }
   if (typeof parsed === 'string') {
     return parsed;
@@ -236,7 +147,12 @@ export function subscribeTo<T>(
   resumable: boolean,
 ): CollectionSubscription<T> {
   return new CollectionSubscription<T>((lastEventId, signal) => {
-    const headers = new Headers(options.headers);
+    let headers: Headers;
+    try {
+      headers = new Headers(options.headers);
+    } catch (cause) {
+      return Promise.resolve(fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause)));
+    }
     const resume = resumable && lastEventId !== undefined && lastEventId !== '';
     if (resume) {
       headers.set('last-event-id', lastEventId);
@@ -317,8 +233,9 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     const reconnect = this.#options.reconnect ?? true;
     const maxAttempts = this.#options.maxReconnectAttempts ?? 10;
     const idleMs = resolveIdle(this.#options.idleTimeoutMs);
-    let delayMs = this.#options.reconnectDelayMs ?? 1000;
+    let delayMs = validDelay(this.#options.reconnectDelayMs);
     let attempts = 0;
+    let connectedAt = 0;
     try {
       while (!signal.aborted) {
         const opened = await this.#open(this.#lastEventId, signal);
@@ -343,6 +260,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           break;
         }
         this.#error = null;
+        connectedAt = Date.now();
         const reader = body.getReader();
         const parser = new SseParser();
         let idled = false;
@@ -387,7 +305,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
             }
             const events = chunk.done ? parser.flush() : parser.push(chunk.value);
             for (const sse of events) {
-              delayMs = sse.retry ?? delayMs;
+              delayMs = sse.retry === undefined ? delayMs : validDelay(sse.retry);
               if (sse.id !== undefined && sse.id !== '') {
                 this.#lastEventId = sse.id;
               }
@@ -416,6 +334,10 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               attempts = 0;
               yield change;
             }
+            if (parser.overflowed && !terminal) {
+              dropError = overflowError(parser);
+              terminal = true;
+            }
             if (chunk.done) {
               reading = false;
             }
@@ -434,6 +356,9 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           break;
         }
         this.#error = dropError ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
+        if (Date.now() - connectedAt >= Math.max(MAX_BACKOFF_MS, delayMs)) {
+          attempts = 0;
+        }
         if (!reconnect || attempts >= maxAttempts) {
           break;
         }
@@ -446,6 +371,18 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
       this.#release();
     }
   }
+}
+
+function validDelay(raw: number | undefined): number {
+  return raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : 1000;
+}
+
+export function overflowError(parser: SseParser): SdkError {
+  return createSdkError(
+    'parse',
+    'event_too_large',
+    `An event stream line or event exceeded ${parser.maxLength} characters; the stream was closed.`,
+  );
 }
 
 function idleError(idleMs: number | null): SdkError {

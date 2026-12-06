@@ -87,10 +87,13 @@ public sealed class ChangeSubscription : IAsyncDisposable
         var token = linked.Token;
         var attempts = 0;
         var retryDelay = _options.ReconnectDelay;
+        var parser = new ChangeEventParser();
         ApiFailure? lastFailure = null;
         while (CurrentConnection() is { } connection)
         {
             var stop = StreamStop.Reconnect;
+            var openedAt = _transport.TimeProvider.GetTimestamp();
+            var healthy = false;
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var watchdog = new IdleWatchdog(_transport.TimeProvider, _options.IdleTimeout, idle))
             using (var reader = new ServerSentEventReader(connection.Stream, watchdog.Touch))
@@ -120,7 +123,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         Finish(new SubscriptionClosed(TerminalReason(received), LastEventId));
                         break;
                     }
-                    var parsed = ServerSentEventReader.ToChangeEvent(received, received.DataUtf8.Span, LastEventId);
+                    var parsed = parser.Parse(received, LastEventId);
                     var step = ToStep(parsed);
                     if (step.Change is not { } item)
                     {
@@ -140,7 +143,9 @@ public sealed class ChangeSubscription : IAsyncDisposable
                     yield return item;
                 }
                 RememberEventId(reader.LastEventId);
-                if (watchdog.Fired && !token.IsCancellationRequested)
+                var idleFired = watchdog.Fired;
+                healthy = !idleFired && _transport.TimeProvider.GetElapsedTime(openedAt, watchdog.LastActivity) >= HealthyStreamThreshold(retryDelay);
+                if (idleFired && !token.IsCancellationRequested)
                 {
                     lastFailure = new TransportFailure(
                         string.Create(CultureInfo.InvariantCulture, $"No data or heartbeat received for {_options.IdleTimeout.TotalSeconds:0.#}s; the connection was presumed dead."));
@@ -158,6 +163,10 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 yield break;
             }
 
+            if (healthy)
+            {
+                attempts = 0;
+            }
             SseConnection? fresh = null;
             var delay = Backoff(lastFailure?.RetryAfterSeconds, attempts, retryDelay);
             while (fresh is null)
@@ -385,8 +394,14 @@ public sealed class ChangeSubscription : IAsyncDisposable
         await connection.DisposeAsync().ConfigureAwait(false);
     }
 
+    private static TimeSpan HealthyStreamThreshold(TimeSpan retryDelay) => retryDelay > MaxBackoff ? retryDelay : MaxBackoff;
+
     private static TimeSpan Backoff(int? retryAfterSeconds, int attempts, TimeSpan baseDelay)
     {
+        if (baseDelay < TimeSpan.Zero)
+        {
+            baseDelay = TimeSpan.Zero;
+        }
         if (retryAfterSeconds is { } seconds and > 0)
         {
             return TimeSpan.FromSeconds(Math.Min(seconds, MaxBackoff.TotalSeconds));

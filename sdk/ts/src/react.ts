@@ -1,11 +1,42 @@
-import { useSyncExternalStore } from 'react';
-import type { LiveReadable } from './live/store.js';
-import type { ReadonlySignal } from './signals.js';
-
-export function useLive<S>(handle: LiveReadable<S>): S {
-  return useSyncExternalStore(handle.subscribe, handle.get, handle.get);
-}
-
-export function useSignal<T>(source: ReadonlySignal<T>): T {
-  return useSyncExternalStore(source.subscribe, source.peek, source.peek);
-}
+'use client';
+export {
+  TerraScaleProvider,
+  useDatabase,
+  useLiveCache,
+  useTerraScale,
+  type TerraScaleContextValue,
+  type TerraScaleProviderProps,
+  type UseLiveCacheOptions,
+} from './react-provider.js';
+export {
+  useLive,
+  useLiveAggregate,
+  useLiveDoc,
+  useLiveQuery,
+  useLiveSearch,
+  useSignal,
+  type Equality,
+  type LiveHookTarget,
+  type LiveRowData,
+  type UseLiveAggregateOptions,
+  type UseLiveAggregateResult,
+  type UseLiveBaseOptions,
+  type UseLiveDocOptions,
+  type UseLiveDocResult,
+  type UseLiveQueryOptions,
+  type UseLiveQueryResult,
+  type UseLiveQuerySelectOptions,
+  type UseLiveSearchOptions,
+  type UseLiveSelectedResult,
+  type UseLiveState,
+} from './react-hooks.js';
+export {
+  useMutation,
+  useQuery,
+  type UseMutationOptions,
+  type UseMutationResult,
+  type UseQueryInitialData,
+  type UseQueryInput,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from './react-query.js';

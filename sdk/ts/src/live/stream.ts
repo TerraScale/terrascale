@@ -1,5 +1,6 @@
 import type { OpenResponse } from '../http.js';
-import { SseParser } from '../realtime.js';
+import { overflowError } from '../realtime.js';
+import { SseParser, type ServerSentEvent } from '../sse.js';
 import { createSdkError, type SdkError } from '../result.js';
 
 export type StreamOutcome =
@@ -19,6 +20,7 @@ export async function consumeLiveStream(
   signal: AbortSignal,
   idleMs: number | null,
   onEvent: LiveEventHandler,
+  onChunk?: () => void,
 ): Promise<StreamOutcome> {
   const { response, release, classify } = opened;
   const body = response.body;
@@ -73,7 +75,10 @@ export async function consumeLiveStream(
       if (idled) {
         return { kind: 'ended', error: idleError(idleMs), delivered, retryMs, shutdown: false };
       }
-      for (const sse of chunk.done ? parser.flush() : parser.push(chunk.value)) {
+      onChunk?.();
+      const events = chunk.done ? parser.flush() : parser.push(chunk.value);
+      for (let index = 0; index < events.length; index++) {
+        const sse = events[index] as ServerSentEvent;
         if (signal.aborted) {
           return { kind: 'aborted' };
         }
@@ -85,6 +90,9 @@ export async function consumeLiveStream(
         if (outcome !== null) {
           return outcome;
         }
+      }
+      if (parser.overflowed) {
+        return { kind: 'terminal', status: 'error', error: overflowError(parser) };
       }
       if (chunk.done) {
         const error = createSdkError('network', 'stream_ended', 'The live stream ended.');

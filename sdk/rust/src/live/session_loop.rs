@@ -1,0 +1,393 @@
+use futures_util::{FutureExt, StreamExt};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::session::{SessionInner, SessionShared};
+use super::store::DeltaOutcome;
+use super::wire::{parse_frame, parse_wire_error, LiveWireError, WireDelta, WireFrame};
+use super::{LiveQueryKind, LiveStatus};
+use crate::error::{ErrorKind, SdkError};
+use crate::handler::Reply;
+use crate::realtime::{backoff, termination, termination_error};
+use crate::sse::{ServerSentEvent, SseParser};
+use crate::transport::{Call, RequestOptions, TimeoutSetting, EVENT_STREAM_MEDIA_TYPE};
+
+const SHUTDOWN_RETRY: Duration = Duration::from_secs(5);
+const WHAT: &str = "live stream";
+
+pub(crate) enum Outcome {
+    Ended { error: SdkError, delivered: bool, retry: Option<Duration>, shutdown: bool },
+    Resync { delivered: bool },
+    Terminal { status: LiveStatus, error: SdkError },
+    Stale,
+}
+
+pub(crate) struct Sent {
+    pub body: Vec<u8>,
+    pub resumed: HashSet<String>,
+}
+
+pub(crate) fn wire_error(error: &LiveWireError) -> SdkError {
+    SdkError::new(ErrorKind::Http, error.code.clone(), error.message.clone(), None)
+}
+
+pub(crate) fn jitter(delay: Duration) -> Duration {
+    let spread = crate::ulid::random_u64() % 401;
+    let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(millis.saturating_mul(800 + spread) / 1000)
+}
+
+impl SessionInner {
+    pub(crate) fn request(&self) -> Option<Sent> {
+        let mut queries = Map::new();
+        let mut resume = Map::new();
+        let mut resumed = HashSet::new();
+        for (name, entry) in &self.entries {
+            if entry.invalid.is_some() {
+                continue;
+            }
+            queries.insert(name.clone(), entry.input.clone());
+            if !entry.resume {
+                continue;
+            }
+            if let Some((digest, rows)) = entry.store.resume_entry() {
+                resume.insert(name.clone(), json!({ "d": digest, "rows": rows }));
+                resumed.insert(name.clone());
+            }
+        }
+        if queries.is_empty() {
+            return None;
+        }
+        let mut body = Map::new();
+        body.insert(String::from("queries"), Value::Object(queries));
+        if !resume.is_empty() {
+            body.insert(String::from("resume"), Value::Object(resume));
+        }
+        serde_json::to_vec(&body).ok().map(|body| Sent { body, resumed })
+    }
+
+    pub(crate) fn opened(&mut self, resumed: &HashSet<String>) {
+        self.error = None;
+        for (name, entry) in &mut self.entries {
+            if entry.invalid.is_some() {
+                continue;
+            }
+            if resumed.contains(name) {
+                entry.store.set_status(LiveStatus::Live, None);
+            } else if !entry.store.has_snapshot() {
+                let status = if entry.store.status() == LiveStatus::Connecting { LiveStatus::Connecting } else { LiveStatus::Reconnecting };
+                entry.store.set_status(status, None);
+            }
+        }
+        let valid: HashSet<u64> = self.entries.values().filter(|e| e.invalid.is_none()).map(|e| e.store.id).collect();
+        self.refresh_where(|store| valid.contains(&store.id));
+        if !resumed.is_empty() {
+            self.status = LiveStatus::Live;
+        }
+    }
+
+    pub(crate) fn broadcast(&mut self, status: LiveStatus, error: Option<SdkError>) {
+        if self.closed {
+            return;
+        }
+        self.status = status;
+        self.error.clone_from(&error);
+        for entry in self.entries.values_mut() {
+            if entry.invalid.is_none() {
+                entry.store.set_status(status, error.clone());
+            }
+        }
+        let valid: HashSet<u64> = self.entries.values().filter(|e| e.invalid.is_none()).map(|e| e.store.id).collect();
+        self.refresh_where(|store| valid.contains(&store.id));
+    }
+
+    pub(crate) fn event(&mut self, sse: &ServerSentEvent, delivered: bool, retry: Option<Duration>) -> Option<Outcome> {
+        match sse.event.as_str() {
+            "live" => {
+                let resync = match parse_frame(&sse.data) {
+                    Some(frame) => self.apply(frame),
+                    None => self.entries.keys().cloned().collect(),
+                };
+                if resync.is_empty() {
+                    return None;
+                }
+                for name in resync {
+                    if let Some(entry) = self.entries.get_mut(&name) {
+                        entry.resume = false;
+                        entry.store.invalidate();
+                    }
+                }
+                Some(Outcome::Resync { delivered: true })
+            }
+            "error" => {
+                let wire = parse_wire_error(&sse.data);
+                let error = wire_error(&wire);
+                if let Some(name) = &wire.q {
+                    if let Some(entry) = self.entries.get_mut(name) {
+                        entry.store.set_status(LiveStatus::Error, Some(error));
+                        let id = entry.store.id;
+                        self.refresh_where(|store| store.id == id);
+                    }
+                    return None;
+                }
+                if wire.retryable {
+                    Some(Outcome::Ended { error, delivered, retry, shutdown: false })
+                } else {
+                    Some(Outcome::Terminal { status: LiveStatus::Error, error })
+                }
+            }
+            "revoked" | "closed" | "shutdown" => {
+                let term = termination(sse)?;
+                let error = termination_error(&term, WHAT);
+                Some(match term.event.as_str() {
+                    "revoked" => Outcome::Terminal { status: LiveStatus::Error, error },
+                    "closed" => Outcome::Terminal { status: LiveStatus::Closed, error },
+                    _ => Outcome::Ended { error, delivered, retry: Some(retry.unwrap_or(SHUTDOWN_RETRY)), shutdown: true },
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn apply(&mut self, frame: WireFrame<'_>) -> Vec<String> {
+        let watermark = Arc::new(frame.w);
+        self.watermark = Some(watermark.clone());
+        self.status = LiveStatus::Live;
+        self.error = None;
+        let mut resync = Vec::new();
+        for (name, delta) in frame.q {
+            let Some(entry) = self.entries.get_mut(name.as_str()) else {
+                continue;
+            };
+            if entry.invalid.is_some() {
+                continue;
+            }
+            let expected = delta.as_ref().and_then(WireDelta::digest);
+            let reset = delta.as_ref().is_some_and(WireDelta::is_reset);
+            if entry.store.apply_delta(delta, &watermark) == DeltaOutcome::Resync {
+                resync.push(name.0.into_owned());
+                continue;
+            }
+            entry.resume = true;
+            entry.store.set_status(LiveStatus::Live, None);
+            entry.store.needs_publish = true;
+            if !self.verify || entry.store.kind == LiveQueryKind::Aggregate {
+                continue;
+            }
+            let Some(expected) = expected else {
+                continue;
+            };
+            if entry.store.compute_digest() != expected {
+                if reset {
+                    self.verify = false;
+                } else {
+                    resync.push(name.0.into_owned());
+                }
+            }
+        }
+        let settled = self.layer.observe(&watermark);
+        if !settled.is_empty() {
+            for entry in self.entries.values_mut() {
+                if settled.contains(&entry.store.collection) {
+                    entry.store.needs_publish = true;
+                }
+            }
+        }
+        resync
+    }
+
+    pub(crate) fn flush(&mut self) {
+        let Self { entries, layer, .. } = self;
+        for entry in entries.values_mut() {
+            if entry.store.needs_publish {
+                let overlay = layer.fold(&mut entry.store);
+                entry.store.publish(overlay);
+            }
+        }
+    }
+}
+
+fn announce(shared: &SessionShared, generation: u64, status: LiveStatus, error: Option<SdkError>) -> bool {
+    let mut inner = shared.lock();
+    if inner.closed || inner.generation != generation {
+        return false;
+    }
+    inner.broadcast(status, error);
+    true
+}
+
+fn reconnect_delay(error: Option<&SdkError>, attempts: u32, shared: &SessionShared) -> Duration {
+    let options = &shared.options;
+    let delay = backoff(error, attempts, options.reconnect_delay, options.max_reconnect_delay);
+    if error.is_some_and(|e| e.retry_after_seconds.is_some_and(|s| s > 0)) {
+        delay
+    } else {
+        jitter(delay)
+    }
+}
+
+pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
+    let max_attempts = shared.options.max_reconnect_attempts;
+    let exhausted = |attempts: u32| max_attempts.is_some_and(|max| attempts >= max);
+    let mut attempts: u32 = 0;
+    let mut resyncs: u32 = 0;
+    loop {
+        let sent = {
+            let inner = shared.lock();
+            if inner.closed || inner.generation != generation {
+                return;
+            }
+            match inner.request() {
+                Some(sent) => sent,
+                None => return,
+            }
+        };
+        let path = match shared.database.path(&["live"]) {
+            Ok(path) => path,
+            Err(error) => {
+                announce(&shared, generation, LiveStatus::Error, Some(error));
+                return;
+            }
+        };
+        let request = RequestOptions { timeout: TimeoutSetting::Default, headers: shared.options.headers.clone() };
+        let call = Call::post(path, Some(&request)).json_bytes(sent.body).accept(EVENT_STREAM_MEDIA_TYPE);
+        let response = match shared.database.transport().stream(call).await {
+            Ok(response) => response,
+            Err(error) => {
+                if !error.is_retryable() || exhausted(attempts) {
+                    announce(&shared, generation, LiveStatus::Error, Some(error));
+                    return;
+                }
+                let delay = reconnect_delay(Some(&error), attempts, &shared);
+                attempts = attempts.saturating_add(1);
+                if !announce(&shared, generation, LiveStatus::Reconnecting, Some(error)) {
+                    return;
+                }
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+        };
+        {
+            let mut inner = shared.lock();
+            if inner.closed || inner.generation != generation {
+                return;
+            }
+            inner.opened(&sent.resumed);
+        }
+        match consume(&shared, generation, response).await {
+            Outcome::Stale => return,
+            Outcome::Terminal { status, error } => {
+                announce(&shared, generation, status, Some(error));
+                return;
+            }
+            Outcome::Resync { delivered } => {
+                if delivered {
+                    attempts = 0;
+                }
+                resyncs = resyncs.saturating_add(1);
+                if resyncs > 2 {
+                    tokio::time::sleep(reconnect_delay(None, (resyncs - 3).min(16), &shared)).await;
+                }
+            }
+            Outcome::Ended { error, delivered, retry, shutdown } => {
+                if delivered {
+                    attempts = 0;
+                }
+                resyncs = 0;
+                if exhausted(attempts) {
+                    announce(&shared, generation, LiveStatus::Error, Some(error));
+                    return;
+                }
+                if !announce(&shared, generation, LiveStatus::Reconnecting, Some(error)) {
+                    return;
+                }
+                let delay = if shutdown {
+                    retry.unwrap_or(shared.options.reconnect_delay)
+                } else {
+                    let delay = reconnect_delay(None, attempts, &shared);
+                    attempts = attempts.saturating_add(1);
+                    delay
+                };
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+const BURST_BYTES: usize = 256 * 1024;
+
+fn publish(shared: &SessionShared, generation: u64) {
+    let mut inner = shared.lock();
+    if !inner.closed && inner.generation == generation {
+        inner.flush();
+    }
+}
+
+async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Outcome {
+    let mut body = response.into_body();
+    let mut parser = SseParser::new();
+    let mut events = Vec::new();
+    let mut delivered = false;
+    let mut retry: Option<Duration> = None;
+    let idle = shared.options.idle_timeout.filter(|limit| !limit.is_zero());
+    loop {
+        let first = match idle {
+            Some(limit) => match tokio::time::timeout(limit, body.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    let millis = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+                    return Outcome::Ended { error: SdkError::idle_timeout(millis, WHAT), delivered, retry, shutdown: false };
+                }
+            },
+            None => body.next().await,
+        };
+        let mut step = Some(first);
+        let mut drained = 0usize;
+        while let Some(next) = step.take() {
+            let done = match next {
+                None => {
+                    parser.flush(&mut events);
+                    true
+                }
+                Some(Err(error)) => {
+                    publish(shared, generation);
+                    return Outcome::Ended { error, delivered, retry, shutdown: false };
+                }
+                Some(Ok(chunk)) => {
+                    drained = drained.saturating_add(chunk.len());
+                    parser.push(&chunk, &mut events);
+                    false
+                }
+            };
+            if !events.is_empty() {
+                let mut inner = shared.lock();
+                if inner.closed || inner.generation != generation {
+                    return Outcome::Stale;
+                }
+                for sse in events.drain(..) {
+                    if let Some(ms) = sse.retry {
+                        retry = Some(Duration::from_millis(ms));
+                    }
+                    let outcome = inner.event(&sse, delivered, retry);
+                    if sse.event == "live" {
+                        delivered = true;
+                    }
+                    if let Some(outcome) = outcome {
+                        inner.flush();
+                        return outcome;
+                    }
+                }
+            }
+            if done {
+                publish(shared, generation);
+                return Outcome::Ended { error: SdkError::stream_ended(WHAT), delivered, retry, shutdown: false };
+            }
+            if drained < BURST_BYTES {
+                step = body.next().now_or_never();
+            }
+        }
+        publish(shared, generation);
+    }
+}

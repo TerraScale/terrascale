@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "categories": 8,
+  "real": {
+    "crud_seq_insert": { "count": 200 },
+    "crud_seq_get": { "count": 500 },
+    "crud_seq_update": { "count": 200 },
+    "crud_concurrent_32": { "workers": 32, "total": 640 },
+    "bulk_insert_250": { "batches": 4, "batchSize": 250 },
+    "query_filtered_sort": { "count": 200, "limit": 20 },
+    "cursor_stream_1000": { "docs": 1000, "limit": 100 },
+    "live_e2e_delivery": { "inserts": 50, "updates": 50, "timeoutMs": 30000 }
+  },
+  "micro": {
+    "micro_sse_parse": { "frames": 50000, "chunkBytes": 1024 },
+    "micro_live_patch": { "deltas": 50000, "rows": 500 },
+    "micro_aggregate_diff": { "frames": 50000, "rows": 50 },
+    "micro_bookmark_observe": { "count": 1000000, "distinct": 1024 },
+    "micro_query_build": { "count": 200000 }
+  }
+}

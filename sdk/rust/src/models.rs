@@ -1,0 +1,482 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::enums::{AggregateFunction, CollectionMode, FieldType, OnDeleteAction, SortDirection, TransactionOpKind};
+use crate::error::{SdkError, SdkResult};
+use crate::filter::{FieldName, FilterNode};
+
+pub type JsonObject = Map<String, Value>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredDocument<T = JsonObject> {
+    pub id: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    pub data: T,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryResponse<T = JsonObject> {
+    pub items: Vec<StoredDocument<T>>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkInsertResponse<T = JsonObject> {
+    pub items: Vec<StoredDocument<T>>,
+    #[serde(default)]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BulkWriteResponse {
+    pub matched: i64,
+    pub affected: i64,
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeletedResponse {
+    pub id: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AggregateResponse {
+    pub rows: Vec<JsonObject>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldDefinition {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub field_type: FieldType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_collection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_delete: Option<OnDeleteAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searchable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_values: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationDefinition {
+    pub name: String,
+    pub target_collection: String,
+    pub local_field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub many: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexDefinition {
+    pub name: String,
+    pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CollectionDefinition {
+    pub name: String,
+    pub mode: CollectionMode,
+    pub fields: Vec<FieldDefinition>,
+    pub indexes: Vec<IndexDefinition>,
+    pub relations: Vec<RelationDefinition>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCollectionRequest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<CollectionMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<IndexDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<RelationDefinition>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IndexInfo {
+    pub name: String,
+    pub fields: Vec<String>,
+    pub unique: bool,
+    pub implicit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortSpec {
+    pub field: FieldName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<SortDirection>,
+}
+
+impl SortSpec {
+    pub fn asc(field: impl Into<FieldName>) -> Self {
+        Self { field: field.into(), direction: Some(SortDirection::Asc) }
+    }
+
+    pub fn desc(field: impl Into<FieldName>) -> Self {
+        Self { field: field.into(), direction: Some(SortDirection::Desc) }
+    }
+
+    pub fn parse(input: &str) -> Self {
+        let text = input.trim();
+        match text.strip_prefix('-') {
+            Some(field) => Self::desc(field.to_owned()),
+            None => Self::asc(text.strip_prefix('+').unwrap_or(text).to_owned()),
+        }
+    }
+
+    pub fn shorthand(&self) -> String {
+        match self.direction {
+            Some(SortDirection::Desc) => format!("-{}", self.field),
+            _ => self.field.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncludeSpec {
+    pub relation: String,
+    #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<Vec<SortSpec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<IncludeSpec>>,
+}
+
+impl IncludeSpec {
+    pub fn new(relation: impl Into<String>) -> Self {
+        Self { relation: relation.into(), ..Self::default() }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryRequest {
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort: Vec<SortSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<IncludeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_total: Option<bool>,
+}
+
+impl QueryRequest {
+    pub fn encode(&self) -> SdkResult<Vec<u8>> {
+        let mut out = Vec::with_capacity(512);
+        crate::encode::query(&mut out, self)
+            .map_err(|e| SdkError::invalid_request(format!("Failed to serialize request body: {e}")))?;
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AggregateMetric {
+    #[serde(rename = "as")]
+    pub alias: String,
+    pub function: AggregateFunction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+}
+
+impl AggregateMetric {
+    pub fn new(alias: impl Into<String>, function: AggregateFunction, field: Option<&str>) -> Self {
+        Self { alias: alias.into(), function, field: field.map(str::to_owned) }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AggregateRequest {
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_by: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<Vec<AggregateMetric>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchRequest {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<IncludeSpec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_total: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionOperation {
+    pub op: TransactionOpKind,
+    pub collection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionRequest {
+    pub operations: Vec<TransactionOperation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionResultItem {
+    pub op: TransactionOpKind,
+    pub collection: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<StoredDocument>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TransactionResponse {
+    pub results: Vec<TransactionResultItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DatabaseInfo {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DatabaseDetails {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub created_at: String,
+    pub collection_count: i64,
+    pub tier: String,
+    pub hot: bool,
+    pub local_bytes: i64,
+    pub last_seq: i64,
+    pub max_hlc: Value,
+    pub restore_epoch: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DatabaseStorageStatus {
+    pub database_key: String,
+    pub project_id: String,
+    pub database_name: String,
+    pub tier: String,
+    pub tiering_enabled: bool,
+    pub local_bytes: i64,
+    pub last_seq: i64,
+    pub max_hlc: Value,
+    pub raw_bytes: i64,
+    pub compressed_bytes: i64,
+    pub raw_sha256: Option<String>,
+    pub s3_key: Option<String>,
+    pub last_evicted_at: Option<String>,
+    pub last_evicted_node: Option<String>,
+    pub restore_epoch: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EvictDatabaseResponse {
+    pub database_key: String,
+    pub database_name: String,
+    pub tier: String,
+    pub s3_key: String,
+    pub last_seq: i64,
+    pub max_hlc: Value,
+    pub raw_bytes: i64,
+    pub compressed_bytes: i64,
+    pub raw_sha256: String,
+    pub compressed_sha256: String,
+    pub restore_epoch: i64,
+    pub evicted_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HydrateDatabaseResponse {
+    pub database_key: String,
+    pub database_name: String,
+    pub tier: String,
+    pub hydrated: bool,
+    pub raw_bytes: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BackupInfo {
+    pub id: String,
+    pub project_id: String,
+    pub database_name: String,
+    pub database_key: String,
+    pub status: String,
+    pub storage_backend: String,
+    pub object_key: String,
+    pub raw_bytes: i64,
+    pub compressed_bytes: i64,
+    pub raw_sha256: Option<String>,
+    pub compressed_sha256: Option<String>,
+    pub last_seq: i64,
+    pub max_hlc: Value,
+    pub created_by_node: String,
+    pub label: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BackupSchedule {
+    pub enabled: bool,
+    pub interval_hours: i64,
+    pub retention_count: i64,
+    pub retention_days: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BackupList {
+    pub items: Vec<BackupInfo>,
+    pub schedule: Option<BackupSchedule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RestoreBackupResponse {
+    pub backup_id: String,
+    pub database_name: String,
+    pub database_key: String,
+    pub restore_epoch: i64,
+    pub last_seq: i64,
+    pub max_hlc: Value,
+    pub raw_bytes: i64,
+    pub raw_sha256: String,
+    pub restored_by_node: String,
+    pub restored_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BucketInfo {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ObjectInfo {
+    pub id: String,
+    pub bucket_id: String,
+    pub key: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct ItemsEnvelope<T> {
+    pub items: Vec<T>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageEnvelope<T> {
+    pub items: Vec<T>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+impl<T> From<PageEnvelope<T>> for Page<T> {
+    fn from(envelope: PageEnvelope<T>) -> Self {
+        Page { items: envelope.items, next_cursor: envelope.next_cursor.filter(|c| !c.is_empty()) }
+    }
+}

@@ -1,0 +1,516 @@
+use futures_core::Stream;
+use futures_util::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::time::Duration;
+
+use crate::enums::RealtimeDocumentEvent;
+use crate::error::{ErrorKind, SdkError};
+use crate::handler::ResponseBody;
+use crate::transport::{Call, RequestOptions, Transport, EVENT_STREAM_MEDIA_TYPE};
+use crate::sse::{ServerSentEvent, SseParser};
+use crate::text::Loose;
+
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
+pub const LAST_EVENT_ID_HEADER: &str = "last-event-id";
+
+#[derive(Debug, Clone)]
+pub struct SubscribeOptions {
+    pub last_event_id: Option<String>,
+    pub after_seq: Option<u64>,
+    pub events: Vec<RealtimeDocumentEvent>,
+    pub document_id: Option<String>,
+    pub reconnect: bool,
+    pub reconnect_delay: Duration,
+    pub max_reconnect_attempts: u32,
+    pub idle_timeout: Option<Duration>,
+    pub headers: HeaderMap,
+}
+
+impl Default for SubscribeOptions {
+    fn default() -> Self {
+        Self {
+            last_event_id: None,
+            after_seq: None,
+            events: Vec::new(),
+            document_id: None,
+            reconnect: true,
+            reconnect_delay: Duration::from_secs(1),
+            max_reconnect_attempts: 10,
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            headers: HeaderMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangeEvent<T> {
+    pub event_id: String,
+    pub seq: u64,
+    pub hlc: String,
+    pub op_id: String,
+    pub origin_node: String,
+    pub event_type: String,
+    pub database: String,
+    pub collection: String,
+    pub document_id: String,
+    pub document: Option<T>,
+    pub document_error: Option<String>,
+    pub timestamp: String,
+    pub overflow_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedEventId {
+    pub node_id: Option<String>,
+    pub restore_epoch: Option<u64>,
+    pub seq: String,
+    pub hlc: Option<String>,
+}
+
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+struct EventIdParts<'a> {
+    node: Option<&'a str>,
+    epoch: Option<&'a str>,
+    seq: &'a str,
+    hlc: Option<&'a str>,
+}
+
+fn event_id_parts(event_id: &str) -> Option<EventIdParts<'_>> {
+    let trimmed = event_id.trim();
+    let colons = trimmed.bytes().filter(|&b| b == b':').count();
+    if colons >= 3 {
+        let mut parts = trimmed.rsplitn(4, ':');
+        let hlc = parts.next()?;
+        let seq = parts.next()?;
+        let epoch = parts.next()?;
+        let node = parts.next()?;
+        if node.is_empty() || !all_digits(epoch) || !all_digits(seq) || !all_digits(hlc) {
+            return None;
+        }
+        return Some(EventIdParts { node: Some(node), epoch: Some(epoch), seq, hlc: Some(hlc) });
+    }
+    if colons == 2 {
+        return None;
+    }
+    let (seq, hlc) = match trimmed.split_once(':') {
+        Some((seq, hlc)) => (seq, Some(hlc)),
+        None => (trimmed, None),
+    };
+    if !all_digits(seq) || hlc.is_some_and(|h| !all_digits(h)) {
+        return None;
+    }
+    Some(EventIdParts { node: None, epoch: None, seq, hlc })
+}
+
+pub fn parse_event_id(event_id: &str) -> Option<ParsedEventId> {
+    let parts = event_id_parts(event_id)?;
+    Some(ParsedEventId {
+        node_id: parts.node.map(str::to_owned),
+        restore_epoch: parts.epoch.and_then(|e| e.parse().ok()),
+        seq: parts.seq.to_owned(),
+        hlc: parts.hlc.map(str::to_owned),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawChange<'a, D> {
+    #[serde(borrow, default)]
+    event_type: Loose<'a>,
+    #[serde(borrow, default)]
+    last_event_id: Loose<'a>,
+    #[serde(borrow, default)]
+    seq: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    hlc: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    op_id: Loose<'a>,
+    #[serde(borrow, default)]
+    origin_node: Loose<'a>,
+    #[serde(borrow, default)]
+    database: Loose<'a>,
+    #[serde(borrow, default)]
+    collection: Loose<'a>,
+    #[serde(borrow, default)]
+    document_id: Loose<'a>,
+    #[serde(default = "absent")]
+    document: Option<D>,
+    #[serde(borrow, default)]
+    timestamp: Loose<'a>,
+    #[serde(borrow, default)]
+    reason: Loose<'a>,
+}
+
+pub(crate) fn raw_text(raw: Option<&RawValue>) -> String {
+    match raw {
+        Some(value) if value.get().starts_with('"') => serde_json::from_str::<Loose<'_>>(value.get()).map(Loose::into_string).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn exact_hlc(raw: Option<&RawValue>) -> String {
+    match raw {
+        None => String::from("0"),
+        Some(value) => {
+            let text = value.get().trim();
+            if text == "null" {
+                return String::from("0");
+            }
+            if text.starts_with('"') {
+                return serde_json::from_str::<Loose<'_>>(text).map(Loose::into_string).unwrap_or_else(|_| String::from("0"));
+            }
+            text.to_owned()
+        }
+    }
+}
+
+fn absent<D>() -> Option<D> {
+    None
+}
+
+pub fn to_change_event<T: DeserializeOwned>(sse: &ServerSentEvent, fallback_id: Option<&str>) -> Option<ChangeEvent<T>> {
+    decode_change(&sse.data, || (sse.event.clone(), sse.id.clone()), fallback_id)
+}
+
+pub(crate) fn into_change_event<T: DeserializeOwned>(sse: ServerSentEvent, fallback_id: Option<&str>) -> Option<ChangeEvent<T>> {
+    let ServerSentEvent { id, event, data, .. } = sse;
+    decode_change(&data, move || (event, id), fallback_id)
+}
+
+fn decode_change<T: DeserializeOwned, F: FnOnce() -> (String, Option<String>)>(data: &str, names: F, fallback_id: Option<&str>) -> Option<ChangeEvent<T>> {
+    if data.trim().is_empty() {
+        return None;
+    }
+    if let Ok(mut raw) = serde_json::from_str::<RawChange<'_, T>>(data) {
+        let document = raw.document.take();
+        return Some(change_event(names(), fallback_id, raw, document, None));
+    }
+    let mut raw: RawChange<'_, &RawValue> = serde_json::from_str(data).ok()?;
+    let (document, document_error) = match raw.document.take() {
+        None => (None, None),
+        Some(value) if value.get() == "null" => (None, None),
+        Some(value) => match serde_json::from_str::<T>(value.get()) {
+            Ok(doc) => (Some(doc), None),
+            Err(e) => (None, Some(e.to_string())),
+        },
+    };
+    Some(change_event(names(), fallback_id, raw, document, document_error))
+}
+
+fn change_event<T, D>(names: (String, Option<String>), fallback_id: Option<&str>, raw: RawChange<'_, D>, document: Option<T>, document_error: Option<String>) -> ChangeEvent<T> {
+    let (event, id) = names;
+    let event_type = if !event.is_empty() && event != "message" { event } else { raw.event_type.into_string() };
+    let overflow = event_type == "overflow";
+    let payload_id = if overflow { Some(raw.last_event_id.as_str()).filter(|id| !id.is_empty()) } else { None };
+    let event_id = match (payload_id, id) {
+        (Some(payload), _) => payload.to_owned(),
+        (None, Some(id)) => id,
+        (None, None) => fallback_id.unwrap_or_default().to_owned(),
+    };
+    let parts = event_id_parts(&event_id);
+    let seq = raw
+        .seq
+        .and_then(|value| value.get().parse::<u64>().ok())
+        .or_else(|| parts.as_ref().and_then(|p| p.seq.parse().ok()))
+        .unwrap_or(0);
+    let hlc = match parts.as_ref().and_then(|p| p.hlc) {
+        Some(hlc) => hlc.to_owned(),
+        None => exact_hlc(raw.hlc),
+    };
+    ChangeEvent {
+        event_id,
+        seq,
+        hlc,
+        op_id: raw.op_id.into_string(),
+        origin_node: raw.origin_node.into_string(),
+        event_type: if event_type.is_empty() { String::from("message") } else { event_type },
+        database: raw.database.into_string(),
+        collection: raw.collection.into_string(),
+        document_id: raw.document_id.into_string(),
+        document,
+        document_error,
+        timestamp: raw.timestamp.into_string(),
+        overflow_reason: if overflow { Some(raw.reason.into_string()) } else { None },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Termination {
+    pub event: String,
+    pub reason: String,
+    pub last_event_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawTermination<'a> {
+    #[serde(borrow, default)]
+    reason: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    last_event_id: Option<&'a RawValue>,
+}
+
+pub(crate) fn termination(sse: &ServerSentEvent) -> Option<Termination> {
+    if !matches!(sse.event.as_str(), "shutdown" | "revoked" | "closed") {
+        return None;
+    }
+    let raw: RawTermination<'_> = serde_json::from_str(&sse.data).unwrap_or_default();
+    let reason = Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| sse.event.clone());
+    let last_event_id = Some(raw_text(raw.last_event_id)).filter(|r| !r.is_empty());
+    Some(Termination { event: sse.event.clone(), reason, last_event_id })
+}
+
+pub(crate) fn termination_error(term: &Termination, what: &str) -> SdkError {
+    match term.event.as_str() {
+        "shutdown" => SdkError::new(
+            ErrorKind::Network,
+            "server_shutting_down",
+            format!("The server is shutting down ({}).", term.reason),
+            None,
+        ),
+        "revoked" => SdkError::new(
+            ErrorKind::Http,
+            term.reason.clone(),
+            format!("The {what} was revoked ({}).", term.reason),
+            Some(401),
+        ),
+        _ => SdkError::new(
+            ErrorKind::Http,
+            term.reason.clone(),
+            format!("The {what} was closed ({}).", term.reason),
+            Some(404),
+        ),
+    }
+}
+
+pub(crate) fn backoff(error: Option<&SdkError>, attempts: u32, base: Duration, max: Duration) -> Duration {
+    if let Some(seconds) = error.and_then(|e| e.retry_after_seconds).filter(|s| *s > 0) {
+        return Duration::from_secs(seconds).min(max);
+    }
+    let factor = 1u32 << attempts.min(16);
+    base.saturating_mul(factor).min(max)
+}
+
+fn remember(slot: &mut Option<String>, id: &str) {
+    match slot {
+        Some(current) if current == id => {}
+        Some(current) => {
+            current.clear();
+            current.push_str(id);
+        }
+        None => *slot = Some(id.to_owned()),
+    }
+}
+
+pub struct ChangeSubscription<T> {
+    transport: Transport,
+    path: String,
+    options: SubscribeOptions,
+    resumable: bool,
+    last_event_id: Option<String>,
+    error: Option<SdkError>,
+    closed: bool,
+    body: Option<ResponseBody>,
+    parser: SseParser,
+    queue: VecDeque<ServerSentEvent>,
+    scratch: Vec<ServerSentEvent>,
+    pending_end: Option<SdkError>,
+    attempts: u32,
+    delay: Duration,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T: DeserializeOwned> ChangeSubscription<T> {
+    pub(crate) fn new(transport: Transport, path: String, options: SubscribeOptions, resumable: bool) -> Self {
+        let delay = options.reconnect_delay;
+        Self {
+            transport,
+            path,
+            last_event_id: options.last_event_id.clone(),
+            options,
+            resumable,
+            error: None,
+            closed: false,
+            body: None,
+            parser: SseParser::new(),
+            queue: VecDeque::new(),
+            scratch: Vec::new(),
+            pending_end: None,
+            attempts: 0,
+            delay,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn last_event_id(&self) -> Option<&str> {
+        self.last_event_id.as_deref()
+    }
+
+    pub fn error(&self) -> Option<&SdkError> {
+        self.error.as_ref()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.body = None;
+        self.queue.clear();
+        self.pending_end = None;
+    }
+
+    pub fn into_stream(self) -> impl Stream<Item = ChangeEvent<T>> {
+        futures_util::stream::unfold(self, |mut sub| async move { sub.next().await.map(|event| (event, sub)) })
+    }
+
+    async fn wait_reconnect(&mut self, error: Option<&SdkError>) -> bool {
+        if !self.options.reconnect || self.attempts >= self.options.max_reconnect_attempts {
+            self.close();
+            return false;
+        }
+        let wait = backoff(error, self.attempts, self.delay, MAX_BACKOFF);
+        self.attempts = self.attempts.saturating_add(1);
+        tokio::time::sleep(wait).await;
+        true
+    }
+
+    fn request_options(&self) -> RequestOptions {
+        let mut headers = self.options.headers.clone();
+        if self.resumable {
+            if let Some(id) = self.last_event_id.as_deref().filter(|id| !id.is_empty()) {
+                if let Ok(value) = HeaderValue::from_str(id) {
+                    headers.insert(HeaderName::from_static(LAST_EVENT_ID_HEADER), value);
+                }
+            }
+        }
+        RequestOptions { headers, ..RequestOptions::default() }
+    }
+
+    async fn open(&mut self) -> Result<(), SdkError> {
+        let resume = self.resumable && self.last_event_id.as_deref().is_some_and(|id| !id.is_empty());
+        let after_seq = if self.resumable && !resume { self.options.after_seq.map(|s| s.to_string()) } else { None };
+        let events: Vec<&str> = self.options.events.iter().map(|e| e.as_str()).collect();
+        let options = self.request_options();
+        let call = Call::get(self.path.clone(), Some(&options))
+            .query("afterSeq", after_seq)
+            .query("events", if events.is_empty() { None } else { Some(events.join(",")) })
+            .query("documentId", self.options.document_id.clone().filter(|d| !d.is_empty()))
+            .accept(EVENT_STREAM_MEDIA_TYPE);
+        let response = self.transport.stream(call).await?;
+        self.body = Some(response.into_body());
+        self.parser = SseParser::new();
+        self.error = None;
+        Ok(())
+    }
+
+    pub async fn next(&mut self) -> Option<ChangeEvent<T>> {
+        loop {
+            while let Some(sse) = self.queue.pop_front() {
+                if let Some(retry) = sse.retry {
+                    self.delay = Duration::from_millis(retry);
+                }
+                if let Some(id) = sse.id.as_deref().filter(|id| !id.is_empty()) {
+                    remember(&mut self.last_event_id, id);
+                }
+                if let Some(term) = termination(&sse) {
+                    if let Some(id) = term.last_event_id.clone() {
+                        self.last_event_id = Some(id);
+                    }
+                    self.queue.clear();
+                    self.body = None;
+                    let error = termination_error(&term, "event stream");
+                    self.error = Some(error);
+                    if term.event != "shutdown" {
+                        self.close();
+                        return None;
+                    }
+                    if !self.wait_reconnect(None).await {
+                        return None;
+                    }
+                    break;
+                }
+                let Some(change) = into_change_event::<T>(sse, self.last_event_id.as_deref()) else {
+                    continue;
+                };
+                if change.event_type == "overflow" {
+                    if !change.event_id.is_empty() {
+                        self.last_event_id = Some(change.event_id.clone());
+                    }
+                    self.close();
+                    return Some(change);
+                }
+                self.attempts = 0;
+                return Some(change);
+            }
+            if self.closed {
+                return None;
+            }
+            if let Some(error) = self.pending_end.take() {
+                self.error = Some(error);
+                if !self.wait_reconnect(None).await {
+                    return None;
+                }
+                continue;
+            }
+            if self.body.is_none() {
+                if let Err(error) = self.open().await {
+                    let retryable = error.is_retryable();
+                    self.error = Some(error.clone());
+                    if !retryable {
+                        self.close();
+                        return None;
+                    }
+                    if !self.wait_reconnect(Some(&error)).await {
+                        return None;
+                    }
+                }
+                continue;
+            }
+            self.read_chunk().await;
+        }
+    }
+
+    async fn read_chunk(&mut self) {
+        let Some(body) = self.body.as_mut() else {
+            return;
+        };
+        let next = match self.options.idle_timeout.filter(|d| !d.is_zero()) {
+            None => body.next().await,
+            Some(limit) => match tokio::time::timeout(limit, body.next()).await {
+                Ok(item) => item,
+                Err(_) => {
+                    self.body = None;
+                    let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+                    self.pending_end = Some(SdkError::idle_timeout(ms, "event stream"));
+                    return;
+                }
+            },
+        };
+        let mut events = std::mem::take(&mut self.scratch);
+        match next {
+            Some(Ok(chunk)) => self.parser.push(&chunk, &mut events),
+            Some(Err(error)) => {
+                self.body = None;
+                self.pending_end = Some(error);
+            }
+            None => {
+                self.parser.flush(&mut events);
+                self.body = None;
+                self.pending_end = Some(SdkError::stream_ended("event stream"));
+            }
+        }
+        self.queue.extend(events.drain(..));
+        self.scratch = events;
+    }
+}

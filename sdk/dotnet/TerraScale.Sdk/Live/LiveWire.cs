@@ -63,6 +63,10 @@ internal static class LiveWire
 
     public static readonly JsonElement NullElement = JsonElement.Parse("null");
 
+    private static readonly JsonElement TrueElement = JsonElement.Parse("true");
+
+    private static readonly JsonElement FalseElement = JsonElement.Parse("false");
+
     public static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data)
     {
         if (ParseDocument(data) is not { } document)
@@ -155,7 +159,29 @@ internal static class LiveWire
 
     public static string Digest(long? total, IReadOnlyList<KeyValuePair<string, string>> rows)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var hash = BeginDigest(total, rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            AppendText(hash, rows[i].Key);
+            AppendText(hash, rows[i].Value);
+        }
+        return EndDigest(hash);
+    }
+
+    public static string Digest(long? total, IReadOnlyList<LiveSlot> rows)
+    {
+        using var hash = BeginDigest(total, rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            AppendText(hash, rows[i].Id);
+            AppendText(hash, rows[i].Hash);
+        }
+        return EndDigest(hash);
+    }
+
+    private static IncrementalHash BeginDigest(long? total, int rows)
+    {
+        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendByte(hash, DigestTag);
         if (total is { } count)
         {
@@ -166,12 +192,12 @@ internal static class LiveWire
         {
             AppendByte(hash, AbsentTag);
         }
-        AppendInt64(hash, rows.Count);
-        for (var i = 0; i < rows.Count; i++)
-        {
-            AppendText(hash, rows[i].Key);
-            AppendText(hash, rows[i].Value);
-        }
+        AppendInt64(hash, rows);
+        return hash;
+    }
+
+    private static string EndDigest(IncrementalHash hash)
+    {
         Span<byte> sha = stackalloc byte[SHA256.HashSizeInBytes];
         hash.GetHashAndReset(sha);
         return Base64Url.EncodeToString(sha[..DigestBytes]);
@@ -228,11 +254,21 @@ internal static class LiveWire
         }
     }
 
+    private static JsonElement Owned(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null => NullElement,
+        JsonValueKind.True => TrueElement,
+        JsonValueKind.False => FalseElement,
+        _ => value.Clone(),
+    };
+
     private static string? TextOf(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private sealed class FrameReader
     {
+        private bool _aggregateNamesValid;
+
         public string? Error { get; private set; }
 
         public LiveFrame? Frame(JsonElement root)
@@ -316,7 +352,7 @@ internal static class LiveWire
             var changed = Items(q, "chg", Change);
             var put = Items(q, "put", Row);
             var moved = Items(q, "mv", Move);
-            var aggregate = q.TryGetProperty("agg", out var agg) && agg.ValueKind != JsonValueKind.Null ? Items(q, "agg", AggregateRow) : null;
+            var aggregate = q.TryGetProperty("agg", out var agg) && agg.ValueKind != JsonValueKind.Null ? Aggregate(agg) : null;
             if (Error is not null || removed is null || changed is null || put is null || moved is null)
             {
                 return null;
@@ -340,6 +376,12 @@ internal static class LiveWire
             {
                 return [];
             }
+            return Elements(array, name, read);
+        }
+
+        private List<T>? Elements<T>(JsonElement array, string name, Func<JsonElement, T?> read)
+            where T : class
+        {
             if (array.ValueKind != JsonValueKind.Array)
             {
                 return Fail<List<T>>($"The live query '{name}' member must be an array.");
@@ -423,7 +465,7 @@ internal static class LiveWire
             var op = patch[0].GetString();
             if (string.Equals(op, "=", StringComparison.Ordinal))
             {
-                return new LiveFieldSet(path, patch.GetArrayLength() > 2 ? patch[2].Clone() : NullElement);
+                return new LiveFieldSet(path, patch.GetArrayLength() > 2 ? Owned(patch[2]) : NullElement);
             }
             if (string.Equals(op, "-", StringComparison.Ordinal))
             {
@@ -476,18 +518,19 @@ internal static class LiveWire
                 : Fail<LiveRowMove>($"The move target of row '{id}' must be a string or null.");
         }
 
+        private List<IReadOnlyDictionary<string, JsonElement>>? Aggregate(JsonElement agg)
+        {
+            _aggregateNamesValid = agg.ValueKind == JsonValueKind.Array && LiveAggregateRow.NamesValid(agg);
+            return Elements(agg, "agg", AggregateRow);
+        }
+
         private IReadOnlyDictionary<string, JsonElement>? AggregateRow(JsonElement row)
         {
             if (row.ValueKind != JsonValueKind.Object)
             {
                 return Fail<IReadOnlyDictionary<string, JsonElement>>("Each aggregate row must be an object.");
             }
-            var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            foreach (var property in row.Clone().EnumerateObject())
-            {
-                values[property.Name] = property.Value;
-            }
-            return values;
+            return LiveAggregateRow.Create(row, _aggregateNamesValid);
         }
 
         private long? Int64(JsonElement owner, string name)

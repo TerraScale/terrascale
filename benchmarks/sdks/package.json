@@ -1,0 +1,10 @@
+{
+  "name": "terrascale-sdk-proof-of-work",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "baseline": "bun run run.ts --sdks=ts-bun,ts-node,csharp --out=baseline.json",
+    "all": "bun run run.ts",
+    "typecheck": "cd ts && ./node_modules/.bin/tsc -p tsconfig.json"
+  }
+}

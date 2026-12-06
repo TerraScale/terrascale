@@ -26,3 +26,33 @@ export function unwrapPage<T>(result: SdkResult<unknown>, key = 'items'): SdkRes
   }
   return fail(createSdkError('parse', 'parse_error', `Expected a JSON object with an "${key}" array.`, null, body));
 }
+
+export interface CursorPage<T> {
+  readonly items: readonly T[];
+  readonly nextCursor?: string | null;
+  readonly hasMore?: boolean;
+}
+
+export async function* streamCursorPages<T, TPage extends CursorPage<T> = CursorPage<T>>(
+  fetchPage: (cursor: string | undefined) => Promise<SdkResult<TPage>>,
+  initialCursor?: string,
+): AsyncGenerator<SdkResult<TPage>, void, void> {
+  const seen = new Set<string>();
+  let cursor = initialCursor === undefined || initialCursor === '' ? undefined : initialCursor;
+  if (cursor !== undefined) {
+    seen.add(cursor);
+  }
+  for (;;) {
+    const page = await fetchPage(cursor);
+    yield page;
+    if (!page.ok || page.data.hasMore === false) {
+      return;
+    }
+    const next = page.data.nextCursor;
+    if (next === undefined || next === null || next === '' || seen.has(next)) {
+      return;
+    }
+    seen.add(next);
+    cursor = next;
+  }
+}

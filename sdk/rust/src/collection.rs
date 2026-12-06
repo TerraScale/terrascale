@@ -1,0 +1,330 @@
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use crate::error::{SdkError, SdkResult};
+use crate::filter::FilterNode;
+use crate::models::{
+    AggregateRequest, AggregateResponse, BulkInsertResponse, BulkWriteResponse, CollectionDefinition, DeletedResponse,
+    IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest, QueryResponse, SearchRequest, SortSpec, StoredDocument,
+};
+use crate::path::scoped_path;
+use crate::query::QueryBuilder;
+use crate::realtime::{ChangeSubscription, SubscribeOptions};
+use crate::schema::{CollectionSchema, FieldSpec, RelationSpec};
+use crate::transport::{Call, RequestOptions, Transport};
+use crate::unset::{encode_object, encode_patch};
+
+#[derive(Debug, Clone, Default)]
+pub struct GetOptions {
+    pub include: Vec<String>,
+    pub select: Vec<String>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListOptions {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub cursor: Option<String>,
+    pub include_total: Option<bool>,
+    pub sort: Vec<SortSpec>,
+    pub include: Vec<String>,
+    pub select: Vec<String>,
+    pub filter: Option<FilterNode>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchOptions {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub filter: Option<FilterNode>,
+    pub include: Vec<IncludeSpec>,
+    pub select: Vec<String>,
+    pub include_total: Option<bool>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WriteOptions {
+    pub expected_updated_at: Option<String>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateOptions {
+    pub unset: Vec<String>,
+    pub expected_updated_at: Option<String>,
+    pub request: RequestOptions,
+}
+
+pub(crate) fn joined(values: &[String]) -> Option<String> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.join(","))
+    }
+}
+
+fn filter_json(filter: Option<&FilterNode>) -> SdkResult<Option<String>> {
+    match filter {
+        None => Ok(None),
+        Some(node) => serde_json::to_string(node)
+            .map(Some)
+            .map_err(|e| SdkError::invalid_request(format!("Failed to serialize filter: {e}"))),
+    }
+}
+
+fn non_empty(value: Option<&String>) -> Option<String> {
+    value.filter(|v| !v.is_empty()).cloned()
+}
+
+pub(crate) struct CollectionCtx {
+    pub transport: Transport,
+    pub project_id: Option<String>,
+    pub database: String,
+    pub name: String,
+}
+
+pub struct Collection<T = Value> {
+    ctx: Arc<CollectionCtx>,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Collection<T> {
+    fn clone(&self) -> Self {
+        Self { ctx: self.ctx.clone(), _marker: PhantomData }
+    }
+}
+
+impl<T> fmt::Debug for Collection<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Collection")
+            .field("project_id", &self.ctx.project_id)
+            .field("database", &self.ctx.database)
+            .field("name", &self.ctx.name)
+            .finish()
+    }
+}
+
+impl<T> Collection<T> {
+    pub(crate) fn new(transport: Transport, project_id: Option<String>, database: String, name: String) -> Self {
+        Self { ctx: Arc::new(CollectionCtx { transport, project_id, database, name }), _marker: PhantomData }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.ctx.name
+    }
+
+    pub fn database(&self) -> &str {
+        &self.ctx.database
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.ctx.project_id.as_deref()
+    }
+
+    pub fn typed<U>(&self) -> Collection<U> {
+        Collection { ctx: self.ctx.clone(), _marker: PhantomData }
+    }
+
+
+    fn database_path(&self, rest: &[&str]) -> SdkResult<String> {
+        let mut segments = Vec::with_capacity(rest.len() + 2);
+        segments.push("databases");
+        segments.push(self.ctx.database.as_str());
+        segments.extend_from_slice(rest);
+        scoped_path(self.ctx.project_id.as_deref(), &segments)
+    }
+
+    pub(crate) fn path(&self, rest: &[&str]) -> SdkResult<String> {
+        let mut segments = Vec::with_capacity(rest.len() + 2);
+        segments.push("collections");
+        segments.push(self.ctx.name.as_str());
+        segments.extend_from_slice(rest);
+        self.database_path(&segments)
+    }
+
+    pub fn query(&self) -> QueryBuilder<T> {
+        QueryBuilder::bound(self.clone())
+    }
+
+    pub fn subscribe(&self, options: SubscribeOptions) -> SdkResult<ChangeSubscription<T>>
+    where
+        T: DeserializeOwned,
+    {
+        Ok(ChangeSubscription::new(self.ctx.transport.clone(), self.path(&["events"])?, options, true))
+    }
+
+    pub async fn create(&self, schema: Option<&CollectionSchema>, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        let request = match schema {
+            Some(schema) => schema.to_create_request(),
+            None => CollectionSchema::schemaless(&self.ctx.name).to_create_request(),
+        };
+        let call = Call::post(self.database_path(&["collections"])?, options).json(&request)?;
+        self.ctx.transport.json(call).await
+    }
+
+    pub async fn describe(&self, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        self.ctx.transport.json(Call::get(self.path(&[])?, options)).await
+    }
+
+    pub async fn drop(&self, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.ctx.transport.json(Call::delete(self.path(&[])?, options)).await
+    }
+
+    pub async fn add_field(&self, name: &str, spec: &FieldSpec, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        let body = json!({ "field": spec.to_definition(name) });
+        self.ctx.transport.json(Call::post(self.path(&["fields"])?, options).json(&body)?).await
+    }
+
+    pub async fn drop_field(&self, field: &str, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        self.ctx.transport.json(Call::delete(self.path(&["fields", field])?, options)).await
+    }
+
+    pub async fn add_relation(&self, name: &str, spec: &RelationSpec, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        let body = json!({ "relation": spec.to_definition(name) });
+        self.ctx.transport.json(Call::post(self.path(&["relations"])?, options).json(&body)?).await
+    }
+
+    pub async fn drop_relation(&self, relation: &str, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        self.ctx.transport.json(Call::delete(self.path(&["relations", relation])?, options)).await
+    }
+
+    pub async fn create_index(&self, name: &str, fields: &[&str], unique: bool, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
+        let body = json!({ "name": name, "fields": fields, "unique": unique });
+        self.ctx.transport.json(Call::post(self.path(&["indexes"])?, options).json(&body)?).await
+    }
+
+    pub async fn list_indexes(&self, options: Option<&RequestOptions>) -> SdkResult<Vec<IndexInfo>> {
+        let envelope: ItemsEnvelope<IndexInfo> = self.ctx.transport.json(Call::get(self.path(&["indexes"])?, options)).await?;
+        Ok(envelope.items)
+    }
+
+    pub async fn drop_index(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+        self.ctx.transport.json(Call::delete(self.path(&["indexes", name])?, options)).await
+    }
+
+    pub async fn count(&self, filter: Option<&FilterNode>, options: Option<&RequestOptions>) -> SdkResult<u64> {
+        let call = Call::get(self.path(&["count"])?, options).query("where", filter_json(filter)?);
+        let body: Value = self.ctx.transport.json(call).await?;
+        let count = body.get("count");
+        count
+            .and_then(Value::as_u64)
+            .or_else(|| count.and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64))
+            .ok_or_else(|| SdkError::parse_error("Expected a numeric \"count\" in the count response."))
+    }
+
+    pub async fn bulk_update<P: Serialize + ?Sized>(&self, filter: &FilterNode, set: &P, options: Option<&RequestOptions>) -> SdkResult<BulkWriteResponse> {
+        let set_bytes = encode_object(set, "Bulk update patch")?;
+        let filter_bytes = serde_json::to_vec(filter).map_err(|e| SdkError::invalid_request(format!("Failed to serialize filter: {e}")))?;
+        let mut body = Vec::with_capacity(set_bytes.len() + filter_bytes.len() + 20);
+        body.extend_from_slice(b"{\"where\":");
+        body.extend_from_slice(&filter_bytes);
+        body.extend_from_slice(b",\"set\":");
+        body.extend_from_slice(&set_bytes);
+        body.push(b'}');
+        self.ctx.transport.json(Call::post(self.path(&["bulk", "update"])?, options).json_bytes(body)).await
+    }
+
+    pub async fn bulk_delete(&self, filter: &FilterNode, options: Option<&RequestOptions>) -> SdkResult<BulkWriteResponse> {
+        let body = json!({ "where": filter });
+        self.ctx.transport.json(Call::post(self.path(&["bulk", "delete"])?, options).json(&body)?).await
+    }
+
+    pub async fn delete(&self, id: &str, options: Option<&WriteOptions>) -> SdkResult<DeletedResponse> {
+        let call = Call::delete(self.path(&["documents", id])?, options.map(|o| &o.request))
+            .query("expectedUpdatedAt", non_empty(options.and_then(|o| o.expected_updated_at.as_ref())));
+        self.ctx.transport.json(call).await
+    }
+
+    pub async fn aggregate(&self, request: &AggregateRequest, options: Option<&RequestOptions>) -> SdkResult<AggregateResponse> {
+        self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).json(request)?).await
+    }
+}
+
+impl<T> Collection<T>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+{
+    pub async fn insert<D: Serialize + ?Sized>(&self, data: &D, options: Option<&RequestOptions>) -> SdkResult<StoredDocument<T>> {
+        let body = encode_object(data, "Document")?;
+        self.ctx.transport.json(Call::post(self.path(&["documents"])?, options).json_bytes(body)).await
+    }
+
+    pub async fn get(&self, id: &str, options: Option<&GetOptions>) -> SdkResult<StoredDocument<T>> {
+        let call = Call::get(self.path(&["documents", id])?, options.map(|o| &o.request))
+            .query("include", options.and_then(|o| joined(&o.include)))
+            .query("select", options.and_then(|o| joined(&o.select)));
+        self.ctx.transport.json(call).await
+    }
+
+    pub async fn list(&self, options: Option<&ListOptions>) -> SdkResult<QueryResponse<T>> {
+        let mut call = Call::get(self.path(&["documents"])?, options.map(|o| &o.request));
+        if let Some(o) = options {
+            let sort: Vec<String> = o.sort.iter().map(SortSpec::shorthand).collect();
+            call = call
+                .query("limit", o.limit.map(|v| v.to_string()))
+                .query("offset", o.offset.map(|v| v.to_string()))
+                .query("cursor", non_empty(o.cursor.as_ref()))
+                .query("includeTotal", o.include_total.map(|v| v.to_string()))
+                .query("sort", joined(&sort))
+                .query("include", joined(&o.include))
+                .query("select", joined(&o.select))
+                .query("where", filter_json(o.filter.as_ref())?);
+        }
+        self.ctx.transport.json(call).await
+    }
+
+    pub async fn update<P: Serialize + ?Sized>(&self, id: &str, patch: &P, options: Option<&UpdateOptions>) -> SdkResult<StoredDocument<T>> {
+        let unset = options.map(|o| o.unset.as_slice()).unwrap_or(&[]);
+        let body = encode_patch(patch, unset, "Update patch")?;
+        let call = Call::new(reqwest::Method::PATCH, self.path(&["documents", id])?, options.map(|o| &o.request))
+            .query("expectedUpdatedAt", non_empty(options.and_then(|o| o.expected_updated_at.as_ref())))
+            .json_bytes(body);
+        self.ctx.transport.json(call).await
+    }
+
+    pub async fn upsert<D: Serialize + ?Sized>(&self, id: &str, data: &D, options: Option<&WriteOptions>) -> SdkResult<StoredDocument<T>> {
+        let body = encode_object(data, "Document")?;
+        let call = Call::new(reqwest::Method::PUT, self.path(&["documents", id])?, options.map(|o| &o.request))
+            .query("expectedUpdatedAt", non_empty(options.and_then(|o| o.expected_updated_at.as_ref())))
+            .json_bytes(body);
+        self.ctx.transport.json(call).await
+    }
+
+    pub async fn bulk_insert<D: Serialize>(&self, documents: &[D], options: Option<&RequestOptions>) -> SdkResult<BulkInsertResponse<T>> {
+        let mut body = Vec::with_capacity(documents.len() * 64 + 16);
+        body.extend_from_slice(b"{\"documents\":[");
+        for (index, document) in documents.iter().enumerate() {
+            if index > 0 {
+                body.push(b',');
+            }
+            body.extend_from_slice(&encode_object(document, "Each bulk insert document")?);
+        }
+        body.extend_from_slice(b"]}");
+        self.ctx.transport.json(Call::post(self.path(&["bulk", "insert"])?, options).json_bytes(body)).await
+    }
+
+    pub async fn run_query(&self, request: &QueryRequest, options: Option<&RequestOptions>) -> SdkResult<QueryResponse<T>> {
+        self.ctx.transport.json(Call::post(self.path(&["query"])?, options).json_bytes(request.encode()?)).await
+    }
+
+    pub async fn search(&self, query: &str, options: Option<&SearchOptions>) -> SdkResult<QueryResponse<T>> {
+        let request = SearchRequest {
+            query: query.to_owned(),
+            limit: options.and_then(|o| o.limit),
+            offset: options.and_then(|o| o.offset),
+            filter: options.and_then(|o| o.filter.clone()),
+            include: options.map(|o| o.include.clone()).filter(|v| !v.is_empty()),
+            select: options.map(|o| o.select.clone()).filter(|v| !v.is_empty()),
+            include_total: options.and_then(|o| o.include_total),
+        };
+        let call = Call::post(self.path(&["search"])?, options.map(|o| &o.request)).json(&request)?;
+        self.ctx.transport.json(call).await
+    }
+}

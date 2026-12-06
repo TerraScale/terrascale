@@ -171,6 +171,33 @@ public readonly struct FilterValue : IEquatable<FilterValue>
         }
     }
 
+    internal bool TryWriteRaw(RawJsonBuilder builder)
+    {
+        switch (_kind)
+        {
+            case FilterValueKind.Null:
+                builder.Null();
+                return true;
+            case FilterValueKind.Text:
+                return builder.String((string)_reference!);
+            case FilterValueKind.Whole:
+                builder.Number((long)_bits);
+                return true;
+            case FilterValueKind.Flag:
+                builder.Boolean(_bits != 0);
+                return true;
+            case FilterValueKind.Real:
+            case FilterValueKind.ShortReal:
+            case FilterValueKind.Exact:
+            case FilterValueKind.Instant:
+            case FilterValueKind.Identifier:
+            case FilterValueKind.Element:
+            case FilterValueKind.List:
+            default:
+                return false;
+        }
+    }
+
     public bool Equals(FilterValue other)
     {
         if (_kind != other._kind)

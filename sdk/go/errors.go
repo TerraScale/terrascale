@@ -1,0 +1,330 @@
+package terrascale
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+)
+
+type ErrorKind string
+
+const (
+	KindHTTP    ErrorKind = "http"
+	KindNetwork ErrorKind = "network"
+	KindTimeout ErrorKind = "timeout"
+	KindAborted ErrorKind = "aborted"
+	KindParse   ErrorKind = "parse"
+	KindInvalid ErrorKind = "invalid"
+)
+
+type ErrorCategory string
+
+const (
+	CategoryValidation         ErrorCategory = "validation"
+	CategoryUnauthorized       ErrorCategory = "unauthorized"
+	CategoryPlanLimitExceeded  ErrorCategory = "plan_limit_exceeded"
+	CategoryForbidden          ErrorCategory = "forbidden"
+	CategoryNotFound           ErrorCategory = "not_found"
+	CategoryConflict           ErrorCategory = "conflict"
+	CategoryPayloadTooLarge    ErrorCategory = "payload_too_large"
+	CategoryRateLimited        ErrorCategory = "rate_limited"
+	CategoryServiceUnavailable ErrorCategory = "service_unavailable"
+	CategoryServer             ErrorCategory = "server"
+	CategoryUnexpected         ErrorCategory = "unexpected"
+	CategoryNetwork            ErrorCategory = "network"
+	CategoryTimeout            ErrorCategory = "timeout"
+	CategoryAborted            ErrorCategory = "aborted"
+	CategoryParse              ErrorCategory = "parse"
+	CategoryInvalid            ErrorCategory = "invalid"
+)
+
+const (
+	CodeUnauthorized             = "unauthorized"
+	CodeInvalidCredentials       = "invalid_credentials"
+	CodeForbidden                = "forbidden"
+	CodeConflict                 = "conflict"
+	CodeValidationError          = "validation_error"
+	CodeProjectNotFound          = "project_not_found"
+	CodeDatabaseNotFound         = "database_not_found"
+	CodeCollectionNotFound       = "collection_not_found"
+	CodeCollectionExists         = "collection_exists"
+	CodeDocumentNotFound         = "document_not_found"
+	CodeKeyNotFound              = "key_not_found"
+	CodeBucketNotFound           = "bucket_not_found"
+	CodeObjectNotFound           = "object_not_found"
+	CodeInvalidKey               = "invalid_key"
+	CodeUniqueViolation          = "unique_violation"
+	CodeForeignKeyViolation      = "foreign_key_violation"
+	CodeStorageError             = "storage_error"
+	CodePlanLimitExceeded        = "plan_limit_exceeded"
+	CodePlanNotFound             = "plan_not_found"
+	CodePlanNotPurchasable       = "plan_not_purchasable"
+	CodeBillingNotConfigured     = "billing_not_configured"
+	CodeNoBillingCustomer        = "no_billing_customer"
+	CodeRateLimited              = "rate_limited"
+	CodeOAuthClientNotFound      = "oauth_client_not_found"
+	CodeObjectTooLarge           = "object_too_large"
+	CodeBackupNotFound           = "backup_not_found"
+	CodeBackupConflict           = "backup_conflict"
+	CodeBackupCorrupt            = "backup_corrupt"
+	CodeBackupTooLarge           = "backup_too_large"
+	CodeEvictionConflict         = "eviction_conflict"
+	CodeDatabaseEmpty            = "database_empty"
+	CodeTieringDisabled          = "tiering_disabled"
+	CodeFeatureUnavailable       = "feature_unavailable"
+	CodeStorageUnavailable       = "storage_unavailable"
+	CodeWebhookNotFound          = "webhook_not_found"
+	CodeWebhookLimitExceeded     = "webhook_limit_exceeded"
+	CodeInvalidRange             = "invalid_range"
+	CodeInvalidDatabase          = "invalid_database"
+	CodeInvalidCursor            = "invalid_cursor"
+	CodeRealtimeCapacityExceeded = "realtime_capacity_exceeded"
+	CodeOwnerSessionRequired     = "owner_session_required"
+	CodeCsrfBlocked              = "csrf_blocked"
+	CodeInternalError            = "internal_error"
+	CodeDatabaseBusy             = "database_busy"
+	CodeInsufficientScope        = "insufficient_scope"
+	CodeInsufficientRole         = "insufficient_role"
+	CodeInviteNotFound           = "invite_not_found"
+	CodeInviteEmailMismatch      = "invite_email_mismatch"
+	CodeMemberNotFound           = "member_not_found"
+	CodeOwnerImmutable           = "owner_immutable"
+	CodePreconditionFailed       = "precondition_failed"
+	CodeAuthBusy                 = "auth_busy"
+	CodeColdStorageUnavailable   = "cold_storage_unavailable"
+	CodePayloadTooLarge          = "payload_too_large"
+	CodeObjectStorageError       = "object_storage_error"
+	CodeObjectStorageUnavailable = "object_storage_unavailable"
+	CodeSessionNotFound          = "session_not_found"
+	CodeIndexNotFound            = "index_not_found"
+	CodePublicClient             = "public_client"
+	CodeInvalidEvents            = "invalid_events"
+	CodeInvalidDocumentID        = "invalid_document_id"
+	CodeInvalidLimit             = "invalid_limit"
+	CodeInvalidReturnURL         = "invalid_return_url"
+	CodeProviderNotSupported     = "provider_not_supported"
+	CodeProviderNotConfigured    = "provider_not_configured"
+	CodeSnapshotStale            = "snapshot_stale"
+	CodeSnapshotCorrupt          = "snapshot_corrupt"
+	CodeDatabaseDeleted          = "database_deleted"
+	CodeWebhookPingRateLimited   = "webhook_ping_rate_limited"
+	CodeServiceUnavailable       = "service_unavailable"
+	CodeUnsupportedMediaType     = "unsupported_media_type"
+	CodeInvalidGrant             = "invalid_grant"
+	CodeInvalidClient            = "invalid_client"
+	CodeInvalidScope             = "invalid_scope"
+	CodeInvalidToken             = "invalid_token"
+	CodeUnsupportedGrantType     = "unsupported_grant_type"
+	CodeUnsupportedTokenType     = "unsupported_token_type"
+	CodeTemporarilyUnavailable   = "temporarily_unavailable"
+	CodeCredentialsRevoked       = "credentials_revoked"
+	CodeAPIKeyRevoked            = "api_key_revoked"
+	CodeProjectDeleted           = "project_deleted"
+	CodeIdleTimeout              = "idle_timeout"
+	CodeStreamEnded              = "stream_ended"
+	CodeEventTooLarge            = "event_too_large"
+	CodeInvalidEventStream       = "invalid_event_stream"
+	CodeSignatureMissing         = "signature_missing"
+	CodeSignatureMalformed       = "signature_malformed"
+	CodeSignatureExpired         = "signature_expired"
+	CodeSignatureMismatch        = "signature_mismatch"
+	CodeMissingSecret            = "missing_secret"
+	CodeCryptoUnavailable        = "crypto_unavailable"
+	CodeNotFound                 = "not_found"
+	CodeBadRequest               = "bad_request"
+	CodeServerError              = "server_error"
+	CodeHTTPError                = "http_error"
+	CodeNetworkError             = "network_error"
+	CodeTimeout                  = "timeout"
+	CodeAborted                  = "aborted"
+	CodeParseError               = "parse_error"
+	CodeInvalidRequest           = "invalid_request"
+	CodeInvalidDocument          = "invalid_document"
+	CodeInvalidJSON              = "invalid_json"
+	CodeEmptyResponse            = "empty_response"
+	CodeDeliveryInProgress       = "delivery_in_progress"
+	CodeUserNotFound             = "user_not_found"
+	CodeServerShuttingDown       = "server_shutting_down"
+)
+
+type SdkError struct {
+	Kind              ErrorKind
+	Category          ErrorCategory
+	Status            int
+	Code              string
+	Message           string
+	RequestID         string
+	RetryAfterSeconds int
+	HasRetryAfter     bool
+	Body              []byte
+	Cause             error
+}
+
+func (e *SdkError) Error() string {
+	var b strings.Builder
+	b.Grow(len(e.Code) + len(e.Message) + len(e.RequestID) + 48)
+	b.WriteString("terrascale: ")
+	b.WriteString(e.Code)
+	if e.Message != "" {
+		b.WriteString(": ")
+		b.WriteString(e.Message)
+	}
+	if e.Status != 0 {
+		b.WriteString(" (status ")
+		b.WriteString(strconv.Itoa(e.Status))
+		b.WriteByte(')')
+	}
+	if e.RequestID != "" {
+		b.WriteString(" [request ")
+		b.WriteString(e.RequestID)
+		b.WriteByte(']')
+	}
+	return b.String()
+}
+
+func (e *SdkError) Unwrap() error {
+	return e.Cause
+}
+
+func (e *SdkError) Retryable() bool {
+	switch e.Code {
+	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled:
+		return false
+	}
+	switch e.Category {
+	case CategoryRateLimited, CategoryServiceUnavailable, CategoryServer, CategoryNetwork, CategoryTimeout:
+		return true
+	}
+	return false
+}
+
+func IsRetryable(err error) bool {
+	var sdkErr *SdkError
+	if errors.As(err, &sdkErr) {
+		return sdkErr.Retryable()
+	}
+	return false
+}
+
+func AsSdkError(err error) (*SdkError, bool) {
+	var sdkErr *SdkError
+	if errors.As(err, &sdkErr) {
+		return sdkErr, true
+	}
+	return nil, false
+}
+
+func ErrorCode(err error) string {
+	if sdkErr, ok := AsSdkError(err); ok {
+		return sdkErr.Code
+	}
+	return ""
+}
+
+func IsNotFound(err error) bool {
+	sdkErr, ok := AsSdkError(err)
+	return ok && sdkErr.Category == CategoryNotFound
+}
+
+func IsConflict(err error) bool {
+	sdkErr, ok := AsSdkError(err)
+	return ok && sdkErr.Category == CategoryConflict
+}
+
+func Categorize(kind ErrorKind, status int) ErrorCategory {
+	switch kind {
+	case KindNetwork:
+		return CategoryNetwork
+	case KindTimeout:
+		return CategoryTimeout
+	case KindAborted:
+		return CategoryAborted
+	case KindParse:
+		return CategoryParse
+	case KindInvalid:
+		return CategoryInvalid
+	}
+	return CategorizeStatus(status)
+}
+
+func CategorizeStatus(status int) ErrorCategory {
+	switch status {
+	case 400, 416, 422:
+		return CategoryValidation
+	case 401:
+		return CategoryUnauthorized
+	case 402:
+		return CategoryPlanLimitExceeded
+	case 403:
+		return CategoryForbidden
+	case 404:
+		return CategoryNotFound
+	case 409, 412:
+		return CategoryConflict
+	case 413:
+		return CategoryPayloadTooLarge
+	case 429:
+		return CategoryRateLimited
+	case 503:
+		return CategoryServiceUnavailable
+	}
+	if status >= 500 {
+		return CategoryServer
+	}
+	return CategoryUnexpected
+}
+
+func NewSdkError(kind ErrorKind, code, message string, status int, cause error) *SdkError {
+	return &SdkError{
+		Kind:     kind,
+		Category: Categorize(kind, status),
+		Status:   status,
+		Code:     code,
+		Message:  message,
+		Cause:    cause,
+	}
+}
+
+func validationError(message string) *SdkError {
+	return NewSdkError(KindInvalid, CodeValidationError, message, 0, nil)
+}
+
+func invalidDocumentError(message string) *SdkError {
+	return NewSdkError(KindInvalid, CodeInvalidDocument, message, 0, nil)
+}
+
+func invalidRequestError(message string, cause error) *SdkError {
+	return NewSdkError(KindInvalid, CodeInvalidRequest, message, 0, cause)
+}
+
+func parseError(message string, status int, cause error) *SdkError {
+	return NewSdkError(KindParse, CodeParseError, message, status, cause)
+}
+
+func networkError(cause error) *SdkError {
+	msg := "Network request failed"
+	if cause != nil {
+		msg += ": " + cause.Error()
+	}
+	return NewSdkError(KindNetwork, CodeNetworkError, msg, 0, cause)
+}
+
+func timeoutError(timeoutText string, cause error) *SdkError {
+	return NewSdkError(KindTimeout, CodeTimeout, "Request timed out after "+timeoutText+".", 0, cause)
+}
+
+func abortedError(cause error) *SdkError {
+	return NewSdkError(KindAborted, CodeAborted, "Request was aborted.", 0, cause)
+}
+
+func contextError(ctx context.Context, cause error) *SdkError {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return NewSdkError(KindTimeout, CodeTimeout, "Request deadline exceeded.", 0, cause)
+	}
+	return abortedError(cause)
+}
+
+func sseOverflowError() *SdkError {
+	return NewSdkError(KindParse, CodeEventTooLarge, "An event stream line or event exceeded "+strconv.Itoa(sseMaxLineLength)+" characters; the stream was closed.", 0, nil)
+}

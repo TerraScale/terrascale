@@ -1,0 +1,89 @@
+package terrascale
+
+type PlanLimits struct {
+	MaxProjects            int64 `json:"maxProjects"`
+	MaxDatabasesPerProject int64 `json:"maxDatabasesPerProject"`
+	MaxBucketsPerProject   int64 `json:"maxBucketsPerProject"`
+	MaxStorageBytes        int64 `json:"maxStorageBytes"`
+	MaxMonthlyRequests     int64 `json:"maxMonthlyRequests"`
+}
+
+type BillingPlan struct {
+	ID                string     `json:"id"`
+	Slug              string     `json:"slug"`
+	Name              string     `json:"name"`
+	MonthlyPriceCents int64      `json:"monthlyPriceCents"`
+	Currency          string     `json:"currency"`
+	StripePriceID     string     `json:"stripePriceId,omitempty"`
+	Limits            PlanLimits `json:"limits"`
+}
+
+type BillingSubscription struct {
+	ID                   string     `json:"id"`
+	UserID               string     `json:"userId"`
+	PlanSlug             string     `json:"planSlug"`
+	PlanName             string     `json:"planName"`
+	Status               string     `json:"status"`
+	StripeCustomerID     string     `json:"stripeCustomerId,omitempty"`
+	StripeSubscriptionID string     `json:"stripeSubscriptionId,omitempty"`
+	CurrentPeriodEnd     string     `json:"currentPeriodEnd,omitempty"`
+	CancelAtPeriodEnd    bool       `json:"cancelAtPeriodEnd"`
+	Limits               PlanLimits `json:"limits"`
+}
+
+type CheckoutRequest struct {
+	PlanSlug   string `json:"planSlug"`
+	SuccessURL string `json:"successUrl"`
+	CancelURL  string `json:"cancelUrl"`
+}
+
+type CheckoutSession struct {
+	SessionID string `json:"sessionId"`
+	URL       string `json:"url"`
+}
+
+type BillingPortalRequest struct {
+	ReturnURL string `json:"returnUrl"`
+}
+
+type BillingPortalSession struct {
+	URL string `json:"url"`
+}
+
+type ProjectUsage struct {
+	ProjectID          string     `json:"projectId"`
+	Period             string     `json:"period"`
+	PlanSlug           string     `json:"planSlug"`
+	DatabasesCount     int64      `json:"databasesCount"`
+	BucketsCount       int64      `json:"bucketsCount"`
+	ObjectsCount       int64      `json:"objectsCount"`
+	StorageBytes       int64      `json:"storageBytes"`
+	APIKeysCount       int64      `json:"apiKeysCount"`
+	MonthlyRequests    int64      `json:"monthlyRequests"`
+	Limits             PlanLimits `json:"limits"`
+	SubscriptionStatus string     `json:"subscriptionStatus"`
+	EffectivePlanSlug  string     `json:"effectivePlanSlug"`
+	ObjectBytes        int64      `json:"objectBytes"`
+	DatabaseBytes      int64      `json:"databaseBytes"`
+	BackupBytes        int64      `json:"backupBytes"`
+}
+
+type AccountUsage struct {
+	UserID             string         `json:"userId"`
+	Period             string         `json:"period"`
+	PlanSlug           string         `json:"planSlug"`
+	EffectivePlanSlug  string         `json:"effectivePlanSlug"`
+	SubscriptionStatus string         `json:"subscriptionStatus"`
+	ProjectsCount      int64          `json:"projectsCount"`
+	DatabasesCount     int64          `json:"databasesCount"`
+	BucketsCount       int64          `json:"bucketsCount"`
+	ObjectsCount       int64          `json:"objectsCount"`
+	APIKeysCount       int64          `json:"apiKeysCount"`
+	ObjectBytes        int64          `json:"objectBytes"`
+	DatabaseBytes      int64          `json:"databaseBytes"`
+	BackupBytes        int64          `json:"backupBytes"`
+	StorageBytes       int64          `json:"storageBytes"`
+	MonthlyRequests    int64          `json:"monthlyRequests"`
+	Limits             PlanLimits     `json:"limits"`
+	Items              []ProjectUsage `json:"items"`
+}

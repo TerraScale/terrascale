@@ -107,6 +107,9 @@ export function defineOwn(target: object, key: string, value: unknown): void {
 }
 
 export function copyRecord(source: Readonly<Record<string, unknown>>, skip?: string): Container {
+  if (!Object.hasOwn(source, '__proto__') && (skip === undefined || !Object.hasOwn(source, skip))) {
+    return { ...source };
+  }
   const copy: Container = {};
   for (const key of Object.keys(source)) {
     if (key !== skip) {

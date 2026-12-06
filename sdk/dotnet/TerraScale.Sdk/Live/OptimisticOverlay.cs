@@ -59,6 +59,8 @@ internal sealed class OptimisticOverlay
     private readonly List<PendingMutation> _pending = [];
     private long _nextKey;
 
+    public bool IsEmpty => _pending.Count == 0;
+
     public PendingMutation Add(string id, OptimisticChange change)
     {
         var pending = new PendingMutation(++_nextKey, id, change);

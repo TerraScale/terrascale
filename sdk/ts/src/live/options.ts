@@ -20,6 +20,7 @@ export interface LiveSessionOptions {
   readonly idleTimeoutMs?: number | null;
   readonly verifyDigests?: boolean;
   readonly settleTimeoutMs?: number;
+  readonly autoResync?: boolean;
 }
 
 export interface LiveNameOptions {
@@ -63,6 +64,8 @@ export type Target = string | { readonly name: string };
 export const MAX_BACKOFF_MS = 30_000;
 
 export const DEFAULT_DEBOUNCE_MS = 16;
+
+export const STALE_STREAM_MS = 30_000;
 
 export function targetName(target: Target): string {
   return typeof target === 'string' ? target : target.name;

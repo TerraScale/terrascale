@@ -65,6 +65,14 @@ public sealed partial class CollectionClient<T>
             static typed => typed,
             cancellationToken);
 
+    public Task<BulkInsertTypedDocumentsOutcome<T>> BulkInsertAsync(IReadOnlyList<T> documents, CancellationToken cancellationToken = default) =>
+        Transport.SendRawJsonAsync<BulkInsertTypedDocumentsOutcome<T>>(
+            HttpMethod.Post,
+            Untyped.BulkInsertPath,
+            BulkInsertContent.Typed(documents, _typeInfo, Codec),
+            ReadBulkInsert,
+            cancellationToken);
+
     public Task<GetTypedDocumentOutcome<T>> GetAsync(string id, CancellationToken cancellationToken = default) =>
         GetAsync(id, [], cancellationToken);
 
@@ -199,6 +207,14 @@ public sealed partial class CollectionClient<T>
             TypedQueryPage<T> page => onSuccess(page),
             InvalidTypedDocument invalid => TOutcome.FromFailure(InvalidDocument(response, invalid)),
             EmptyTypedBody => TOutcome.FromFailure(EmptyBody(response)),
+        };
+
+    private BulkInsertTypedDocumentsOutcome<T> ReadBulkInsert(ReadOnlyMemory<byte> body, HttpResponseMessage response) =>
+        TypedDocumentReader.ReadBulkInsert(body.Span, _typeInfo, Codec) switch
+        {
+            TypedBulkInsertResponse<T> inserted => inserted,
+            InvalidTypedDocument invalid => (ApiFailure)InvalidDocument(response, invalid),
+            EmptyTypedBody => (ApiFailure)EmptyBody(response),
         };
 
     private static UnexpectedResponse InvalidDocument(HttpResponseMessage response, InvalidTypedDocument invalid) =>

@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 
@@ -119,48 +121,354 @@ internal sealed record LiveProjected<TRow, TOp>(
     IReadOnlyList<TOp> Ops,
     string? ConversionError);
 
+internal sealed class LiveItems<TRow>(LiveRow<TRow>[] rows) : IList<TRow>, IReadOnlyList<TRow>
+{
+    public static LiveItems<TRow> Empty { get; } = new([]);
+
+    public int Count => rows.Length;
+
+    public bool IsReadOnly => true;
+
+    public TRow this[int index]
+    {
+        get => rows[index].Row;
+        set => throw new NotSupportedException();
+    }
+
+    public int IndexOf(TRow item)
+    {
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (EqualityComparer<TRow>.Default.Equals(rows[i].Row, item))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public bool Contains(TRow item) => IndexOf(item) >= 0;
+
+    public void CopyTo(TRow[] array, int arrayIndex)
+    {
+        ArgumentNullException.ThrowIfNull(array);
+        ArgumentOutOfRangeException.ThrowIfNegative(arrayIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(rows.Length, array.Length - arrayIndex, nameof(array));
+        for (var i = 0; i < rows.Length; i++)
+        {
+            array[arrayIndex + i] = rows[i].Row;
+        }
+    }
+
+    public IEnumerator<TRow> GetEnumerator()
+    {
+        for (var i = 0; i < rows.Length; i++)
+        {
+            yield return rows[i].Row;
+        }
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public void Add(TRow item) => throw new NotSupportedException();
+
+    public void Clear() => throw new NotSupportedException();
+
+    public void Insert(int index, TRow item) => throw new NotSupportedException();
+
+    public bool Remove(TRow item) => throw new NotSupportedException();
+
+    public void RemoveAt(int index) => throw new NotSupportedException();
+}
+
 internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> factory, Func<StoredDocument, LiveConverted<TRow>> convert)
     where TRow : class
 {
-    private IReadOnlyList<LiveRow<TRow>> _rows = [];
-    private Dictionary<string, LiveRow<TRow>> _byId = new(StringComparer.Ordinal);
+    private static readonly IReadOnlyList<LiveFieldPatch> NoPatches = [];
 
-    public LiveProjected<TRow, TOp> Project(LiveRowsSnapshot snapshot)
+    private static readonly ImmutableDictionary<string, TRow> EmptyIndex =
+        ImmutableDictionary.Create<string, TRow>(StringComparer.Ordinal, ReferenceEqualityComparer.Instance);
+
+    private LiveRow<TRow>[] _published = [];
+    private LiveItems<TRow> _items = LiveItems<TRow>.Empty;
+    private ImmutableDictionary<string, TRow> _index = EmptyIndex;
+    private IReadOnlyDictionary<string, TRow> _byId = new LiveById<TRow>([], EmptyIndex);
+    private long _stamp;
+    private bool _exact;
+
+    public LiveProjected<TRow, TOp> Project(LiveRowsSnapshot snapshot) => snapshot.Source switch
     {
-        var rows = new List<LiveRow<TRow>>(snapshot.Rows.Count);
-        var byId = new Dictionary<string, LiveRow<TRow>>(snapshot.Rows.Count, StringComparer.Ordinal);
-        string? conversionError = null;
-        foreach (var row in snapshot.Rows)
+        LiveRowsFull full => ProjectFull(full.Rows, full.Exact, snapshot.Patches),
+        LiveRowsIncremental incremental => ProjectIncremental(incremental.Journal, snapshot.Patches),
+    };
+
+    private LiveProjected<TRow, TOp> ProjectIncremental(
+        LiveJournal journal,
+        IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> patches)
+    {
+        if (!_exact)
         {
-            if (_byId.TryGetValue(row.Id, out var cached) && string.Equals(cached.Hash, row.Hash, StringComparison.Ordinal))
+            return ProjectFull(journal.Rows(), true, patches);
+        }
+        var order = journal.Order;
+        var touched = journal.Touched;
+        if (touched.Count == 0 && order.Count == _published.Length)
+        {
+            return new LiveProjected<TRow, TOp>(_items, _byId, [], null);
+        }
+        string? repositioned = null;
+        foreach (var (id, touch) in touched)
+        {
+            if (touch.Existed && touch.Repositioned && journal.Contains(id))
+            {
+                if (repositioned is not null)
+                {
+                    return ProjectFull(journal.Rows(), true, patches);
+                }
+                repositioned = id;
+            }
+        }
+        var epoch = journal.Epoch;
+        var stamp = _stamp;
+        var rows = new LiveRow<TRow>[order.Count];
+        List<int>? changed = null;
+        List<int>? converted = null;
+        var repositionedAt = -1;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var slot = order[i];
+            var value = slot.ProjectedStamp == stamp && string.Equals(slot.ProjectedHash, slot.Hash, StringComparison.Ordinal)
+                ? slot.Projected as TRow
+                : null;
+            if (value is null)
+            {
+                if (!Reusable(slot, epoch, touched) || !_index.TryGetValue(slot.Id, out value))
+                {
+                    if (convert(slot.Document).Row is not { } fresh)
+                    {
+                        return ProjectFull(journal.Rows(), true, patches);
+                    }
+                    value = fresh;
+                    (converted ??= []).Add(i);
+                }
+                slot.Projected = value;
+                slot.ProjectedHash = slot.Hash;
+                slot.ProjectedStamp = stamp;
+            }
+            rows[i] = new LiveRow<TRow>(slot.Id, slot.Hash, value);
+            if (slot.Epoch == epoch)
+            {
+                (changed ??= new List<int>(touched.Count)).Add(i);
+                if (repositioned is not null && string.Equals(slot.Id, repositioned, StringComparison.Ordinal))
+                {
+                    repositionedAt = i;
+                }
+            }
+        }
+        var moved = repositionedAt < 0 ? -1 : MovedPosition(journal, repositionedAt);
+        if (moved >= 0 && order[moved].Epoch != epoch)
+        {
+            changed ??= [];
+            changed.Insert(~changed.BinarySearch(moved), moved);
+        }
+        var ops = new List<TOp>(touched.Count + 1);
+        ImmutableDictionary<string, TRow>.Builder? index = null;
+        AppendRemoved(journal, ops, ref index);
+        if (changed is not null)
+        {
+            foreach (var i in changed)
+            {
+                var slot = order[i];
+                var row = rows[i].Row;
+                var afterId = i == 0 ? null : order[i - 1].Id;
+                touched.TryGetValue(slot.Id, out var touch);
+                if (touch is { Existed: false })
+                {
+                    ops.Add(factory.Inserted(slot.Id, afterId, row));
+                    continue;
+                }
+                if (i == moved)
+                {
+                    ops.Add(factory.Moved(slot.Id, afterId));
+                }
+                if (touch is not null && !string.Equals(touch.HashBefore, slot.Hash, StringComparison.Ordinal))
+                {
+                    ops.Add(factory.Updated(slot.Id, row, patches.TryGetValue(slot.Id, out var rowPatches) ? rowPatches : NoPatches));
+                }
+            }
+        }
+        if (converted is not null)
+        {
+            index ??= _index.ToBuilder();
+            foreach (var i in converted)
+            {
+                index[rows[i].Id] = rows[i].Row;
+            }
+        }
+        return Commit(rows, index?.ToImmutable() ?? _index, null, ops, null, exact: true);
+    }
+
+    private static bool Reusable(LiveSlot slot, long epoch, IReadOnlyDictionary<string, LiveTouch> touched) =>
+        slot.Epoch != epoch
+        || (touched.TryGetValue(slot.Id, out var touch) && touch.Existed && string.Equals(touch.HashBefore, slot.Hash, StringComparison.Ordinal));
+
+    private static bool Retained(IReadOnlyDictionary<string, LiveTouch> touched, string id) =>
+        !touched.TryGetValue(id, out var touch) || touch.Existed;
+
+    private void AppendRemoved(LiveJournal journal, List<TOp> ops, ref ImmutableDictionary<string, TRow>.Builder? index)
+    {
+        List<KeyValuePair<int, string>>? removed = null;
+        foreach (var (id, touch) in journal.Touched)
+        {
+            if (touch.Existed && !journal.Contains(id))
+            {
+                (removed ??= []).Add(new KeyValuePair<int, string>(PreviousIndex(id), id));
+            }
+        }
+        if (removed is null)
+        {
+            return;
+        }
+        if (removed.Count > 1)
+        {
+            removed.Sort(static (left, right) => left.Key.CompareTo(right.Key));
+        }
+        index ??= _index.ToBuilder();
+        foreach (var (_, id) in removed)
+        {
+            index.Remove(id);
+            ops.Add(factory.Removed(id));
+        }
+    }
+
+    private int MovedPosition(LiveJournal journal, int position)
+    {
+        var order = journal.Order;
+        var touched = journal.Touched;
+        string? current = null;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (Retained(touched, order[i].Id))
+            {
+                current = order[i].Id;
+                break;
+            }
+        }
+        var previous = PreviousIndex(order[position].Id);
+        if (previous == int.MaxValue)
+        {
+            return position;
+        }
+        string? before = null;
+        for (var i = previous - 1; i >= 0; i--)
+        {
+            if (journal.Contains(_published[i].Id))
+            {
+                before = _published[i].Id;
+                break;
+            }
+        }
+        if (string.Equals(before, current, StringComparison.Ordinal))
+        {
+            return -1;
+        }
+        if (before is null)
+        {
+            return position;
+        }
+        for (var i = position + 1; i < order.Count; i++)
+        {
+            if (Retained(touched, order[i].Id))
+            {
+                return string.Equals(order[i].Id, before, StringComparison.Ordinal) ? i : position;
+            }
+        }
+        return position;
+    }
+
+    private int PreviousIndex(string id)
+    {
+        for (var i = 0; i < _published.Length; i++)
+        {
+            if (string.Equals(_published[i].Id, id, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+        return int.MaxValue;
+    }
+
+    private LiveProjected<TRow, TOp> ProjectFull(
+        IReadOnlyList<LiveRow<StoredDocument>> source,
+        bool exact,
+        IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> patches)
+    {
+        var cache = new Dictionary<string, LiveRow<TRow>>(_published.Length, StringComparer.Ordinal);
+        foreach (var row in _published)
+        {
+            cache[row.Id] = row;
+        }
+        var rows = new List<LiveRow<TRow>>(source.Count);
+        string? conversionError = null;
+        foreach (var row in source)
+        {
+            if (cache.TryGetValue(row.Id, out var cached) && string.Equals(cached.Hash, row.Hash, StringComparison.Ordinal))
             {
                 rows.Add(cached);
-                byId[row.Id] = cached;
                 continue;
             }
             var converted = convert(row.Row);
             if (converted.Row is { } value)
             {
-                var projected = new LiveRow<TRow>(row.Id, row.Hash, value);
-                rows.Add(projected);
-                byId[row.Id] = projected;
+                rows.Add(new LiveRow<TRow>(row.Id, row.Hash, value));
             }
             else
             {
                 conversionError ??= converted.Error;
             }
         }
-        var ops = LiveDiff.Compute(_rows, rows, snapshot.Patches, factory);
-        _rows = rows;
-        _byId = byId;
-        var items = new TRow[rows.Count];
-        var index = new Dictionary<string, TRow>(rows.Count, StringComparer.Ordinal);
-        for (var i = 0; i < rows.Count; i++)
+        var ops = LiveDiff.Compute(_published, rows, patches, factory);
+        var index = EmptyIndex.ToBuilder();
+        foreach (var row in rows)
         {
-            items[i] = rows[i].Row;
-            index[rows[i].Id] = rows[i].Row;
+            index[row.Id] = row.Row;
         }
-        return new LiveProjected<TRow, TOp>(items, index, ops, conversionError);
+        _stamp = LiveProjectionStamp.Next();
+        LiveRow<TRow>[] published = [.. rows];
+        var unique = index.Count == published.Length;
+        return Commit(
+            published,
+            index.ToImmutable(),
+            unique ? null : Ordered(published),
+            ops,
+            conversionError,
+            exact && unique && conversionError is null);
+    }
+
+    private static Dictionary<string, TRow> Ordered(LiveRow<TRow>[] rows)
+    {
+        var byId = new Dictionary<string, TRow>(rows.Length, StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            byId[row.Id] = row.Row;
+        }
+        return byId;
+    }
+
+    private LiveProjected<TRow, TOp> Commit(
+        LiveRow<TRow>[] rows,
+        ImmutableDictionary<string, TRow> index,
+        IReadOnlyDictionary<string, TRow>? byId,
+        IReadOnlyList<TOp> ops,
+        string? conversionError,
+        bool exact)
+    {
+        _published = rows;
+        _items = rows.Length == 0 ? LiveItems<TRow>.Empty : new LiveItems<TRow>(rows);
+        _index = index;
+        _byId = byId ?? new LiveById<TRow>(rows, index);
+        _exact = exact;
+        return new LiveProjected<TRow, TOp>(_items, _byId, ops, conversionError);
     }
 }
 

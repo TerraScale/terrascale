@@ -59,3 +59,4 @@ export {
   type LiveWireSetOp,
   type LiveWireUnsetOp,
 } from './wire.js';
+export * from './cache.js';

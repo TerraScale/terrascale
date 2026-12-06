@@ -13,7 +13,8 @@
     "webhooks",
     "live",
     "signals",
-    "react"
+    "react",
+    "nextjs"
   ],
   "homepage": "https://terrascale.tech/docs/sdk-typescript",
   "repository": {
@@ -59,7 +60,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.json",
+    "build": "bun scripts/build.ts",
+    "build:tsc": "tsc -p tsconfig.json",
+    "test": "bun test",
     "prepack": "npm run build"
   },
   "peerDependencies": {

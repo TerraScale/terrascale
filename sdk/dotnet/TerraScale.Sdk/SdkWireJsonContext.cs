@@ -143,7 +143,7 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(FilterNode))]
 [JsonSerializable(typeof(SortSpec))]
 [JsonSerializable(typeof(IncludeSpec))]
-[JsonSerializable(typeof(QueryRequest))]
+[JsonSerializable(typeof(QueryRequest), TypeInfoPropertyName = "GeneratedQueryRequest")]
 [JsonSerializable(typeof(AggregateMetric))]
 [JsonSerializable(typeof(AggregateRequest))]
 [JsonSerializable(typeof(SearchRequest))]

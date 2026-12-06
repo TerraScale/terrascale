@@ -103,6 +103,7 @@ export type KnownErrorCode =
   | 'idle_timeout'
   | 'stream_ended'
   | 'invalid_event_stream'
+  | 'event_too_large'
   | 'signature_missing'
   | 'signature_malformed'
   | 'signature_expired'
@@ -119,6 +120,7 @@ export type KnownErrorCode =
   | 'invalid_request'
   | 'invalid_document'
   | 'invalid_json'
+  | 'empty_response'
   | 'delivery_in_progress'
   | 'user_not_found'
   | 'server_shutting_down';
@@ -167,6 +169,22 @@ export function mapResult<T, U>(result: SdkResult<T>, map: (data: T) => U): SdkR
 
 export function flatMapResult<T, U>(result: SdkResult<T>, map: (data: T) => SdkResult<U>): SdkResult<U> {
   return result.ok ? map(result.data) : result;
+}
+
+export function isOk<T>(result: SdkResult<T>): result is SdkSuccess<T> {
+  return result.ok;
+}
+
+export function isErr<T>(result: SdkResult<T>): result is SdkFailure {
+  return !result.ok;
+}
+
+export function matchResult<T, R>(result: SdkResult<T>, onOk: (data: T) => R, onErr: (error: SdkError) => R): R {
+  return result.ok ? onOk(result.data) : onErr(result.error);
+}
+
+export function unwrapOr<T>(result: SdkResult<T>, fallback: T): T {
+  return result.ok ? result.data : fallback;
 }
 
 export function categorize(kind: SdkErrorKind, status: number | null): SdkErrorCategory {

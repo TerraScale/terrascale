@@ -13,6 +13,8 @@ internal readonly union TypedDocumentRead<T>(TypedDocument<T>, InvalidTypedDocum
 
 internal readonly union TypedPageRead<T>(TypedQueryPage<T>, InvalidTypedDocument, EmptyTypedBody);
 
+internal readonly union TypedBulkRead<T>(TypedBulkInsertResponse<T>, InvalidTypedDocument, EmptyTypedBody);
+
 internal static class TypedDocumentReader
 {
     internal const string NullDataDetail = "Document data deserialized to null.";
@@ -56,30 +58,9 @@ internal static class TypedDocumentReader
         {
             if (reader.ValueTextEquals("items"u8))
             {
-                Advance(ref reader);
-                if (reader.TokenType == JsonTokenType.Null)
+                if (ReadItems(ref reader, utf8, typeInfo, codec, out items) is { } invalid)
                 {
-                    items = [];
-                    continue;
-                }
-                Expect(ref reader, JsonTokenType.StartArray);
-                items = [];
-                while (Advance(ref reader) != JsonTokenType.EndArray)
-                {
-                    if (reader.TokenType == JsonTokenType.Null)
-                    {
-                        throw new JsonException("The query response contained a null document.");
-                    }
-                    switch (ReadEntry(ref reader, utf8, typeInfo, codec))
-                    {
-                        case TypedDocument<T> document:
-                            items.Add(document);
-                            break;
-                        case InvalidTypedDocument invalid:
-                            return invalid;
-                        case EmptyTypedBody:
-                            throw new JsonException("The query response contained a null document.");
-                    }
+                    return invalid;
                 }
             }
             else if (reader.ValueTextEquals("total"u8))
@@ -104,6 +85,42 @@ internal static class TypedDocumentReader
             }
         }
         return new TypedQueryPage<T>(items ?? [], total, limit, offset) { NextCursor = nextCursor };
+    }
+
+    public static TypedBulkRead<T> ReadBulkInsert<T>(
+        ReadOnlySpan<byte> utf8,
+        JsonTypeInfo<T> typeInfo,
+        ITerraScaleDocumentCodec<T>? codec)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        var reader = new Utf8JsonReader(utf8);
+        reader.Read();
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return new EmptyTypedBody();
+        }
+        Expect(ref reader, JsonTokenType.StartObject);
+        List<TypedDocument<T>>? items = null;
+        var count = 0;
+        while (NextProperty(ref reader))
+        {
+            if (reader.ValueTextEquals("items"u8))
+            {
+                if (ReadItems(ref reader, utf8, typeInfo, codec, out items) is { } invalid)
+                {
+                    return invalid;
+                }
+            }
+            else if (reader.ValueTextEquals("count"u8))
+            {
+                count = Advance(ref reader) == JsonTokenType.Null ? 0 : checked((int)ReadInt64(ref reader));
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+        return new TypedBulkInsertResponse<T>(items ?? [], count);
     }
 
     public static T? ReadValue<T>(ReadOnlySpan<byte> utf8, JsonTypeInfo<T> typeInfo, ITerraScaleDocumentCodec<T>? codec)
@@ -252,6 +269,39 @@ internal static class TypedDocumentReader
             return new InvalidTypedDocument(id, NullDataDetail);
         }
         return new TypedDocument<T>(id, createdAt, updatedAt, value, new LazyJsonObjectDictionary(raw.ToArray()));
+    }
+
+    private static InvalidTypedDocument? ReadItems<T>(
+        ref Utf8JsonReader reader,
+        ReadOnlySpan<byte> utf8,
+        JsonTypeInfo<T> typeInfo,
+        ITerraScaleDocumentCodec<T>? codec,
+        out List<TypedDocument<T>> items)
+    {
+        items = [];
+        if (Advance(ref reader) == JsonTokenType.Null)
+        {
+            return null;
+        }
+        Expect(ref reader, JsonTokenType.StartArray);
+        while (Advance(ref reader) != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                throw new JsonException("The query response contained a null document.");
+            }
+            switch (ReadEntry(ref reader, utf8, typeInfo, codec))
+            {
+                case TypedDocument<T> document:
+                    items.Add(document);
+                    break;
+                case InvalidTypedDocument invalid:
+                    return invalid;
+                case EmptyTypedBody:
+                    throw new JsonException("The query response contained a null document.");
+            }
+        }
+        return null;
     }
 
     private static bool NextProperty(ref Utf8JsonReader reader)
