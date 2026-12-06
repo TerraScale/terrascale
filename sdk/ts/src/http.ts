@@ -309,6 +309,10 @@ export function pathOf(...segments: readonly string[]): RequestPath {
   return `/${encoded.join('/')}`;
 }
 
+export function scopedPath(projectId: string | undefined, ...rest: readonly string[]): RequestPath {
+  return projectId === undefined || projectId === '' ? pathOf(...rest) : pathOf('projects', projectId, ...rest);
+}
+
 export function keyPath(key: string): RequestPath {
   const trimmed = key.replace(/^\/+/, '');
   if (trimmed === '') {

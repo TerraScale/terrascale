@@ -1,9 +1,23 @@
-import { sortDirectionToWire, type ComparisonOperator, type SortDirection } from './enums.js';
+import {
+  aggregateFunctionToWire,
+  sortDirectionToWire,
+  type AggregateFunction,
+  type ComparisonOperator,
+  type SortDirection,
+} from './enums.js';
 import { combine, comparison, resolveFilter, type FilterInput, type FilterValue } from './filter.js';
 import type { RequestOptions } from './http.js';
 import { ok, type SdkResult } from './result.js';
 import type { CollectionShape } from './schema.js';
-import type { FilterNode, IncludeSpec, QueryRequest, QueryResponse, SortSpec, StoredDocument } from './types.js';
+import type {
+  AggregateRequest,
+  FilterNode,
+  IncludeSpec,
+  QueryRequest,
+  QueryResponse,
+  SortSpec,
+  StoredDocument,
+} from './types.js';
 
 export type SortInput = string | { readonly field: string; readonly direction?: SortDirection };
 
@@ -73,9 +87,56 @@ const EMPTY_STATE: QueryState = {
 };
 
 export function toSortSpec(input: SortInput): SortSpec {
-  return typeof input === 'string'
-    ? { field: input, direction: 'Asc' }
-    : { field: input.field, direction: sortDirectionToWire[input.direction ?? 'asc'] };
+  if (typeof input !== 'string') {
+    return { field: input.field, direction: sortDirectionToWire[input.direction ?? 'asc'] };
+  }
+  const text = input.trim();
+  if (text.startsWith('-')) {
+    return { field: text.slice(1), direction: 'Desc' };
+  }
+  return { field: text.startsWith('+') ? text.slice(1) : text, direction: 'Asc' };
+}
+
+export function toSortSpecs(input: SortInput | readonly SortInput[] | undefined): SortSpec[] | undefined {
+  if (input === undefined) {
+    return undefined;
+  }
+  const list: readonly SortInput[] = typeof input === 'string' || !Array.isArray(input) ? [input as SortInput] : input;
+  return list.map(toSortSpec);
+}
+
+export function toSortShorthand(spec: SortSpec): string {
+  return spec.direction === 'Desc' ? `-${spec.field}` : spec.field;
+}
+
+export interface AggregateMetricInput<TField extends string = string, TAs extends string = string> {
+  readonly as: TAs;
+  readonly function: AggregateFunction;
+  readonly field?: TField;
+}
+
+export interface AggregateInput<TField extends string = string, TGroup extends string = string, TAs extends string = string> {
+  readonly where?: FilterInput<TField>;
+  readonly groupBy?: readonly TGroup[];
+  readonly metrics?: readonly AggregateMetricInput<TField, TAs>[];
+}
+
+export function toAggregateRequest<TField extends string, TGroup extends string, TAs extends string>(
+  input: AggregateInput<TField, TGroup, TAs>,
+): AggregateRequest {
+  return {
+    ...(input.where === undefined ? {} : { where: resolveFilter(input.where) }),
+    ...(input.groupBy === undefined ? {} : { groupBy: [...input.groupBy] }),
+    ...(input.metrics === undefined
+      ? {}
+      : {
+        metrics: input.metrics.map((metric) => ({
+          as: metric.as,
+          function: aggregateFunctionToWire[metric.function],
+          ...(metric.field === undefined ? {} : { field: metric.field }),
+        })),
+      }),
+  };
 }
 
 export function toIncludeSpec(input: IncludeInput): IncludeSpec {

@@ -1,0 +1,111 @@
+import type { FilterInput } from '../filter.js';
+import {
+  toIncludeSpec,
+  type AggregateInput,
+  type IncludeInput,
+  type QueryBuilder,
+  type SortInput,
+} from '../query.js';
+import { createSdkError, fail, type SdkError, type SdkFailure } from '../result.js';
+import type { CollectionShape } from '../schema.js';
+import type { LiveQueryInput, LiveWireError } from './wire.js';
+
+export interface LiveSessionOptions {
+  readonly signal?: AbortSignal;
+  readonly headers?: HeadersInit;
+  readonly debounceMs?: number;
+  readonly reconnectDelayMs?: number;
+  readonly maxReconnectDelayMs?: number;
+  readonly maxReconnectAttempts?: number;
+  readonly idleTimeoutMs?: number | null;
+  readonly verifyDigests?: boolean;
+  readonly settleTimeoutMs?: number;
+}
+
+export interface LiveNameOptions {
+  readonly name?: string;
+}
+
+export interface LiveQueryOptions<TField extends string = string, TRelation extends string = string> extends LiveNameOptions {
+  readonly where?: FilterInput<TField, TRelation>;
+  readonly sort?: SortInput | readonly SortInput[];
+  readonly include?: readonly IncludeInput[];
+  readonly select?: readonly TField[];
+  readonly limit?: number;
+  readonly total?: boolean;
+}
+
+export type LiveQueryConfigure<TShape extends CollectionShape, TIncluded extends object = {}> = (
+  query: QueryBuilder<TShape>,
+) => QueryBuilder<TShape, TIncluded>;
+
+export type LiveQueryArg<TShape extends CollectionShape, TIncluded extends object = {}> =
+  | LiveQueryOptions<TShape['field'], TShape['relation']>
+  | LiveQueryConfigure<TShape, TIncluded>;
+
+export interface LiveDocOptions<TField extends string = string> extends LiveNameOptions {
+  readonly include?: readonly IncludeInput[];
+  readonly select?: readonly TField[];
+}
+
+export interface LiveSearchOptions<TField extends string = string, TRelation extends string = string> extends LiveNameOptions {
+  readonly where?: FilterInput<TField, TRelation>;
+  readonly limit?: number;
+  readonly include?: readonly IncludeInput[];
+  readonly select?: readonly TField[];
+}
+
+export type LiveAggregateOptions<TField extends string = string, TGroup extends string = string, TAs extends string = string> =
+  AggregateInput<TField, TGroup, TAs> & LiveNameOptions;
+
+export type Target = string | { readonly name: string };
+
+export const MAX_BACKOFF_MS = 30_000;
+
+export const DEFAULT_DEBOUNCE_MS = 16;
+
+export function targetName(target: Target): string {
+  return typeof target === 'string' ? target : target.name;
+}
+
+export function nonNegative(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+export function invalidInput(message: string): SdkError {
+  return createSdkError('invalid', 'validation_error', message);
+}
+
+export function wireError(error: LiveWireError): SdkError {
+  return createSdkError('http', error.code, error.message, null, error);
+}
+
+export function rejectExecution(): Promise<SdkFailure> {
+  return Promise.resolve(fail(invalidInput('Live query builders describe a live query and cannot be run directly.')));
+}
+
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function withIncludes(include: readonly IncludeInput[] | undefined): Pick<LiveQueryInput, 'include'> {
+  return include === undefined || include.length === 0 ? {} : { include: include.map(toIncludeSpec) };
+}
+
+export function withSelect(select: readonly string[] | undefined): Pick<LiveQueryInput, 'select'> {
+  return select === undefined || select.length === 0 ? {} : { select: [...select] };
+}

@@ -1,7 +1,7 @@
 import {
   joinPath,
   keyPath,
-  pathOf,
+  scopedPath,
   unwrapItems,
   type OpenResponse,
   type RequestOptions,
@@ -199,9 +199,9 @@ export class FilesClient {
   readonly projectId: string;
   readonly #transport: Transport;
 
-  constructor(transport: Transport, projectId: string) {
+  constructor(transport: Transport, projectId?: string) {
     this.#transport = transport;
-    this.projectId = projectId;
+    this.projectId = projectId ?? '';
   }
 
   bucket(name: string): BucketHandle {
@@ -296,7 +296,7 @@ export class FilesClient {
   }
 
   #bucketsPath(...rest: readonly string[]): RequestPath {
-    return pathOf('projects', this.projectId, 'buckets', ...rest);
+    return scopedPath(this.projectId, 'buckets', ...rest);
   }
 
   #objectPath(bucket: string, key: string): RequestPath {

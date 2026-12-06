@@ -10,7 +10,10 @@
     "sdk",
     "typescript",
     "realtime",
-    "webhooks"
+    "webhooks",
+    "live",
+    "signals",
+    "react"
   ],
   "homepage": "https://terrascale.tech",
   "repository": {
@@ -29,6 +32,16 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./signals": {
+      "types": "./dist/signals.d.ts",
+      "import": "./dist/signals.js",
+      "default": "./dist/signals.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js",
+      "default": "./dist/react.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -44,6 +57,14 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "typescript": "^5.8.0"

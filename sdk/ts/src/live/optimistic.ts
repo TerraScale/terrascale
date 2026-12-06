@@ -1,0 +1,450 @@
+import { BOOKMARK_HEADER, describe, parseBookmark, type CallSpec, type ParsedBookmark, type RequestOptions, type RequestPath, type Transport } from '../http.js';
+import { createSdkError, fail, ok, type SdkError, type SdkResult } from '../result.js';
+import type { DeletedResponse, StoredDocument } from '../types.js';
+import type { LiveQueryHandle, LiveRow, LiveStore, OverlayMemo, OverlayResult, OverlaySource } from './store.js';
+import { copyRecord, defineOwn, isPlainRecord, vectorCovers, type LiveWatermark } from './wire.js';
+
+export const DEFAULT_SETTLE_TIMEOUT_MS = 30_000;
+
+export type LiveMutationKind = 'insert' | 'update' | 'delete';
+
+export type LiveMutationStatus = 'pending' | 'written' | 'stale' | 'settled' | 'failed';
+
+export type InsertPosition = 'start' | 'end' | ((items: readonly LiveRow<unknown>[]) => number);
+
+export type LiveCollectionRef = string | { readonly name: string };
+
+export interface LiveMutation<T> {
+  readonly id: string;
+  readonly kind: LiveMutationKind;
+  readonly collection: string;
+  readonly status: LiveMutationStatus;
+  readonly bookmark: string | null;
+  readonly written: Promise<SdkResult<T>>;
+  readonly settled: Promise<SdkResult<T>>;
+}
+
+export interface LiveInsertOptions extends RequestOptions {
+  readonly id?: string;
+  readonly into?: readonly LiveQueryHandle<unknown>[];
+  readonly at?: InsertPosition;
+}
+
+export interface LiveUpdateOptions extends RequestOptions {
+  readonly unset?: readonly string[];
+}
+
+export interface LiveMutations {
+  insert<T extends object = Record<string, unknown>>(
+    collection: LiveCollectionRef,
+    data: T,
+    options?: LiveInsertOptions,
+  ): LiveMutation<StoredDocument<T>>;
+  update<T extends object = Record<string, unknown>>(
+    collection: LiveCollectionRef,
+    id: string,
+    patch: Partial<T>,
+    options?: LiveUpdateOptions,
+  ): LiveMutation<StoredDocument<T>>;
+  delete(collection: LiveCollectionRef, id: string, options?: RequestOptions): LiveMutation<DeletedResponse>;
+}
+
+export interface OptimisticHost {
+  readonly transport: Transport;
+  readonly settleTimeoutMs: number;
+  path(...rest: readonly string[]): RequestPath;
+  watches(collection: string): boolean;
+  watermark(): LiveWatermark | null;
+  refresh(collections: ReadonlySet<string>): void;
+}
+
+export interface WriteOutcome<T> {
+  readonly result: SdkResult<T>;
+  readonly bookmark: string | null;
+}
+
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+let lastTime = -1;
+const lastRandom = new Uint8Array(16);
+
+export function ulid(now: number = Date.now()): string {
+  const time = Math.max(0, Math.floor(now));
+  if (time === lastTime) {
+    let index = 15;
+    while (index >= 0 && lastRandom[index] === 31) {
+      lastRandom[index] = 0;
+      index--;
+    }
+    if (index >= 0) {
+      lastRandom[index] = (lastRandom[index] ?? 0) + 1;
+    }
+  } else {
+    lastTime = time;
+    globalThis.crypto.getRandomValues(lastRandom);
+    for (let index = 0; index < 16; index++) {
+      lastRandom[index] = (lastRandom[index] ?? 0) & 31;
+    }
+  }
+  let prefix = '';
+  let remaining = time;
+  for (let index = 0; index < 10; index++) {
+    prefix = CROCKFORD.charAt(remaining % 32) + prefix;
+    remaining = Math.floor(remaining / 32);
+  }
+  let suffix = '';
+  for (const digit of lastRandom) {
+    suffix += CROCKFORD.charAt(digit);
+  }
+  return prefix + suffix;
+}
+
+export async function writeWithBookmark<T>(transport: Transport, spec: CallSpec): Promise<WriteOutcome<T>> {
+  const opened = await transport.stream({ ...spec, accept: 'application/json' });
+  if (!opened.ok) {
+    return { result: opened, bookmark: null };
+  }
+  const { response, release, classify } = opened.data;
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (cause) {
+    release();
+    return { result: fail(classify(cause)), bookmark: null };
+  }
+  release();
+  const bookmark = response.headers.get(BOOKMARK_HEADER);
+  try {
+    return { result: ok(JSON.parse(text) as T), bookmark };
+  } catch (cause) {
+    const error = createSdkError('parse', 'parse_error', `Failed to parse JSON response: ${describe(cause)}`, response.status, cause);
+    return { result: fail(error), bookmark };
+  }
+}
+
+function collectionName(ref: LiveCollectionRef): string {
+  return typeof ref === 'string' ? ref : ref.name;
+}
+
+function mergeData(data: unknown, patch: Readonly<Record<string, unknown>>, unset: readonly string[]): Record<string, unknown> {
+  const next = isPlainRecord(data) ? copyRecord(data) : {};
+  for (const key of Object.keys(patch)) {
+    const value = patch[key];
+    if (value !== undefined) {
+      defineOwn(next, key, value);
+    }
+  }
+  for (const key of unset) {
+    if (Object.hasOwn(next, key)) {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
+function sameList(left: readonly object[], right: readonly object[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
+class PendingMutation<T> implements LiveMutation<T> {
+  readonly id: string;
+  readonly kind: LiveMutationKind;
+  readonly collection: string;
+  readonly written: Promise<SdkResult<T>>;
+  readonly settled: Promise<SdkResult<T>>;
+  readonly patch: Readonly<Record<string, unknown>>;
+  readonly unset: readonly string[];
+  readonly row: LiveRow<unknown> | null;
+  readonly into: ReadonlySet<object>;
+  readonly at: InsertPosition;
+  status: LiveMutationStatus = 'pending';
+  bookmark: string | null = null;
+  parsed: ParsedBookmark | null = null;
+  result: SdkResult<T> | null = null;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  #resolveWritten!: (result: SdkResult<T>) => void;
+  #resolveSettled!: (result: SdkResult<T>) => void;
+
+  constructor(
+    kind: LiveMutationKind,
+    collection: string,
+    id: string,
+    extra: {
+      readonly patch?: Readonly<Record<string, unknown>>;
+      readonly unset?: readonly string[];
+      readonly row?: LiveRow<unknown>;
+      readonly into?: readonly object[];
+      readonly at?: InsertPosition;
+    },
+  ) {
+    this.kind = kind;
+    this.collection = collection;
+    this.id = id;
+    this.patch = extra.patch ?? {};
+    this.unset = extra.unset ?? [];
+    this.row = extra.row ?? null;
+    this.into = new Set(extra.into ?? []);
+    this.at = extra.at ?? 'start';
+    this.written = new Promise((resolve) => {
+      this.#resolveWritten = resolve;
+    });
+    this.settled = new Promise((resolve) => {
+      this.#resolveSettled = resolve;
+    });
+  }
+
+  resolveWritten(result: SdkResult<T>): void {
+    this.#resolveWritten(result);
+  }
+
+  finish(status: 'settled' | 'failed', result: SdkResult<T>): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    this.status = status;
+    this.#resolveSettled(result);
+  }
+}
+
+type AnyMutation = PendingMutation<unknown>;
+
+export class OptimisticLayer implements OverlaySource, LiveMutations {
+  readonly #host: OptimisticHost;
+  #pending: AnyMutation[] = [];
+  #closed = false;
+
+  constructor(host: OptimisticHost) {
+    this.#host = host;
+  }
+
+  get size(): number {
+    return this.#pending.length;
+  }
+
+  insert<T extends object = Record<string, unknown>>(
+    collection: LiveCollectionRef,
+    data: T,
+    options?: LiveInsertOptions,
+  ): LiveMutation<StoredDocument<T>> {
+    const name = collectionName(collection);
+    const id = options?.id ?? ulid();
+    const now = new Date().toISOString();
+    const body = isPlainRecord(data) ? copyRecord(data, 'id') : {};
+    const row: LiveRow<unknown> = { id, createdAt: now, updatedAt: now, data: body, pending: true };
+    const mutation = new PendingMutation<StoredDocument<T>>('insert', name, id, {
+      row,
+      into: options?.into ?? [],
+      at: options?.at ?? 'start',
+    });
+    const payload = copyRecord(body);
+    defineOwn(payload, 'id', id);
+    return this.#start(mutation, { method: 'POST', path: this.#host.path('collections', name, 'documents'), json: payload, options });
+  }
+
+  update<T extends object = Record<string, unknown>>(
+    collection: LiveCollectionRef,
+    id: string,
+    patch: Partial<T>,
+    options?: LiveUpdateOptions,
+  ): LiveMutation<StoredDocument<T>> {
+    const name = collectionName(collection);
+    const changes = isPlainRecord(patch) ? copyRecord(patch) : {};
+    const unset = options?.unset ?? [];
+    const mutation = new PendingMutation<StoredDocument<T>>('update', name, id, { patch: changes, unset });
+    const payload = copyRecord(changes);
+    if (unset.length > 0) {
+      defineOwn(payload, '$unset', [...unset]);
+    }
+    return this.#start(mutation, {
+      method: 'PATCH',
+      path: this.#host.path('collections', name, 'documents', id),
+      json: payload,
+      options,
+    });
+  }
+
+  delete(collection: LiveCollectionRef, id: string, options?: RequestOptions): LiveMutation<DeletedResponse> {
+    const name = collectionName(collection);
+    const mutation = new PendingMutation<DeletedResponse>('delete', name, id, {});
+    return this.#start(mutation, { method: 'DELETE', path: this.#host.path('collections', name, 'documents', id), options });
+  }
+
+  fold<T, K extends string>(store: LiveStore<T, K>, server: readonly LiveRow<T>[]): OverlayResult<T> {
+    const relevant = this.#pending.filter(
+      (mutation) => mutation.collection === store.collection && (mutation.kind !== 'insert' || mutation.into.has(store)),
+    );
+    if (relevant.length === 0 || store.kind === 'aggregate') {
+      store.memo.clear();
+      return { items: server, pending: false };
+    }
+    const byId = new Map<string, AnyMutation[]>();
+    for (const mutation of relevant) {
+      const list = byId.get(mutation.id);
+      if (list === undefined) {
+        byId.set(mutation.id, [mutation]);
+      } else {
+        list.push(mutation);
+      }
+    }
+    const items: LiveRow<T>[] = [];
+    const used = new Set<string>();
+    let touched = false;
+    for (const row of server) {
+      const mutations = byId.get(row.id);
+      if (mutations === undefined) {
+        items.push(row);
+        continue;
+      }
+      used.add(row.id);
+      const next = this.#patched(store, row, mutations);
+      touched ||= next !== row;
+      if (next !== null) {
+        items.push(next);
+      }
+    }
+    for (const [id, mutations] of byId) {
+      const first = mutations[0];
+      if (used.has(id) || first === undefined || first.kind !== 'insert') {
+        continue;
+      }
+      used.add(id);
+      const next = this.#patched(store, undefined, mutations);
+      if (next === null) {
+        continue;
+      }
+      touched = true;
+      items.splice(this.#position(first.at, items), 0, next);
+    }
+    for (const id of [...store.memo.keys()]) {
+      if (!used.has(id)) {
+        store.memo.delete(id);
+      }
+    }
+    return { items: touched ? items : server, pending: touched };
+  }
+
+  observe(watermark: LiveWatermark): ReadonlySet<string> {
+    const settled = new Set<string>();
+    for (const mutation of [...this.#pending]) {
+      if (mutation.result !== null && mutation.result.ok && this.#covered(mutation, watermark)) {
+        this.#remove(mutation);
+        mutation.finish('settled', mutation.result);
+        settled.add(mutation.collection);
+      }
+    }
+    return settled;
+  }
+
+  close(error: SdkError): void {
+    if (this.#closed) {
+      return;
+    }
+    this.#closed = true;
+    const pending = this.#pending;
+    this.#pending = [];
+    for (const mutation of pending) {
+      mutation.finish('failed', fail(error));
+    }
+  }
+
+  #start<T>(mutation: PendingMutation<T>, spec: CallSpec): LiveMutation<T> {
+    if (this.#closed) {
+      const result = fail(createSdkError('aborted', 'aborted', 'The live session is closed.'));
+      mutation.resolveWritten(result);
+      mutation.finish('failed', result);
+      return mutation;
+    }
+    const tracked = mutation as unknown as AnyMutation;
+    this.#pending.push(tracked);
+    this.#host.refresh(new Set([mutation.collection]));
+    mutation.timer = setTimeout(() => {
+      mutation.timer = undefined;
+      if (mutation.status === 'pending' || mutation.status === 'written') {
+        mutation.status = 'stale';
+      }
+    }, this.#host.settleTimeoutMs);
+    const timer = mutation.timer as { unref?: () => void };
+    timer.unref?.();
+    void writeWithBookmark<T>(this.#host.transport, spec).then((outcome) => this.#written(mutation, outcome));
+    return mutation;
+  }
+
+  #written<T>(mutation: PendingMutation<T>, outcome: WriteOutcome<T>): void {
+    mutation.result = outcome.result;
+    mutation.bookmark = outcome.bookmark;
+    mutation.parsed = parseBookmark(outcome.bookmark);
+    mutation.resolveWritten(outcome.result);
+    if (mutation.status === 'failed' || mutation.status === 'settled') {
+      return;
+    }
+    const tracked = mutation as unknown as AnyMutation;
+    if (!outcome.result.ok) {
+      this.#remove(tracked);
+      mutation.finish('failed', outcome.result);
+      this.#host.refresh(new Set([mutation.collection]));
+      return;
+    }
+    if (mutation.status === 'pending') {
+      mutation.status = 'written';
+    }
+    const watermark = this.#host.watermark();
+    const covered = mutation.parsed !== null && watermark !== null && this.#covered(tracked, watermark);
+    if (covered || !this.#host.watches(mutation.collection)) {
+      this.#remove(tracked);
+      mutation.finish('settled', outcome.result);
+      this.#host.refresh(new Set([mutation.collection]));
+    }
+  }
+
+  #covered(mutation: AnyMutation, watermark: LiveWatermark): boolean {
+    const parsed = mutation.parsed;
+    return parsed === null || vectorCovers(watermark, parsed.originNode, parsed.seq);
+  }
+
+  #remove(mutation: AnyMutation): void {
+    const index = this.#pending.indexOf(mutation);
+    if (index >= 0) {
+      this.#pending.splice(index, 1);
+    }
+  }
+
+  #position<T>(at: InsertPosition, items: readonly LiveRow<T>[]): number {
+    if (at === 'start') {
+      return 0;
+    }
+    if (at === 'end') {
+      return items.length;
+    }
+    const index = at(items as readonly LiveRow<unknown>[]);
+    return Number.isFinite(index) ? Math.min(Math.max(Math.trunc(index), 0), items.length) : items.length;
+  }
+
+  #patched<T, K extends string>(
+    store: LiveStore<T, K>,
+    base: LiveRow<T> | undefined,
+    mutations: readonly AnyMutation[],
+  ): LiveRow<T> | null {
+    const memo = store.memo.get(mutations[0]?.id ?? '');
+    if (memo !== undefined && memo.base === base && sameList(memo.mutations, mutations)) {
+      return memo.result as LiveRow<T> | null;
+    }
+    let row: LiveRow<unknown> | null = base ?? null;
+    for (const mutation of mutations) {
+      switch (mutation.kind) {
+        case 'insert':
+          row ??= mutation.row;
+          break;
+        case 'update':
+          row = row === null ? null : { ...row, data: mergeData(row.data, mutation.patch, mutation.unset), pending: true };
+          break;
+        case 'delete':
+          row = null;
+          break;
+      }
+    }
+    const entry: OverlayMemo = { base, mutations, result: row };
+    store.memo.set(mutations[0]?.id ?? '', entry);
+    return row as LiveRow<T> | null;
+  }
+}

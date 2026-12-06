@@ -1,6 +1,7 @@
 import { CollectionHandle, type CollectionContext, type CreateIndexOptions } from './collection.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
-import { pathOf, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { LiveSession, type LiveSessionOptions } from './live/session.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { ok, type SdkResult } from './result.js';
 import {
@@ -60,10 +61,18 @@ export class DatabaseClient {
   readonly name: string;
   readonly #transport: Transport;
 
-  constructor(transport: Transport, projectId: string, name: string) {
+  constructor(transport: Transport, projectId: string | undefined, name: string) {
     this.#transport = transport;
-    this.projectId = projectId;
+    this.projectId = projectId ?? '';
     this.name = name;
+  }
+
+  get projectInferred(): boolean {
+    return this.projectId === '';
+  }
+
+  live(options?: LiveSessionOptions): LiveSession {
+    return new LiveSession(this.#transport, (...rest) => this.#path(...rest), options);
   }
 
   collection<TDef extends AnyCollectionDef>(definition: TDef): CollectionHandle<ShapeOf<TDef>>;
@@ -245,6 +254,6 @@ export class DatabaseClient {
   }
 
   #path(...rest: readonly string[]): RequestPath {
-    return pathOf('projects', this.projectId, 'databases', this.name, ...rest);
+    return scopedPath(this.projectId, 'databases', this.name, ...rest);
   }
 }

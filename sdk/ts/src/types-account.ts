@@ -164,6 +164,15 @@ export interface DiscoveryLimits {
   readonly authRateLimitPerMinute: number;
 }
 
+export interface LiveCapability {
+  readonly enabled: boolean;
+  readonly protocol: string;
+  readonly maxQueriesPerStream: number;
+  readonly maxRowsPerQuery: number;
+  readonly formats: readonly string[];
+  readonly consistency: string;
+}
+
 export interface DiscoveryCapabilities {
   readonly tiering: TieringCapability;
   readonly backups: BackupsCapability;
@@ -173,4 +182,5 @@ export interface DiscoveryCapabilities {
   readonly billing: BillingCapability;
   readonly oAuth: OAuthCapability;
   readonly limits: DiscoveryLimits;
+  readonly live?: LiveCapability;
 }

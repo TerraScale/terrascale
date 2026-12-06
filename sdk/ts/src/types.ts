@@ -329,6 +329,10 @@ export interface SearchRequest {
   readonly query: string;
   readonly limit?: number;
   readonly offset?: number;
+  readonly where?: FilterNode;
+  readonly include?: readonly IncludeSpec[];
+  readonly select?: readonly string[];
+  readonly includeTotal?: boolean;
 }
 
 export interface TransactionOperation {

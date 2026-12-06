@@ -5,6 +5,7 @@ export type { PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
 export { DatabaseClient, type CreateBackupOptions, type DownloadedBackup } from './database.js';
+export { DatabasesClient } from './databases.js';
 export { OAuthClientsClient } from './oauth.js';
 export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
 export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';
@@ -26,14 +27,18 @@ export {
   type CollectionContext,
   type CreateIndexOptions,
   type GetDocumentOptions,
+  type ListDocumentsOptions,
   type SearchOptions,
   type UpdateDocumentOptions,
   type WriteConditionOptions,
 } from './collection.js';
 export {
   QueryBuilder,
+  toAggregateRequest,
   toIncludeSpec,
+  toSortShorthand,
   toSortSpec,
+  toSortSpecs,
   type FilterValueFor,
   type IncludedRelation,
   type IncludeInput,
@@ -73,15 +78,24 @@ export {
 } from './webhook-signature.js';
 export {
   combine,
+  compileShorthand,
   comparison,
   createFilterHelpers,
   filter,
+  isCanonicalFilter,
   resolveFilter,
   toFilterValue,
   type FilterHelpers,
   type FilterInput,
   type FilterValue,
+  type LooseShorthandFilter,
+  type ShorthandFilter,
+  type ShorthandLogical,
+  type ShorthandOperators,
+  type ShorthandRelationClause,
+  type ShorthandValue,
 } from './filter.js';
+export * from './live/index.js';
 export {
   defineCollection,
   field,
@@ -156,6 +170,7 @@ export {
   REQUEST_ID_HEADER,
   isNewerBookmark,
   parseBookmark,
+  scopedPath,
   type FetchLike,
   type ParsedBookmark,
   type RequestOptions,

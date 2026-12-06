@@ -1,5 +1,5 @@
 import { filterOperatorToWire, type ComparisonOperator } from './enums.js';
-import type { FilterNode, JsonValue } from './types.js';
+import type { FilterNode, JsonPrimitive, JsonValue } from './types.js';
 
 export type FilterValue = JsonValue | Date;
 
@@ -26,8 +26,55 @@ export interface FilterHelpers<TField extends string = string, TRelation extends
   relation(name: TRelation, where?: FilterInput): FilterNode;
 }
 
+export interface ShorthandOperators {
+  readonly eq?: FilterValue;
+  readonly neq?: FilterValue;
+  readonly gt?: FilterValue;
+  readonly gte?: FilterValue;
+  readonly lt?: FilterValue;
+  readonly lte?: FilterValue;
+  readonly in?: readonly FilterValue[];
+  readonly notIn?: readonly FilterValue[];
+  readonly contains?: string;
+  readonly iContains?: string;
+  readonly startsWith?: string;
+  readonly endsWith?: string;
+  readonly arrayContains?: FilterValue;
+  readonly isNull?: boolean;
+  readonly exists?: boolean;
+  readonly relation?: true | null | ShorthandFilter;
+}
+
+export type ShorthandValue = JsonPrimitive | Date | ShorthandOperators;
+
+export interface ShorthandRelationClause<TRelation extends string = string> {
+  readonly name: TRelation;
+  readonly where?: FilterInput;
+}
+
+export interface ShorthandLogical<TField extends string = string, TRelation extends string = string> {
+  readonly $and?: readonly ShorthandFilter<TField, TRelation>[];
+  readonly $or?: readonly ShorthandFilter<TField, TRelation>[];
+  readonly $not?: ShorthandFilter<TField, TRelation>;
+  readonly $relation?: ShorthandRelationClause<TRelation>;
+}
+
+export type LooseShorthandFilter = {
+  readonly [key: string]:
+    | ShorthandValue
+    | LooseShorthandFilter
+    | readonly LooseShorthandFilter[]
+    | ShorthandRelationClause
+    | undefined;
+};
+
+export type ShorthandFilter<TField extends string = string, TRelation extends string = string> = string extends TField
+  ? LooseShorthandFilter
+  : { readonly [K in TField | TRelation]?: ShorthandValue } & ShorthandLogical<TField, TRelation>;
+
 export type FilterInput<TField extends string = string, TRelation extends string = string> =
   | FilterNode
+  | ShorthandFilter<TField, TRelation>
   | ((f: FilterHelpers<TField, TRelation>) => FilterNode);
 
 export function toFilterValue(value: FilterValue | undefined): JsonValue {
@@ -112,5 +159,172 @@ export const filter: FilterHelpers = createFilterHelpers();
 export function resolveFilter<TField extends string, TRelation extends string>(
   input: FilterInput<TField, TRelation>,
 ): FilterNode {
-  return typeof input === 'function' ? input(createFilterHelpers<TField, TRelation>()) : input;
+  if (typeof input === 'function') {
+    return input(createFilterHelpers<TField, TRelation>());
+  }
+  return compileNode(input as unknown as Readonly<Record<string, unknown>>);
+}
+
+const CANONICAL_KEYS: ReadonlySet<string> = new Set(['op', 'field', 'value', 'children', 'relationname', 'relationfilter']);
+
+const SHORTHAND_OPERATORS: ReadonlyMap<string, ComparisonOperator> = new Map(
+  (
+    [
+      'eq',
+      'neq',
+      'gt',
+      'gte',
+      'lt',
+      'lte',
+      'in',
+      'notIn',
+      'contains',
+      'iContains',
+      'startsWith',
+      'endsWith',
+      'arrayContains',
+      'isNull',
+      'exists',
+    ] as const
+  ).map((op) => [op.toLowerCase(), op] as const),
+);
+
+export function isCanonicalFilter(value: unknown): value is FilterNode {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  let hasOp = false;
+  for (const key of Object.keys(value)) {
+    const lower = key.toLowerCase();
+    if (!CANONICAL_KEYS.has(lower)) {
+      return false;
+    }
+    hasOp ||= lower === 'op';
+  }
+  return hasOp;
+}
+
+export function compileShorthand(shorthand: ShorthandFilter | LooseShorthandFilter): FilterNode {
+  return compileNode(shorthand as Readonly<Record<string, unknown>>);
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
+}
+
+function definedEntries(value: Readonly<Record<string, unknown>>): [string, unknown][] {
+  return Object.entries(value).filter((entry) => entry[1] !== undefined);
+}
+
+function raw(key: string, value: unknown): FilterNode {
+  const node: Record<string, unknown> = {};
+  Object.defineProperty(node, key, { value: normalize(value), enumerable: true, writable: true, configurable: true });
+  return node as unknown as FilterNode;
+}
+
+function normalize(value: unknown): unknown {
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) => normalize(item));
+  }
+  if (isPlainObject(value)) {
+    const copy: Record<string, unknown> = {};
+    for (const [key, item] of definedEntries(value)) {
+      Object.defineProperty(copy, key, { value: normalize(item), enumerable: true, writable: true, configurable: true });
+    }
+    return copy;
+  }
+  return value;
+}
+
+function compileNode(value: Readonly<Record<string, unknown>>): FilterNode {
+  if (!isPlainObject(value)) {
+    return value as unknown as FilterNode;
+  }
+  if (isCanonicalFilter(value)) {
+    return value;
+  }
+  const entries = definedEntries(value);
+  if (entries.length === 1) {
+    const [key, item] = entries[0] as [string, unknown];
+    return compileEntry(key, item);
+  }
+  return { op: 'And', children: entries.map(([key, item]) => compileEntry(key, item)) };
+}
+
+function compileEntry(key: string, value: unknown): FilterNode {
+  if (key.startsWith('$')) {
+    return compileLogical(key, value);
+  }
+  if (key.trim() === '' || Array.isArray(value)) {
+    return raw(key, value);
+  }
+  if (isPlainObject(value)) {
+    const operators = definedEntries(value);
+    if (operators.length === 0) {
+      return raw(key, value);
+    }
+    if (operators.length === 1) {
+      const [op, operand] = operators[0] as [string, unknown];
+      return compileOperator(key, op, operand);
+    }
+    return { op: 'And', children: operators.map(([op, operand]) => compileOperator(key, op, operand)) };
+  }
+  return { op: 'Eq', field: key, value: toFilterValue(value as FilterValue) };
+}
+
+function compileLogical(key: string, value: unknown): FilterNode {
+  switch (key.toLowerCase()) {
+    case '$and':
+    case '$or':
+      return Array.isArray(value) && value.every(isPlainObject)
+        ? { op: key.toLowerCase() === '$and' ? 'And' : 'Or', children: value.map((item) => compileNode(item)) }
+        : raw(key, value);
+    case '$not':
+      return isPlainObject(value) ? { op: 'Not', children: [compileNode(value)] } : raw(key, value);
+    case '$relation':
+      return compileRelationClause(key, value);
+    default:
+      return raw(key, value);
+  }
+}
+
+function compileRelationClause(key: string, value: unknown): FilterNode {
+  if (!isPlainObject(value) || typeof value['name'] !== 'string' || value['name'].trim() === '') {
+    return raw(key, value);
+  }
+  const where = value['where'];
+  if (where === undefined || where === null) {
+    return { op: 'Relation', relationName: value['name'] };
+  }
+  return typeof where === 'function' || isPlainObject(where)
+    ? { op: 'Relation', relationName: value['name'], relationFilter: resolveFilter(where as FilterInput) }
+    : raw(key, value);
+}
+
+function compileOperator(field: string, key: string, value: unknown): FilterNode {
+  const name = (key.startsWith('$') ? key.slice(1) : key).toLowerCase();
+  if (name === 'relation') {
+    if (value === true || value === null) {
+      return { op: 'Relation', relationName: field };
+    }
+    return isPlainObject(value) ? { op: 'Relation', relationName: field, relationFilter: compileNode(value) } : raw(field, { [key]: value });
+  }
+  const op = SHORTHAND_OPERATORS.get(name);
+  if (op === undefined) {
+    return raw(field, { [key]: value });
+  }
+  switch (op) {
+    case 'in':
+    case 'notIn':
+      return comparison(field, op, value as readonly FilterValue[]);
+    case 'isNull':
+      return comparison(field, 'isNull', value !== false);
+    case 'exists':
+      return comparison(field, 'exists', value !== false);
+    default:
+      return compare(op, field, value as FilterValue);
+  }
 }

@@ -1,9 +1,20 @@
-import { aggregateFunctionToWire, collectionModeToWire, type AggregateFunction } from './enums.js';
+import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
-import { pathOf, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
-import { QueryBuilder } from './query.js';
+import { scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
+import type { LiveQueryHandle } from './live/store.js';
+import {
+  QueryBuilder,
+  toAggregateRequest,
+  toIncludeSpec,
+  toSortShorthand,
+  toSortSpecs,
+  type AggregateInput,
+  type IncludeInput,
+  type SortInput,
+} from './query.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
-import type { SdkResult } from './result.js';
+import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import {
   toCreateRequest,
   toFieldDefinition,
@@ -26,13 +37,31 @@ import type {
 } from './types.js';
 import type { BulkWriteResponse, IndexInfo } from './types-data.js';
 
-export interface GetDocumentOptions<TRelation extends string = string> extends RequestOptions {
+export type { AggregateInput, AggregateMetricInput } from './query.js';
+
+export interface GetDocumentOptions<TRelation extends string = string, TField extends string = string> extends RequestOptions {
   readonly include?: readonly TRelation[];
+  readonly select?: readonly TField[];
 }
 
-export interface SearchOptions extends RequestOptions {
+export interface SearchOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
   readonly limit?: number;
   readonly offset?: number;
+  readonly where?: FilterInput<TField, TRelation>;
+  readonly include?: readonly IncludeInput[];
+  readonly select?: readonly TField[];
+  readonly includeTotal?: boolean;
+}
+
+export interface ListDocumentsOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly cursor?: string | null;
+  readonly includeTotal?: boolean;
+  readonly sort?: SortInput | readonly SortInput[];
+  readonly include?: readonly TRelation[];
+  readonly select?: readonly TField[];
+  readonly where?: FilterInput<TField, TRelation>;
 }
 
 export interface CreateIndexOptions extends RequestOptions {
@@ -54,16 +83,8 @@ export function expectedVersion(value: string | Date | undefined): string | unde
   return value instanceof Date ? value.toISOString() : value;
 }
 
-export interface AggregateMetricInput<TField extends string = string, TAs extends string = string> {
-  readonly as: TAs;
-  readonly function: AggregateFunction;
-  readonly field?: TField;
-}
-
-export interface AggregateInput<TField extends string = string, TGroup extends string = string, TAs extends string = string> {
-  readonly where?: FilterInput<TField>;
-  readonly groupBy?: readonly TGroup[];
-  readonly metrics?: readonly AggregateMetricInput<TField, TAs>[];
+function joined(values: readonly string[] | undefined): string | undefined {
+  return values === undefined || values.length === 0 ? undefined : values.join(',');
 }
 
 export interface CollectionContext {
@@ -176,14 +197,67 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
-  get(id: string, options?: GetDocumentOptions<TShape['relation']>): Promise<SdkResult<StoredDocument<TShape['data']>>> {
-    const include = options?.include;
+  get(
+    id: string,
+    options?: GetDocumentOptions<TShape['relation'], TShape['field']>,
+  ): Promise<SdkResult<StoredDocument<TShape['data']>>> {
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'GET',
       path: this.#path('documents', id),
-      query: { include: include === undefined || include.length === 0 ? undefined : include.join(',') },
+      query: { include: joined(options?.include), select: joined(options?.select) },
       options,
     });
+  }
+
+  list(
+    options?: ListDocumentsOptions<TShape['field'], TShape['relation']>,
+  ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
+    const cursor = options?.cursor;
+    const sort = toSortSpecs(options?.sort);
+    return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
+      method: 'GET',
+      path: this.#path('documents'),
+      query: {
+        limit: options?.limit === undefined ? undefined : String(options.limit),
+        offset: options?.offset === undefined ? undefined : String(options.offset),
+        cursor: cursor === undefined || cursor === null || cursor === '' ? undefined : cursor,
+        includeTotal: options?.includeTotal === undefined ? undefined : String(options.includeTotal),
+        sort: sort === undefined ? undefined : joined(sort.map(toSortShorthand)),
+        include: joined(options?.include),
+        select: joined(options?.select),
+        where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
+      },
+      options,
+    });
+  }
+
+  async count(where?: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<number>> {
+    const result = await this.#ctx.transport.json<AggregateResponse<'count'>>({
+      method: 'POST',
+      path: this.#path('aggregate'),
+      json: {
+        ...(where === undefined ? {} : { where: resolveFilter(where) }),
+        metrics: [{ as: 'count', function: 'Count' }],
+      } satisfies AggregateRequest,
+      options,
+    });
+    if (!result.ok) {
+      return result;
+    }
+    const rows = Array.isArray(result.data.rows) ? result.data.rows : [];
+    const value = rows[0]?.count ?? 0;
+    return typeof value === 'number' && Number.isFinite(value)
+      ? ok(value)
+      : fail(createSdkError('parse', 'parse_error', 'Expected a numeric "count" in the aggregate response.', null, result.data));
+  }
+
+  live<TIncluded extends object = {}>(
+    query?: LiveQueryArg<TShape, TIncluded>,
+    options?: LiveSessionOptions,
+  ): LiveQueryHandle<TShape['data'] & TIncluded> {
+    const ctx = this.#ctx;
+    const session = new LiveSession(ctx.transport, (...rest) => scopedPath(ctx.projectId, 'databases', ctx.database, ...rest), options);
+    return session.own(session.query<TShape, TIncluded>(this, query));
   }
 
   update(
@@ -257,19 +331,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   toAggregateRequest<const TGroup extends TShape['field'] = never, const TAs extends string = never>(
     input: AggregateInput<TShape['field'], TGroup, TAs>,
   ): AggregateRequest {
-    return {
-      ...(input.where === undefined ? {} : { where: resolveFilter(input.where) }),
-      ...(input.groupBy === undefined ? {} : { groupBy: [...input.groupBy] }),
-      ...(input.metrics === undefined
-        ? {}
-        : {
-          metrics: input.metrics.map((metric) => ({
-            as: metric.as,
-            function: aggregateFunctionToWire[metric.function],
-            ...(metric.field === undefined ? {} : { field: metric.field }),
-          })),
-        }),
-    };
+    return toAggregateRequest(input);
   }
 
   aggregate<const TGroup extends TShape['field'] = never, const TAs extends string = never>(
@@ -284,11 +346,18 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
-  search(query: string, options?: SearchOptions): Promise<SdkResult<QueryResponse<TShape['data']>>> {
+  search(
+    query: string,
+    options?: SearchOptions<TShape['field'], TShape['relation']>,
+  ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
     const request: SearchRequest = {
       query,
       ...(options?.limit === undefined ? {} : { limit: options.limit }),
       ...(options?.offset === undefined ? {} : { offset: options.offset }),
+      ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
+      ...(options?.include === undefined || options.include.length === 0 ? {} : { include: options.include.map(toIncludeSpec) }),
+      ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
+      ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
     };
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
@@ -299,7 +368,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   #databasePath(...rest: readonly string[]): RequestPath {
-    return pathOf('projects', this.#ctx.projectId, 'databases', this.#ctx.database, ...rest);
+    return scopedPath(this.#ctx.projectId, 'databases', this.#ctx.database, ...rest);
   }
 
   #path(...rest: readonly string[]): RequestPath {

@@ -2,6 +2,7 @@ import { AnalyticsClient } from './analytics.js';
 import { AuthClient } from './auth.js';
 import { BillingClient } from './billing.js';
 import { DatabaseClient } from './database.js';
+import { DatabasesClient } from './databases.js';
 import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
 import { Transport, type FetchLike, type TransportConfig } from './http.js';
@@ -28,6 +29,7 @@ export class TerraScaleClient {
   readonly billing: BillingClient;
   readonly discovery: DiscoveryClient;
   readonly analytics: AnalyticsClient;
+  readonly databases: DatabasesClient;
   readonly #transport: Transport;
 
   constructor(transport: Transport) {
@@ -38,6 +40,7 @@ export class TerraScaleClient {
     this.billing = new BillingClient(transport);
     this.discovery = new DiscoveryClient(transport);
     this.analytics = new AnalyticsClient(transport);
+    this.databases = new DatabasesClient(transport);
   }
 
   get url(): string {
@@ -61,11 +64,15 @@ export class TerraScaleClient {
     return this;
   }
 
-  db(projectId: string, database: string): DatabaseClient {
-    return new DatabaseClient(this.#transport, projectId, database);
+  db(database: string): DatabaseClient;
+  db(projectId: string, database: string): DatabaseClient;
+  db(projectOrDatabase: string, database?: string): DatabaseClient {
+    return database === undefined
+      ? new DatabaseClient(this.#transport, undefined, projectOrDatabase)
+      : new DatabaseClient(this.#transport, projectOrDatabase, database);
   }
 
-  files(projectId: string): FilesClient {
+  files(projectId?: string): FilesClient {
     return new FilesClient(this.#transport, projectId);
   }
 
