@@ -45,6 +45,7 @@ internal static class TerraScaleOpenApi
             Schema = new OpenApiSchema { Type = JsonSchemaType.String, MinLength = 26, MaxLength = 26 },
         };
 
+        OpenApiShapes.Apply(document);
         var requestId = new OpenApiHeaderReference(RequestIdentity.Header, document);
         var operationIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var operation in Operations(document))
@@ -70,6 +71,7 @@ internal static class TerraScaleOpenApi
             }
         }
 
+        OpenApiErrorResponses.Apply(document);
         OrderTags(document, options);
     }
 
@@ -105,7 +107,7 @@ internal static class TerraScaleOpenApi
         }
     }
 
-    private static IEnumerable<OpenApiOperation> Operations(OpenApiDocument document) =>
+    internal static IEnumerable<OpenApiOperation> Operations(OpenApiDocument document) =>
         document.Paths?.Values.SelectMany(static path => path.Operations?.Values ?? Enumerable.Empty<OpenApiOperation>()) ?? [];
 
     private static IOpenApiSchema? WithoutNull(IOpenApiSchema? schema)

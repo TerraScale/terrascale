@@ -154,6 +154,11 @@ public static class EndpointServiceCollectionExtensions
             var defaultInclude = openApi.ShouldInclude;
             openApi.ShouldInclude = description => defaultInclude(description) && OpenApiInclusion.Allows(description, options);
             openApi
+                .AddSchemaTransformer((schema, context, _) =>
+                {
+                    OpenApiSchemaConventions.Apply(schema, context);
+                    return Task.CompletedTask;
+                })
                 .AddOperationTransformer(AddRequestParametersAsync)
                 .AddOperationTransformer((operation, context, _) =>
                 {
