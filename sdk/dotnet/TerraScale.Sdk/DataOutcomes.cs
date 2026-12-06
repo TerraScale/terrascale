@@ -159,3 +159,12 @@ public readonly union DeleteBackupOutcome(BackupDeletedResponse, ApiFailure) : I
 {
     static DeleteBackupOutcome ISdkOutcome<DeleteBackupOutcome>.FromFailure(ApiFailure failure) => failure;
 }
+
+public readonly union CountDocumentsOutcome(long, ApiFailure) : ISdkOutcome<CountDocumentsOutcome>
+{
+    static CountDocumentsOutcome ISdkOutcome<CountDocumentsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union FirstDocumentOutcome(StoredDocument, NoDocumentFound, ApiFailure);
+
+public readonly union FirstTypedDocumentOutcome<T>(TypedDocument<T>, NoDocumentFound, ApiFailure);

@@ -4,17 +4,21 @@ namespace TerraScale.Sdk;
 
 public sealed partial class DatabaseClient
 {
-    internal DatabaseClient(SdkTransport transport, string projectId, string name)
+    internal DatabaseClient(SdkTransport transport, string? projectId, string name)
     {
         Transport = transport;
-        ProjectId = projectId;
+        ProjectId = projectId ?? string.Empty;
         Name = name;
-        Path = $"{ProjectsClient.ProjectPath(projectId)}/databases/{SdkPath.Segment(name)}";
+        Path = projectId is { Length: > 0 } scoped
+            ? $"{ProjectsClient.ProjectPath(scoped)}/databases/{SdkPath.Segment(name)}"
+            : $"{DatabasesClient.RootPath}/{SdkPath.Segment(name)}";
     }
 
     public string ProjectId { get; }
 
     public string Name { get; }
+
+    public bool IsProjectInferred => ProjectId.Length == 0;
 
     internal SdkTransport Transport { get; }
 

@@ -8,7 +8,8 @@ public sealed record DiscoveryCapabilities(
     AnalyticsCapability Analytics,
     BillingCapability Billing,
     OAuthCapability OAuth,
-    DiscoveryLimits Limits);
+    DiscoveryLimits Limits,
+    LiveCapability? Live = null);
 
 public sealed record TieringCapability(bool Enabled, string ColdStore);
 
@@ -25,3 +26,11 @@ public sealed record BillingCapability(bool Enabled, string Provider);
 public sealed record OAuthCapability(bool Enabled, string Issuer, IReadOnlyList<string> SocialProviders);
 
 public sealed record DiscoveryLimits(long MaxObjectBytes, long MaxRequestBodyBytes, int AuthRateLimitPerMinute);
+
+public sealed record LiveCapability(
+    bool Enabled,
+    string Protocol,
+    int MaxQueriesPerStream,
+    int MaxRowsPerQuery,
+    IReadOnlyList<string> Formats,
+    string Consistency);

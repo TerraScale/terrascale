@@ -99,7 +99,34 @@ public sealed record AggregateRequest(
 public sealed record SearchRequest(
     string Query,
     int Limit = 20,
-    int Offset = 0);
+    int Offset = 0,
+    FilterNode? Where = null,
+    IReadOnlyList<IncludeSpec>? Include = null,
+    IReadOnlyList<string>? Select = null,
+    bool IncludeTotal = true);
+
+public sealed record ListDocumentsOptions
+{
+    public int? Limit { get; init; }
+
+    public int? Offset { get; init; }
+
+    public string? Cursor { get; init; }
+
+    public bool? IncludeTotal { get; init; }
+
+    public IReadOnlyList<SortSpec>? Sort { get; init; }
+
+    public IReadOnlyList<string>? Include { get; init; }
+
+    public IReadOnlyList<string>? Select { get; init; }
+
+    public FilterNode? Where { get; init; }
+}
+
+public sealed record GetDocumentOptions(IEnumerable<string>? Include = null, IEnumerable<string>? Select = null);
+
+public readonly record struct NoDocumentFound(string Collection);
 
 public sealed record TransactionOperation(
     TransactionOpKind Op,

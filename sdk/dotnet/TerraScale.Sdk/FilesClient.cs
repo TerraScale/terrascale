@@ -7,27 +7,29 @@ public sealed class FilesClient
 {
     private const string DefaultContentType = "application/octet-stream";
 
+    private const string BucketsRoot = "buckets";
+
     private static readonly IReadOnlyList<KeyValuePair<string, string>> NoHeaders = [];
 
     private readonly SdkTransport _transport;
-    private readonly string _projectPath;
+    private readonly string _bucketsPath;
 
-    internal FilesClient(SdkTransport transport, string projectId)
+    internal FilesClient(SdkTransport transport, string? projectId)
     {
         _transport = transport;
-        ProjectId = projectId;
-        _projectPath = ProjectsClient.ProjectPath(projectId);
+        ProjectId = projectId ?? string.Empty;
+        _bucketsPath = projectId is { Length: > 0 } scoped ? $"{ProjectsClient.ProjectPath(scoped)}/{BucketsRoot}" : BucketsRoot;
     }
 
     public string ProjectId { get; }
 
     public Task<ListBucketsOutcome> ListBucketsAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<ItemsResponse<BucketInfo>, ListBucketsOutcome>($"{_projectPath}/buckets", static body => body.Items, cancellationToken);
+        _transport.GetAsync<ItemsResponse<BucketInfo>, ListBucketsOutcome>(_bucketsPath, static body => body.Items, cancellationToken);
 
     public Task<CreateBucketOutcome> CreateBucketAsync(string name, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<CreateBucketRequest, BucketInfo, CreateBucketOutcome>(
             HttpMethod.Post,
-            $"{_projectPath}/buckets",
+            _bucketsPath,
             new CreateBucketRequest(name),
             static body => body,
             cancellationToken);
@@ -74,7 +76,7 @@ public sealed class FilesClient
 
     public Task<ListPageOutcome<BucketInfo>> ListBucketsAsync(PageOptions page, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<BucketInfo>, ListPageOutcome<BucketInfo>>(
-            ProjectsClient.WithPage($"{_projectPath}/buckets", page),
+            ProjectsClient.WithPage(_bucketsPath, page),
             static body => body.ToPage(),
             cancellationToken);
 
@@ -192,7 +194,7 @@ public sealed class FilesClient
     private static IReadOnlyList<KeyValuePair<string, string>> UploadHeaders(UploadOptions options) =>
         options.CreateOnly ? [new(ObjectHeaders.IfNoneMatch, ObjectHeaders.AnyETag)] : NoHeaders;
 
-    private string BucketPath(string bucket) => $"{_projectPath}/buckets/{SdkPath.Segment(bucket)}";
+    private string BucketPath(string bucket) => $"{_bucketsPath}/{SdkPath.Segment(bucket)}";
 
     private string ObjectPath(string bucket, string key) => $"{BucketPath(bucket)}/objects/{SdkPath.Key(key)}";
 

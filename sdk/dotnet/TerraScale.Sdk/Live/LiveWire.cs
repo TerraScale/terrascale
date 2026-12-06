@@ -1,0 +1,484 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace TerraScale.Sdk;
+
+internal sealed record LiveWireRow(StoredDocument Document, string Hash);
+
+internal sealed record LiveRowChange(string Id, string Hash, IReadOnlyList<LiveFieldPatch> Patches);
+
+internal sealed record LiveRowMove(string Id, string? AfterId);
+
+internal sealed record LiveQueryFrame(
+    string? Digest,
+    bool Reset,
+    bool HasTotal,
+    long? Total,
+    IReadOnlyList<string> Removed,
+    IReadOnlyList<LiveRowChange> Changed,
+    IReadOnlyList<LiveWireRow> Put,
+    IReadOnlyList<LiveRowMove> Moved,
+    IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? Aggregate);
+
+internal sealed record LiveFrame(LiveWatermark? Watermark, IReadOnlyList<KeyValuePair<string, LiveQueryFrame>> Queries);
+
+internal sealed record LiveServerError(string? Query, string Code, string Message, bool Retryable);
+
+internal readonly record struct LiveWireInvalid(string Message);
+
+internal readonly union LiveFrameParse(LiveFrame, LiveWireInvalid);
+
+internal readonly union LiveErrorParse(LiveServerError, LiveWireInvalid);
+
+internal sealed record LiveResume(string? Digest, IReadOnlyList<KeyValuePair<string, string>> Rows);
+
+internal sealed record LiveRequestEntry(string Name, JsonObject Spec, LiveResume? Resume);
+
+internal static class LiveWire
+{
+    public const string LiveEvent = "live";
+
+    public const string ErrorEvent = "error";
+
+    public const string RevokedEvent = "revoked";
+
+    public const string ClosedEvent = "closed";
+
+    public const string ShutdownEvent = "shutdown";
+
+    public const int DigestBytes = 8;
+
+    public static readonly JsonElement NullElement = JsonElement.Parse("null");
+
+    private static readonly JsonWriterOptions DigestWriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    public static LiveFrameParse ParseFrame(string data)
+    {
+        if (ParseDocument(data) is not { } document)
+        {
+            return new LiveWireInvalid("The live event data is not valid JSON.");
+        }
+        using (document)
+        {
+            var reader = new FrameReader();
+            var frame = reader.Frame(document.RootElement);
+            if (reader.Error is { } error || frame is null)
+            {
+                return new LiveWireInvalid(reader.Error ?? "The live event could not be read.");
+            }
+            return frame;
+        }
+    }
+
+    public static LiveErrorParse ParseError(string data)
+    {
+        if (ParseDocument(data) is not { } document)
+        {
+            return new LiveWireInvalid("The error event data is not valid JSON.");
+        }
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return new LiveWireInvalid("The error event data must be a JSON object.");
+            }
+            return new LiveServerError(
+                TextOf(root, "q"),
+                TextOf(root, "code") ?? ApiErrorCodes.ServerError,
+                TextOf(root, "message") ?? "The live query failed.",
+                root.TryGetProperty("retryable", out var retryable) && retryable.ValueKind == JsonValueKind.True);
+        }
+    }
+
+    public static string Reason(string data, string fallback)
+    {
+        if (ParseDocument(data) is not { } document)
+        {
+            return fallback;
+        }
+        using (document)
+        {
+            return document.RootElement.ValueKind == JsonValueKind.Object && TextOf(document.RootElement, "reason") is { Length: > 0 } reason
+                ? reason
+                : fallback;
+        }
+    }
+
+    public static ByteArrayContent BuildRequest(IReadOnlyList<LiveRequestEntry> entries)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("queries");
+            foreach (var entry in entries)
+            {
+                writer.WritePropertyName(entry.Name);
+                entry.Spec.WriteTo(writer);
+            }
+            writer.WriteEndObject();
+            writer.WriteStartObject("resume");
+            foreach (var entry in entries)
+            {
+                if (entry.Resume is not { } resume)
+                {
+                    continue;
+                }
+                writer.WriteStartObject(entry.Name);
+                if (resume.Digest is { } digest)
+                {
+                    writer.WriteString("d", digest);
+                }
+                writer.WriteStartObject("rows");
+                foreach (var (id, hash) in resume.Rows)
+                {
+                    writer.WriteString(id, hash);
+                }
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        var content = new ByteArrayContent(buffer.WrittenSpan.ToArray());
+        content.Headers.ContentType = new MediaTypeHeaderValue(SdkTransport.JsonMediaType);
+        return content;
+    }
+
+    public static string Digest(long? total, IEnumerable<KeyValuePair<string, string>> rows)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, DigestWriterOptions))
+        {
+            writer.WriteStartArray();
+            if (total is { } count)
+            {
+                writer.WriteNumberValue(count);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+            writer.WriteStartArray();
+            foreach (var (id, hash) in rows)
+            {
+                writer.WriteStartArray();
+                writer.WriteStringValue(id);
+                writer.WriteStringValue(hash);
+                writer.WriteEndArray();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndArray();
+        }
+        Span<byte> sha = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer.WrittenSpan, sha);
+        return Base64Url.EncodeToString(sha[..DigestBytes]);
+    }
+
+    private static JsonDocument? ParseDocument(string data)
+    {
+        try
+        {
+            return JsonDocument.Parse(data);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? TextOf(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private sealed class FrameReader
+    {
+        public string? Error { get; private set; }
+
+        public LiveFrame? Frame(JsonElement root)
+        {
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return Fail<LiveFrame>("A live frame must be a JSON object.");
+            }
+            LiveWatermark? watermark = null;
+            if (root.TryGetProperty("w", out var w) && w.ValueKind != JsonValueKind.Null)
+            {
+                watermark = Watermark(w);
+                if (watermark is null)
+                {
+                    return null;
+                }
+            }
+            var queries = new List<KeyValuePair<string, LiveQueryFrame>>();
+            if (root.TryGetProperty("q", out var q) && q.ValueKind != JsonValueKind.Null)
+            {
+                if (q.ValueKind != JsonValueKind.Object)
+                {
+                    return Fail<LiveFrame>("The live frame 'q' member must be an object.");
+                }
+                foreach (var property in q.EnumerateObject())
+                {
+                    if (Query(property.Value) is not { } frame)
+                    {
+                        return null;
+                    }
+                    queries.Add(new(property.Name, frame));
+                }
+            }
+            return new LiveFrame(watermark, queries);
+        }
+
+        private LiveWatermark? Watermark(JsonElement w)
+        {
+            if (w.ValueKind != JsonValueKind.Object)
+            {
+                return Fail<LiveWatermark>("The live watermark must be an object.");
+            }
+            var vector = new Dictionary<string, long>(StringComparer.Ordinal);
+            if (w.TryGetProperty("vv", out var vv) && vv.ValueKind != JsonValueKind.Null)
+            {
+                if (vv.ValueKind != JsonValueKind.Object)
+                {
+                    return Fail<LiveWatermark>("The live version vector must be an object.");
+                }
+                foreach (var entry in vv.EnumerateObject())
+                {
+                    if (!entry.Value.TryGetInt64(out var seq))
+                    {
+                        return Fail<LiveWatermark>($"The version vector entry '{entry.Name}' must be an integer.");
+                    }
+                    vector[entry.Name] = seq;
+                }
+            }
+            var epoch = Int64(w, "e");
+            var seqValue = Int64(w, "s");
+            return epoch is { } e && seqValue is { } s ? new LiveWatermark(e, TextOf(w, "n") ?? string.Empty, s, vector) : null;
+        }
+
+        private LiveQueryFrame? Query(JsonElement q)
+        {
+            if (q.ValueKind != JsonValueKind.Object)
+            {
+                return Fail<LiveQueryFrame>("Each live query frame must be an object.");
+            }
+            var hasTotal = q.TryGetProperty("total", out var totalElement);
+            long? total = null;
+            if (hasTotal && totalElement.ValueKind != JsonValueKind.Null)
+            {
+                if (totalElement.ValueKind != JsonValueKind.Number || !totalElement.TryGetInt64(out var count))
+                {
+                    return Fail<LiveQueryFrame>("The live query 'total' must be an integer.");
+                }
+                total = count;
+            }
+            var removed = Items(q, "rm", RemovedId);
+            var changed = Items(q, "chg", Change);
+            var put = Items(q, "put", Row);
+            var moved = Items(q, "mv", Move);
+            var aggregate = q.TryGetProperty("agg", out var agg) && agg.ValueKind != JsonValueKind.Null ? Items(q, "agg", AggregateRow) : null;
+            if (Error is not null || removed is null || changed is null || put is null || moved is null)
+            {
+                return null;
+            }
+            return new LiveQueryFrame(
+                TextOf(q, "d"),
+                q.TryGetProperty("reset", out var reset) && reset.ValueKind == JsonValueKind.True,
+                hasTotal,
+                total,
+                removed,
+                changed,
+                put,
+                moved,
+                aggregate);
+        }
+
+        private List<T>? Items<T>(JsonElement owner, string name, Func<JsonElement, T?> read)
+            where T : class
+        {
+            if (!owner.TryGetProperty(name, out var array) || array.ValueKind == JsonValueKind.Null)
+            {
+                return [];
+            }
+            if (array.ValueKind != JsonValueKind.Array)
+            {
+                return Fail<List<T>>($"The live query '{name}' member must be an array.");
+            }
+            var items = new List<T>(array.GetArrayLength());
+            foreach (var element in array.EnumerateArray())
+            {
+                if (read(element) is not { } item)
+                {
+                    return Error is null ? Fail<List<T>>($"The live query '{name}' member contains an invalid entry.") : null;
+                }
+                items.Add(item);
+            }
+            return items;
+        }
+
+        private string? RemovedId(JsonElement element) =>
+            element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } id ? id : Fail<string>("Removed row ids must be strings.");
+
+        private LiveWireRow? Row(JsonElement row)
+        {
+            if (row.ValueKind != JsonValueKind.Object || TextOf(row, "id") is not { Length: > 0 } id || TextOf(row, "h") is not { } hash)
+            {
+                return Fail<LiveWireRow>("Each put row must be an object with string 'id' and 'h' members.");
+            }
+            var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            if (row.TryGetProperty("data", out var payload) && payload.ValueKind != JsonValueKind.Null)
+            {
+                if (payload.ValueKind != JsonValueKind.Object)
+                {
+                    return Fail<LiveWireRow>($"The data of row '{id}' must be an object.");
+                }
+                foreach (var property in payload.EnumerateObject())
+                {
+                    data[property.Name] = property.Value.Clone();
+                }
+            }
+            return new LiveWireRow(new StoredDocument(id, Date(row, "createdAt"), Date(row, "updatedAt"), data), hash);
+        }
+
+        private LiveRowChange? Change(JsonElement change)
+        {
+            if (change.ValueKind != JsonValueKind.Array
+                || change.GetArrayLength() < 2
+                || change[0].ValueKind != JsonValueKind.String
+                || change[1].ValueKind != JsonValueKind.String
+                || change[0].GetString() is not { Length: > 0 } id)
+            {
+                return Fail<LiveRowChange>("Each changed row must be an array of [id, hash, patches].");
+            }
+            var patches = new List<LiveFieldPatch>();
+            if (change.GetArrayLength() > 2 && change[2].ValueKind != JsonValueKind.Null)
+            {
+                if (change[2].ValueKind != JsonValueKind.Array)
+                {
+                    return Fail<LiveRowChange>($"The patches of row '{id}' must be an array.");
+                }
+                foreach (var patch in change[2].EnumerateArray())
+                {
+                    if (Patch(patch) is not { } parsed)
+                    {
+                        return null;
+                    }
+                    patches.Add(parsed);
+                }
+            }
+            return new LiveRowChange(id, change[1].GetString() ?? string.Empty, patches);
+        }
+
+        private LiveFieldPatch? Patch(JsonElement patch)
+        {
+            if (patch.ValueKind != JsonValueKind.Array || patch.GetArrayLength() < 2 || patch[0].ValueKind != JsonValueKind.String)
+            {
+                Error ??= "Each field patch must be an array of [op, path, value?].";
+                return null;
+            }
+            if (Path(patch[1]) is not { } path)
+            {
+                return null;
+            }
+            var op = patch[0].GetString();
+            if (string.Equals(op, "=", StringComparison.Ordinal))
+            {
+                return new LiveFieldSet(path, patch.GetArrayLength() > 2 ? patch[2].Clone() : NullElement);
+            }
+            if (string.Equals(op, "-", StringComparison.Ordinal))
+            {
+                return new LiveFieldRemoved(path);
+            }
+            Error ??= $"Unknown field patch operation '{op}'.";
+            return null;
+        }
+
+        private List<string>? Path(JsonElement path)
+        {
+            if (path.ValueKind != JsonValueKind.Array || path.GetArrayLength() == 0)
+            {
+                return Fail<List<string>>("Field patch paths must be non-empty arrays.");
+            }
+            var segments = new List<string>(path.GetArrayLength());
+            foreach (var segment in path.EnumerateArray())
+            {
+                if (segment.ValueKind == JsonValueKind.String && segment.GetString() is { } name)
+                {
+                    segments.Add(name);
+                }
+                else if (segment.ValueKind == JsonValueKind.Number && segment.TryGetInt32(out var index) && index >= 0)
+                {
+                    segments.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    return Fail<List<string>>("Field patch path segments must be strings or non-negative integers.");
+                }
+            }
+            return segments;
+        }
+
+        private LiveRowMove? Move(JsonElement move)
+        {
+            if (move.ValueKind != JsonValueKind.Array
+                || move.GetArrayLength() < 1
+                || move[0].ValueKind != JsonValueKind.String
+                || move[0].GetString() is not { Length: > 0 } id)
+            {
+                return Fail<LiveRowMove>("Each move must be an array of [id, afterId].");
+            }
+            if (move.GetArrayLength() < 2 || move[1].ValueKind == JsonValueKind.Null)
+            {
+                return new LiveRowMove(id, null);
+            }
+            return move[1].ValueKind == JsonValueKind.String && move[1].GetString() is { Length: > 0 } after
+                ? new LiveRowMove(id, after)
+                : Fail<LiveRowMove>($"The move target of row '{id}' must be a string or null.");
+        }
+
+        private IReadOnlyDictionary<string, JsonElement>? AggregateRow(JsonElement row)
+        {
+            if (row.ValueKind != JsonValueKind.Object)
+            {
+                return Fail<IReadOnlyDictionary<string, JsonElement>>("Each aggregate row must be an object.");
+            }
+            var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var property in row.EnumerateObject())
+            {
+                values[property.Name] = property.Value.Clone();
+            }
+            return values;
+        }
+
+        private long? Int64(JsonElement owner, string name)
+        {
+            if (!owner.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+            {
+                return 0;
+            }
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number))
+            {
+                return number;
+            }
+            Error ??= $"The watermark member '{name}' must be an integer.";
+            return null;
+        }
+
+        private static DateTimeOffset Date(JsonElement owner, string name) =>
+            owner.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out var date)
+                ? date
+                : DateTimeOffset.MinValue;
+
+        private T? Fail<T>(string message)
+            where T : class
+        {
+            Error ??= message;
+            return null;
+        }
+    }
+}

@@ -97,7 +97,58 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
         return exchange switch
         {
-            HttpResponseMessage response => await ReadJsonAsync(response, responseType, onSuccess, cancellationToken).ConfigureAwait(false),
+            HttpResponseMessage response => await ReadJsonAsync(response, responseType, (body, _) => onSuccess(body), cancellationToken).ConfigureAwait(false),
+            TransportFailure failure => TOutcome.FromFailure(failure),
+            RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+        };
+    }
+
+    public async Task<TOutcome> SendTrackedJsonAsync<TBody, TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, string?, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            content?.Dispose();
+            return TOutcome.FromFailure(invalid);
+        }
+        using var request = CreateRequest(method, path, content, JsonMediaType, NoHeaders);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        return exchange switch
+        {
+            HttpResponseMessage response => await ReadJsonAsync(
+                response,
+                responseType,
+                (body, message) => onSuccess(body, BookmarkOf(message)),
+                cancellationToken).ConfigureAwait(false),
+            TransportFailure failure => TOutcome.FromFailure(failure),
+            RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+        };
+    }
+
+    public async Task<TOutcome> PostStreamAsync<TOutcome>(
+        string path,
+        HttpContent content,
+        string accept,
+        Func<HttpResponseMessage, Stream, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            content.Dispose();
+            return TOutcome.FromFailure(invalid);
+        }
+        using var request = CreateRequest(HttpMethod.Post, path, content, accept, NoHeaders);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        return exchange switch
+        {
+            HttpResponseMessage response => await OpenStreamAsync(response, onSuccess, allowNotModified: false, cancellationToken).ConfigureAwait(false),
             TransportFailure failure => TOutcome.FromFailure(failure),
             RequestTimedOut timeout => TOutcome.FromFailure(timeout),
         };
@@ -225,7 +276,7 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
     private async Task<TOutcome> ReadJsonAsync<TBody, TOutcome>(
         HttpResponseMessage response,
         JsonTypeInfo<TBody> responseType,
-        Func<TBody, TOutcome> onSuccess,
+        Func<TBody, HttpResponseMessage, TOutcome> onSuccess,
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome>
     {
@@ -260,7 +311,7 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
             }
 
             return body is { } value
-                ? onSuccess(value)
+                ? onSuccess(value, response)
                 : TOutcome.FromFailure(new UnexpectedResponse(status, ApiErrorCodes.EmptyResponse, "The response body was null.", RequestIdOf(response)));
         }
     }
@@ -379,6 +430,9 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
         return null;
     }
+
+    internal static string? BookmarkOf(HttpResponseMessage response) =>
+        response.Headers.TryGetValues(CausalBookmark.HeaderName, out var values) ? values.FirstOrDefault() : null;
 
     internal static string? RequestIdOf(HttpResponseMessage response) =>
         response.Headers.TryGetValues(RequestIdHeader, out var values) ? values.FirstOrDefault() : null;

@@ -1,0 +1,303 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace TerraScale.Sdk;
+
+public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
+{
+    private static readonly LiveOpFactory<TypedDocument<T>, LiveOp<T>> Factory = new(
+        static (id, afterId, row) => new RowInserted<T>(id, afterId, row),
+        static (id, row, patches) => new RowUpdated<T>(id, row, patches),
+        static id => new RowRemoved(id),
+        static (id, afterId) => new RowMoved(id, afterId));
+
+    private readonly Lock _gate = new();
+    private readonly CollectionClient<T> _collection;
+    private readonly LiveRowsCore _core;
+    private readonly LiveFeed<LiveChange<T>> _feed = new();
+    private readonly LiveRowsProjection<TypedDocument<T>, LiveOp<T>> _projection;
+    private LiveResult<T> _current = new([], new Dictionary<string, TypedDocument<T>>(), null, LiveStatus.Connecting, null, null);
+    private bool _hasData;
+
+    internal LiveQuery(LiveClient session, string name, CollectionClient<T> collection, JsonObject spec)
+    {
+        _collection = collection;
+        _projection = new(Factory, Convert);
+        _core = new LiveRowsCore(session, name, collection.Untyped, spec, this);
+    }
+
+    public event Action? Changed;
+
+    public string Name => _core.Name;
+
+    public string Collection => _core.Collection;
+
+    public LiveResult<T> Current
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current;
+            }
+        }
+    }
+
+    internal LiveQueryCore Core => _core;
+
+    public IAsyncEnumerable<LiveChange<T>> ChangesAsync(CancellationToken cancellationToken = default) => StreamAsync(cancellationToken);
+
+    public Task<LiveMutationOutcome> InsertAsync(T document, CancellationToken cancellationToken = default)
+    {
+        if (JsonSerializer.SerializeToNode(document, _collection.TypeInfo) is not JsonObject payload)
+        {
+            throw new ArgumentException("The document must serialize to a JSON object.", nameof(document));
+        }
+        return _core.InsertAsync(payload, cancellationToken);
+    }
+
+    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default) =>
+        _core.UpdateAsync(id, changes, cancellationToken);
+
+    public Task<LiveMutationOutcome> UpdateAsync(
+        string id,
+        IReadOnlyDictionary<string, object?> changes,
+        CancellationToken cancellationToken = default) =>
+        _core.UpdateAsync(id, LiveChanges.ToObject(changes), cancellationToken);
+
+    public Task<LiveMutationOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
+        _core.DeleteAsync(id, cancellationToken);
+
+    public void Dispose() => _core.Session.Remove(_core);
+
+    void ILiveRowsView.Publish(LiveRowsSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            var projected = _projection.Project(snapshot);
+            var previous = _current;
+            _current = new LiveResult<T>(
+                projected.Items,
+                projected.ById,
+                snapshot.Total,
+                snapshot.Status,
+                snapshot.Watermark,
+                snapshot.Error ?? LiveChanges.ConversionError(projected.ConversionError));
+            if (snapshot.HasData && !_hasData)
+            {
+                _hasData = true;
+                _feed.Write(new LiveReset<T>(_current));
+            }
+            else if (_hasData && (projected.Ops.Count > 0 || previous.Total != _current.Total))
+            {
+                _feed.Write(new LiveDelta<T>(projected.Ops, _current.Total, _current.Watermark));
+            }
+            if (_current.Error is { } error && !Equals(error, previous.Error))
+            {
+                _feed.Write(new LiveFailed(error));
+            }
+        }
+    }
+
+    void ILiveView.NotifyChanged() => LiveEvents.Raise(Changed);
+
+    void ILiveView.Complete() => _feed.Complete();
+
+    private LiveConverted<TypedDocument<T>> Convert(StoredDocument document) =>
+        new(_collection.TryConvert(document, out var error), error);
+
+    private async IAsyncEnumerable<LiveChange<T>> StreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        System.Threading.Channels.Channel<LiveChange<T>> channel;
+        lock (_gate)
+        {
+            channel = _feed.Subscribe(_hasData ? [new LiveReset<T>(_current)] : []);
+        }
+        await foreach (var change in _feed.ReadAsync(channel, cancellationToken).ConfigureAwait(false))
+        {
+            yield return change;
+        }
+    }
+}
+
+public sealed class LiveQuery : ILiveRowsView, IDisposable
+{
+    private static readonly LiveOpFactory<StoredDocument, LiveOp> Factory = new(
+        static (id, afterId, row) => new RowInserted(id, afterId, row),
+        static (id, row, patches) => new RowUpdated(id, row, patches),
+        static id => new RowRemoved(id),
+        static (id, afterId) => new RowMoved(id, afterId));
+
+    private readonly Lock _gate = new();
+    private readonly LiveRowsCore _core;
+    private readonly LiveFeed<LiveChange> _feed = new();
+    private readonly LiveRowsProjection<StoredDocument, LiveOp> _projection = new(Factory, static document => new(document, null));
+    private LiveResult _current = new([], new Dictionary<string, StoredDocument>(), null, LiveStatus.Connecting, null, null);
+    private bool _hasData;
+
+    internal LiveQuery(LiveClient session, string name, CollectionClient collection, JsonObject spec) =>
+        _core = new LiveRowsCore(session, name, collection, spec, this);
+
+    public event Action? Changed;
+
+    public string Name => _core.Name;
+
+    public string Collection => _core.Collection;
+
+    public LiveResult Current
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current;
+            }
+        }
+    }
+
+    internal LiveQueryCore Core => _core;
+
+    public IAsyncEnumerable<LiveChange> ChangesAsync(CancellationToken cancellationToken = default) => StreamAsync(cancellationToken);
+
+    public Task<LiveMutationOutcome> InsertAsync(JsonObject document, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return _core.InsertAsync(document.DeepClone().AsObject(), cancellationToken);
+    }
+
+    public Task<LiveMutationOutcome> InsertAsync(IReadOnlyDictionary<string, object?> document, CancellationToken cancellationToken = default) =>
+        _core.InsertAsync(LiveChanges.ToObject(document), cancellationToken);
+
+    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default) =>
+        _core.UpdateAsync(id, changes, cancellationToken);
+
+    public Task<LiveMutationOutcome> UpdateAsync(
+        string id,
+        IReadOnlyDictionary<string, object?> changes,
+        CancellationToken cancellationToken = default) =>
+        _core.UpdateAsync(id, LiveChanges.ToObject(changes), cancellationToken);
+
+    public Task<LiveMutationOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
+        _core.DeleteAsync(id, cancellationToken);
+
+    public void Dispose() => _core.Session.Remove(_core);
+
+    void ILiveRowsView.Publish(LiveRowsSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            var projected = _projection.Project(snapshot);
+            var previous = _current;
+            _current = new LiveResult(projected.Items, projected.ById, snapshot.Total, snapshot.Status, snapshot.Watermark, snapshot.Error);
+            if (snapshot.HasData && !_hasData)
+            {
+                _hasData = true;
+                _feed.Write(new LiveReset(_current));
+            }
+            else if (_hasData && (projected.Ops.Count > 0 || previous.Total != _current.Total))
+            {
+                _feed.Write(new LiveDelta(projected.Ops, _current.Total, _current.Watermark));
+            }
+            if (_current.Error is { } error && !Equals(error, previous.Error))
+            {
+                _feed.Write(new LiveFailed(error));
+            }
+        }
+    }
+
+    void ILiveView.NotifyChanged() => LiveEvents.Raise(Changed);
+
+    void ILiveView.Complete() => _feed.Complete();
+
+    private async IAsyncEnumerable<LiveChange> StreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        System.Threading.Channels.Channel<LiveChange> channel;
+        lock (_gate)
+        {
+            channel = _feed.Subscribe(_hasData ? [new LiveReset(_current)] : []);
+        }
+        await foreach (var change in _feed.ReadAsync(channel, cancellationToken).ConfigureAwait(false))
+        {
+            yield return change;
+        }
+    }
+}
+
+public sealed class LiveAggregateQuery : ILiveAggregateView, IDisposable
+{
+    private readonly Lock _gate = new();
+    private readonly LiveAggregateCore _core;
+    private readonly LiveFeed<LiveAggregateResult> _feed = new();
+    private LiveAggregateResult _current = new([], LiveStatus.Connecting, null, null);
+    private bool _hasData;
+
+    internal LiveAggregateQuery(LiveClient session, string name, string collection, JsonObject spec) =>
+        _core = new LiveAggregateCore(session, name, collection, spec, this);
+
+    public event Action? Changed;
+
+    public string Name => _core.Name;
+
+    public string Collection => _core.Collection;
+
+    public LiveAggregateResult Current
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _current;
+            }
+        }
+    }
+
+    internal LiveQueryCore Core => _core;
+
+    public IAsyncEnumerable<LiveAggregateResult> ChangesAsync(CancellationToken cancellationToken = default) => StreamAsync(cancellationToken);
+
+    public void Dispose() => _core.Session.Remove(_core);
+
+    void ILiveAggregateView.Publish(LiveAggregateSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            var previous = _current;
+            _current = new LiveAggregateResult(snapshot.Rows, snapshot.Status, snapshot.Watermark, snapshot.Error);
+            _hasData |= snapshot.HasData;
+            if (_hasData && (!ReferenceEquals(previous.Rows, _current.Rows) || previous.Status != _current.Status || !Equals(previous.Error, _current.Error)))
+            {
+                _feed.Write(_current);
+            }
+        }
+    }
+
+    void ILiveView.NotifyChanged() => LiveEvents.Raise(Changed);
+
+    void ILiveView.Complete() => _feed.Complete();
+
+    private async IAsyncEnumerable<LiveAggregateResult> StreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        System.Threading.Channels.Channel<LiveAggregateResult> channel;
+        lock (_gate)
+        {
+            channel = _feed.Subscribe(_hasData ? [_current] : []);
+        }
+        await foreach (var result in _feed.ReadAsync(channel, cancellationToken).ConfigureAwait(false))
+        {
+            yield return result;
+        }
+    }
+}
+
+internal static class LiveChanges
+{
+    public static JsonObject ToObject(IReadOnlyDictionary<string, object?> values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return JsonSerializer.SerializeToNode(values, SdkJson.TypeInfo<IReadOnlyDictionary<string, object?>>()) as JsonObject ?? [];
+    }
+
+    public static LiveError? ConversionError(string? message) =>
+        message is null ? null : new LiveError(LiveErrorCodes.InvalidDocument, message, Retryable: false);
+}

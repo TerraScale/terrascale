@@ -66,6 +66,7 @@ public sealed class TerraScaleClient : IDisposable
         OAuthClients = new OAuthClientsClient(transport);
         Billing = new BillingClient(transport);
         Analytics = new AnalyticsClient(transport);
+        Databases = new DatabasesClient(transport);
     }
 
     public Uri BaseUrl => _transport.BaseAddress;
@@ -88,12 +89,27 @@ public sealed class TerraScaleClient : IDisposable
 
     public AnalyticsClient Analytics { get; }
 
+    public DatabasesClient Databases { get; }
+
     public DatabaseClient Database(string projectId, string database)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         ArgumentException.ThrowIfNullOrEmpty(database);
         ThrowIfDisposed();
         return new DatabaseClient(_transport, projectId, database);
+    }
+
+    public DatabaseClient Database(string database)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(database);
+        ThrowIfDisposed();
+        return new DatabaseClient(_transport, null, database);
+    }
+
+    public FilesClient Files()
+    {
+        ThrowIfDisposed();
+        return new FilesClient(_transport, null);
     }
 
     public FilesClient Files(string projectId)

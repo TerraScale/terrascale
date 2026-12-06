@@ -105,6 +105,8 @@ public abstract class DocumentQueryBuilder<TSelf>
         Cursor = _cursor,
         IncludeTotal = _includeTotal,
     };
+
+    private protected QueryRequest ToFirstRequest() => ToRequest() with { Limit = 1, IncludeTotal = false };
 }
 
 public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
@@ -115,6 +117,16 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
 
     public Task<QueryDocumentsOutcome> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.QueryAsync(ToRequest(), cancellationToken);
+
+    public async Task<FirstDocumentOutcome> FirstAsync(CancellationToken cancellationToken = default)
+    {
+        var outcome = await _collection.QueryAsync(ToFirstRequest(), cancellationToken).ConfigureAwait(false);
+        return outcome switch
+        {
+            QueryResponse page => page.Items.Count > 0 ? page.Items[0] : new NoDocumentFound(_collection.Name),
+            ApiFailure failure => failure,
+        };
+    }
 }
 
 public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
@@ -125,6 +137,16 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
 
     public Task<QueryTypedDocumentsOutcome<T>> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.QueryAsync(ToRequest(), cancellationToken);
+
+    public async Task<FirstTypedDocumentOutcome<T>> FirstAsync(CancellationToken cancellationToken = default)
+    {
+        var outcome = await _collection.QueryAsync(ToFirstRequest(), cancellationToken).ConfigureAwait(false);
+        return outcome switch
+        {
+            TypedQueryPage<T> page => page.Items.Count > 0 ? page.Items[0] : new NoDocumentFound(_collection.Name),
+            ApiFailure failure => failure,
+        };
+    }
 }
 
 public sealed class IncludeBuilder

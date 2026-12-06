@@ -1,0 +1,442 @@
+using System.Globalization;
+using System.Security.Cryptography;
+
+namespace TerraScale.Sdk;
+
+internal sealed record LivePlan(int Generation, IReadOnlyList<LiveRequestEntry> Entries, IReadOnlyList<LiveQueryCore> Cores);
+
+internal sealed record LiveQuerySetChanged;
+
+internal sealed record LiveReconnect(LiveError Error, int? RetryAfterSeconds, bool Healthy);
+
+internal sealed record LiveShutdown(string Reason, int? RetryMilliseconds);
+
+internal sealed record LiveIntegrityReset(string Message);
+
+internal sealed record LiveRejected(LiveError Error);
+
+internal sealed record LiveTerminated(LiveError Error);
+
+internal sealed record LiveStopped;
+
+internal readonly union LiveStop(LiveQuerySetChanged, LiveReconnect, LiveShutdown, LiveIntegrityReset, LiveRejected, LiveTerminated, LiveStopped);
+
+public sealed partial class LiveClient
+{
+    private const string StreamInterrupted = "live_stream_interrupted";
+
+    private int _attempt;
+
+    public void Reconnect()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeState) != 0, this);
+            if (_terminated)
+            {
+                return;
+            }
+            _generation++;
+        }
+        ScheduleReopen();
+    }
+
+    private async Task RunAsync()
+    {
+        var hold = -1;
+        while (!_disposedToken.IsCancellationRequested)
+        {
+            if (await NextPlanAsync(hold).ConfigureAwait(false) is not { } plan)
+            {
+                return;
+            }
+            hold = -1;
+            var stop = await ConnectAsync(plan).ConfigureAwait(false);
+            var decision = stop switch
+            {
+                LiveQuerySetChanged => LiveDecision.Immediately,
+                LiveIntegrityReset => LiveDecision.Immediately,
+                LiveReconnect reconnect => Reconnect(reconnect, plan),
+                LiveShutdown shutdown => Shutdown(shutdown),
+                LiveRejected rejected => Reject(rejected.Error, plan),
+                LiveTerminated terminated => Terminate(terminated.Error),
+                LiveStopped => LiveDecision.Exit,
+            };
+            if (decision.Stop)
+            {
+                return;
+            }
+            hold = decision.HoldGeneration ?? hold;
+            if (decision.Delay is { } delay && !await DelayAsync(delay).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<LivePlan?> NextPlanAsync(int hold)
+    {
+        while (true)
+        {
+            Task wake;
+            List<LiveQueryCore> cores;
+            int generation;
+            lock (_gate)
+            {
+                if (_disposedToken.IsCancellationRequested || _terminated)
+                {
+                    return null;
+                }
+                wake = _wake.Task;
+                generation = _generation;
+                var ready = _settledGeneration == _generation && _generation != hold;
+                cores = ready ? [.. _queries] : [];
+            }
+            if (cores.Count > 0)
+            {
+                var entries = new List<LiveRequestEntry>(cores.Count);
+                var included = new List<LiveQueryCore>(cores.Count);
+                foreach (var core in cores)
+                {
+                    if (core.CaptureEntry() is { } entry)
+                    {
+                        entries.Add(entry);
+                        included.Add(core);
+                    }
+                }
+                if (entries.Count > 0)
+                {
+                    return new LivePlan(generation, entries, included);
+                }
+                hold = generation;
+                continue;
+            }
+            await wake.ConfigureAwait(false);
+        }
+    }
+
+    private async Task<LiveStop> ConnectAsync(LivePlan plan)
+    {
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(_disposedToken);
+        lock (_gate)
+        {
+            if (_generation != plan.Generation)
+            {
+                return new LiveQuerySetChanged();
+            }
+            _connection = connection;
+            _connectionGeneration = plan.Generation;
+        }
+        try
+        {
+            return await OpenAsync(plan, connection).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_connection, connection))
+                {
+                    _connection = null;
+                    _connectionGeneration = -1;
+                }
+            }
+        }
+    }
+
+    private async Task<LiveStop> OpenAsync(LivePlan plan, CancellationTokenSource connection)
+    {
+        SseOpenOutcome opened;
+        try
+        {
+            opened = await Database.Transport.PostStreamAsync<SseOpenOutcome>(
+                LivePath,
+                LiveWire.BuildRequest(plan.Entries),
+                CollectionClient.EventStreamMediaType,
+                static (response, stream) => new SseConnection(response, stream),
+                connection.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (connection.IsCancellationRequested)
+        {
+            return Interrupted();
+        }
+        return opened switch
+        {
+            SseConnection stream => await PumpAsync(plan, stream, connection).ConfigureAwait(false),
+            ApiFailure failure => Classify(failure),
+        };
+    }
+
+    private async Task<LiveStop> PumpAsync(LivePlan plan, SseConnection stream, CancellationTokenSource connection)
+    {
+        await using (stream.ConfigureAwait(false))
+        {
+            MarkOpened(plan);
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
+            using var watchdog = new IdleWatchdog(TimeProvider, Options.IdleTimeout, idle);
+            using var reader = new ServerSentEventReader(stream.Stream, watchdog.Touch);
+            var healthy = false;
+            while (true)
+            {
+                var outcome = await reader.NextAsync(idle.Token).ConfigureAwait(false);
+                var stop = outcome switch
+                {
+                    ServerSentEvent received => Dispatch(received, ref healthy),
+                    SseStreamEnded ended => Ended(connection, watchdog, ended.Reason, healthy),
+                    TransportFailure failure => Ended(connection, watchdog, failure.Message, healthy),
+                };
+                if (stop is { } result)
+                {
+                    return result;
+                }
+            }
+        }
+    }
+
+    private LiveStop? Dispatch(ServerSentEvent received, ref bool healthy)
+    {
+        var type = received.EventType;
+        if (string.Equals(type, LiveWire.LiveEvent, StringComparison.Ordinal))
+        {
+            healthy = true;
+            return LiveWire.ParseFrame(received.Data) switch
+            {
+                LiveFrame frame => ApplyFrame(frame),
+                LiveWireInvalid invalid => ProtocolFailure(invalid.Message),
+            };
+        }
+        if (string.Equals(type, LiveWire.ErrorEvent, StringComparison.Ordinal))
+        {
+            return LiveWire.ParseError(received.Data) switch
+            {
+                LiveServerError error => ServerError(error),
+                LiveWireInvalid invalid => ProtocolFailure(invalid.Message),
+            };
+        }
+        if (string.Equals(type, LiveWire.RevokedEvent, StringComparison.Ordinal))
+        {
+            return new LiveTerminated(new LiveError(LiveErrorCodes.Revoked, LiveWire.Reason(received.Data, type), Retryable: false));
+        }
+        if (string.Equals(type, LiveWire.ClosedEvent, StringComparison.Ordinal))
+        {
+            return new LiveTerminated(new LiveError(LiveErrorCodes.Closed, LiveWire.Reason(received.Data, type), Retryable: false));
+        }
+        if (string.Equals(type, LiveWire.ShutdownEvent, StringComparison.Ordinal))
+        {
+            return new LiveShutdown(LiveWire.Reason(received.Data, type), received.RetryMilliseconds);
+        }
+        return null;
+    }
+
+    private LiveStop? ApplyFrame(LiveFrame frame)
+    {
+        List<LiveQueryCore> cores;
+        LiveWatermark? watermark;
+        lock (_gate)
+        {
+            if (frame.Watermark is { } observed)
+            {
+                _watermark = observed;
+            }
+            watermark = _watermark;
+            cores = [.. _queries];
+        }
+        string? integrity = null;
+        foreach (var (name, queryFrame) in frame.Queries)
+        {
+            if (cores.Find(core => string.Equals(core.Name, name, StringComparison.Ordinal)) is not { } target)
+            {
+                continue;
+            }
+            integrity ??= target.Apply(queryFrame, frame.Watermark) switch
+            {
+                LiveApplied => null,
+                LiveIntegrityFailed failed => failed.Message,
+            };
+        }
+        var settled = new List<PendingMutation>();
+        foreach (var core in cores)
+        {
+            settled.AddRange(core.Settle(watermark));
+        }
+        foreach (var core in cores)
+        {
+            core.Flush();
+        }
+        foreach (var pending in settled)
+        {
+            pending.Settled.TrySetResult(true);
+        }
+        if (integrity is { } message)
+        {
+            return new LiveIntegrityReset(message);
+        }
+        return null;
+    }
+
+    private LiveStop? ServerError(LiveServerError received)
+    {
+        var error = new LiveError(received.Code, received.Message, received.Retryable);
+        if (received.Query is { } name)
+        {
+            LiveQueryCore? target;
+            lock (_gate)
+            {
+                target = _queries.Find(core => string.Equals(core.Name, name, StringComparison.Ordinal));
+            }
+            target?.OnServerError(error);
+            return null;
+        }
+        if (received.Retryable)
+        {
+            return new LiveReconnect(error, null, Healthy: true);
+        }
+        return new LiveRejected(error);
+    }
+
+    private LiveReconnect ProtocolFailure(string message)
+    {
+        List<LiveQueryCore> cores;
+        lock (_gate)
+        {
+            cores = [.. _queries];
+        }
+        foreach (var core in cores)
+        {
+            core.InvalidateResume();
+        }
+        return new LiveReconnect(new LiveError(LiveErrorCodes.ProtocolError, message, Retryable: true), null, Healthy: false);
+    }
+
+    private LiveStop Ended(CancellationTokenSource connection, IdleWatchdog watchdog, string reason, bool healthy)
+    {
+        if (connection.IsCancellationRequested)
+        {
+            return Interrupted();
+        }
+        var message = watchdog.Fired
+            ? string.Create(CultureInfo.InvariantCulture, $"No live data or heartbeat arrived for {Options.IdleTimeout.TotalSeconds:0.#}s.")
+            : $"The live stream ended: {reason}";
+        return new LiveReconnect(new LiveError(StreamInterrupted, message, Retryable: true), null, healthy);
+    }
+
+    private LiveStop Interrupted() =>
+        _disposedToken.IsCancellationRequested ? new LiveStopped() : new LiveQuerySetChanged();
+
+    private static LiveStop Classify(ApiFailure failure)
+    {
+        var error = new LiveError(failure.Code, failure.Message, failure.IsRetryable);
+        return failure.IsRetryable ? new LiveReconnect(error, failure.RetryAfterSeconds, Healthy: false) : new LiveRejected(error);
+    }
+
+    private LiveDecision Reconnect(LiveReconnect reconnect, LivePlan plan)
+    {
+        _attempt = reconnect.Healthy ? 1 : _attempt + 1;
+        if (_attempt > Options.MaxReconnectAttempts)
+        {
+            _attempt = 0;
+            var exhausted = new LiveError(
+                LiveErrorCodes.ReconnectExhausted,
+                $"The live stream could not be re-established: {reconnect.Error.Message}",
+                Retryable: false);
+            return Reject(exhausted, plan);
+        }
+        Broadcast(LiveStatus.Reconnecting, static core => core.OnDisconnected());
+        return new LiveDecision(Backoff(reconnect.RetryAfterSeconds), null, Stop: false);
+    }
+
+    private LiveDecision Shutdown(LiveShutdown shutdown)
+    {
+        _attempt = 0;
+        Broadcast(LiveStatus.Reconnecting, static core => core.OnDisconnected());
+        var delay = shutdown.RetryMilliseconds is { } milliseconds and > 0
+            ? TimeSpan.FromMilliseconds(milliseconds)
+            : Options.ReconnectDelay;
+        return new LiveDecision(delay, null, Stop: false);
+    }
+
+    private LiveDecision Reject(LiveError error, LivePlan plan)
+    {
+        _attempt = 0;
+        Broadcast(LiveStatus.Error, core => core.OnFailure(error));
+        return new LiveDecision(null, plan.Generation, Stop: false);
+    }
+
+    private LiveDecision Terminate(LiveError error)
+    {
+        List<LiveQueryCore> cores;
+        lock (_gate)
+        {
+            _terminated = true;
+            _terminalError = error;
+            _status = LiveStatus.Closed;
+            cores = [.. _queries];
+            _queries.Clear();
+        }
+        foreach (var core in cores)
+        {
+            core.Close(error);
+        }
+        return LiveDecision.Exit;
+    }
+
+    private void MarkOpened(LivePlan plan)
+    {
+        lock (_gate)
+        {
+            _status = LiveStatus.Live;
+        }
+        foreach (var core in plan.Cores)
+        {
+            core.OnOpened();
+        }
+    }
+
+    private void Broadcast(LiveStatus status, Action<LiveQueryCore> apply)
+    {
+        List<LiveQueryCore> cores;
+        lock (_gate)
+        {
+            _status = status;
+            cores = [.. _queries];
+        }
+        foreach (var core in cores)
+        {
+            apply(core);
+        }
+    }
+
+    private TimeSpan Backoff(int? retryAfterSeconds)
+    {
+        var max = Options.MaxReconnectDelay;
+        if (retryAfterSeconds is { } seconds and > 0)
+        {
+            var requested = TimeSpan.FromSeconds(seconds);
+            return requested < max ? requested : max;
+        }
+        var exponent = Math.Clamp(_attempt - 1, 0, 16);
+        var scaled = Math.Min(Options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, exponent), max.TotalMilliseconds);
+        var jitter = RandomNumberGenerator.GetInt32(800, 1201) / 1000d;
+        return TimeSpan.FromMilliseconds(Math.Min(scaled * jitter, max.TotalMilliseconds));
+    }
+
+    private async Task<bool> DelayAsync(TimeSpan delay)
+    {
+        try
+        {
+            await Task.Delay(delay, TimeProvider, _disposedToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private readonly record struct LiveDecision(TimeSpan? Delay, int? HoldGeneration, bool Stop)
+    {
+        public static LiveDecision Immediately { get; } = new(null, null, Stop: false);
+
+        public static LiveDecision Exit { get; } = new(null, null, Stop: true);
+    }
+}

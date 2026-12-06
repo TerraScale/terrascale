@@ -1,0 +1,361 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace TerraScale.Sdk;
+
+internal sealed record LiveRowsSnapshot(
+    IReadOnlyList<LiveRow<StoredDocument>> Rows,
+    IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> Patches,
+    bool HasData,
+    long? Total,
+    LiveStatus Status,
+    LiveWatermark? Watermark,
+    LiveError? Error);
+
+internal sealed record LiveAggregateSnapshot(
+    IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows,
+    bool HasData,
+    LiveStatus Status,
+    LiveWatermark? Watermark,
+    LiveError? Error);
+
+internal interface ILiveView
+{
+    void NotifyChanged();
+
+    void Complete();
+}
+
+internal interface ILiveRowsView : ILiveView
+{
+    void Publish(LiveRowsSnapshot snapshot);
+}
+
+internal interface ILiveAggregateView : ILiveView
+{
+    void Publish(LiveAggregateSnapshot snapshot);
+}
+
+internal abstract class LiveQueryCore
+{
+    private readonly ILiveView _view;
+    private bool _dirty;
+    private bool _excluded;
+    private bool _closed;
+
+    protected LiveQueryCore(LiveClient session, string name, string collection, JsonObject spec, ILiveView view)
+    {
+        Session = session;
+        Name = name;
+        Collection = collection;
+        Spec = spec;
+        _view = view;
+    }
+
+    public LiveClient Session { get; }
+
+    public string Name { get; }
+
+    public string Collection { get; }
+
+    public JsonObject Spec { get; }
+
+    protected Lock Gate { get; } = new();
+
+    protected LiveStatus Status { get; private set; } = LiveStatus.Connecting;
+
+    protected LiveError? Error { get; private set; }
+
+    protected LiveWatermark? Watermark { get; private set; }
+
+    protected abstract bool HasData { get; }
+
+    public LiveRequestEntry? CaptureEntry()
+    {
+        lock (Gate)
+        {
+            return _excluded || _closed ? null : new LiveRequestEntry(Name, Spec, CaptureResumeLocked());
+        }
+    }
+
+    public LiveApplyOutcome Apply(LiveQueryFrame frame, LiveWatermark? watermark)
+    {
+        lock (Gate)
+        {
+            if (_closed || _excluded)
+            {
+                return LiveApplied.Empty;
+            }
+            var outcome = ApplyLocked(frame);
+            return outcome switch
+            {
+                LiveApplied applied => MarkApplied(applied, watermark),
+                LiveIntegrityFailed failed => failed,
+            };
+        }
+    }
+
+    public virtual IReadOnlyList<PendingMutation> Settle(LiveWatermark? watermark) => [];
+
+    public void InvalidateResume()
+    {
+        lock (Gate)
+        {
+            InvalidateResumeLocked();
+        }
+    }
+
+    public void Flush()
+    {
+        bool publish;
+        lock (Gate)
+        {
+            publish = _dirty && !_closed;
+            if (publish)
+            {
+                PublishLocked();
+            }
+        }
+        if (publish)
+        {
+            _view.NotifyChanged();
+        }
+    }
+
+    public void OnOpened() => Transition(() =>
+    {
+        if (_excluded)
+        {
+            return false;
+        }
+        Status = HasData ? LiveStatus.Live : LiveStatus.Connecting;
+        Error = null;
+        return true;
+    });
+
+    public void OnDisconnected() => Transition(() =>
+    {
+        if (_excluded)
+        {
+            return false;
+        }
+        Status = LiveStatus.Reconnecting;
+        return true;
+    });
+
+    public void OnServerError(LiveError error) => Transition(() =>
+    {
+        Status = LiveStatus.Error;
+        Error = error;
+        _excluded |= !error.Retryable;
+        return true;
+    });
+
+    public void OnFailure(LiveError error) => Transition(() =>
+    {
+        if (_excluded)
+        {
+            return false;
+        }
+        Status = LiveStatus.Error;
+        Error = error;
+        return true;
+    });
+
+    public void Close(LiveError? error)
+    {
+        lock (Gate)
+        {
+            if (_closed)
+            {
+                return;
+            }
+            Status = LiveStatus.Closed;
+            Error = error ?? Error;
+            PublishLocked();
+            _closed = true;
+        }
+        AbortPending();
+        _view.NotifyChanged();
+        _view.Complete();
+    }
+
+    protected abstract LiveResume? CaptureResumeLocked();
+
+    protected abstract void InvalidateResumeLocked();
+
+    protected abstract LiveApplyOutcome ApplyLocked(LiveQueryFrame frame);
+
+    protected abstract void PublishSnapshotLocked();
+
+    protected virtual void AbortPending()
+    {
+    }
+
+    protected void MarkDirtyLocked() => _dirty = true;
+
+    protected void PublishLocked()
+    {
+        _dirty = false;
+        PublishSnapshotLocked();
+    }
+
+    protected void PublishAndNotify()
+    {
+        lock (Gate)
+        {
+            if (_closed)
+            {
+                return;
+            }
+            PublishLocked();
+        }
+        _view.NotifyChanged();
+    }
+
+    private LiveApplyOutcome MarkApplied(LiveApplied applied, LiveWatermark? watermark)
+    {
+        Status = LiveStatus.Live;
+        Error = null;
+        Watermark = watermark ?? Watermark;
+        _dirty = true;
+        return applied;
+    }
+
+    private void Transition(Func<bool> change)
+    {
+        bool publish;
+        lock (Gate)
+        {
+            publish = !_closed && change();
+            if (publish)
+            {
+                PublishLocked();
+            }
+        }
+        if (publish)
+        {
+            _view.NotifyChanged();
+        }
+    }
+}
+
+internal sealed partial class LiveRowsCore : LiveQueryCore
+{
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> NoPatches =
+        new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
+
+    private readonly LiveStore _store = new();
+    private readonly OptimisticOverlay _overlay = new();
+    private readonly ILiveRowsView _view;
+    private readonly CollectionClient _collection;
+    private IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> _patches = NoPatches;
+    private bool _digestTrusted = true;
+
+    public LiveRowsCore(LiveClient session, string name, CollectionClient collection, JsonObject spec, ILiveRowsView view)
+        : base(session, name, collection.Name, spec, view)
+    {
+        _view = view;
+        _collection = collection;
+    }
+
+    protected override bool HasData => _store.HasData;
+
+    public override IReadOnlyList<PendingMutation> Settle(LiveWatermark? watermark)
+    {
+        lock (Gate)
+        {
+            var settled = _overlay.TakeSettled(watermark);
+            if (settled.Count > 0)
+            {
+                MarkDirtyLocked();
+            }
+            return settled;
+        }
+    }
+
+    protected override LiveResume? CaptureResumeLocked() => _store.CaptureResume();
+
+    protected override void InvalidateResumeLocked() => _store.Invalidate();
+
+    protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
+    {
+        var outcome = _store.Apply(frame);
+        return outcome switch
+        {
+            LiveApplied applied => Verify(frame, applied),
+            LiveIntegrityFailed failed => failed,
+        };
+    }
+
+    protected override void PublishSnapshotLocked()
+    {
+        var confirmed = _store.Rows();
+        var visible = _overlay.Apply(confirmed, _patches, out var patches);
+        _patches = NoPatches;
+        _view.Publish(new LiveRowsSnapshot(visible, patches, _store.HasData || visible.Count > 0, _store.Total, Status, Watermark, Error));
+    }
+
+    protected override void AbortPending()
+    {
+        List<PendingMutation> aborted;
+        lock (Gate)
+        {
+            aborted = _overlay.TakeAll();
+        }
+        foreach (var pending in aborted)
+        {
+            pending.Settled.TrySetResult(false);
+        }
+    }
+
+    private LiveApplyOutcome Verify(LiveQueryFrame frame, LiveApplied applied)
+    {
+        if (frame.Digest is { } digest && _digestTrusted && !_store.Matches(digest))
+        {
+            if (!frame.Reset)
+            {
+                _store.Invalidate();
+                return new LiveIntegrityFailed($"The digest of live query '{Name}' did not match after applying a delta.");
+            }
+            _digestTrusted = false;
+        }
+        _patches = applied.Patches;
+        return applied;
+    }
+}
+
+internal sealed class LiveAggregateCore : LiveQueryCore
+{
+    private readonly ILiveAggregateView _view;
+    private IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> _rows = [];
+    private string? _digest;
+    private bool _hasData;
+
+    public LiveAggregateCore(LiveClient session, string name, string collection, JsonObject spec, ILiveAggregateView view)
+        : base(session, name, collection, spec, view) => _view = view;
+
+    protected override bool HasData => _hasData;
+
+    protected override LiveResume? CaptureResumeLocked() => _hasData && _digest is { } digest ? new LiveResume(digest, []) : null;
+
+    protected override void InvalidateResumeLocked() => _digest = null;
+
+    protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
+    {
+        if (frame.Aggregate is { } rows)
+        {
+            _rows = rows;
+        }
+        else if (frame.Reset)
+        {
+            _rows = [];
+        }
+        _digest = frame.Digest ?? _digest;
+        _hasData = true;
+        return LiveApplied.Empty;
+    }
+
+    protected override void PublishSnapshotLocked() =>
+        _view.Publish(new LiveAggregateSnapshot(_rows, _hasData, Status, Watermark, Error));
+}
