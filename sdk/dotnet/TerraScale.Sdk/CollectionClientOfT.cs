@@ -8,16 +8,19 @@ public sealed partial class CollectionClient<T>
 {
     private readonly JsonTypeInfo<T> _typeInfo;
 
-    internal CollectionClient(CollectionClient collection, JsonTypeInfo<T> jsonTypeInfo)
+    internal CollectionClient(CollectionClient collection, JsonTypeInfo<T> jsonTypeInfo, ITerraScaleDocumentCodec<T>? codec = null)
     {
         ArgumentNullException.ThrowIfNull(jsonTypeInfo);
         Untyped = collection;
         _typeInfo = jsonTypeInfo;
+        Codec = codec;
     }
 
     public CollectionClient Untyped { get; }
 
     public string Name => Untyped.Name;
+
+    internal ITerraScaleDocumentCodec<T>? Codec { get; }
 
     private SdkTransport Transport => Untyped.Transport;
 
@@ -55,12 +58,11 @@ public sealed partial class CollectionClient<T>
         Untyped.DropIndexAsync(index, cancellationToken);
 
     public Task<InsertTypedDocumentOutcome<T>> InsertAsync(T document, CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<StoredDocument, InsertTypedDocumentOutcome<T>>(
+        SendDocumentAsync<InsertTypedDocumentOutcome<T>>(
             HttpMethod.Post,
             Untyped.DocumentsPath,
-            SdkTransport.Json(document, _typeInfo),
-            SdkJson.TypeInfo<StoredDocument>(),
-            stored => ReadDocument<InsertTypedDocumentOutcome<T>>(stored, static typed => typed),
+            DocumentContent(document),
+            static typed => typed,
             cancellationToken);
 
     public Task<GetTypedDocumentOutcome<T>> GetAsync(string id, CancellationToken cancellationToken = default) =>
@@ -70,33 +72,31 @@ public sealed partial class CollectionClient<T>
         string id,
         IEnumerable<string> include,
         CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<StoredDocument, GetTypedDocumentOutcome<T>>(
+        SendDocumentAsync<GetTypedDocumentOutcome<T>>(
+            HttpMethod.Get,
             Untyped.DocumentPath(id, include),
-            stored => ReadDocument<GetTypedDocumentOutcome<T>>(stored, static typed => typed),
+            null,
+            static typed => typed,
             cancellationToken);
 
     public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(string id, T document, CancellationToken cancellationToken = default) =>
-        SendUpdateAsync(id, SdkTransport.Json(document, _typeInfo), cancellationToken);
+        SendPatchAsync(Untyped.DocumentPath(id), DocumentContent(document), cancellationToken);
 
-    public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(changes);
-        return SendUpdateAsync(id, SdkTransport.Json(changes, SdkJson.TypeInfo<JsonObject>()), cancellationToken);
-    }
+    public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default) =>
+        SendPatchAsync(Untyped.DocumentPath(id), CollectionClient.ObjectContent(changes), cancellationToken);
 
     public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(
         string id,
         IReadOnlyDictionary<string, object?> changes,
         CancellationToken cancellationToken = default) =>
-        SendUpdateAsync(id, CollectionClient.ElementContent(CollectionClient.ToElement(changes)), cancellationToken);
+        SendPatchAsync(Untyped.DocumentPath(id), SdkDynamicWriter.Content(changes), cancellationToken);
 
     public Task<UpsertTypedDocumentOutcome<T>> UpsertAsync(string id, T document, CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<StoredDocument, UpsertTypedDocumentOutcome<T>>(
+        SendDocumentAsync<UpsertTypedDocumentOutcome<T>>(
             HttpMethod.Put,
             Untyped.DocumentPath(id),
-            SdkTransport.Json(document, _typeInfo),
-            SdkJson.TypeInfo<StoredDocument>(),
-            stored => ReadDocument<UpsertTypedDocumentOutcome<T>>(stored, static typed => typed),
+            DocumentContent(document),
+            static typed => typed,
             cancellationToken);
 
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
@@ -107,11 +107,11 @@ public sealed partial class CollectionClient<T>
     public Task<QueryTypedDocumentsOutcome<T>> QueryAsync(QueryRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return Transport.SendBodyAsync<QueryRequest, QueryResponse, QueryTypedDocumentsOutcome<T>>(
+        return SendPageAsync<QueryTypedDocumentsOutcome<T>>(
             HttpMethod.Post,
             Untyped.QueryPath,
-            request,
-            response => ReadPage<QueryTypedDocumentsOutcome<T>>(response, static page => page),
+            SdkTransport.Json(request, SdkWireJsonContext.Default.QueryRequest),
+            static page => page,
             cancellationToken);
     }
 
@@ -125,12 +125,11 @@ public sealed partial class CollectionClient<T>
         int limit = 20,
         int offset = 0,
         CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<QueryResponse, SearchTypedDocumentsOutcome<T>>(
+        SendPageAsync<SearchTypedDocumentsOutcome<T>>(
             HttpMethod.Post,
             Untyped.SearchPath,
             CollectionClient.SearchContent(query, limit, offset),
-            SdkJson.TypeInfo<QueryResponse>(),
-            response => ReadPage<SearchTypedDocumentsOutcome<T>>(response, static page => page),
+            static page => page,
             cancellationToken);
 
     public async Task<SubscribeTypedCollectionOutcome<T>> SubscribeAsync(
@@ -140,72 +139,75 @@ public sealed partial class CollectionClient<T>
         var subscribed = await Untyped.SubscribeAsync(options, cancellationToken).ConfigureAwait(false);
         return subscribed switch
         {
-            CollectionSubscription subscription => new CollectionSubscription<T>(subscription, _typeInfo),
+            CollectionSubscription subscription => new CollectionSubscription<T>(subscription, _typeInfo, Codec),
             ApiFailure failure => failure,
         };
     }
 
-    private Task<UpdateTypedDocumentOutcome<T>> SendUpdateAsync(string id, HttpContent content, CancellationToken cancellationToken) =>
-        SendPatchAsync(Untyped.DocumentPath(id), content, cancellationToken);
+    internal HttpContent DocumentContent(T document) => SdkTransport.Json(document, _typeInfo, Codec);
 
     private Task<UpdateTypedDocumentOutcome<T>> SendPatchAsync(string path, HttpContent content, CancellationToken cancellationToken) =>
-        Transport.SendJsonAsync<StoredDocument, UpdateTypedDocumentOutcome<T>>(
-            HttpMethod.Patch,
+        SendDocumentAsync<UpdateTypedDocumentOutcome<T>>(HttpMethod.Patch, path, content, static typed => typed, cancellationToken);
+
+    private Task<TOutcome> SendDocumentAsync<TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        Func<TypedDocument<T>, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        Transport.SendRawJsonAsync<TOutcome>(
+            method,
             path,
             content,
-            SdkJson.TypeInfo<StoredDocument>(),
-            stored => ReadDocument<UpdateTypedDocumentOutcome<T>>(stored, static typed => typed),
+            (body, response) => ReadDocument<TOutcome>(body, response, onSuccess),
             cancellationToken);
 
-    private TOutcome ReadDocument<TOutcome>(StoredDocument document, Func<TypedDocument<T>, TOutcome> onSuccess)
-        where TOutcome : ISdkOutcome<TOutcome>
-    {
-        TypedDocument<T>? typed;
-        try
-        {
-            typed = ToTyped(document);
-        }
-        catch (JsonException ex)
-        {
-            return TOutcome.FromFailure(InvalidDocument(document, ex.Message));
-        }
-        return typed is { } value
-            ? onSuccess(value)
-            : TOutcome.FromFailure(InvalidDocument(document, "Document data deserialized to null."));
-    }
+    private Task<TOutcome> SendPageAsync<TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        Func<TypedQueryPage<T>, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        Transport.SendRawJsonAsync<TOutcome>(
+            method,
+            path,
+            content,
+            (body, response) => ReadPage<TOutcome>(body, response, onSuccess),
+            cancellationToken);
 
-    private TOutcome ReadPage<TOutcome>(QueryResponse response, Func<TypedQueryPage<T>, TOutcome> onSuccess)
-        where TOutcome : ISdkOutcome<TOutcome>
-    {
-        var items = new List<TypedDocument<T>>(response.Items.Count);
-        foreach (var document in response.Items)
+    private TOutcome ReadDocument<TOutcome>(
+        ReadOnlyMemory<byte> body,
+        HttpResponseMessage response,
+        Func<TypedDocument<T>, TOutcome> onSuccess)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        TypedDocumentReader.ReadDocument(body.Span, _typeInfo, Codec) switch
         {
-            TypedDocument<T>? typed;
-            try
-            {
-                typed = ToTyped(document);
-            }
-            catch (JsonException ex)
-            {
-                return TOutcome.FromFailure(InvalidDocument(document, ex.Message));
-            }
-            if (typed is not { } value)
-            {
-                return TOutcome.FromFailure(InvalidDocument(document, "Document data deserialized to null."));
-            }
-            items.Add(value);
-        }
-        return onSuccess(new TypedQueryPage<T>(items, response.Total, response.Limit, response.Offset) { NextCursor = response.NextCursor });
-    }
+            TypedDocument<T> document => onSuccess(document),
+            InvalidTypedDocument invalid => TOutcome.FromFailure(InvalidDocument(response, invalid)),
+            EmptyTypedBody => TOutcome.FromFailure(EmptyBody(response)),
+        };
 
-    private TypedDocument<T>? ToTyped(StoredDocument document)
-    {
-        var element = JsonSerializer.SerializeToElement(document.Data, SdkJson.TypeInfo<IReadOnlyDictionary<string, JsonElement>>());
-        return element.Deserialize(_typeInfo) is { } value
-            ? new TypedDocument<T>(document.Id, document.CreatedAt, document.UpdatedAt, value, document.Data)
-            : null;
-    }
+    private TOutcome ReadPage<TOutcome>(
+        ReadOnlyMemory<byte> body,
+        HttpResponseMessage response,
+        Func<TypedQueryPage<T>, TOutcome> onSuccess)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        TypedDocumentReader.ReadQueryPage(body.Span, _typeInfo, Codec) switch
+        {
+            TypedQueryPage<T> page => onSuccess(page),
+            InvalidTypedDocument invalid => TOutcome.FromFailure(InvalidDocument(response, invalid)),
+            EmptyTypedBody => TOutcome.FromFailure(EmptyBody(response)),
+        };
 
-    private static UnexpectedResponse InvalidDocument(StoredDocument document, string detail) =>
-        new(200, ApiErrorCodes.InvalidDocument, $"Document '{document.Id}' does not match the requested type: {detail}");
+    private static UnexpectedResponse InvalidDocument(HttpResponseMessage response, InvalidTypedDocument invalid) =>
+        new(
+            (int)response.StatusCode,
+            ApiErrorCodes.InvalidDocument,
+            $"Document '{invalid.DocumentId}' does not match the requested type: {invalid.Detail}",
+            SdkTransport.RequestIdOf(response));
+
+    private static UnexpectedResponse EmptyBody(HttpResponseMessage response) =>
+        new((int)response.StatusCode, ApiErrorCodes.EmptyResponse, "The response body was null.", SdkTransport.RequestIdOf(response));
 }

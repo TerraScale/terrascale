@@ -21,15 +21,17 @@ public sealed class WebhooksClient
             HttpMethod.Post,
             _path,
             request,
+            SdkWireJsonContext.Default.CreateWebhookRequest,
+            SdkWireJsonContext.Default.CreatedWebhookResponse,
             static body => body,
             cancellationToken);
     }
 
     public Task<ListWebhooksOutcome> ListAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<WebhookListResponse, ListWebhooksOutcome>(_path, static body => body.Webhooks, cancellationToken);
+        _transport.GetAsync<WebhookListResponse, ListWebhooksOutcome>(_path, SdkWireJsonContext.Default.WebhookListResponse, static body => body.Webhooks, cancellationToken);
 
     public Task<GetWebhookOutcome> GetAsync(string webhookId, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<WebhookInfo, GetWebhookOutcome>(WebhookPath(webhookId), static body => body, cancellationToken);
+        _transport.GetAsync<WebhookInfo, GetWebhookOutcome>(WebhookPath(webhookId), SdkWireJsonContext.Default.WebhookInfo, static body => body, cancellationToken);
 
     public Task<UpdateWebhookOutcome> UpdateAsync(
         string webhookId,
@@ -41,15 +43,17 @@ public sealed class WebhooksClient
             HttpMethod.Patch,
             WebhookPath(webhookId),
             request,
+            SdkWireJsonContext.Default.UpdateWebhookRequest,
+            SdkWireJsonContext.Default.WebhookInfo,
             static body => body,
             cancellationToken);
     }
 
     public Task<DeleteWebhookOutcome> DeleteAsync(string webhookId, CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<WebhookDeletedResponse, DeleteWebhookOutcome>(WebhookPath(webhookId), static body => body, cancellationToken);
+        _transport.DeleteAsync<WebhookDeletedResponse, DeleteWebhookOutcome>(WebhookPath(webhookId), SdkWireJsonContext.Default.WebhookDeletedResponse, static body => body, cancellationToken);
 
     public Task<TestWebhookOutcome> TestAsync(string webhookId, CancellationToken cancellationToken = default) =>
-        _transport.PostEmptyAsync<WebhookDeliveryInfo, TestWebhookOutcome>($"{WebhookPath(webhookId)}/test", static body => body, cancellationToken);
+        _transport.PostEmptyAsync<WebhookDeliveryInfo, TestWebhookOutcome>($"{WebhookPath(webhookId)}/test", SdkWireJsonContext.Default.WebhookDeliveryInfo, static body => body, cancellationToken);
 
     public Task<ListWebhookDeliveriesOutcome> ListDeliveriesAsync(
         string webhookId,
@@ -61,6 +65,7 @@ public sealed class WebhooksClient
             SdkPath.WithQuery(
                 $"{WebhookPath(webhookId)}/deliveries",
                 ("limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            SdkWireJsonContext.Default.WebhookDeliveryListResponse,
             static body => body.Deliveries,
             cancellationToken);
     }
@@ -77,6 +82,7 @@ public sealed class WebhooksClient
                 $"{WebhookPath(webhookId)}/deliveries",
                 ("limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 ("before", before)),
+            SdkWireJsonContext.Default.WebhookDeliveryListResponse,
             static body => new ItemPage<WebhookDeliveryInfo>(body.Deliveries, body.NextCursor),
             cancellationToken);
     }
@@ -84,12 +90,14 @@ public sealed class WebhooksClient
     public Task<RotateWebhookSecretOutcome> RotateSecretAsync(string webhookId, CancellationToken cancellationToken = default) =>
         _transport.PostEmptyAsync<RotatedWebhookSecret, RotateWebhookSecretOutcome>(
             $"{WebhookPath(webhookId)}/rotate-secret",
+            SdkWireJsonContext.Default.RotatedWebhookSecret,
             static body => body,
             cancellationToken);
 
     public Task<RedeliverWebhookOutcome> RedeliverAsync(string webhookId, string deliveryId, CancellationToken cancellationToken = default) =>
         _transport.PostEmptyAsync<WebhookDeliveryInfo, RedeliverWebhookOutcome>(
             $"{WebhookPath(webhookId)}/deliveries/{SdkPath.Segment(deliveryId)}/redeliver",
+            SdkWireJsonContext.Default.WebhookDeliveryInfo,
             static body => body,
             cancellationToken);
 

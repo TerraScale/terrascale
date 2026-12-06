@@ -45,40 +45,46 @@ public sealed partial class CollectionClient<T>
         string id,
         T document,
         UpdateOptions options,
-        CancellationToken cancellationToken = default) =>
-        SendConditionalPatchAsync(id, JsonSerializer.SerializeToElement(document, _typeInfo), options, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(document, _typeInfo, Codec, options.Unset), options, cancellationToken);
+    }
 
     public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(
         string id,
         JsonObject changes,
         UpdateOptions options,
-        CancellationToken cancellationToken = default) =>
-        SendConditionalPatchAsync(id, CollectionClient.ToElement(changes), options, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(changes, options.Unset), options, cancellationToken);
+    }
 
     public Task<UpdateTypedDocumentOutcome<T>> UpdateAsync(
         string id,
         IReadOnlyDictionary<string, object?> changes,
         UpdateOptions options,
-        CancellationToken cancellationToken = default) =>
-        SendConditionalPatchAsync(id, CollectionClient.ToElement(changes), options, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(changes, options.Unset), options, cancellationToken);
+    }
 
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, DateTimeOffset expectedUpdatedAt, CancellationToken cancellationToken = default) =>
         Untyped.DeleteAsync(id, expectedUpdatedAt, cancellationToken);
 
     private Task<UpdateTypedDocumentOutcome<T>> SendConditionalPatchAsync(
         string id,
-        JsonElement changes,
+        PatchContentOutcome patch,
         UpdateOptions options,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        return CollectionClient.ApplyUnset(changes, options.Unset) switch
+        CancellationToken cancellationToken) =>
+        patch switch
         {
-            JsonElement body => SendPatchAsync(
+            HttpContent content => SendPatchAsync(
                 Untyped.ConditionalDocumentPath(id, options.ExpectedUpdatedAt),
-                CollectionClient.ElementContent(body),
+                content,
                 cancellationToken),
             ApiFailure failure => Task.FromResult<UpdateTypedDocumentOutcome<T>>(failure),
         };
-    }
 }

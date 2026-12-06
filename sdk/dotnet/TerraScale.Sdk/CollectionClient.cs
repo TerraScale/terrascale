@@ -84,64 +84,99 @@ public sealed partial class CollectionClient
         Database.DropIndexAsync(Name, index, cancellationToken);
 
     public Task<InsertDocumentOutcome> InsertAsync(JsonElement document, CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<StoredDocument, InsertDocumentOutcome>(
+        SendDocumentAsync<InsertDocumentOutcome>(
             HttpMethod.Post,
             DocumentsPath,
             ElementContent(document),
-            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
     public Task<InsertDocumentOutcome> InsertAsync(JsonObject document, CancellationToken cancellationToken = default) =>
-        InsertAsync(ToElement(document), cancellationToken);
+        SendDocumentAsync<InsertDocumentOutcome>(
+            HttpMethod.Post,
+            DocumentsPath,
+            ObjectContent(document),
+            static body => body,
+            cancellationToken);
 
     public Task<InsertDocumentOutcome> InsertAsync(IReadOnlyDictionary<string, object?> document, CancellationToken cancellationToken = default) =>
-        InsertAsync(ToElement(document), cancellationToken);
+        SendDocumentAsync<InsertDocumentOutcome>(
+            HttpMethod.Post,
+            DocumentsPath,
+            SdkDynamicWriter.Content(document),
+            static body => body,
+            cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, CancellationToken cancellationToken = default) =>
         GetAsync(id, [], cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, IEnumerable<string> include, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(DocumentPath(id, include), static body => body, cancellationToken);
+        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
+            DocumentPath(id, include),
+            SdkWireJsonContext.Default.StoredDocument,
+            static body => body,
+            cancellationToken);
 
     public Task<UpdateDocumentOutcome> UpdateAsync(string id, JsonElement changes, CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<StoredDocument, UpdateDocumentOutcome>(
+        SendDocumentAsync<UpdateDocumentOutcome>(
             HttpMethod.Patch,
             DocumentPath(id),
             ElementContent(changes),
-            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
     public Task<UpdateDocumentOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default) =>
-        UpdateAsync(id, ToElement(changes), cancellationToken);
+        SendDocumentAsync<UpdateDocumentOutcome>(
+            HttpMethod.Patch,
+            DocumentPath(id),
+            ObjectContent(changes),
+            static body => body,
+            cancellationToken);
 
     public Task<UpdateDocumentOutcome> UpdateAsync(
         string id,
         IReadOnlyDictionary<string, object?> changes,
         CancellationToken cancellationToken = default) =>
-        UpdateAsync(id, ToElement(changes), cancellationToken);
+        SendDocumentAsync<UpdateDocumentOutcome>(
+            HttpMethod.Patch,
+            DocumentPath(id),
+            SdkDynamicWriter.Content(changes),
+            static body => body,
+            cancellationToken);
 
     public Task<UpsertDocumentOutcome> UpsertAsync(string id, JsonElement document, CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<StoredDocument, UpsertDocumentOutcome>(
+        SendDocumentAsync<UpsertDocumentOutcome>(
             HttpMethod.Put,
             DocumentPath(id),
             ElementContent(document),
-            SdkJson.TypeInfo<StoredDocument>(),
             static body => body,
             cancellationToken);
 
     public Task<UpsertDocumentOutcome> UpsertAsync(string id, JsonObject document, CancellationToken cancellationToken = default) =>
-        UpsertAsync(id, ToElement(document), cancellationToken);
+        SendDocumentAsync<UpsertDocumentOutcome>(
+            HttpMethod.Put,
+            DocumentPath(id),
+            ObjectContent(document),
+            static body => body,
+            cancellationToken);
 
     public Task<UpsertDocumentOutcome> UpsertAsync(
         string id,
         IReadOnlyDictionary<string, object?> document,
         CancellationToken cancellationToken = default) =>
-        UpsertAsync(id, ToElement(document), cancellationToken);
+        SendDocumentAsync<UpsertDocumentOutcome>(
+            HttpMethod.Put,
+            DocumentPath(id),
+            SdkDynamicWriter.Content(document),
+            static body => body,
+            cancellationToken);
 
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
-        Transport.DeleteAsync<DeletedResponse, DeleteDocumentOutcome>(DocumentPath(id), static body => body, cancellationToken);
+        Transport.DeleteAsync<DeletedResponse, DeleteDocumentOutcome>(
+            DocumentPath(id),
+            SdkWireJsonContext.Default.DeletedResponse,
+            static body => body,
+            cancellationToken);
 
     public DocumentQuery Query() => new(this);
 
@@ -152,6 +187,8 @@ public sealed partial class CollectionClient
             HttpMethod.Post,
             QueryPath,
             request,
+            SdkWireJsonContext.Default.QueryRequest,
+            SdkWireJsonContext.Default.QueryResponse,
             static body => body,
             cancellationToken);
     }
@@ -165,6 +202,8 @@ public sealed partial class CollectionClient
             HttpMethod.Post,
             $"{Path}/aggregate",
             request,
+            SdkWireJsonContext.Default.AggregateRequest,
+            SdkWireJsonContext.Default.AggregateResponse,
             static body => body,
             cancellationToken);
     }
@@ -178,7 +217,7 @@ public sealed partial class CollectionClient
             HttpMethod.Post,
             SearchPath,
             SearchContent(query, limit, offset),
-            SdkJson.TypeInfo<QueryResponse>(),
+            SdkWireJsonContext.Default.QueryResponse,
             static body => body,
             cancellationToken);
 
@@ -209,26 +248,37 @@ public sealed partial class CollectionClient
         return relations.Length > 0 ? $"{DocumentPath(id)}?include={SdkPath.List(relations)}" : DocumentPath(id);
     }
 
-    internal static ByteArrayContent ElementContent(JsonElement document) =>
-        SdkTransport.Json(document, SdkJson.TypeInfo<JsonElement>());
+    internal Task<TOutcome> SendDocumentAsync<TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent content,
+        Func<StoredDocument, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        Transport.SendJsonAsync(method, path, content, SdkWireJsonContext.Default.StoredDocument, onSuccess, cancellationToken);
 
-    internal static ByteArrayContent SearchContent(string query, int limit, int offset)
+    internal static HttpContent ElementContent(JsonElement document) =>
+        SdkTransport.Json(document, SdkWireJsonContext.Default.JsonElement);
+
+    internal static HttpContent ObjectContent(JsonObject document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return SdkTransport.Json(document, SdkWireJsonContext.Default.JsonObject);
+    }
+
+    internal static HttpContent SearchContent(string query, int limit, int offset)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        return SdkTransport.Json(new SearchRequest(query, limit, offset), SdkJson.TypeInfo<SearchRequest>());
+        return SdkTransport.Json(new SearchRequest(query, limit, offset), SdkWireJsonContext.Default.SearchRequest);
     }
 
     internal static JsonElement ToElement(JsonObject document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return JsonSerializer.SerializeToElement(document, SdkJson.TypeInfo<JsonObject>());
+        return JsonSerializer.SerializeToElement(document, SdkWireJsonContext.Default.JsonObject);
     }
 
-    internal static JsonElement ToElement(IReadOnlyDictionary<string, object?> document)
-    {
-        ArgumentNullException.ThrowIfNull(document);
-        return JsonSerializer.SerializeToElement(document, SdkJson.TypeInfo<IReadOnlyDictionary<string, object?>>());
-    }
+    internal static JsonElement ToElement(IReadOnlyDictionary<string, object?> document) => SdkDynamicWriter.ToElement(document);
 }

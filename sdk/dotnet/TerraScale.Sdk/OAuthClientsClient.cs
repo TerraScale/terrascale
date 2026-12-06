@@ -16,6 +16,8 @@ public sealed class OAuthClientsClient
             HttpMethod.Post,
             ClientsPath(projectId),
             request,
+            SdkWireJsonContext.Default.CreateOAuthClientRequest,
+            SdkWireJsonContext.Default.CreatedOAuthClientResponse,
             static body => body,
             cancellationToken);
     }
@@ -32,6 +34,7 @@ public sealed class OAuthClientsClient
     public Task<ListOAuthClientsOutcome> ListOAuthClientsAsync(string projectId, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<OAuthClientInfo>, ListOAuthClientsOutcome>(
             ClientsPath(projectId),
+            SdkWireJsonContext.Default.ItemsResponseOAuthClientInfo,
             static body => body.Items,
             cancellationToken);
 
@@ -41,6 +44,7 @@ public sealed class OAuthClientsClient
         CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, DeleteOAuthClientOutcome>(
             ClientPath(projectId, clientId),
+            SdkWireJsonContext.Default.DeletedResponse,
             static body => body,
             cancellationToken);
 
@@ -50,6 +54,7 @@ public sealed class OAuthClientsClient
         CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<OAuthClientInfo>, ListPageOutcome<OAuthClientInfo>>(
             ProjectsClient.WithPage(ClientsPath(projectId), page),
+            SdkWireJsonContext.Default.ItemsResponseOAuthClientInfo,
             static body => body.ToPage(),
             cancellationToken);
 
@@ -64,6 +69,8 @@ public sealed class OAuthClientsClient
             HttpMethod.Patch,
             ClientPath(projectId, clientId),
             request,
+            SdkWireJsonContext.Default.UpdateOAuthClientRequest,
+            SdkWireJsonContext.Default.OAuthClientInfo,
             static body => body,
             cancellationToken);
     }
@@ -74,6 +81,7 @@ public sealed class OAuthClientsClient
         CancellationToken cancellationToken = default) =>
         _transport.PostEmptyAsync<CreatedOAuthClientResponse, RotateOAuthClientSecretOutcome>(
             $"{ClientPath(projectId, clientId)}/rotate-secret",
+            SdkWireJsonContext.Default.CreatedOAuthClientResponse,
             static body => body,
             cancellationToken);
 
@@ -108,7 +116,7 @@ public sealed class OAuthClientsClient
             "oauth/userinfo",
             null,
             headers,
-            SdkJson.TypeInfo<OidcUserInfo>(),
+            SdkWireJsonContext.Default.OidcUserInfo,
             static body => body,
             cancellationToken);
     }
@@ -123,6 +131,8 @@ public sealed class OAuthClientsClient
             HttpMethod.Post,
             "oauth/revoke",
             new OAuthRevokeRequest(token, clientId, clientSecret, tokenTypeHint),
+            SdkWireJsonContext.Default.OAuthRevokeRequest,
+            SdkWireJsonContext.Default.OAuthRevokeResponse,
             static body => body,
             cancellationToken);
 
@@ -131,6 +141,8 @@ public sealed class OAuthClientsClient
             HttpMethod.Post,
             "oauth/token",
             request,
+            SdkWireJsonContext.Default.OAuthTokenRequest,
+            SdkWireJsonContext.Default.OAuthTokenResponse,
             static body => body,
             cancellationToken);
 

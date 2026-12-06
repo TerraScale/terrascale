@@ -9,5 +9,6 @@
   </Folder>
   <Folder Name="/sdk/">
     <Project Path="sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
+    <Project Path="sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj" />
   </Folder>
 </Solution>

@@ -17,8 +17,14 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Create(string collection, JsonObject data, string? id = null) => Create(collection, ToElement(data), id);
 
+    public TransactionBuilder Create(string collection, IReadOnlyDictionary<string, object?> data, string? id = null) =>
+        Create(collection, ToElement(data), id);
+
     public TransactionBuilder Create<TDocument>(string collection, TDocument data, string? id = null) =>
-        Create(collection, ToElement(data, SdkJson.TypeInfo<TDocument>()), id);
+        Create(collection, ToElement(data), id);
+
+    public TransactionBuilder Create<TDocument>(TDocument data, string? id = null) =>
+        Create(DatabaseClient.CollectionNameOf<TDocument>(), ToElement(data), id);
 
     public TransactionBuilder Create<TDocument>(string collection, TDocument data, JsonTypeInfo<TDocument> typeInfo, string? id = null) =>
         Create(collection, ToElement(data, typeInfo), id);
@@ -27,8 +33,14 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Update(string collection, string id, JsonObject data) => Update(collection, id, ToElement(data));
 
+    public TransactionBuilder Update(string collection, string id, IReadOnlyDictionary<string, object?> data) =>
+        Update(collection, id, ToElement(data));
+
     public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data) =>
-        Update(collection, id, ToElement(data, SdkJson.TypeInfo<TDocument>()));
+        Update(collection, id, ToElement(data));
+
+    public TransactionBuilder Update<TDocument>(string id, TDocument data) =>
+        Update(DatabaseClient.CollectionNameOf<TDocument>(), id, ToElement(data));
 
     public TransactionBuilder Update<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
         Update(collection, id, ToElement(data, typeInfo));
@@ -37,13 +49,21 @@ public sealed class TransactionBuilder
 
     public TransactionBuilder Upsert(string collection, string id, JsonObject data) => Upsert(collection, id, ToElement(data));
 
+    public TransactionBuilder Upsert(string collection, string id, IReadOnlyDictionary<string, object?> data) =>
+        Upsert(collection, id, ToElement(data));
+
     public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data) =>
-        Upsert(collection, id, ToElement(data, SdkJson.TypeInfo<TDocument>()));
+        Upsert(collection, id, ToElement(data));
+
+    public TransactionBuilder Upsert<TDocument>(string id, TDocument data) =>
+        Upsert(DatabaseClient.CollectionNameOf<TDocument>(), id, ToElement(data));
 
     public TransactionBuilder Upsert<TDocument>(string collection, string id, TDocument data, JsonTypeInfo<TDocument> typeInfo) =>
         Upsert(collection, id, ToElement(data, typeInfo));
 
     public TransactionBuilder Delete(string collection, string id) => Add(TransactionOpKind.Delete, collection, id, null);
+
+    public TransactionBuilder Delete<TDocument>(string id) => Delete(DatabaseClient.CollectionNameOf<TDocument>(), id);
 
     public TransactionRequest ToRequest() => new([.. _operations]);
 
@@ -61,11 +81,19 @@ public sealed class TransactionBuilder
         return this;
     }
 
+    private JsonElement ToElement<TDocument>(TDocument data)
+    {
+        var (typeInfo, _) = TerraScaleCodecRegistry.ResolveWithCodec<TDocument>(_database.Transport.UserJsonOptions);
+        return ToElement(data, typeInfo);
+    }
+
     private static JsonElement ToElement(JsonObject data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return JsonSerializer.SerializeToElement(data, SdkJson.Options);
+        return JsonSerializer.SerializeToElement(data, SdkWireJsonContext.Default.JsonObject);
     }
+
+    private static JsonElement ToElement(IReadOnlyDictionary<string, object?> data) => SdkDynamicWriter.ToElement(data);
 
     private static JsonElement ToElement<TDocument>(TDocument data, JsonTypeInfo<TDocument> typeInfo)
     {

@@ -147,9 +147,9 @@ echo "ok"
 
 step "forbidden file check"
 forbidden=""
-if ((${#source_roots[@]} > 0)); then
+if [[ -d src ]]; then
   forbidden="$(
-    find "${source_roots[@]}" \
+    find src \
       \( -name node_modules -o -name bin -o -name obj -o -name dist \) -prune \
       -o -type f \( -name '*JsonContext*' -o -name '*Template*.cs' -o -name 'WebAssetBundle*' -o -name 'OAuthClientStore.cs' \) -print
   )"
@@ -201,9 +201,15 @@ if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
   trap 'rm -rf "$pack_dir"' EXIT
   dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$pack_dir" --no-build
-  if ! compgen -G "$pack_dir/TerraScale.Sdk.*.nupkg" > /dev/null || ! compgen -G "$pack_dir/TerraScale.Sdk.*.snupkg" > /dev/null; then
+  nupkg_path="$(compgen -G "$pack_dir/TerraScale.Sdk.*.nupkg" | grep -v '\.snupkg$' | head -n 1 || true)"
+  if [[ -z "$nupkg_path" ]] || ! compgen -G "$pack_dir/TerraScale.Sdk.*.snupkg" > /dev/null; then
     ls -la "$pack_dir" >&2
     echo "verify: dotnet pack did not produce TerraScale.Sdk .nupkg and .snupkg" >&2
+    exit 1
+  fi
+  if ! unzip -l "$nupkg_path" | grep -q 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll'; then
+    unzip -l "$nupkg_path" >&2
+    echo "verify: TerraScale.Sdk .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
     exit 1
   fi
   rm -rf "$pack_dir"

@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -64,7 +63,7 @@ internal static class LiveWire
 
     public static readonly JsonElement NullElement = JsonElement.Parse("null");
 
-    public static LiveFrameParse ParseFrame(string data)
+    public static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data)
     {
         if (ParseDocument(data) is not { } document)
         {
@@ -82,7 +81,7 @@ internal static class LiveWire
         }
     }
 
-    public static LiveErrorParse ParseError(string data)
+    public static LiveErrorParse ParseError(ReadOnlyMemory<byte> data)
     {
         if (ParseDocument(data) is not { } document)
         {
@@ -103,7 +102,7 @@ internal static class LiveWire
         }
     }
 
-    public static string Reason(string data, string fallback)
+    public static string Reason(ReadOnlyMemory<byte> data, string fallback)
     {
         if (ParseDocument(data) is not { } document)
         {
@@ -117,45 +116,41 @@ internal static class LiveWire
         }
     }
 
-    public static ByteArrayContent BuildRequest(IReadOnlyList<LiveRequestEntry> entries)
+    public static HttpContent BuildRequest(IReadOnlyList<LiveRequestEntry> entries) =>
+        SdkTransport.WriteJson(writer => WriteRequest(writer, entries));
+
+    private static void WriteRequest(Utf8JsonWriter writer, IReadOnlyList<LiveRequestEntry> entries)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        writer.WriteStartObject();
+        writer.WriteStartObject("queries");
+        foreach (var entry in entries)
         {
-            writer.WriteStartObject();
-            writer.WriteStartObject("queries");
-            foreach (var entry in entries)
+            writer.WritePropertyName(entry.Name);
+            entry.Spec.WriteTo(writer);
+        }
+        writer.WriteEndObject();
+        writer.WriteStartObject("resume");
+        foreach (var entry in entries)
+        {
+            if (entry.Resume is not { } resume)
             {
-                writer.WritePropertyName(entry.Name);
-                entry.Spec.WriteTo(writer);
+                continue;
             }
-            writer.WriteEndObject();
-            writer.WriteStartObject("resume");
-            foreach (var entry in entries)
+            writer.WriteStartObject(entry.Name);
+            if (resume.Digest is { } digest)
             {
-                if (entry.Resume is not { } resume)
-                {
-                    continue;
-                }
-                writer.WriteStartObject(entry.Name);
-                if (resume.Digest is { } digest)
-                {
-                    writer.WriteString("d", digest);
-                }
-                writer.WriteStartObject("rows");
-                foreach (var (id, hash) in resume.Rows)
-                {
-                    writer.WriteString(id, hash);
-                }
-                writer.WriteEndObject();
-                writer.WriteEndObject();
+                writer.WriteString("d", digest);
+            }
+            writer.WriteStartObject("rows");
+            foreach (var (id, hash) in resume.Rows)
+            {
+                writer.WriteString(id, hash);
             }
             writer.WriteEndObject();
             writer.WriteEndObject();
         }
-        var content = new ByteArrayContent(buffer.WrittenSpan.ToArray());
-        content.Headers.ContentType = new MediaTypeHeaderValue(SdkTransport.JsonMediaType);
-        return content;
+        writer.WriteEndObject();
+        writer.WriteEndObject();
     }
 
     public static string Digest(long? total, IReadOnlyList<KeyValuePair<string, string>> rows)
@@ -221,7 +216,7 @@ internal static class LiveWire
         }
     }
 
-    private static JsonDocument? ParseDocument(string data)
+    private static JsonDocument? ParseDocument(ReadOnlyMemory<byte> data)
     {
         try
         {
@@ -377,9 +372,9 @@ internal static class LiveWire
                 {
                     return Fail<LiveWireRow>($"The data of row '{id}' must be an object.");
                 }
-                foreach (var property in payload.EnumerateObject())
+                foreach (var property in payload.Clone().EnumerateObject())
                 {
-                    data[property.Name] = property.Value.Clone();
+                    data[property.Name] = property.Value;
                 }
             }
             return new LiveWireRow(new StoredDocument(id, Date(row, "createdAt"), Date(row, "updatedAt"), data), hash);
@@ -488,9 +483,9 @@ internal static class LiveWire
                 return Fail<IReadOnlyDictionary<string, JsonElement>>("Each aggregate row must be an object.");
             }
             var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            foreach (var property in row.EnumerateObject())
+            foreach (var property in row.Clone().EnumerateObject())
             {
-                values[property.Name] = property.Value.Clone();
+                values[property.Name] = property.Value;
             }
             return values;
         }
@@ -519,6 +514,51 @@ internal static class LiveWire
         {
             Error ??= message;
             return null;
+        }
+    }
+}
+
+internal static class LiveJson
+{
+    private const int InitialBytes = 512;
+
+    private const int MaxRetainedBytes = 64 * 1024;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _cachedBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? _cachedWriter;
+
+    public static JsonElement Write<TState>(TState state, Action<Utf8JsonWriter, TState> write)
+    {
+        var buffer = _cachedBuffer ?? new ArrayBufferWriter<byte>(InitialBytes);
+        var writer = _cachedWriter;
+        _cachedBuffer = null;
+        _cachedWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer);
+        }
+        else
+        {
+            writer.Reset(buffer);
+        }
+        try
+        {
+            write(writer, state);
+            writer.Flush();
+            return JsonElement.Parse(buffer.WrittenSpan);
+        }
+        finally
+        {
+            if (buffer.Capacity <= MaxRetainedBytes)
+            {
+                buffer.ResetWrittenCount();
+                writer.Reset(buffer);
+                _cachedBuffer = buffer;
+                _cachedWriter = writer;
+            }
         }
     }
 }

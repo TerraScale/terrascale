@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
 
@@ -87,11 +88,34 @@ public sealed partial class LiveClient : IAsyncDisposable
     public LiveQuery<T> Query<T>(string name, string collection, Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        return RegisterRows(name, collection, LiveSpecs.Rows(collection, configure), TypedFactory<T>(collection));
+        return RegisterRows(name, collection, LiveSpecs.Rows(collection, configure), TypedFactory<T>(collection, null));
+    }
+
+    public LiveQuery<T> Query<T>(
+        string name,
+        string collection,
+        JsonTypeInfo<T> typeInfo,
+        Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return RegisterRows(name, collection, LiveSpecs.Rows(collection, configure), TypedFactory(collection, typeInfo));
     }
 
     public LiveQuery<T> Query<T>(string collection, Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null) =>
-        RegisterRows(null, collection, LiveSpecs.Rows(collection, configure), TypedFactory<T>(collection));
+        RegisterRows(null, collection, LiveSpecs.Rows(collection, configure), TypedFactory<T>(collection, null));
+
+    public LiveQuery<T> Query<T>(string collection, JsonTypeInfo<T> typeInfo, Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return RegisterRows(null, collection, LiveSpecs.Rows(collection, configure), TypedFactory(collection, typeInfo));
+    }
+
+    public LiveQuery<T> Query<T>(Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null) =>
+        Query<T>(DatabaseClient.CollectionNameOf<T>(), configure);
+
+    public LiveQuery<T> Query<T>(JsonTypeInfo<T> typeInfo, Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null) =>
+        Query(DatabaseClient.CollectionNameOf<T>(), typeInfo, configure);
 
     public LiveQuery Query(string name, string collection, Func<LiveQueryBuilder, LiveQueryBuilder>? configure = null)
     {
@@ -110,7 +134,26 @@ public sealed partial class LiveClient : IAsyncDisposable
         IEnumerable<string>? select = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        return RegisterRows(name, collection, LiveSpecs.Document(collection, id, include, select), TypedFactory<T>(collection));
+        return RegisterRows(name, collection, LiveSpecs.Document(collection, id, include, select), TypedFactory<T>(collection, null));
+    }
+
+    public LiveQuery<T> Document<T>(
+        string name,
+        string collection,
+        string id,
+        JsonTypeInfo<T> typeInfo,
+        IEnumerable<string>? include = null,
+        IEnumerable<string>? select = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return RegisterRows(name, collection, LiveSpecs.Document(collection, id, include, select), TypedFactory(collection, typeInfo));
+    }
+
+    public LiveQuery<T> Document<T>(string id, IEnumerable<string>? include = null, IEnumerable<string>? select = null)
+    {
+        var collection = DatabaseClient.CollectionNameOf<T>();
+        return RegisterRows(null, collection, LiveSpecs.Document(collection, id, include, select), TypedFactory<T>(collection, null));
     }
 
     public LiveQuery Document(
@@ -127,7 +170,20 @@ public sealed partial class LiveClient : IAsyncDisposable
     public LiveQuery<T> Search<T>(string name, string collection, SearchRequest request)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        return RegisterRows(name, collection, LiveSpecs.Search(collection, request), TypedFactory<T>(collection));
+        return RegisterRows(name, collection, LiveSpecs.Search(collection, request), TypedFactory<T>(collection, null));
+    }
+
+    public LiveQuery<T> Search<T>(string name, string collection, SearchRequest request, JsonTypeInfo<T> typeInfo)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return RegisterRows(name, collection, LiveSpecs.Search(collection, request), TypedFactory(collection, typeInfo));
+    }
+
+    public LiveQuery<T> Search<T>(SearchRequest request)
+    {
+        var collection = DatabaseClient.CollectionNameOf<T>();
+        return RegisterRows(null, collection, LiveSpecs.Search(collection, request), TypedFactory<T>(collection, null));
     }
 
     public LiveQuery Search(string name, string collection, SearchRequest request)
@@ -198,8 +254,12 @@ public sealed partial class LiveClient : IAsyncDisposable
         }
     }
 
-    private Func<string, JsonObject, LiveQuery<T>> TypedFactory<T>(string collection) =>
-        (name, spec) => new LiveQuery<T>(this, name, Database.Collection<T>(collection), spec);
+    private Func<string, JsonObject, LiveQuery<T>> TypedFactory<T>(string collection, JsonTypeInfo<T>? typeInfo) =>
+        (name, spec) => new LiveQuery<T>(
+            this,
+            name,
+            typeInfo is null ? Database.Collection<T>(collection) : Database.Collection(collection, typeInfo),
+            spec);
 
     private Func<string, JsonObject, LiveQuery> UntypedFactory(string collection) =>
         (name, spec) => new LiveQuery(this, name, Database.Collection(collection), spec);

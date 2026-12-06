@@ -9,22 +9,25 @@ public sealed class ProjectsClient
     internal ProjectsClient(SdkTransport transport) => _transport = transport;
 
     public Task<ListProjectsOutcome> ListAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<ItemsResponse<ProjectInfo>, ListProjectsOutcome>("projects", static body => body.Items, cancellationToken);
+        _transport.GetAsync<ItemsResponse<ProjectInfo>, ListProjectsOutcome>("projects", SdkWireJsonContext.Default.ItemsResponseProjectInfo, static body => body.Items, cancellationToken);
 
     public Task<CreateProjectOutcome> CreateAsync(string name, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<CreateProjectRequest, ProjectInfo, CreateProjectOutcome>(
             HttpMethod.Post,
             "projects",
             new CreateProjectRequest(name),
+            SdkWireJsonContext.Default.CreateProjectRequest,
+            SdkWireJsonContext.Default.ProjectInfo,
             static body => body,
             cancellationToken);
 
     public Task<DeleteProjectOutcome> DeleteAsync(string projectId, CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<DeletedResponse, DeleteProjectOutcome>(ProjectPath(projectId), static body => body, cancellationToken);
+        _transport.DeleteAsync<DeletedResponse, DeleteProjectOutcome>(ProjectPath(projectId), SdkWireJsonContext.Default.DeletedResponse, static body => body, cancellationToken);
 
     public Task<ListApiKeysOutcome> ListApiKeysAsync(string projectId, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<ApiKeyInfo>, ListApiKeysOutcome>(
             $"{ProjectPath(projectId)}/keys",
+            SdkWireJsonContext.Default.ItemsResponseApiKeyInfo,
             static body => body.Items,
             cancellationToken);
 
@@ -33,18 +36,22 @@ public sealed class ProjectsClient
             HttpMethod.Post,
             $"{ProjectPath(projectId)}/keys",
             new CreateApiKeyRequest(name),
+            SdkWireJsonContext.Default.CreateApiKeyRequest,
+            SdkWireJsonContext.Default.CreatedApiKeyResponse,
             static body => body,
             cancellationToken);
 
     public Task<RevokeApiKeyOutcome> RevokeApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, RevokeApiKeyOutcome>(
             $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}",
+            SdkWireJsonContext.Default.DeletedResponse,
             static body => body,
             cancellationToken);
 
     public Task<ListDatabasesOutcome> ListDatabasesAsync(string projectId, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<DatabaseInfo>, ListDatabasesOutcome>(
             $"{ProjectPath(projectId)}/databases",
+            SdkWireJsonContext.Default.ItemsResponseDatabaseInfo,
             static body => body.Items,
             cancellationToken);
 
@@ -53,35 +60,42 @@ public sealed class ProjectsClient
             HttpMethod.Post,
             $"{ProjectPath(projectId)}/databases",
             new CreateDatabaseRequest(name),
+            SdkWireJsonContext.Default.CreateDatabaseRequest,
+            SdkWireJsonContext.Default.DatabaseInfo,
             static body => body,
             cancellationToken);
 
     public Task<DeleteDatabaseOutcome> DeleteDatabaseAsync(string projectId, string database, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, DeleteDatabaseOutcome>(
             $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(database)}",
+            SdkWireJsonContext.Default.DeletedResponse,
             static body => body,
             cancellationToken);
 
     public Task<ListPageOutcome<ProjectInfo>> ListAsync(PageOptions page, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<ProjectInfo>, ListPageOutcome<ProjectInfo>>(
             WithPage("projects", page),
+            SdkWireJsonContext.Default.ItemsResponseProjectInfo,
             static body => body.ToPage(),
             cancellationToken);
 
     public Task<GetProjectOutcome> GetProjectAsync(string projectId, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<ProjectInfo, GetProjectOutcome>(ProjectPath(projectId), static body => body, cancellationToken);
+        _transport.GetAsync<ProjectInfo, GetProjectOutcome>(ProjectPath(projectId), SdkWireJsonContext.Default.ProjectInfo, static body => body, cancellationToken);
 
     public Task<UpdateProjectOutcome> UpdateProjectAsync(string projectId, string name, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<UpdateProjectRequest, ProjectInfo, UpdateProjectOutcome>(
             HttpMethod.Patch,
             ProjectPath(projectId),
             new UpdateProjectRequest(name),
+            SdkWireJsonContext.Default.UpdateProjectRequest,
+            SdkWireJsonContext.Default.ProjectInfo,
             static body => body,
             cancellationToken);
 
     public Task<ListPageOutcome<ApiKeyInfo>> ListApiKeysAsync(string projectId, PageOptions page, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<ApiKeyInfo>, ListPageOutcome<ApiKeyInfo>>(
             WithPage($"{ProjectPath(projectId)}/keys", page),
+            SdkWireJsonContext.Default.ItemsResponseApiKeyInfo,
             static body => body.ToPage(),
             cancellationToken);
 
@@ -95,6 +109,8 @@ public sealed class ProjectsClient
             HttpMethod.Post,
             $"{ProjectPath(projectId)}/keys",
             request,
+            SdkWireJsonContext.Default.CreateApiKeyRequest,
+            SdkWireJsonContext.Default.CreatedApiKeyResponse,
             static body => body,
             cancellationToken);
     }
@@ -110,18 +126,21 @@ public sealed class ProjectsClient
     public Task<RotateApiKeyOutcome> RotateApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken = default) =>
         _transport.PostEmptyAsync<CreatedApiKeyResponse, RotateApiKeyOutcome>(
             $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}/rotate",
+            SdkWireJsonContext.Default.CreatedApiKeyResponse,
             static body => body,
             cancellationToken);
 
     public Task<ListPageOutcome<DatabaseInfo>> ListDatabasesAsync(string projectId, PageOptions page, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<DatabaseInfo>, ListPageOutcome<DatabaseInfo>>(
             WithPage($"{ProjectPath(projectId)}/databases", page),
+            SdkWireJsonContext.Default.ItemsResponseDatabaseInfo,
             static body => body.ToPage(),
             cancellationToken);
 
     public Task<GetDatabaseOutcome> GetDatabaseAsync(string projectId, string database, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<DatabaseDetails, GetDatabaseOutcome>(
             $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(database)}",
+            SdkWireJsonContext.Default.DatabaseDetails,
             static body => body,
             cancellationToken);
 

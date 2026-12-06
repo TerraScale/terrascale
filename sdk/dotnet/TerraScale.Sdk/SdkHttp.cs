@@ -1,3 +1,7 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+
 namespace TerraScale.Sdk;
 
 internal static class SdkPath
@@ -8,19 +12,26 @@ internal static class SdkPath
 
     public static string Segment(string? value) => value is { Length: > 0 } text ? Uri.EscapeDataString(text) : string.Empty;
 
+    private const string EscapedSlash = "%2F";
+
     public static string Key(string? key)
     {
-        var trimmed = key?.TrimStart('/') ?? string.Empty;
-        return trimmed.Length == 0 ? string.Empty : string.Join('/', trimmed.Split('/').Select(Uri.EscapeDataString));
+        var trimmed = key.AsSpan().TrimStart('/');
+        return trimmed.IsEmpty ? string.Empty : Uri.EscapeDataString(trimmed).Replace(EscapedSlash, "/", StringComparison.Ordinal);
     }
 
     public static ApiFailure? Validate(string path)
     {
-        var query = path.IndexOf('?', StringComparison.Ordinal);
-        var route = query >= 0 ? path[..query] : path;
-        foreach (var segment in route.Split('/'))
+        var route = path.AsSpan();
+        var query = route.IndexOf('?');
+        if (query >= 0)
         {
-            if (segment.Length == 0)
+            route = route[..query];
+        }
+        foreach (var range in route.Split('/'))
+        {
+            var segment = route[range];
+            if (segment.IsEmpty)
             {
                 return Invalid("Request paths must not contain empty segments (check for empty ids, names or keys).");
             }
@@ -45,15 +56,104 @@ internal static class SdkPath
 
     public static string WithQuery(string path, params ReadOnlySpan<(string Name, string? Value)> parameters)
     {
-        var parts = new List<string>(parameters.Length);
+        StringBuilder? builder = null;
         foreach (var (name, value) in parameters)
         {
-            if (value is { Length: > 0 } text)
+            if (value is not { Length: > 0 } text)
             {
-                parts.Add($"{Uri.EscapeDataString(name)}={Uri.EscapeDataString(text)}");
+                continue;
             }
+            if (builder is null)
+            {
+                builder = new StringBuilder(path.Length + 64).Append(path).Append('?');
+            }
+            else
+            {
+                builder.Append('&');
+            }
+            builder.Append(Uri.EscapeDataString(name)).Append('=').Append(Uri.EscapeDataString(text));
         }
-        return parts.Count == 0 ? path : $"{path}?{string.Join('&', parts)}";
+        return builder?.ToString() ?? path;
+    }
+}
+
+internal sealed class PooledJsonContent : HttpContent
+{
+    private readonly PooledBufferWriter _buffer;
+    private int _references = 1;
+    private int _disposed;
+
+    public PooledJsonContent(PooledBufferWriter buffer)
+    {
+        _buffer = buffer;
+        Headers.ContentType = new MediaTypeHeaderValue(SdkTransport.JsonMediaType);
+    }
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+        SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+    {
+        var payload = Acquire();
+        try
+        {
+            await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    protected override void SerializeToStream(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+    {
+        var payload = Acquire();
+        try
+        {
+            stream.Write(payload.Span);
+        }
+        finally
+        {
+            Release();
+        }
+    }
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = _buffer.WrittenCount;
+        return true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            Release();
+        }
+        base.Dispose(disposing);
+    }
+
+    private ReadOnlyMemory<byte> Acquire()
+    {
+        var current = Volatile.Read(ref _references);
+        while (true)
+        {
+            ObjectDisposedException.ThrowIf(current == 0, this);
+            var observed = Interlocked.CompareExchange(ref _references, current + 1, current);
+            if (observed == current)
+            {
+                return _buffer.WrittenMemory;
+            }
+            current = observed;
+        }
+    }
+
+    private void Release()
+    {
+        if (Interlocked.Decrement(ref _references) == 0)
+        {
+            _buffer.Dispose();
+        }
     }
 }
 

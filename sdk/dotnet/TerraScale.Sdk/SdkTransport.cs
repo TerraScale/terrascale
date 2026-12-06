@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -22,13 +21,20 @@ internal sealed record SdkErrorBody(
 
 internal readonly union HttpExchangeOutcome(HttpResponseMessage, TransportFailure, RequestTimedOut);
 
-internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSession session, TimeProvider timeProvider)
+internal sealed class SdkTransport(
+    HttpClient httpClient,
+    Uri baseAddress,
+    SdkSession session,
+    TimeProvider timeProvider,
+    JsonSerializerOptions? userJsonOptions = null)
 {
     public const string JsonMediaType = "application/json";
 
     public const string RequestIdHeader = "X-Request-ID";
 
     private const int MaxPlainErrorLength = 512;
+
+    private const int MaxPresizedBody = 4 * 1024 * 1024;
 
     private static readonly IReadOnlyList<KeyValuePair<string, string>> NoHeaders = [];
 
@@ -38,26 +44,92 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
 
     public Uri BaseAddress => baseAddress;
 
-    public SdkTransport WithSession(SdkSession next) => new(httpClient, baseAddress, next, timeProvider);
+    public JsonSerializerOptions? UserJsonOptions => userJsonOptions;
 
-    public static ByteArrayContent Json<T>(T value, JsonTypeInfo<T> typeInfo)
+    public SdkTransport WithSession(SdkSession next) => new(httpClient, baseAddress, next, timeProvider, userJsonOptions);
+
+    public static HttpContent Json<T>(T value, JsonTypeInfo<T> typeInfo) => Json(value, typeInfo, null);
+
+    public static HttpContent Json<T>(T value, JsonTypeInfo<T> typeInfo, ITerraScaleDocumentCodec<T>? codec)
     {
-        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(value, typeInfo));
-        content.Headers.ContentType = new MediaTypeHeaderValue(JsonMediaType);
-        return content;
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        var buffer = new PooledBufferWriter();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions(typeInfo.Options)))
+            {
+                if (codec is not null)
+                {
+                    codec.Write(writer, value);
+                }
+                else
+                {
+                    JsonSerializer.Serialize(writer, value, typeInfo);
+                }
+            }
+            return new PooledJsonContent(buffer);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+    }
+
+    public static HttpContent WriteJson(Action<Utf8JsonWriter> write)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        var buffer = new PooledBufferWriter();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions(SdkJson.Options)))
+            {
+                write(writer);
+            }
+            return new PooledJsonContent(buffer);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
     }
 
     public Task<TOutcome> GetAsync<TBody, TOutcome>(string path, Func<TBody, TOutcome> onSuccess, CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
-        SendJsonAsync(HttpMethod.Get, path, null, NoHeaders, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+        GetAsync(path, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+
+    public Task<TOutcome> GetAsync<TBody, TOutcome>(
+        string path,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendJsonAsync(HttpMethod.Get, path, null, NoHeaders, responseType, onSuccess, cancellationToken);
 
     public Task<TOutcome> DeleteAsync<TBody, TOutcome>(string path, Func<TBody, TOutcome> onSuccess, CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
-        SendJsonAsync(HttpMethod.Delete, path, null, NoHeaders, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+        DeleteAsync(path, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+
+    public Task<TOutcome> DeleteAsync<TBody, TOutcome>(
+        string path,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendJsonAsync(HttpMethod.Delete, path, null, NoHeaders, responseType, onSuccess, cancellationToken);
 
     public Task<TOutcome> PostEmptyAsync<TBody, TOutcome>(string path, Func<TBody, TOutcome> onSuccess, CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
-        SendJsonAsync(HttpMethod.Post, path, null, NoHeaders, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+        PostEmptyAsync(path, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+
+    public Task<TOutcome> PostEmptyAsync<TBody, TOutcome>(
+        string path,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendJsonAsync(HttpMethod.Post, path, null, NoHeaders, responseType, onSuccess, cancellationToken);
 
     public Task<TOutcome> SendBodyAsync<TRequest, TBody, TOutcome>(
         HttpMethod method,
@@ -66,7 +138,18 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         Func<TBody, TOutcome> onSuccess,
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
-        SendJsonAsync(method, path, Json(request, SdkJson.TypeInfo<TRequest>()), NoHeaders, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+        SendBodyAsync(method, path, request, SdkJson.TypeInfo<TRequest>(), SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
+
+    public Task<TOutcome> SendBodyAsync<TRequest, TBody, TOutcome>(
+        HttpMethod method,
+        string path,
+        TRequest request,
+        JsonTypeInfo<TRequest> requestType,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendJsonAsync(method, path, Json(request, requestType), NoHeaders, responseType, onSuccess, cancellationToken);
 
     public Task<TOutcome> SendJsonAsync<TBody, TOutcome>(
         HttpMethod method,
@@ -88,16 +171,41 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         CancellationToken cancellationToken = default)
         where TOutcome : ISdkOutcome<TOutcome>
     {
+        ArgumentNullException.ThrowIfNull(responseType);
         if (SdkPath.Validate(path) is { } invalid)
         {
             content?.Dispose();
             return TOutcome.FromFailure(invalid);
         }
         using var request = CreateRequest(method, path, content, JsonMediaType, headers);
-        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         return exchange switch
         {
             HttpResponseMessage response => await ReadJsonAsync(response, responseType, (body, _) => onSuccess(body), cancellationToken).ConfigureAwait(false),
+            TransportFailure failure => TOutcome.FromFailure(failure),
+            RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+        };
+    }
+
+    public async Task<TOutcome> SendRawJsonAsync<TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        Func<ReadOnlyMemory<byte>, HttpResponseMessage, TOutcome> onSuccess,
+        CancellationToken cancellationToken = default)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        ArgumentNullException.ThrowIfNull(onSuccess);
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            content?.Dispose();
+            return TOutcome.FromFailure(invalid);
+        }
+        using var request = CreateRequest(method, path, content, JsonMediaType, NoHeaders);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        return exchange switch
+        {
+            HttpResponseMessage response => await ReadRawAsync(response, onSuccess, cancellationToken).ConfigureAwait(false),
             TransportFailure failure => TOutcome.FromFailure(failure),
             RequestTimedOut timeout => TOutcome.FromFailure(timeout),
         };
@@ -112,13 +220,14 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome>
     {
+        ArgumentNullException.ThrowIfNull(responseType);
         if (SdkPath.Validate(path) is { } invalid)
         {
             content?.Dispose();
             return TOutcome.FromFailure(invalid);
         }
         using var request = CreateRequest(method, path, content, JsonMediaType, NoHeaders);
-        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        var exchange = await ExchangeAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         return exchange switch
         {
             HttpResponseMessage response => await ReadJsonAsync(
@@ -273,25 +382,59 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
     }
 
-    private async Task<TOutcome> ReadJsonAsync<TBody, TOutcome>(
+    private Task<TOutcome> ReadJsonAsync<TBody, TOutcome>(
         HttpResponseMessage response,
         JsonTypeInfo<TBody> responseType,
         Func<TBody, HttpResponseMessage, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        ReadRawAsync<TOutcome>(response, (utf8, message) => DeserializeBody(utf8, message, responseType, onSuccess), cancellationToken);
+
+    private static TOutcome DeserializeBody<TBody, TOutcome>(
+        ReadOnlyMemory<byte> utf8,
+        HttpResponseMessage response,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, HttpResponseMessage, TOutcome> onSuccess)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        JsonSerializer.Deserialize(utf8.Span, responseType) is { } value
+            ? onSuccess(value, response)
+            : TOutcome.FromFailure(new UnexpectedResponse(
+                (int)response.StatusCode,
+                ApiErrorCodes.EmptyResponse,
+                "The response body was null.",
+                RequestIdOf(response)));
+
+    private async Task<TOutcome> ReadRawAsync<TOutcome>(
+        HttpResponseMessage response,
+        Func<ReadOnlyMemory<byte>, HttpResponseMessage, TOutcome> onSuccess,
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome>
     {
         using (response)
         {
+            using var bodyTimeout = BodyTimeout(cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                return TOutcome.FromFailure(await ReadFailureAsync(response, cancellationToken).ConfigureAwait(false));
+                return TOutcome.FromFailure(await ReadFailureAsync(response, cancellationToken, bodyTimeout.Token).ConfigureAwait(false));
             }
 
             var status = (int)response.StatusCode;
-            TBody? body;
+            using var buffer = new PooledBufferWriter(InitialBodyCapacity(response));
             try
             {
-                body = await response.Content.ReadFromJsonAsync(responseType, cancellationToken).ConfigureAwait(false);
+                var stream = await response.Content.ReadAsStreamAsync(bodyTimeout.Token).ConfigureAwait(false);
+                await using (stream.ConfigureAwait(false))
+                {
+                    while (true)
+                    {
+                        var read = await stream.ReadAsync(buffer.GetMemory(1), bodyTimeout.Token).ConfigureAwait(false);
+                        if (read == 0)
+                        {
+                            break;
+                        }
+                        buffer.Advance(read);
+                    }
+                }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -305,16 +448,36 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
             {
                 return TOutcome.FromFailure(new TransportFailure(ex.Message));
             }
+
+            var body = buffer.WrittenMemory;
+            if (body.Span.StartsWith(Utf8Bom))
+            {
+                body = body[Utf8Bom.Length..];
+            }
+            try
+            {
+                return onSuccess(body, response);
+            }
             catch (JsonException ex)
             {
                 return TOutcome.FromFailure(new UnexpectedResponse(status, ApiErrorCodes.InvalidJson, ex.Message, RequestIdOf(response)));
             }
-
-            return body is { } value
-                ? onSuccess(value, response)
-                : TOutcome.FromFailure(new UnexpectedResponse(status, ApiErrorCodes.EmptyResponse, "The response body was null.", RequestIdOf(response)));
         }
     }
+
+    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
+
+    private static int InitialBodyCapacity(HttpResponseMessage response) =>
+        response.Content.Headers.ContentLength is { } length and > 0 and <= MaxPresizedBody
+            ? (int)length + 1
+            : PooledBufferWriter.DefaultCapacity * 8;
+
+    private static JsonWriterOptions WriterOptions(JsonSerializerOptions options) => new()
+    {
+        Encoder = options.Encoder,
+        Indented = options.WriteIndented,
+        MaxDepth = options.MaxDepth,
+    };
 
     private async Task<TOutcome> OpenStreamAsync<TOutcome>(
         HttpResponseMessage response,
@@ -325,7 +488,7 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
     {
         if (allowNotModified && response.StatusCode == HttpStatusCode.NotModified)
         {
-            return onSuccess(response, Stream.Null);
+            return HandOff(response, Stream.Null, onSuccess);
         }
         if (!response.IsSuccessStatusCode)
         {
@@ -336,10 +499,10 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
             }
         }
 
+        Stream content;
         try
         {
-            var content = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            return onSuccess(response, content);
+            content = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -355,6 +518,25 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         {
             response.Dispose();
             return TOutcome.FromFailure(new TransportFailure(ex.Message));
+        }
+
+        return HandOff(response, content, onSuccess);
+    }
+
+    private static TOutcome HandOff<TOutcome>(
+        HttpResponseMessage response,
+        Stream stream,
+        Func<HttpResponseMessage, Stream, TOutcome> onSuccess)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        try
+        {
+            return onSuccess(response, stream);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
         }
     }
 
@@ -445,7 +627,7 @@ internal sealed class SdkTransport(HttpClient httpClient, Uri baseAddress, SdkSe
         }
         try
         {
-            return JsonSerializer.Deserialize(text, SdkJson.TypeInfo<SdkErrorBody>());
+            return JsonSerializer.Deserialize(text, SdkWireJsonContext.Default.SdkErrorBody);
         }
         catch (JsonException)
         {

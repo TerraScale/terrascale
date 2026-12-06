@@ -26,15 +26,33 @@ public sealed partial class DatabaseClient
 
     public CollectionClient Collection(string name) => new(this, name);
 
-    public CollectionClient<T> Collection<T>(string name) => Collection(name, SdkJson.TypeInfo<T>());
+    public CollectionClient<T> Collection<T>()
+    {
+        var (typeInfo, codec) = TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions);
+        return new(new CollectionClient(this, CollectionNameOf<T>()), typeInfo, codec);
+    }
 
-    public CollectionClient<T> Collection<T>(string name, JsonTypeInfo<T> jsonTypeInfo) => new(new CollectionClient(this, name), jsonTypeInfo);
+    public CollectionClient<T> Collection<T>(string name)
+    {
+        var (typeInfo, codec) = TerraScaleCodecRegistry.ResolveWithCodec<T>(Transport.UserJsonOptions);
+        return new(new CollectionClient(this, name), typeInfo, codec);
+    }
+
+    public CollectionClient<T> Collection<T>(string name, JsonTypeInfo<T> jsonTypeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(jsonTypeInfo);
+        var codec = TerraScaleCodecRegistry.TryGetCodec<T>(out var registered) && ReferenceEquals(registered.TypeInfo, jsonTypeInfo)
+            ? registered
+            : null;
+        return new(new CollectionClient(this, name), jsonTypeInfo, codec);
+    }
 
     public TransactionBuilder Transaction() => new(this);
 
     public Task<ListCollectionsOutcome> ListCollectionsAsync(CancellationToken cancellationToken = default) =>
         Transport.GetAsync<ItemsResponse<CollectionDefinition>, ListCollectionsOutcome>(
             $"{Path}/collections",
+            SdkWireJsonContext.Default.ItemsResponseCollectionDefinition,
             static body => body.Items,
             cancellationToken);
 
@@ -47,6 +65,8 @@ public sealed partial class DatabaseClient
             HttpMethod.Post,
             $"{Path}/collections",
             request,
+            SdkWireJsonContext.Default.CreateCollectionRequest,
+            SdkWireJsonContext.Default.CollectionDefinition,
             static body => body,
             cancellationToken);
     }
@@ -67,10 +87,18 @@ public sealed partial class DatabaseClient
         CreateCollectionAsync(new CreateCollectionRequest(name, mode), cancellationToken);
 
     public Task<GetCollectionOutcome> GetCollectionAsync(string name, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<CollectionDefinition, GetCollectionOutcome>(CollectionPath(name), static body => body, cancellationToken);
+        Transport.GetAsync<CollectionDefinition, GetCollectionOutcome>(
+            CollectionPath(name),
+            SdkWireJsonContext.Default.CollectionDefinition,
+            static body => body,
+            cancellationToken);
 
     public Task<DropCollectionOutcome> DropCollectionAsync(string name, CancellationToken cancellationToken = default) =>
-        Transport.DeleteAsync<DeletedResponse, DropCollectionOutcome>(CollectionPath(name), static body => body, cancellationToken);
+        Transport.DeleteAsync<DeletedResponse, DropCollectionOutcome>(
+            CollectionPath(name),
+            SdkWireJsonContext.Default.DeletedResponse,
+            static body => body,
+            cancellationToken);
 
     public Task<AddFieldOutcome> AddFieldAsync(string collection, FieldDefinition field, CancellationToken cancellationToken = default)
     {
@@ -79,6 +107,8 @@ public sealed partial class DatabaseClient
             HttpMethod.Post,
             $"{CollectionPath(collection)}/fields",
             new AddFieldRequest(field),
+            SdkWireJsonContext.Default.AddFieldRequest,
+            SdkWireJsonContext.Default.CollectionDefinition,
             static body => body,
             cancellationToken);
     }
@@ -93,6 +123,8 @@ public sealed partial class DatabaseClient
             HttpMethod.Post,
             $"{CollectionPath(collection)}/relations",
             new AddRelationRequest(relation),
+            SdkWireJsonContext.Default.AddRelationRequest,
+            SdkWireJsonContext.Default.CollectionDefinition,
             static body => body,
             cancellationToken);
     }
@@ -120,6 +152,8 @@ public sealed partial class DatabaseClient
             HttpMethod.Post,
             $"{CollectionPath(collection)}/indexes",
             request,
+            SdkWireJsonContext.Default.CreateIndexRequest,
+            SdkWireJsonContext.Default.CollectionDefinition,
             static body => body,
             cancellationToken);
     }
@@ -135,6 +169,7 @@ public sealed partial class DatabaseClient
     public Task<DropIndexOutcome> DropIndexAsync(string collection, string index, CancellationToken cancellationToken = default) =>
         Transport.DeleteAsync<DeletedResponse, DropIndexOutcome>(
             $"{CollectionPath(collection)}/indexes/{SdkPath.Segment(index)}",
+            SdkWireJsonContext.Default.DeletedResponse,
             static body => body,
             cancellationToken);
 
@@ -147,9 +182,19 @@ public sealed partial class DatabaseClient
             HttpMethod.Post,
             $"{Path}/transactions",
             request,
+            SdkWireJsonContext.Default.TransactionRequest,
+            SdkWireJsonContext.Default.TransactionResponse,
             static body => body,
             cancellationToken);
     }
 
     internal string CollectionPath(string name) => $"{Path}/collections/{SdkPath.Segment(name)}";
+
+    internal static string CollectionNameOf<T>() =>
+        TerraScaleCodecRegistry.TryGetCollectionName<T>(out var name)
+            ? name
+            : throw new InvalidOperationException(
+                $"Type '{typeof(T).FullName}' has no TerraScale collection name. "
+                + "Add [TerraScaleCollection(\"name\")] to the type, call TerraScaleCodecRegistry.RegisterCollectionName<T>(name), "
+                + "or pass the collection name explicitly.");
 }

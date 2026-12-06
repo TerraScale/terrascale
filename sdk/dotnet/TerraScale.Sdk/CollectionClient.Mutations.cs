@@ -13,33 +13,28 @@ public sealed partial class CollectionClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var patch = ApplyUnset(changes, options.Unset);
-        return patch switch
-        {
-            JsonElement body => Transport.SendJsonAsync<StoredDocument, UpdateDocumentOutcome>(
-                HttpMethod.Patch,
-                ConditionalDocumentPath(id, options.ExpectedUpdatedAt),
-                ElementContent(body),
-                SdkJson.TypeInfo<StoredDocument>(),
-                static stored => stored,
-                cancellationToken),
-            ApiFailure failure => Task.FromResult<UpdateDocumentOutcome>(failure),
-        };
+        return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(changes, options.Unset), options, cancellationToken);
     }
 
     public Task<UpdateDocumentOutcome> UpdateAsync(
         string id,
         JsonObject changes,
         UpdateOptions options,
-        CancellationToken cancellationToken = default) =>
-        UpdateAsync(id, ToElement(changes), options, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(changes, options.Unset), options, cancellationToken);
+    }
 
     public Task<UpdateDocumentOutcome> UpdateAsync(
         string id,
         IReadOnlyDictionary<string, object?> changes,
         UpdateOptions options,
-        CancellationToken cancellationToken = default) =>
-        UpdateAsync(id, ToElement(changes), options, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(changes, options.Unset), options, cancellationToken);
+    }
 
     public Task<UpdateDocumentOutcome> UnsetFieldsAsync(
         string id,
@@ -51,6 +46,7 @@ public sealed partial class CollectionClient
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, DateTimeOffset expectedUpdatedAt, CancellationToken cancellationToken = default) =>
         Transport.DeleteAsync<DeletedResponse, DeleteDocumentOutcome>(
             ConditionalDocumentPath(id, expectedUpdatedAt),
+            SdkWireJsonContext.Default.DeletedResponse,
             static body => body,
             cancellationToken);
 
@@ -89,31 +85,19 @@ public sealed partial class CollectionClient
             DocumentPath(id),
             (DocumentPatch.ExpectedUpdatedAtQuery, expectedUpdatedAt?.ToString("O", CultureInfo.InvariantCulture)));
 
-    internal static PatchBodyOutcome ApplyUnset(JsonElement changes, IReadOnlyList<string>? unset)
-    {
-        if (unset is not { Count: > 0 })
+    private Task<UpdateDocumentOutcome> SendConditionalPatchAsync(
+        string id,
+        PatchContentOutcome patch,
+        UpdateOptions options,
+        CancellationToken cancellationToken) =>
+        patch switch
         {
-            return changes;
-        }
-        if (changes.ValueKind != JsonValueKind.Object || JsonNode.Parse(changes.GetRawText()) is not JsonObject patch)
-        {
-            return (ApiFailure)new ValidationFailed(ApiErrorCodes.ValidationError, "Unset requires the patch body to be a JSON object.");
-        }
-        if (patch[DocumentPatch.UnsetKey] is not JsonArray fields)
-        {
-            fields = [];
-            patch[DocumentPatch.UnsetKey] = fields;
-        }
-        foreach (var field in unset)
-        {
-            if (field is not { Length: > 0 })
-            {
-                return (ApiFailure)new ValidationFailed(ApiErrorCodes.ValidationError, "Unset field names must be non-empty.");
-            }
-            fields.Add(field);
-        }
-        return ToElement(patch);
-    }
+            HttpContent content => SendDocumentAsync<UpdateDocumentOutcome>(
+                HttpMethod.Patch,
+                ConditionalDocumentPath(id, options.ExpectedUpdatedAt),
+                content,
+                static body => body,
+                cancellationToken),
+            ApiFailure failure => Task.FromResult<UpdateDocumentOutcome>(failure),
+        };
 }
-
-internal readonly union PatchBodyOutcome(JsonElement, ApiFailure);

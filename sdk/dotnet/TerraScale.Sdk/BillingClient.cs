@@ -7,10 +7,10 @@ public sealed class BillingClient
     internal BillingClient(SdkTransport transport) => _transport = transport;
 
     public Task<ListBillingPlansOutcome> ListPlansAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<ItemsResponse<BillingPlan>, ListBillingPlansOutcome>("billing/plans", static body => body.Items, cancellationToken);
+        _transport.GetAsync<ItemsResponse<BillingPlan>, ListBillingPlansOutcome>("billing/plans", SdkWireJsonContext.Default.ItemsResponseBillingPlan, static body => body.Items, cancellationToken);
 
     public Task<GetSubscriptionOutcome> GetSubscriptionAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<BillingSubscription, GetSubscriptionOutcome>("billing/subscription", static body => body, cancellationToken);
+        _transport.GetAsync<BillingSubscription, GetSubscriptionOutcome>("billing/subscription", SdkWireJsonContext.Default.BillingSubscription, static body => body, cancellationToken);
 
     public Task<CreateCheckoutOutcome> CreateCheckoutAsync(CheckoutRequest request, CancellationToken cancellationToken = default)
     {
@@ -19,6 +19,8 @@ public sealed class BillingClient
             HttpMethod.Post,
             "billing/checkout",
             request,
+            SdkWireJsonContext.Default.CheckoutRequest,
+            SdkWireJsonContext.Default.CheckoutSession,
             static body => body,
             cancellationToken);
     }
@@ -43,6 +45,8 @@ public sealed class BillingClient
             HttpMethod.Post,
             "billing/portal",
             request,
+            SdkWireJsonContext.Default.BillingPortalRequest,
+            SdkWireJsonContext.Default.BillingPortalSession,
             static body => body,
             cancellationToken);
     }
@@ -54,11 +58,12 @@ public sealed class BillingClient
     }
 
     public Task<GetAccountUsageOutcome> GetAccountUsageAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<AccountUsage, GetAccountUsageOutcome>("billing/usage", static body => body, cancellationToken);
+        _transport.GetAsync<AccountUsage, GetAccountUsageOutcome>("billing/usage", SdkWireJsonContext.Default.AccountUsage, static body => body, cancellationToken);
 
     public Task<GetProjectUsageOutcome> GetProjectUsageAsync(string projectId, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ProjectUsage, GetProjectUsageOutcome>(
             $"{ProjectsClient.ProjectPath(projectId)}/usage",
+            SdkWireJsonContext.Default.ProjectUsage,
             static body => body,
             cancellationToken);
 }

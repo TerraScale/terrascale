@@ -3,6 +3,10 @@
     <RootNamespace>TerraScale.Sdk</RootNamespace>
     <AssemblyName>TerraScale.Sdk</AssemblyName>
     <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <PackageId>TerraScale.Sdk</PackageId>
     <Version>0.1.0</Version>
     <Authors>TerraScale</Authors>
@@ -11,8 +15,14 @@
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://terrascale.tech</PackageProjectUrl>
-    <PackageTags>terrascale;database;sqlite;baas;sdk</PackageTags>
+    <PackageTags>terrascale;database;sqlite;baas;sdk;aot</PackageTags>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TerraScale.Sdk.Generators\TerraScale.Sdk.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\TerraScale.Sdk.Generators\bin\$(Configuration)\netstandard2.0\TerraScale.Sdk.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
 </Project>

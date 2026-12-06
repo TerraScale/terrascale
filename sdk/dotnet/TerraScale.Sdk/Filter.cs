@@ -1,36 +1,254 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TerraScale.Sdk;
 
-public readonly record struct FilterValue(JsonElement Element)
+internal enum FilterValueKind : byte
 {
-    public static FilterValue Null { get; } = new(JsonElement.Parse("null"));
+    Null,
+    Text,
+    Whole,
+    Real,
+    ShortReal,
+    Exact,
+    Flag,
+    Instant,
+    Identifier,
+    Element,
+    List,
+}
+
+[JsonConverter(typeof(FilterValueJsonConverter))]
+public readonly struct FilterValue : IEquatable<FilterValue>
+{
+    private static readonly JsonElement s_nullElement = JsonElement.Parse("null");
+
+    private readonly object? _reference;
+    private readonly Int128 _bits;
+    private readonly FilterValueKind _kind;
+
+    public FilterValue(JsonElement element)
+    {
+        if (element.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            _kind = FilterValueKind.Null;
+            return;
+        }
+        _kind = FilterValueKind.Element;
+        _reference = element;
+    }
+
+    private FilterValue(FilterValueKind kind, Int128 bits, object? reference)
+    {
+        _kind = kind;
+        _bits = bits;
+        _reference = reference;
+    }
+
+    public static FilterValue Null => default;
+
+    public JsonElement Element => _kind switch
+    {
+        FilterValueKind.Null => s_nullElement,
+        FilterValueKind.Element => (JsonElement)_reference!,
+        FilterValueKind.Text
+            or FilterValueKind.Whole
+            or FilterValueKind.Real
+            or FilterValueKind.ShortReal
+            or FilterValueKind.Exact
+            or FilterValueKind.Flag
+            or FilterValueKind.Instant
+            or FilterValueKind.Identifier
+            or FilterValueKind.List => Materialize(),
+        _ => throw new InvalidOperationException("Unknown filter value kind."),
+    };
+
+    public JsonValueKind ValueKind => _kind switch
+    {
+        FilterValueKind.Null => JsonValueKind.Null,
+        FilterValueKind.Text or FilterValueKind.Instant or FilterValueKind.Identifier => JsonValueKind.String,
+        FilterValueKind.Whole or FilterValueKind.Real or FilterValueKind.ShortReal or FilterValueKind.Exact => JsonValueKind.Number,
+        FilterValueKind.Flag => _bits != 0 ? JsonValueKind.True : JsonValueKind.False,
+        FilterValueKind.Element => ((JsonElement)_reference!).ValueKind,
+        FilterValueKind.List => JsonValueKind.Array,
+        _ => throw new InvalidOperationException("Unknown filter value kind."),
+    };
+
+    public bool IsNull => _kind == FilterValueKind.Null;
+
+    public static FilterValue FromArray(params ReadOnlySpan<FilterValue> values) =>
+        new(FilterValueKind.List, 0, values.ToArray());
 
     public static implicit operator FilterValue(string? value) =>
-        value is null ? Null : new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+        value is null ? default : new(FilterValueKind.Text, 0, value);
 
-    public static implicit operator FilterValue(int value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+    public static implicit operator FilterValue(int value) => new(FilterValueKind.Whole, value, null);
 
-    public static implicit operator FilterValue(long value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+    public static implicit operator FilterValue(long value) => new(FilterValueKind.Whole, value, null);
 
-    public static implicit operator FilterValue(double value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+    public static implicit operator FilterValue(float value) =>
+        new(FilterValueKind.ShortReal, BitConverter.SingleToInt32Bits(value), null);
 
-    public static implicit operator FilterValue(decimal value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+    public static implicit operator FilterValue(double value) =>
+        new(FilterValueKind.Real, BitConverter.DoubleToInt64Bits(value), null);
 
-    public static implicit operator FilterValue(bool value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+    public static implicit operator FilterValue(decimal value) =>
+        new(FilterValueKind.Exact, Unsafe.BitCast<decimal, Int128>(value), null);
+
+    public static implicit operator FilterValue(bool value) => new(FilterValueKind.Flag, value ? 1 : 0, null);
 
     public static implicit operator FilterValue(DateTimeOffset value) =>
-        new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+        new(FilterValueKind.Instant, new Int128((ulong)(long)value.Offset.TotalMinutes, (ulong)value.Ticks), null);
 
-    public static implicit operator FilterValue(Guid value) => new(JsonSerializer.SerializeToElement(value, SdkJson.Options));
+    public static implicit operator FilterValue(DateTime value) =>
+        new DateTimeOffset(
+            value.Kind switch
+            {
+                DateTimeKind.Utc => value,
+                DateTimeKind.Local => value.ToUniversalTime(),
+                DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+                _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+            },
+            TimeSpan.Zero);
+
+    public static implicit operator FilterValue(Guid value) =>
+        new(FilterValueKind.Identifier, Unsafe.BitCast<Guid, Int128>(value), null);
 
     public static implicit operator FilterValue(JsonElement value) => new(value);
+
+    public static bool operator ==(FilterValue left, FilterValue right) => left.Equals(right);
+
+    public static bool operator !=(FilterValue left, FilterValue right) => !left.Equals(right);
+
+    public void WriteTo(Utf8JsonWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        switch (_kind)
+        {
+            case FilterValueKind.Null:
+                writer.WriteNullValue();
+                break;
+            case FilterValueKind.Text:
+                writer.WriteStringValue((string)_reference!);
+                break;
+            case FilterValueKind.Whole:
+                writer.WriteNumberValue((long)_bits);
+                break;
+            case FilterValueKind.Real:
+                writer.WriteNumberValue(BitConverter.Int64BitsToDouble((long)_bits));
+                break;
+            case FilterValueKind.ShortReal:
+                writer.WriteNumberValue(BitConverter.Int32BitsToSingle((int)_bits));
+                break;
+            case FilterValueKind.Exact:
+                writer.WriteNumberValue(Unsafe.BitCast<Int128, decimal>(_bits));
+                break;
+            case FilterValueKind.Flag:
+                writer.WriteBooleanValue(_bits != 0);
+                break;
+            case FilterValueKind.Instant:
+                writer.WriteStringValue(AsInstant());
+                break;
+            case FilterValueKind.Identifier:
+                writer.WriteStringValue(Unsafe.BitCast<Int128, Guid>(_bits));
+                break;
+            case FilterValueKind.Element:
+                ((JsonElement)_reference!).WriteTo(writer);
+                break;
+            case FilterValueKind.List:
+                writer.WriteStartArray();
+                foreach (var item in (FilterValue[])_reference!)
+                {
+                    item.WriteTo(writer);
+                }
+                writer.WriteEndArray();
+                break;
+            default:
+                throw new InvalidOperationException("Unknown filter value kind.");
+        }
+    }
+
+    public bool Equals(FilterValue other)
+    {
+        if (_kind != other._kind)
+        {
+            return false;
+        }
+        return _kind switch
+        {
+            FilterValueKind.Null => true,
+            FilterValueKind.Text => string.Equals((string)_reference!, (string)other._reference!, StringComparison.Ordinal),
+            FilterValueKind.Element => JsonElement.DeepEquals((JsonElement)_reference!, (JsonElement)other._reference!),
+            FilterValueKind.List => ((FilterValue[])_reference!).AsSpan().SequenceEqual((FilterValue[])other._reference!),
+            FilterValueKind.Whole
+                or FilterValueKind.Real
+                or FilterValueKind.ShortReal
+                or FilterValueKind.Exact
+                or FilterValueKind.Flag
+                or FilterValueKind.Instant
+                or FilterValueKind.Identifier => _bits == other._bits,
+            _ => false,
+        };
+    }
+
+    public override bool Equals(object? obj) => obj is FilterValue other && Equals(other);
+
+    public override int GetHashCode() => _kind switch
+    {
+        FilterValueKind.Null => 0,
+        FilterValueKind.Text => HashCode.Combine(_kind, StringComparer.Ordinal.GetHashCode((string)_reference!)),
+        FilterValueKind.Element => HashCode.Combine(_kind, ((JsonElement)_reference!).ValueKind),
+        FilterValueKind.List => HashCode.Combine(_kind, ((FilterValue[])_reference!).Length),
+        FilterValueKind.Whole
+            or FilterValueKind.Real
+            or FilterValueKind.ShortReal
+            or FilterValueKind.Exact
+            or FilterValueKind.Flag
+            or FilterValueKind.Instant
+            or FilterValueKind.Identifier => HashCode.Combine(_kind, _bits),
+        _ => (int)_kind,
+    };
+
+    public override string ToString()
+    {
+        var buffer = new ArrayBufferWriter<byte>(64);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            WriteTo(writer);
+        }
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private DateTimeOffset AsInstant() =>
+        new((long)_bits, TimeSpan.FromMinutes((long)(_bits >> 64)));
+
+    private JsonElement Materialize()
+    {
+        var buffer = new ArrayBufferWriter<byte>(64);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            WriteTo(writer);
+        }
+        using var document = JsonDocument.Parse(buffer.WrittenMemory);
+        return document.RootElement.Clone();
+    }
+}
+
+public sealed class FilterValueJsonConverter : JsonConverter<FilterValue>
+{
+    public override bool HandleNull => true;
+
+    public override FilterValue Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        new(JsonElement.ParseValue(ref reader));
+
+    public override void Write(Utf8JsonWriter writer, FilterValue value, JsonSerializerOptions options) => value.WriteTo(writer);
 }
 
 public static class Filter
 {
-    private static readonly JsonElement s_false = JsonElement.Parse("false");
-
     public static FilterNode Eq(string field, FilterValue value) => Compare(FilterOperator.Eq, field, value);
 
     public static FilterNode Neq(string field, FilterValue value) => Compare(FilterOperator.Neq, field, value);
@@ -52,21 +270,13 @@ public static class Filter
     public static FilterNode In(string field, params ReadOnlySpan<FilterValue> values)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
-        var elements = new JsonElement[values.Length];
-        for (var i = 0; i < values.Length; i++)
-        {
-            elements[i] = values[i].Element;
-        }
-        return new FilterNode(
-            FilterOperator.In,
-            field,
-            JsonSerializer.SerializeToElement<IReadOnlyList<JsonElement>>(elements, SdkJson.Options));
+        return new FilterNode(FilterOperator.In, field, FilterValue.FromArray(values));
     }
 
     public static FilterNode NotIn(string field, params ReadOnlySpan<FilterValue> values)
     {
-        var node = In(field, values);
-        return node with { Op = FilterOperator.NotIn };
+        ArgumentException.ThrowIfNullOrEmpty(field);
+        return new FilterNode(FilterOperator.NotIn, field, FilterValue.FromArray(values));
     }
 
     public static FilterNode IContains(string field, string text) => Compare(FilterOperator.IContains, field, text);
@@ -84,7 +294,7 @@ public static class Filter
     public static FilterNode IsNotNull(string field)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
-        return new FilterNode(FilterOperator.IsNull, field, s_false);
+        return new FilterNode(FilterOperator.IsNull, field, (FilterValue)false);
     }
 
     public static FilterNode And(params ReadOnlySpan<FilterNode> filters) => Group(FilterOperator.And, filters);
@@ -118,7 +328,7 @@ public static class Filter
     private static FilterNode Compare(FilterOperator op, string field, FilterValue value)
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
-        return new FilterNode(op, field, value.Element);
+        return new FilterNode(op, field, value);
     }
 
     private static FilterNode Group(FilterOperator op, ReadOnlySpan<FilterNode> filters)

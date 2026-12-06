@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization.Metadata;
+
 namespace TerraScale.Sdk;
 
 public sealed class TerraScaleClientOptions
@@ -21,6 +23,8 @@ public sealed class TerraScaleClientOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(100);
 
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    public IJsonTypeInfoResolver? TypeInfoResolver { get; init; }
 }
 
 public sealed class TerraScaleClient : IDisposable
@@ -189,7 +193,9 @@ public sealed class TerraScaleClient : IDisposable
             headers.Add(header);
         }
         var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks);
-        return client => new SdkTransport(client, baseAddress, session, options.TimeProvider);
+        var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
+        var timeProvider = options.TimeProvider;
+        return client => new SdkTransport(client, baseAddress, session, timeProvider, userJsonOptions);
     }
 
     private static Uri CreateBaseAddress(TerraScaleClientOptions options)

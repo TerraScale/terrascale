@@ -199,7 +199,7 @@ public sealed partial class LiveClient
         if (string.Equals(type, LiveWire.LiveEvent, StringComparison.Ordinal))
         {
             healthy = true;
-            return LiveWire.ParseFrame(received.Data) switch
+            return LiveWire.ParseFrame(received.DataUtf8) switch
             {
                 LiveFrame frame => ApplyFrame(frame),
                 LiveWireInvalid invalid => ProtocolFailure(invalid.Message),
@@ -207,7 +207,7 @@ public sealed partial class LiveClient
         }
         if (string.Equals(type, LiveWire.ErrorEvent, StringComparison.Ordinal))
         {
-            return LiveWire.ParseError(received.Data) switch
+            return LiveWire.ParseError(received.DataUtf8) switch
             {
                 LiveServerError error => ServerError(error),
                 LiveWireInvalid invalid => ProtocolFailure(invalid.Message),
@@ -215,15 +215,15 @@ public sealed partial class LiveClient
         }
         if (string.Equals(type, LiveWire.RevokedEvent, StringComparison.Ordinal))
         {
-            return new LiveTerminated(new LiveError(LiveErrorCodes.Revoked, LiveWire.Reason(received.Data, type), Retryable: false));
+            return new LiveTerminated(new LiveError(LiveErrorCodes.Revoked, LiveWire.Reason(received.DataUtf8, type), Retryable: false));
         }
         if (string.Equals(type, LiveWire.ClosedEvent, StringComparison.Ordinal))
         {
-            return new LiveTerminated(new LiveError(LiveErrorCodes.Closed, LiveWire.Reason(received.Data, type), Retryable: false));
+            return new LiveTerminated(new LiveError(LiveErrorCodes.Closed, LiveWire.Reason(received.DataUtf8, type), Retryable: false));
         }
         if (string.Equals(type, LiveWire.ShutdownEvent, StringComparison.Ordinal))
         {
-            return new LiveShutdown(LiveWire.Reason(received.Data, type), received.RetryMilliseconds);
+            return new LiveShutdown(LiveWire.Reason(received.DataUtf8, type), received.RetryMilliseconds);
         }
         return null;
     }

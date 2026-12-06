@@ -103,4 +103,4 @@ internal sealed record ChangeEventWire(
     string? Reason = null,
     string? LastEventId = null);
 
-internal readonly record struct ServerSentEvent(string? Id, string EventType, string Data, int? RetryMilliseconds);
+internal readonly record struct ServerSentEvent(string? Id, string EventType, ReadOnlyMemory<byte> DataUtf8, int? RetryMilliseconds);

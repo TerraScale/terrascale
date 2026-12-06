@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace TerraScale.Sdk;
 
@@ -201,60 +200,66 @@ internal sealed partial class LiveRowsCore
 {
     private const string IdProperty = "id";
 
-    private static readonly string[] DataSegment = ["data"];
+    private const string DataSegment = "data";
 
-    public Task<LiveMutationOutcome> InsertAsync(JsonObject document, CancellationToken cancellationToken)
+    public Task<LiveMutationOutcome> InsertAsync(JsonElement document, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(document);
-        var now = Session.TimeProvider.GetUtcNow();
-        var id = document[IdProperty] is JsonValue given && given.TryGetValue<string>(out var explicitId) && explicitId.Length > 0
-            ? explicitId
-            : LiveUlid.New(now);
-        document[IdProperty] = id;
-        var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var (name, value) in document)
+        if (document.ValueKind != JsonValueKind.Object)
         {
-            if (!string.Equals(name, IdProperty, StringComparison.Ordinal))
-            {
-                data[name] = LivePatcher.ToElement(value);
-            }
+            throw new ArgumentException("The document must be a JSON object.", nameof(document));
         }
-        var content = SdkTransport.Json(document, SdkJson.TypeInfo<JsonObject>());
+        var now = Session.TimeProvider.GetUtcNow();
+        string? id = null;
+        var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in document.EnumerateObject())
+        {
+            if (property.NameEquals(IdProperty))
+            {
+                id = property.Value.ValueKind == JsonValueKind.String && property.Value.GetString() is { Length: > 0 } given ? given : null;
+                continue;
+            }
+            data[property.Name] = property.Value;
+        }
+        var resolved = id ?? LiveUlid.New(now);
+        var content = SdkTransport.WriteJson(writer => WriteInsert(writer, resolved, document));
         return MutateAsync(
-            id,
-            new OptimisticInsert(new StoredDocument(id, now, now, data)),
+            resolved,
+            new OptimisticInsert(new StoredDocument(resolved, now, now, data)),
             HttpMethod.Post,
             _collection.DocumentsPath,
             content,
             cancellationToken);
     }
 
-    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken)
+    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonElement changes, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
-        ArgumentNullException.ThrowIfNull(changes);
+        if (changes.ValueKind != JsonValueKind.Object)
+        {
+            throw new ArgumentException("The changes must be a JSON object.", nameof(changes));
+        }
         var set = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var unset = new List<string>();
         var patches = new List<LiveFieldPatch>();
-        foreach (var (name, value) in changes)
+        foreach (var property in changes.EnumerateObject())
         {
-            if (string.Equals(name, DocumentPatch.UnsetKey, StringComparison.Ordinal) && value is JsonArray fields)
+            if (property.NameEquals(DocumentPatch.UnsetKey) && property.Value.ValueKind == JsonValueKind.Array)
             {
-                foreach (var field in fields)
+                foreach (var field in property.Value.EnumerateArray())
                 {
-                    if (field is JsonValue text && text.TryGetValue<string>(out var unsetName) && unsetName.Length > 0)
+                    if (field.ValueKind == JsonValueKind.String && field.GetString() is { Length: > 0 } unsetName)
                     {
                         unset.Add(unsetName);
-                        patches.Add(new LiveFieldRemoved([.. DataSegment, unsetName]));
+                        patches.Add(new LiveFieldRemoved([DataSegment, unsetName]));
                     }
                 }
                 continue;
             }
-            var element = LivePatcher.ToElement(value);
-            set[name] = element;
-            patches.Add(new LiveFieldSet([.. DataSegment, name], element));
+            var name = property.Name;
+            set[name] = property.Value;
+            patches.Add(new LiveFieldSet([DataSegment, name], property.Value));
         }
-        var content = SdkTransport.Json(changes, SdkJson.TypeInfo<JsonObject>());
+        var content = SdkTransport.Json(changes, SdkWireJsonContext.Default.JsonElement);
         return MutateAsync(
             id,
             new OptimisticUpdate(set, unset, patches),
@@ -312,14 +317,14 @@ internal sealed partial class LiveRowsCore
                 method,
                 path,
                 content,
-                SdkJson.TypeInfo<DeletedResponse>(),
+                SdkWireJsonContext.Default.DeletedResponse,
                 static (_, bookmark) => new LiveWriteAccepted(null, ParseBookmark(bookmark)),
                 cancellationToken),
             OptimisticInsert or OptimisticUpdate => _collection.Transport.SendTrackedJsonAsync<StoredDocument, LiveWriteOutcome>(
                 method,
                 path,
                 content,
-                SdkJson.TypeInfo<StoredDocument>(),
+                SdkWireJsonContext.Default.StoredDocument,
                 static (document, bookmark) => new LiveWriteAccepted(document, ParseBookmark(bookmark)),
                 cancellationToken),
         };
@@ -370,6 +375,20 @@ internal sealed partial class LiveRowsCore
         {
             PublishAndNotify();
         }
+    }
+
+    private static void WriteInsert(Utf8JsonWriter writer, string id, JsonElement document)
+    {
+        writer.WriteStartObject();
+        writer.WriteString(IdProperty, id);
+        foreach (var property in document.EnumerateObject())
+        {
+            if (!property.NameEquals(IdProperty))
+            {
+                property.WriteTo(writer);
+            }
+        }
+        writer.WriteEndObject();
     }
 
     private static CausalBookmark? ParseBookmark(string? raw) => CausalBookmark.TryParse(raw, out var bookmark) ? bookmark : null;

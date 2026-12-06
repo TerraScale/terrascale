@@ -27,6 +27,24 @@ public abstract class DocumentSearchBuilder<TSelf>
 
     public TSelf Where(string field, FilterValue value) => Where(Filter.Eq(field, value));
 
+    public TSelf WhereEq(string field, FilterValue value) => Where(Filter.Eq(field, value));
+
+    public TSelf WhereNeq(string field, FilterValue value) => Where(Filter.Neq(field, value));
+
+    public TSelf WhereGt(string field, FilterValue value) => Where(Filter.Gt(field, value));
+
+    public TSelf WhereGte(string field, FilterValue value) => Where(Filter.Gte(field, value));
+
+    public TSelf WhereLt(string field, FilterValue value) => Where(Filter.Lt(field, value));
+
+    public TSelf WhereLte(string field, FilterValue value) => Where(Filter.Lte(field, value));
+
+    public TSelf WhereIn(string field, params ReadOnlySpan<FilterValue> values) => Where(Filter.In(field, values));
+
+    public TSelf WhereIsNull(string field) => Where(Filter.IsNull(field));
+
+    public TSelf WhereIsNotNull(string field) => Where(Filter.IsNotNull(field));
+
     public TSelf And(FilterNode filter) => Where(filter);
 
     public TSelf Or(FilterNode filter)

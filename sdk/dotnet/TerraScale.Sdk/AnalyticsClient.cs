@@ -16,6 +16,7 @@ public sealed class AnalyticsClient
                 $"{ProjectsClient.ProjectPath(projectId)}/analytics",
                 ("range", RangeValue(range)),
                 ("database", database)),
+            SdkWireJsonContext.Default.ProjectAnalytics,
             static body => body,
             cancellationToken);
 
@@ -25,6 +26,7 @@ public sealed class AnalyticsClient
         CancellationToken cancellationToken = default) =>
         _transport.GetAsync<MetricsSummary, GetMetricsSummaryOutcome>(
             SdkPath.WithQuery($"{ProjectsClient.ProjectPath(projectId)}/metrics/summary", ("range", RangeValue(range))),
+            SdkWireJsonContext.Default.MetricsSummary,
             static body => body,
             cancellationToken);
 

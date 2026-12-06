@@ -15,6 +15,8 @@ public sealed class AggregateBuilder
         return this;
     }
 
+    public AggregateBuilder Where(string field, FilterValue value) => Where(Filter.Eq(field, value));
+
     public AggregateBuilder GroupBy(params ReadOnlySpan<string> fields)
     {
         foreach (var field in fields)

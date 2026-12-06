@@ -24,6 +24,22 @@ public sealed class LiveQueryBuilder
 
     public LiveQueryBuilder Where(string field, FilterValue value) => Where(Filter.Eq(field, value));
 
+    public LiveQueryBuilder WhereEq(string field, FilterValue value) => Where(Filter.Eq(field, value));
+
+    public LiveQueryBuilder WhereNeq(string field, FilterValue value) => Where(Filter.Neq(field, value));
+
+    public LiveQueryBuilder WhereGt(string field, FilterValue value) => Where(Filter.Gt(field, value));
+
+    public LiveQueryBuilder WhereGte(string field, FilterValue value) => Where(Filter.Gte(field, value));
+
+    public LiveQueryBuilder WhereLt(string field, FilterValue value) => Where(Filter.Lt(field, value));
+
+    public LiveQueryBuilder WhereLte(string field, FilterValue value) => Where(Filter.Lte(field, value));
+
+    public LiveQueryBuilder WhereIn(string field, params ReadOnlySpan<FilterValue> values) => Where(Filter.In(field, values));
+
+    public LiveQueryBuilder WhereContains(string field, string text) => Where(Filter.Contains(field, text));
+
     public LiveQueryBuilder And(FilterNode filter) => Where(filter);
 
     public LiveQueryBuilder Or(FilterNode filter)
@@ -121,7 +137,7 @@ internal static class LiveSpecs
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Query, nameof(request));
         var spec = Base(collection);
-        spec["search"] = JsonSerializer.SerializeToNode(request, SdkJson.TypeInfo<SearchRequest>());
+        spec["search"] = JsonSerializer.SerializeToNode(request, SdkWireJsonContext.Default.SearchRequest);
         return spec;
     }
 
@@ -129,7 +145,7 @@ internal static class LiveSpecs
     {
         ArgumentNullException.ThrowIfNull(request);
         var spec = Base(collection);
-        spec["aggregate"] = JsonSerializer.SerializeToNode(request, SdkJson.TypeInfo<AggregateRequest>());
+        spec["aggregate"] = JsonSerializer.SerializeToNode(request, SdkWireJsonContext.Default.AggregateRequest);
         return spec;
     }
 
@@ -143,7 +159,7 @@ internal static class LiveSpecs
     {
         if (where is not null)
         {
-            spec["where"] = JsonSerializer.SerializeToNode(where, SdkJson.TypeInfo<FilterNode>());
+            spec["where"] = JsonSerializer.SerializeToNode(where, SdkWireJsonContext.Default.FilterNode);
         }
     }
 
@@ -158,7 +174,7 @@ internal static class LiveSpecs
         {
             array.Add(IsShorthand(include)
                 ? JsonValue.Create(include.Relation)
-                : JsonSerializer.SerializeToNode(include, SdkJson.TypeInfo<IncludeSpec>()));
+                : JsonSerializer.SerializeToNode(include, SdkWireJsonContext.Default.IncludeSpec));
         }
         spec["include"] = array;
     }
@@ -173,7 +189,7 @@ internal static class LiveSpecs
         foreach (var name in names)
         {
             ArgumentException.ThrowIfNullOrEmpty(name, nameof(names));
-            array.Add(name);
+            array.Add((JsonNode?)JsonValue.Create(name));
         }
         spec[property] = array;
     }

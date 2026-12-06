@@ -24,18 +24,20 @@ public sealed class FilesClient
     public string ProjectId { get; }
 
     public Task<ListBucketsOutcome> ListBucketsAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<ItemsResponse<BucketInfo>, ListBucketsOutcome>(_bucketsPath, static body => body.Items, cancellationToken);
+        _transport.GetAsync<ItemsResponse<BucketInfo>, ListBucketsOutcome>(_bucketsPath, SdkWireJsonContext.Default.ItemsResponseBucketInfo, static body => body.Items, cancellationToken);
 
     public Task<CreateBucketOutcome> CreateBucketAsync(string name, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<CreateBucketRequest, BucketInfo, CreateBucketOutcome>(
             HttpMethod.Post,
             _bucketsPath,
             new CreateBucketRequest(name),
+            SdkWireJsonContext.Default.CreateBucketRequest,
+            SdkWireJsonContext.Default.BucketInfo,
             static body => body,
             cancellationToken);
 
     public Task<DeleteBucketOutcome> DeleteBucketAsync(string bucket, CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<DeletedResponse, DeleteBucketOutcome>(BucketPath(bucket), static body => body, cancellationToken);
+        _transport.DeleteAsync<DeletedResponse, DeleteBucketOutcome>(BucketPath(bucket), SdkWireJsonContext.Default.DeletedResponse, static body => body, cancellationToken);
 
     public Task<ListObjectsOutcome> ListObjectsAsync(
         string bucket,
@@ -43,6 +45,7 @@ public sealed class FilesClient
         CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<ObjectInfo>, ListObjectsOutcome>(
             SdkPath.WithQuery($"{BucketPath(bucket)}/objects", ("prefix", prefix)),
+            SdkWireJsonContext.Default.ItemsResponseObjectInfo,
             static body => body.Items,
             cancellationToken);
 
@@ -77,6 +80,7 @@ public sealed class FilesClient
     public Task<ListPageOutcome<BucketInfo>> ListBucketsAsync(PageOptions page, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<BucketInfo>, ListPageOutcome<BucketInfo>>(
             ProjectsClient.WithPage(_bucketsPath, page),
+            SdkWireJsonContext.Default.ItemsResponseBucketInfo,
             static body => body.ToPage(),
             cancellationToken);
 
@@ -87,6 +91,7 @@ public sealed class FilesClient
         CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<ObjectInfo>, ListPageOutcome<ObjectInfo>>(
             ProjectsClient.WithPage($"{BucketPath(bucket)}/objects", page, ("prefix", prefix)),
+            SdkWireJsonContext.Default.ItemsResponseObjectInfo,
             static body => body.ToPage(),
             cancellationToken);
 
@@ -164,7 +169,7 @@ public sealed class FilesClient
     }
 
     public Task<DeleteObjectOutcome> DeleteObjectAsync(string bucket, string key, CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<DeletedResponse, DeleteObjectOutcome>(ObjectPath(bucket, key), static body => body, cancellationToken);
+        _transport.DeleteAsync<DeletedResponse, DeleteObjectOutcome>(ObjectPath(bucket, key), SdkWireJsonContext.Default.DeletedResponse, static body => body, cancellationToken);
 
     private Task<UploadObjectOutcome> SendUploadAsync(
         string bucket,
@@ -186,7 +191,7 @@ public sealed class FilesClient
             ObjectPath(bucket, key),
             content,
             headers,
-            SdkJson.TypeInfo<ObjectInfo>(),
+            SdkWireJsonContext.Default.ObjectInfo,
             static body => body,
             cancellationToken);
     }

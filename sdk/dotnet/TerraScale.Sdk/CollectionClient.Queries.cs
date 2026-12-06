@@ -8,18 +8,28 @@ public sealed partial class CollectionClient
     internal const string CountAlias = "count";
 
     public Task<QueryDocumentsOutcome> ListAsync(ListDocumentsOptions? options = null, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(ListPath(options), static body => body, cancellationToken);
+        Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(
+            ListPath(options),
+            SdkWireJsonContext.Default.QueryResponse,
+            static body => body,
+            cancellationToken);
 
     public Task<CountDocumentsOutcome> CountAsync(FilterNode? where = null, CancellationToken cancellationToken = default) =>
         Transport.SendBodyAsync<AggregateRequest, AggregateResponse, CountDocumentsOutcome>(
             HttpMethod.Post,
             $"{Path}/aggregate",
             new AggregateRequest(where, null, [new AggregateMetric(CountAlias, AggregateFunction.Count)]),
+            SdkWireJsonContext.Default.AggregateRequest,
+            SdkWireJsonContext.Default.AggregateResponse,
             ReadCount,
             cancellationToken);
 
     public Task<GetDocumentOutcome> GetAsync(string id, GetDocumentOptions options, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(DocumentPath(id, options), static body => body, cancellationToken);
+        Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
+            DocumentPath(id, options),
+            SdkWireJsonContext.Default.StoredDocument,
+            static body => body,
+            cancellationToken);
 
     public DocumentSearch Search(string query) => new(this, query);
 
@@ -28,7 +38,7 @@ public sealed partial class CollectionClient
             HttpMethod.Post,
             SearchPath,
             SearchContent(request),
-            SdkJson.TypeInfo<QueryResponse>(),
+            SdkWireJsonContext.Default.QueryResponse,
             static body => body,
             cancellationToken);
 
@@ -55,7 +65,7 @@ public sealed partial class CollectionClient
             ("sort", SortQuery(options.Sort)),
             ("include", NameList(options.Include)),
             ("select", NameList(options.Select)),
-            ("where", options.Where is { } where ? JsonSerializer.Serialize(where, SdkJson.TypeInfo<FilterNode>()) : null));
+            ("where", options.Where is { } where ? JsonSerializer.Serialize(where, SdkWireJsonContext.Default.FilterNode) : null));
     }
 
     internal string DocumentPath(string id, GetDocumentOptions options)
@@ -67,13 +77,13 @@ public sealed partial class CollectionClient
             ("select", NameList(options.Select)));
     }
 
-    internal static ByteArrayContent SearchContent(SearchRequest request)
+    internal static HttpContent SearchContent(SearchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Query, nameof(request));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Limit, nameof(request));
         ArgumentOutOfRangeException.ThrowIfNegative(request.Offset, nameof(request));
-        return SdkTransport.Json(request, SdkJson.TypeInfo<SearchRequest>());
+        return SdkTransport.Json(request, SdkWireJsonContext.Default.SearchRequest);
     }
 
     internal static CountDocumentsOutcome ReadCount(AggregateResponse response)

@@ -56,7 +56,7 @@ public enum TransactionOpKind
 public sealed record FilterNode(
     FilterOperator Op,
     string? Field = null,
-    JsonElement? Value = null,
+    FilterValue? Value = null,
     IReadOnlyList<FilterNode>? Children = null,
     string? RelationName = null,
     FilterNode? RelationFilter = null);

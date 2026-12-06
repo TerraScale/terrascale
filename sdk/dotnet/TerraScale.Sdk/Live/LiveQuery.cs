@@ -50,21 +50,34 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
 
     public Task<LiveMutationOutcome> InsertAsync(T document, CancellationToken cancellationToken = default)
     {
-        if (JsonSerializer.SerializeToNode(document, _collection.TypeInfo) is not JsonObject payload)
+        ArgumentNullException.ThrowIfNull(document);
+        var payload = LiveJson.Write((Collection: _collection, Document: document), static (writer, state) =>
+        {
+            if (state.Collection.Codec is { } codec)
+            {
+                codec.Write(writer, state.Document);
+                return;
+            }
+            JsonSerializer.Serialize(writer, state.Document, state.Collection.TypeInfo);
+        });
+        if (payload.ValueKind != JsonValueKind.Object)
         {
             throw new ArgumentException("The document must serialize to a JSON object.", nameof(document));
         }
         return _core.InsertAsync(payload, cancellationToken);
     }
 
-    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default) =>
-        _core.UpdateAsync(id, changes, cancellationToken);
+    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        return _core.UpdateAsync(id, LivePatcher.ToElement(changes), cancellationToken);
+    }
 
     public Task<LiveMutationOutcome> UpdateAsync(
         string id,
         IReadOnlyDictionary<string, object?> changes,
         CancellationToken cancellationToken = default) =>
-        _core.UpdateAsync(id, LiveChanges.ToObject(changes), cancellationToken);
+        _core.UpdateAsync(id, LiveChanges.ToElement(changes), cancellationToken);
 
     public Task<LiveMutationOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
         _core.DeleteAsync(id, cancellationToken);
@@ -163,20 +176,23 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
     public Task<LiveMutationOutcome> InsertAsync(JsonObject document, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return _core.InsertAsync(document.DeepClone().AsObject(), cancellationToken);
+        return _core.InsertAsync(LivePatcher.ToElement(document), cancellationToken);
     }
 
     public Task<LiveMutationOutcome> InsertAsync(IReadOnlyDictionary<string, object?> document, CancellationToken cancellationToken = default) =>
-        _core.InsertAsync(LiveChanges.ToObject(document), cancellationToken);
+        _core.InsertAsync(LiveChanges.ToElement(document), cancellationToken);
 
-    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default) =>
-        _core.UpdateAsync(id, changes, cancellationToken);
+    public Task<LiveMutationOutcome> UpdateAsync(string id, JsonObject changes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        return _core.UpdateAsync(id, LivePatcher.ToElement(changes), cancellationToken);
+    }
 
     public Task<LiveMutationOutcome> UpdateAsync(
         string id,
         IReadOnlyDictionary<string, object?> changes,
         CancellationToken cancellationToken = default) =>
-        _core.UpdateAsync(id, LiveChanges.ToObject(changes), cancellationToken);
+        _core.UpdateAsync(id, LiveChanges.ToElement(changes), cancellationToken);
 
     public Task<LiveMutationOutcome> DeleteAsync(string id, CancellationToken cancellationToken = default) =>
         _core.DeleteAsync(id, cancellationToken);
@@ -292,10 +308,10 @@ public sealed class LiveAggregateQuery : ILiveAggregateView, IDisposable
 
 internal static class LiveChanges
 {
-    public static JsonObject ToObject(IReadOnlyDictionary<string, object?> values)
+    public static JsonElement ToElement(IReadOnlyDictionary<string, object?> values)
     {
         ArgumentNullException.ThrowIfNull(values);
-        return JsonSerializer.SerializeToNode(values, SdkJson.TypeInfo<IReadOnlyDictionary<string, object?>>()) as JsonObject ?? [];
+        return SdkDynamicWriter.ToElement(values);
     }
 
     public static LiveError? ConversionError(string? message) =>

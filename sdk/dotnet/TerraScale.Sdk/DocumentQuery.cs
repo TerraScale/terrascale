@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace TerraScale.Sdk;
 
 public abstract class DocumentQueryBuilder<TSelf>
@@ -25,6 +27,32 @@ public abstract class DocumentQueryBuilder<TSelf>
     }
 
     public TSelf Where(string field, FilterValue value) => Where(Filter.Eq(field, value));
+
+    public TSelf WhereEq(string field, FilterValue value) => Where(Filter.Eq(field, value));
+
+    public TSelf WhereNeq(string field, FilterValue value) => Where(Filter.Neq(field, value));
+
+    public TSelf WhereGt(string field, FilterValue value) => Where(Filter.Gt(field, value));
+
+    public TSelf WhereGte(string field, FilterValue value) => Where(Filter.Gte(field, value));
+
+    public TSelf WhereLt(string field, FilterValue value) => Where(Filter.Lt(field, value));
+
+    public TSelf WhereLte(string field, FilterValue value) => Where(Filter.Lte(field, value));
+
+    public TSelf WhereIn(string field, params ReadOnlySpan<FilterValue> values) => Where(Filter.In(field, values));
+
+    public TSelf WhereNotIn(string field, params ReadOnlySpan<FilterValue> values) => Where(Filter.NotIn(field, values));
+
+    public TSelf WhereContains(string field, string text) => Where(Filter.Contains(field, text));
+
+    public TSelf WhereIContains(string field, string text) => Where(Filter.IContains(field, text));
+
+    public TSelf WhereStartsWith(string field, string text) => Where(Filter.StartsWith(field, text));
+
+    public TSelf WhereIsNull(string field) => Where(Filter.IsNull(field));
+
+    public TSelf WhereIsNotNull(string field) => Where(Filter.IsNotNull(field));
 
     public TSelf And(FilterNode filter) => Where(filter);
 
@@ -115,6 +143,11 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
 
     internal DocumentQuery(CollectionClient collection) => _collection = collection;
 
+    internal static QueryRequest? NextPage(QueryRequest current, string? nextCursor) =>
+        nextCursor is { Length: > 0 } cursor && !string.Equals(cursor, current.Cursor, StringComparison.Ordinal)
+            ? current with { Cursor = cursor, Offset = 0 }
+            : null;
+
     public Task<QueryDocumentsOutcome> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.QueryAsync(ToRequest(), cancellationToken);
 
@@ -127,6 +160,23 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
             ApiFailure failure => failure,
         };
     }
+
+    public async IAsyncEnumerable<QueryDocumentsOutcome> StreamPagesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        QueryRequest? request = ToRequest();
+        while (request is not null)
+        {
+            var outcome = await _collection.QueryAsync(request, cancellationToken).ConfigureAwait(false);
+            yield return outcome;
+            request = NextRequest(request, outcome);
+        }
+    }
+
+    private static QueryRequest? NextRequest(QueryRequest current, QueryDocumentsOutcome outcome) => outcome switch
+    {
+        QueryResponse page => NextPage(current, page.NextCursor),
+        ApiFailure => null,
+    };
 }
 
 public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
@@ -147,6 +197,24 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
             ApiFailure failure => failure,
         };
     }
+
+    public async IAsyncEnumerable<QueryTypedDocumentsOutcome<T>> StreamPagesAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        QueryRequest? request = ToRequest();
+        while (request is not null)
+        {
+            var outcome = await _collection.QueryAsync(request, cancellationToken).ConfigureAwait(false);
+            yield return outcome;
+            request = NextRequest(request, outcome);
+        }
+    }
+
+    private static QueryRequest? NextRequest(QueryRequest current, QueryTypedDocumentsOutcome<T> outcome) => outcome switch
+    {
+        TypedQueryPage<T> page => DocumentQuery.NextPage(current, page.NextCursor),
+        ApiFailure => null,
+    };
 }
 
 public sealed class IncludeBuilder

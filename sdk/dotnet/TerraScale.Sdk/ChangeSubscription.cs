@@ -120,7 +120,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         Finish(new SubscriptionClosed(TerminalReason(received), LastEventId));
                         break;
                     }
-                    var parsed = ServerSentEventReader.ToChangeEvent(received, LastEventId);
+                    var parsed = ServerSentEventReader.ToChangeEvent(received, received.DataUtf8.Span, LastEventId);
                     var step = ToStep(parsed);
                     if (step.Change is not { } item)
                     {

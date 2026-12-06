@@ -139,46 +139,51 @@ internal sealed class LiveStore
 
 internal static class LivePatcher
 {
+    private const string IdMember = "id";
+
+    private const string DataMember = "data";
+
+    private const string CreatedAtMember = "createdAt";
+
+    private const string UpdatedAtMember = "updatedAt";
+
     public static StoredDocument? Apply(StoredDocument document, IReadOnlyList<LiveFieldPatch> patches)
     {
-        if (JsonSerializer.SerializeToNode(document, SdkJson.TypeInfo<StoredDocument>()) is not JsonObject root)
+        if (patches.Count == 0)
         {
-            return null;
+            return document;
         }
+        var state = new PatchState(document);
         foreach (var patch in patches)
         {
             var applied = patch switch
             {
-                LiveFieldSet set => Set(root, set.Path, set.Value),
-                LiveFieldRemoved removed => Remove(root, removed.Path),
+                LiveFieldSet set => state.Set(set.Path, set.Value),
+                LiveFieldRemoved removed => state.Remove(removed.Path),
             };
             if (!applied)
             {
                 return null;
             }
         }
-        try
-        {
-            return root.Deserialize(SdkJson.TypeInfo<StoredDocument>()) is { } patched && string.Equals(patched.Id, document.Id, StringComparison.Ordinal)
-                ? patched with { Data = patched.Data ?? new Dictionary<string, JsonElement>(StringComparer.Ordinal) }
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return state.Complete();
     }
 
-    public static JsonNode? ToNode(JsonElement value) =>
-        value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : JsonNode.Parse(value.GetRawText());
+    public static JsonNode? ToNode(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => null,
+        JsonValueKind.Object => JsonObject.Create(value),
+        JsonValueKind.Array => JsonArray.Create(value),
+        _ => JsonValue.Create(value),
+    };
 
     public static JsonElement ToElement(JsonNode? node) =>
-        node is null ? LiveWire.NullElement : JsonSerializer.SerializeToElement(node, SdkJson.TypeInfo<JsonNode>());
+        node is null ? LiveWire.NullElement : LiveJson.Write(node, static (writer, value) => value.WriteTo(writer));
 
-    private static bool Set(JsonObject root, IReadOnlyList<string> path, JsonElement value)
+    private static bool Set(JsonObject root, IReadOnlyList<string> path, int start, JsonElement value)
     {
         JsonNode current = root;
-        for (var i = 0; i < path.Count - 1; i++)
+        for (var i = start; i < path.Count - 1; i++)
         {
             if (Child(current, path[i]) is { } next)
             {
@@ -214,10 +219,10 @@ internal static class LivePatcher
         return false;
     }
 
-    private static bool Remove(JsonObject root, IReadOnlyList<string> path)
+    private static bool Remove(JsonObject root, IReadOnlyList<string> path, int start)
     {
         JsonNode current = root;
-        for (var i = 0; i < path.Count - 1; i++)
+        for (var i = start; i < path.Count - 1; i++)
         {
             if (Child(current, path[i]) is not { } next)
             {
@@ -253,4 +258,191 @@ internal static class LivePatcher
 
     private static int? Index(string segment) =>
         int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) ? index : null;
+
+    private static bool IsReserved(string member) =>
+        string.Equals(member, IdMember, StringComparison.Ordinal)
+        || string.Equals(member, CreatedAtMember, StringComparison.Ordinal)
+        || string.Equals(member, UpdatedAtMember, StringComparison.Ordinal);
+
+    private struct PatchState
+    {
+        private readonly StoredDocument _source;
+        private Dictionary<string, JsonElement>? _data;
+        private Dictionary<string, JsonObject>? _fields;
+        private DateTimeOffset _createdAt;
+        private DateTimeOffset _updatedAt;
+        private bool _datesChanged;
+
+        public PatchState(StoredDocument source)
+        {
+            _source = source;
+            _createdAt = source.CreatedAt;
+            _updatedAt = source.UpdatedAt;
+        }
+
+        public bool Set(IReadOnlyList<string> path, JsonElement value)
+        {
+            if (path.Count == 0)
+            {
+                return false;
+            }
+            var head = path[0];
+            if (string.Equals(head, DataMember, StringComparison.Ordinal))
+            {
+                if (path.Count == 1)
+                {
+                    return ReplaceData(value);
+                }
+                var field = path[1];
+                if (path.Count == 2)
+                {
+                    Data()[field] = value;
+                    _fields?.Remove(field);
+                    return true;
+                }
+                return LivePatcher.Set(Field(field), path, 1, value);
+            }
+            if (path.Count > 1)
+            {
+                return !IsReserved(head);
+            }
+            if (string.Equals(head, IdMember, StringComparison.Ordinal))
+            {
+                return value.ValueKind == JsonValueKind.String && value.ValueEquals(_source.Id);
+            }
+            if (string.Equals(head, CreatedAtMember, StringComparison.Ordinal))
+            {
+                _datesChanged = true;
+                return value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out _createdAt);
+            }
+            if (string.Equals(head, UpdatedAtMember, StringComparison.Ordinal))
+            {
+                _datesChanged = true;
+                return value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out _updatedAt);
+            }
+            return true;
+        }
+
+        public bool Remove(IReadOnlyList<string> path)
+        {
+            if (path.Count == 0)
+            {
+                return false;
+            }
+            var head = path[0];
+            if (string.Equals(head, DataMember, StringComparison.Ordinal))
+            {
+                if (path.Count == 1)
+                {
+                    _data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                    _fields?.Clear();
+                    return true;
+                }
+                var field = path[1];
+                if (path.Count == 2)
+                {
+                    Data().Remove(field);
+                    _fields?.Remove(field);
+                    return true;
+                }
+                if (_fields is null || !_fields.ContainsKey(field))
+                {
+                    var current = _data ?? _source.Data;
+                    if (!current.TryGetValue(field, out var existing) || existing.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+                    {
+                        return true;
+                    }
+                }
+                return LivePatcher.Remove(Field(field), path, 1);
+            }
+            if (string.Equals(head, IdMember, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            if (path.Count > 1)
+            {
+                return !IsReserved(head);
+            }
+            if (string.Equals(head, CreatedAtMember, StringComparison.Ordinal))
+            {
+                _datesChanged = true;
+                _createdAt = default;
+            }
+            else if (string.Equals(head, UpdatedAtMember, StringComparison.Ordinal))
+            {
+                _datesChanged = true;
+                _updatedAt = default;
+            }
+            return true;
+        }
+
+        public readonly StoredDocument Complete()
+        {
+            var data = _data;
+            if (_fields is { Count: > 0 } fields)
+            {
+                data ??= new Dictionary<string, JsonElement>(_source.Data, StringComparer.Ordinal);
+                foreach (var (field, holder) in fields)
+                {
+                    if (holder.TryGetPropertyValue(field, out var node))
+                    {
+                        data[field] = ToElement(node);
+                    }
+                    else
+                    {
+                        data.Remove(field);
+                    }
+                }
+            }
+            if (data is null && !_datesChanged)
+            {
+                return _source;
+            }
+            return _source with
+            {
+                CreatedAt = _createdAt,
+                UpdatedAt = _updatedAt,
+                Data = data ?? _source.Data,
+            };
+        }
+
+        private Dictionary<string, JsonElement> Data() =>
+            _data ??= new Dictionary<string, JsonElement>(_source.Data, StringComparer.Ordinal);
+
+        private JsonObject Field(string field)
+        {
+            _fields ??= new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+            if (_fields.TryGetValue(field, out var holder))
+            {
+                return holder;
+            }
+            holder = [];
+            var current = _data ?? _source.Data;
+            if (current.TryGetValue(field, out var existing))
+            {
+                holder[field] = ToNode(existing);
+            }
+            _fields[field] = holder;
+            return holder;
+        }
+
+        private bool ReplaceData(JsonElement value)
+        {
+            if (value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
+            {
+                return false;
+            }
+            var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            if (value.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in value.EnumerateObject())
+                {
+                    data[property.Name] = property.Value;
+                }
+            }
+            _data = data;
+            _fields?.Clear();
+            return true;
+        }
+    }
 }

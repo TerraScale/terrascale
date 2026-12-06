@@ -27,6 +27,8 @@ public sealed class AuthClient
             HttpMethod.Post,
             "auth/register",
             new RegisterRequest(email, password, name),
+            SdkWireJsonContext.Default.RegisterRequest,
+            SdkWireJsonContext.Default.AuthResponse,
             body => Persist(body, persistToken),
             cancellationToken);
 
@@ -38,14 +40,16 @@ public sealed class AuthClient
             HttpMethod.Post,
             "auth/login",
             new LoginRequest(email, password),
+            SdkWireJsonContext.Default.LoginRequest,
+            SdkWireJsonContext.Default.AuthResponse,
             body => Persist(body, persistToken),
             cancellationToken);
 
     public Task<LogoutOutcome> LogoutAsync(CancellationToken cancellationToken = default) =>
-        _transport.PostEmptyAsync<LogoutResponse, LogoutOutcome>("auth/logout", static body => body, cancellationToken);
+        _transport.PostEmptyAsync<LogoutResponse, LogoutOutcome>("auth/logout", SdkWireJsonContext.Default.LogoutResponse, static body => body, cancellationToken);
 
     public Task<GetCurrentUserOutcome> GetCurrentUserAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<UserInfo, GetCurrentUserOutcome>("auth/me", static body => body, cancellationToken);
+        _transport.GetAsync<UserInfo, GetCurrentUserOutcome>("auth/me", SdkWireJsonContext.Default.UserInfo, static body => body, cancellationToken);
 
     public Task<ChangePasswordOutcome> ChangePasswordAsync(
         string currentPassword,
@@ -55,31 +59,36 @@ public sealed class AuthClient
             HttpMethod.Post,
             "auth/password",
             new ChangePasswordRequest(currentPassword, newPassword),
+            SdkWireJsonContext.Default.ChangePasswordRequest,
+            SdkWireJsonContext.Default.PasswordChangedResponse,
             static body => body,
             cancellationToken);
 
     public Task<ListSessionsOutcome> ListSessionsAsync(CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<ItemsResponse<AccountSession>, ListSessionsOutcome>("auth/sessions", static body => body.Items, cancellationToken);
+        _transport.GetAsync<ItemsResponse<AccountSession>, ListSessionsOutcome>("auth/sessions", SdkWireJsonContext.Default.ItemsResponseAccountSession, static body => body.Items, cancellationToken);
 
     public Task<RevokeSessionOutcome> RevokeSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, RevokeSessionOutcome>(
             $"auth/sessions/{SdkPath.Segment(sessionId)}",
+            SdkWireJsonContext.Default.DeletedResponse,
             static body => body,
             cancellationToken);
 
     public Task<LogoutAllOutcome> LogoutAllAsync(CancellationToken cancellationToken = default) =>
-        _transport.PostEmptyAsync<SessionsRevokedResponse, LogoutAllOutcome>("auth/logout-all", static body => body, cancellationToken);
+        _transport.PostEmptyAsync<SessionsRevokedResponse, LogoutAllOutcome>("auth/logout-all", SdkWireJsonContext.Default.SessionsRevokedResponse, static body => body, cancellationToken);
 
     public Task<UpdateMeOutcome> UpdateMeAsync(string name, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<UpdateProfileRequest, UserInfo, UpdateMeOutcome>(
             HttpMethod.Patch,
             "auth/me",
             new UpdateProfileRequest(name),
+            SdkWireJsonContext.Default.UpdateProfileRequest,
+            SdkWireJsonContext.Default.UserInfo,
             static body => body,
             cancellationToken);
 
     public Task<DeleteMeOutcome> DeleteMeAsync(CancellationToken cancellationToken = default) =>
-        _transport.DeleteAsync<AccountDeletedResponse, DeleteMeOutcome>("auth/me", static body => body, cancellationToken);
+        _transport.DeleteAsync<AccountDeletedResponse, DeleteMeOutcome>("auth/me", SdkWireJsonContext.Default.AccountDeletedResponse, static body => body, cancellationToken);
 
     public SocialStartUrlOutcome SocialStartUrl(string provider, string? next = null)
     {
