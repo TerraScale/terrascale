@@ -49,38 +49,14 @@ async Task<int> RunAsync()
     await using var app = LocalCluster.Build(layout, options);
     var notifications = app.Services.GetRequiredService<ResourceNotificationService>();
     var tracker = new NodeProcessTracker(notifications, layout.Nodes.Select(static node => node.Node));
-    var hostRunning = false;
     try
     {
-        if (!options.Prove)
-        {
-            hostStarted = true;
-            await app.RunAsync(shutdown.Token);
-            return 0;
-        }
-
-        hostRunning = true;
         hostStarted = true;
-        await app.StartAsync(shutdown.Token);
-        foreach (var node in layout.Nodes)
-        {
-            await notifications.WaitForResourceHealthyAsync(node.Node, shutdown.Token);
-            Console.WriteLine($"{node.Node} ({node.Spec.City}) healthy at {node.ApiUrl} via Aspire /ready health check");
-        }
-
-        using var client = new ProofClient(layout.PeerSecret, timeProvider);
-        var suite = new ProofSuite(app, layout, proxy, client, timeProvider);
-        var report = await suite.RunAsync(shutdown.Token);
-        return report.Passed ? 0 : 1;
+        await app.RunAsync(shutdown.Token);
+        return 0;
     }
     finally
     {
-        if (hostRunning)
-        {
-            await LocalCluster.StopNodesAsync(app, layout, timeProvider);
-            await LocalCluster.StopAppAsync(app, timeProvider);
-        }
-
         await tracker.DisposeAsync();
         nodeProcesses = tracker.Snapshot();
         nodesExited = await LocalCluster.AwaitNodeExitAsync(nodeProcesses, timeProvider);

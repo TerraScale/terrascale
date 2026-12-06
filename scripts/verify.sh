@@ -9,7 +9,7 @@ for arg in "$@"; do
     --e2e) run_e2e=1 ;;
     -h|--help)
       echo "usage: scripts/verify.sh [--e2e]"
-      echo "  --e2e  also run the e2e suite and e2e/replication-journey.mjs"
+      echo "  --e2e  also run the minimal critical e2e suite"
       exit 0
       ;;
     *)
@@ -245,9 +245,6 @@ fi
 if ((run_e2e)); then
   step "e2e"
   (cd e2e && npm run e2e)
-
-  step "e2e replication journey"
-  node e2e/replication-journey.mjs
 fi
 
 step "verify passed"

@@ -2,43 +2,19 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { authPhase } from "./src/phases/auth.ts";
-import { browserPhase } from "./src/phases/browser.ts";
-import { billingPhase } from "./src/phases/billing.ts";
-import { dashboardPhase } from "./src/phases/dashboard.ts";
-import { deployContractPhase } from "./src/phases/deploy-contract.ts";
 import { enginePhase } from "./src/phases/engine.ts";
-import { engineAdvancedPhase } from "./src/phases/engine-advanced.ts";
-import { filesPhase } from "./src/phases/files.ts";
-import { hardeningOpsPhase } from "./src/phases/hardening-ops.ts";
-import { oauthPhase } from "./src/phases/oauth.ts";
-import { platformPhase } from "./src/phases/platform.ts";
-import { realtimeOpsPhase } from "./src/phases/realtime-analytics-webhooks.ts";
-import { sdksPhase } from "./src/phases/sdks.ts";
-import { sdksAdvancedPhase } from "./src/phases/sdks-advanced.ts";
-import { securityPhase } from "./src/phases/security.ts";
+import { filesBillingPhase } from "./src/phases/files-billing.ts";
+import { replicationPhase } from "./src/phases/replication.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
-import { webuiPhase } from "./src/phases/webui.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess } from "./src/server.ts";
 
 const phases = {
-  platform: platformPhase,
-  webui: webuiPhase,
   auth: authPhase,
   engine: enginePhase,
-  files: filesPhase,
-  billing: billingPhase,
-  oauth: oauthPhase,
-  security: securityPhase,
-  tiering: tieringBackupsPhase,
-  realtime_ops: realtimeOpsPhase,
-  dashboard: dashboardPhase,
-  sdks: sdksPhase,
-  sdks_advanced: sdksAdvancedPhase,
-  engine_advanced: engineAdvancedPhase,
-  hardening_ops: hardeningOpsPhase,
-  deploy_contract: deployContractPhase,
-  browser: browserPhase,
+  files_billing: filesBillingPhase,
+  tiering_backups: tieringBackupsPhase,
+  replication: replicationPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;

@@ -1,0 +1,146 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
+import { ClusterNode } from "../cluster.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
+import type { Step } from "../runner.ts";
+import { freePort, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+
+const peerHeader = "x-terrascale-peer-secret";
+const bookmarkHeader = "x-terrascale-bookmark";
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function eventually<T>(label: string, timeoutMs: number, probe: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last = "no attempt";
+  while (Date.now() < deadline) {
+    try {
+      return await probe();
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await delay(150);
+  }
+  throw new Error(`${label}: did not converge within ${timeoutMs}ms (${last})`);
+}
+
+const docIds = async (http: HttpClient, base: string, token: string, bookmark: string): Promise<string[]> => {
+  const body = expectJson(
+    await http.post(`${base}/collections/orders/query`, { limit: 100 }, { token, headers: bookmark.length > 0 ? { [bookmarkHeader]: bookmark } : {} }),
+    200,
+    "query orders",
+  );
+  return arr(body["items"], "orders.items").map((item, i) => str(obj(item, `orders[${i}]`)["id"], `orders[${i}].id`)).sort();
+};
+
+export async function replicationPhase(_ctx: Context, step: Step): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-repl-e2e-"));
+  const nodes: ClusterNode[] = [];
+  try {
+    await runReplication(root, nodes, step);
+  } finally {
+    await Promise.all(nodes.map((node) => node.stop()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function runReplication(root: string, nodes: ClusterNode[], step: Step): Promise<void> {
+  const binary = resolveServerBinary();
+  const dotnetRoot = resolveDotnetRoot();
+  const secretsDir = path.join(root, "secrets");
+  fs.mkdirSync(secretsDir, { recursive: true });
+  const writeSecret = (name: string, value: string): string => {
+    const file = path.join(secretsDir, name);
+    fs.writeFileSync(file, `${value}\n`, { mode: 0o600 });
+    return file;
+  };
+  const masterKey = `repl-master-${randomBytes(24).toString("hex")}`;
+  const peerSecret = `repl-peer-${randomBytes(24).toString("hex")}`;
+  const ports = new Set<number>();
+  while (ports.size < 4) {
+    ports.add(await freePort());
+  }
+  const [p1, i1, p2, i2] = [...ports];
+  ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four distinct ports");
+  const peersFile = path.join(root, "peers.json");
+  fs.writeFileSync(peersFile, JSON.stringify([
+    { nodeId: "gru-1", region: "gru", host: "127.0.0.1", quicPort: 8443, internalHttpPort: i1 },
+    { nodeId: "fra-1", region: "fra", host: "127.0.0.1", quicPort: 8443, internalHttpPort: i2 },
+  ]));
+  const sharedEnv = {
+    TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
+    TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
+    TS_REPLICATION_INTERVAL_MS: "250",
+    TS_INTERNAL_BIND: "127.0.0.1",
+    TS_PEERS_FILE: peersFile,
+  };
+  const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
+    const dataDir = path.join(root, `${name}-data`);
+    fs.mkdirSync(dataDir, { recursive: true });
+    const node = new ClusterNode(binary, dotnetRoot, { name, region, port, internalPort, dataDir, env: { ...sharedEnv, TS_INTERNAL_PORT: String(internalPort) } });
+    nodes.push(node);
+    return node;
+  };
+  const n1 = makeNode("gru-1", "gru", p1, i1);
+  const n2 = makeNode("fra-1", "fra", p2, i2);
+  const h1 = new HttpClient(n1.url);
+  const h2 = new HttpClient(n2.url);
+  const peerAuth = { [peerHeader]: peerSecret };
+
+  await step("boot 2-node cluster and enforce internal port + peer secret isolation", async () => {
+    n1.start();
+    n2.start();
+    await Promise.all([n1.waitReady(30_000), n2.waitReady(30_000)]);
+    const i1Http = new HttpClient(str(n1.internalUrl, "gru-1 internal"));
+    expectStatus(await h1.get("/internal/replication/status", { headers: peerAuth }), 404, "public port rejects internal route");
+    expectStatus(await i1Http.get("/internal/replication/status"), 401, "internal port requires peer secret");
+    expectJson(await i1Http.get("/internal/replication/status", { headers: peerAuth }), 200, "internal status with peer secret");
+  });
+
+  let token = "";
+  let bookmark = "";
+  let dbBase = "";
+  const remember = (res: HttpResponse): HttpResponse => {
+    const next = res.headers.get(bookmarkHeader);
+    if (next !== null && next.length > 0) {
+      bookmark = next;
+    }
+    return res;
+  };
+  const write = async (http: HttpClient, doc: JsonObject): Promise<void> => {
+    expectJson(
+      remember(await http.post(`${dbBase}/collections/orders/documents`, doc, { token, headers: bookmark.length > 0 ? { [bookmarkHeader]: bookmark } : {} })),
+      201,
+      `insert ${String(doc["id"])}`,
+    );
+  };
+
+  await step("bidirectional replication with causal bookmark (gru-1 <-> fra-1)", async () => {
+    const reg = remember(await h1.post("/auth/register", { email: `repl-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Repl" }));
+    token = str(expectJson(reg, 201, "register on gru-1")["token"], "token");
+    const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
+    dbBase = `/projects/${projectId}/databases/main`;
+    expectJson(remember(await h1.post(`/projects/${projectId}/databases`, { name: "main" }, { token })), 201, "POST main");
+    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "orders", mode: "Schemaless" }, { token })), 201, "POST orders");
+    await write(h1, { id: "o_gru", from: "gru" });
+    const seenOnFra = expectJson(await h2.get(`${dbBase}/collections/orders/documents/o_gru`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on fra-1");
+    equal(obj(seenOnFra["data"], "o_gru.data")["from"], "gru", "o_gru on fra-1");
+    await write(h2, { id: "o_fra", from: "fra" });
+    const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
+    equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
+  });
+
+  await step("offline peer catches up via anti-entropy after restart", async () => {
+    await n2.stop();
+    await write(h1, { id: "o_offline", from: "gru-while-fra-down" });
+    n2.start();
+    await n2.waitReady(30_000);
+    await eventually("fra-1 catches up o_offline", 15_000, async () => {
+      equal(await docIds(h2, dbBase, token, ""), ["o_fra", "o_gru", "o_offline"], "fra-1 converged orders");
+    });
+  });
+}

@@ -4,7 +4,6 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace TerraScale.AppHost;
 
@@ -96,16 +95,7 @@ internal static class LocalCluster
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions
         {
             Args = [.. options.AspireArgs],
-            DisableDashboard = options.Prove,
         });
-        if (options.Prove)
-        {
-            builder.Services.AddLogging(static logging =>
-            {
-                logging.SetMinimumLevel(LogLevel.Warning);
-                logging.AddFilter("Microsoft.Extensions.Diagnostics.HealthChecks", LogLevel.None);
-            });
-        }
 
         foreach (var node in layout.Nodes)
         {
