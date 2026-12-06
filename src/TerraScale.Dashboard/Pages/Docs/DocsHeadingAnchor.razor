@@ -1,0 +1,25 @@
+@if (Level == 2)
+{
+    <h2 id="@Id" class="docs-heading docs-heading-2">
+        <span>@Text</span>
+        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Link to {Text}")">#</a>
+    </h2>
+}
+else
+{
+    <h3 id="@Id" class="docs-heading docs-heading-3">
+        <span>@Text</span>
+        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Link to {Text}")">#</a>
+    </h3>
+}
+
+@code {
+    [Parameter]
+    public int Level { get; set; } = 2;
+
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = string.Empty;
+}

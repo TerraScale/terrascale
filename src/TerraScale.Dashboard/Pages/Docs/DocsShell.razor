@@ -1,0 +1,168 @@
+@inject DashboardAssets StaticAssets
+<DocumentShell Title="@DocumentTitle" Description="@DocumentDescription" BodyClass="docs-page">
+    <HeadContent>
+        <link rel="stylesheet" href="@StaticAssets["docs.css"]" />
+    </HeadContent>
+    <ChildContent>
+        <div class="docs-page" data-signals="@Signals" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
+            <header class="site-header">
+                <div class="container site-nav">
+                    <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+                    <nav class="site-links" aria-label="Primary">
+                        <DocsLink Href="/docs/quickstart">Quickstart</DocsLink>
+                        <DocsLink Href="/docs/data-model">Database</DocsLink>
+                        <DocsLink Href="/docs/sdk-dotnet">.NET SDK</DocsLink>
+                        <DocsLink Href="/docs/sdk-typescript">TS SDK</DocsLink>
+                        <DocsLink Href="/docs/architecture">Architecture</DocsLink>
+                        <a href="@DashboardUrls.ApiDocs">API Reference</a>
+                    </nav>
+                    <details class="site-menu">
+                        <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</summary>
+                        <nav class="site-menu-panel" aria-label="Mobile">
+                            <a href="/">Home</a>
+                            <DocsLink Href="@DashboardUrls.Docs">Overview</DocsLink>
+                            <DocsLink Href="/docs/quickstart">Quickstart</DocsLink>
+                            <DocsLink Href="/docs/data-model">Database</DocsLink>
+                            <DocsLink Href="/docs/sdk-dotnet">.NET SDK</DocsLink>
+                            <DocsLink Href="/docs/sdk-typescript">TS SDK</DocsLink>
+                            <DocsLink Href="/docs/architecture">Architecture</DocsLink>
+                            <a href="@DashboardUrls.ApiDocs">API Reference</a>
+                            @if (SignedIn)
+                            {
+                                <a href="@DashboardUrls.AppHome">Open console</a>
+                            }
+                            else
+                            {
+                                <a href="@DashboardUrls.Login">Sign in</a>
+                                <a href="@DashboardUrls.Register">Start free</a>
+                            }
+                        </nav>
+                    </details>
+                    <div class="site-actions">
+                        @if (SignedIn)
+                        {
+                            <a class="btn btn-primary btn-sm" href="@DashboardUrls.AppHome">Open console</a>
+                        }
+                        else
+                        {
+                            <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Login">Sign in</a>
+                            <a class="btn btn-primary btn-sm" href="@DashboardUrls.Register">Start free</a>
+                        }
+                    </div>
+                </div>
+            </header>
+
+            <div class="docs-mobile-bar">
+                <button type="button" class="btn btn-ghost btn-sm" aria-controls="docs-sidebar" aria-expanded="false" data-attr:aria-expanded="@($"${DocsNav.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DocsNav.NavSignal} = !${DocsNav.NavSignal}")">
+                    <span aria-hidden="true">☰</span>
+                    <span data-text="@($"${DocsNav.NavSignal} ? 'Close navigation' : 'Docs navigation'")">Docs navigation</span>
+                </button>
+                <span class="docs-mobile-current truncate" data-text="@($"${DocsNav.TitleSignal}")">@CurrentTitle</span>
+            </div>
+
+            <div class="@(IsHome ? "docs-shell docs-shell-home" : "docs-shell")" data-class:docs-shell-home="@($"${DocsNav.SlugSignal} === ''")">
+                <aside id="docs-sidebar" class="docs-sidebar" data-class:docs-sidebar-open="@($"${DocsNav.NavSignal}")" aria-label="Documentation">
+                    <div class="docs-search" role="search">
+                        <label class="docs-search-field">
+                            <span class="sr-only">Search documentation</span>
+                            <span class="docs-search-icon" aria-hidden="true">⌕</span>
+                            <input id="@DocsNav.SearchInputId" class="input input-sm docs-search-input" type="search" placeholder="Search docs…" autocomplete="off" spellcheck="false" data-bind="@DocsNav.QuerySignal" data-on:input__debounce.120ms="@DocsNav.Search" data-on:keydown="@DocsNav.ClearSearch" data-ignore-morph />
+                            <kbd class="docs-search-kbd" aria-hidden="true">/</kbd>
+                        </label>
+                        <DocsSearchResults />
+                    </div>
+
+                    <nav class="docs-nav" aria-label="Documentation sections">
+                        @foreach (var group in DocsCatalog.Groups)
+                        {
+                            <div class="docs-nav-group">
+                                <div class="docs-nav-heading">@group.Name</div>
+                                @foreach (var item in group.Pages)
+                                {
+                                    var isActive = Page is not null && string.Equals(Page.Slug, item.Slug, StringComparison.Ordinal);
+                                    <a class="@(isActive ? "docs-nav-link active" : "docs-nav-link")" href="@item.Href" aria-current="@(isActive ? "page" : null)" data-class:active="@DocsNav.IsSlug(item.Slug)" data-attr:aria-current="@($"{DocsNav.IsSlug(item.Slug)} ? 'page' : false")" data-on:click="@DocsNav.Link">
+                                        <span>@item.Title</span>
+                                    </a>
+                                }
+                            </div>
+                        }
+
+                        <div class="docs-nav-group">
+                            <div class="docs-nav-heading">Interactive</div>
+                            <a class="docs-nav-link" href="@DashboardUrls.ApiDocs">
+                                <span>API Reference</span>
+                                <span class="nav-external" aria-hidden="true">↗</span>
+                            </a>
+                            <a class="docs-nav-link" href="@DashboardUrls.OpenApi">
+                                <span>OpenAPI 3.1</span>
+                                <span class="nav-external" aria-hidden="true">↗</span>
+                            </a>
+                            <a class="docs-nav-link" href="@DashboardUrls.AppHome">
+                                <span>Console</span>
+                                <span class="nav-external" aria-hidden="true">↗</span>
+                            </a>
+                        </div>
+                    </nav>
+                </aside>
+
+                <main class="docs-main" data-class:docs-main-loading="@($"${DocsNav.LoadingSignal}")">
+                    <div class="docs-loading-bar" aria-hidden="true"></div>
+                    <DocsArticle Page="@Page" Previous="@Previous" Next="@Next" MissingSlug="@MissingSlug" />
+                </main>
+
+                <DocsToc Headings="@(Page?.Headings ?? [])" />
+            </div>
+
+            <footer class="site-footer">
+                <div class="container row-between">
+                    <span>© TerraScale · @Options.Region · @Options.Node</span>
+                    <nav class="row" aria-label="Footer">
+                        <a href="/">Home</a>
+                        <DocsLink Href="@DashboardUrls.Docs">Docs</DocsLink>
+                        <a href="@DashboardUrls.ApiDocs">API reference</a>
+                        <a href="@DashboardUrls.OpenApi">OpenAPI</a>
+                        <a href="/discovery">Discovery</a>
+                        <a href="@DashboardUrls.Login">Sign in</a>
+                    </nav>
+                </div>
+            </footer>
+        </div>
+    </ChildContent>
+</DocumentShell>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardOptions Options { get; set; } = default!;
+
+    [Parameter]
+    public bool SignedIn { get; set; }
+
+    [Parameter]
+    public DocsPageEntry? Page { get; set; }
+
+    [Parameter]
+    public DocsPageEntry? Previous { get; set; }
+
+    [Parameter]
+    public DocsPageEntry? Next { get; set; }
+
+    [Parameter]
+    public string? MissingSlug { get; set; }
+
+    private bool IsHome => Page is { Slug.Length: 0 };
+
+    private string CurrentTitle => Page?.Title ?? "Not found";
+
+    private string DocumentTitle => Page?.DocumentTitle ?? "Not found · TerraScale Docs";
+
+    private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: hybrid document and SQL database with realtime, webhooks, auth, files and billing.";
+
+    private string Signals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        [DocsNav.SlugSignal] = Page?.Slug ?? "__missing__",
+        [DocsNav.NavSignal] = false,
+        [DocsNav.LoadingSignal] = false,
+        [DocsNav.QuerySignal] = string.Empty,
+        [DocsNav.TitleSignal] = CurrentTitle,
+    });
+}

@@ -16,15 +16,27 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     equal(hb["region"], serverIdentity.region, "health.region");
     str(health.headers.get("x-request-id"), "X-Request-ID");
     equal(expectJson(await http.get("/ready"), 200, "GET /ready")["status"], "ready", "ready.status");
-    for (const route of ["/", "/login", "/app.css"]) {
+    for (const route of ["/", "/login", "/docs", "/docs/quickstart", "/app.css", "/docs.css"]) {
       const res = await http.get(route);
       expectStatus(res, 200, `GET ${route}`);
       ok(res.text.length > 0, `${route} body`);
+      if (route === "/" || route === "/docs") {
+        ok(res.text.includes("https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js"), `${route} datastar cdn`);
+        ok(res.text.includes('integrity="sha384-'), `${route} datastar sri`);
+      }
       if (route === "/") {
-        ok(res.text.includes("https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js"), "landing datastar cdn");
-        ok(res.text.includes('integrity="sha384-'), "landing datastar sri");
+        ok(res.text.includes('href="/docs"'), "landing links to /docs");
       }
     }
+    expectStatus(await http.get("/docs/does-not-exist"), 404, "GET /docs/does-not-exist");
+    const docsNav = await http.get("/_/docs/navigate?to=/docs/querying");
+    expectStatus(docsNav, 200, "GET /_/docs/navigate");
+    ok(docsNav.text.includes("data: selector #docs-article"), "docs nav patches article");
+    ok(docsNav.text.includes("data: selector #docs-toc"), "docs nav patches toc");
+    const docsSearch = await http.get("/_/docs/search?q=fts5");
+    expectStatus(docsSearch, 200, "GET /_/docs/search");
+    ok(docsSearch.text.includes("data: selector #docs-search-results"), "docs search patches results");
+    ok(docsSearch.text.includes("/docs/querying"), "docs search matches querying");
     const ds = await http.get("/_/landing/health", { headers: { "accept-encoding": "br" } });
     expectStatus(ds, 200, "GET /_/landing/health");
     ok((ds.headers.get("content-type") ?? "").startsWith("text/event-stream"), "datastar sse content-type");

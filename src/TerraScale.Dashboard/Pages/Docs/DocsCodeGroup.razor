@@ -1,0 +1,30 @@
+<div class="docs-code-group" data-signals="@InitialSignals">
+    <div class="docs-code-group-tabs" role="tablist">
+        @for (var i = 0; i < Tabs.Count; i++)
+        {
+            var index = i;
+            var tab = Tabs[i];
+            <button type="button" class="@(index == 0 ? "tab active" : "tab")" role="tab" data-class:active="@($"${SignalName} === {index}")" data-on:click="@($"${SignalName} = {index}")">@tab.Label</button>
+        }
+    </div>
+    @for (var i = 0; i < Tabs.Count; i++)
+    {
+        var index = i;
+        var tab = Tabs[i];
+        <div data-show="@($"${SignalName} === {index}")" style="@(index == 0 ? null : "display: none")">
+            <CodeSnippet Title="@tab.Label" Language="@tab.Language" Code="@tab.Code" Id="@($"{Id}-{index}")" />
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DocsCodeTab> Tabs { get; set; } = [];
+
+    private string SignalName => $"_cg_{Id.Replace('-', '_')}";
+
+    private string InitialSignals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SignalName] = 0 });
+}

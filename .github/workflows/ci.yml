@@ -31,10 +31,9 @@ jobs:
           cache: npm
           cache-dependency-path: |
             sdk/ts/package-lock.json
-            sites/docs/package-lock.json
             e2e/package-lock.json
 
-      - name: Verify (zero comments, legacy check, Release build -warnaserror, SDKs, docs, critical E2E)
+      - name: Verify (zero comments, legacy check, Release build -warnaserror, SDKs, critical E2E)
         run: bash scripts/verify.sh --e2e
 
   docker:
@@ -65,7 +64,7 @@ jobs:
           tags: terrascale:ci
           cache-from: type=gha
 
-      - name: Container smoke test (/ready, /app.css, /_/landing/health)
+      - name: Container smoke test (/ready, /app.css, /docs, /docs/quickstart, /docs.css, /_/landing/health)
         run: |
           docker run -d --name terrascale-smoke -p 8080:8080 \
             -e TS_MASTER_KEY="$(openssl rand -hex 32)" \
@@ -83,7 +82,7 @@ jobs:
             echo "::error title=Container smoke test::/ready never returned 200"
             exit 1
           fi
-          for path in /ready /app.css /_/landing/health; do
+          for path in /ready /app.css /docs /docs/quickstart /docs.css /_/landing/health; do
             status="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$path")"
             echo "$path -> $status"
             if [ "$status" != 200 ]; then
@@ -156,50 +155,3 @@ jobs:
           jq -n --arg image "$IMAGE" --arg sha "$SHA" \
             '{event_type: "deploy-terrascale", client_payload: {service: "terrascale", image: $image, sha: $sha}}' \
             | gh api --method POST repos/TerraScale/ts-orchestrator/dispatches --input -
-
-  deploy-docs:
-    needs: verify
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: terrascale-cd-docs
-      cancel-in-progress: false
-    steps:
-      - name: Require deploy secrets
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          missing=""
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            missing="$missing CLOUDFLARE_API_TOKEN"
-          fi
-          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            missing="$missing CLOUDFLARE_ACCOUNT_ID"
-          fi
-          if [ -n "$missing" ]; then
-            echo "::error title=Missing secret::Missing required secret(s):$missing; refusing to skip the ts-docs deploy silently."
-            exit 1
-          fi
-
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: sites/docs/package-lock.json
-
-      - name: Build docs
-        working-directory: sites/docs
-        run: npm ci && npm run build
-
-      - name: Deploy ts-docs worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          workingDirectory: sites/docs
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --name ts-docs

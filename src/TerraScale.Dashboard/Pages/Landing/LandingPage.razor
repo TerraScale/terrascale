@@ -7,7 +7,7 @@
                 <a href="#platform">Platform</a>
                 <a href="#sdks">SDKs</a>
                 <a href="#pricing">Pricing</a>
-                <a href="@DocsUrl">Docs</a>
+                <a href="@DashboardUrls.Docs">Docs</a>
                 <a href="@DashboardUrls.ApiDocs">API reference</a>
             </nav>
             <details class="site-menu">
@@ -16,7 +16,7 @@
                     <a href="#platform">Platform</a>
                     <a href="#sdks">SDKs</a>
                     <a href="#pricing">Pricing</a>
-                    <a href="@DocsUrl">Docs</a>
+                    <a href="@DashboardUrls.Docs">Docs</a>
                     <a href="@DashboardUrls.ApiDocs">API reference</a>
                     @if (SignedIn)
                     {
@@ -54,7 +54,7 @@
                     <p class="hero-lead">TerraScale is a multi-region document and SQL platform: schema-full collections with typed fields and relations, schemaless documents, files, auth, realtime and analytics behind one API and two first-party SDKs.</p>
                     <div class="hero-ctas">
                         <a class="btn btn-primary" href="@(SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">@(SignedIn ? "Open console" : "Create a free account")</a>
-                        <a class="btn btn-secondary" href="@DocsUrl">Read the docs</a>
+                        <a class="btn btn-secondary" href="@DashboardUrls.Docs">Read the docs</a>
                     </div>
                     <div class="hero-stats">
                         <StatCard Label="Live regions" Value="@Health.Regions.ToString(CultureInfo.InvariantCulture)" Subtitle="@($"{Health.Healthy} healthy right now")" Tone="@Health.Tone" />
@@ -143,7 +143,7 @@
         <div class="container row-between">
             <span>© TerraScale · @Options.Region · @Options.Node</span>
             <nav class="row" aria-label="Footer">
-                <a href="@DocsUrl">Docs</a>
+                <a href="@DashboardUrls.Docs">Docs</a>
                 <a href="@DashboardUrls.ApiDocs">API reference</a>
                 <a href="/openapi/terrascale.json">OpenAPI</a>
                 <a href="/discovery">Discovery</a>
@@ -154,8 +154,6 @@
 </DocumentShell>
 
 @code {
-    private const string DocsUrl = "https://docs.terrascale.tech";
-
     private sealed record Feature(string Icon, string Title, string Body);
 
     private static readonly Feature[] Features =

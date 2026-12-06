@@ -7,7 +7,7 @@ import { createTenant, type Tenant } from "../tenant.ts";
 
 const methods = ["get", "put", "post", "delete", "patch", "head", "options", "trace"] as const;
 
-const forbiddenPrefixes = ["/app", "/internal", "/auth/social", "/api/docs", "/openapi"];
+const forbiddenPrefixes = ["/app", "/docs", "/internal", "/auth/social", "/api/docs", "/openapi"];
 
 const forbiddenExact = ["/", "/login", "/register", "/logout", "/billing/webhook", "/oauth/authorize", "/oauth/consent"];
 

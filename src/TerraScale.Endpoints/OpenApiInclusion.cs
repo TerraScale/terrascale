@@ -15,6 +15,7 @@ internal static class OpenApiInclusion
         "login",
         "register",
         "logout",
+        "docs",
         "internal",
         "openapi",
         "openapi.json",

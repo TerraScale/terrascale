@@ -1,0 +1,30 @@
+<div id="@DocsNav.SearchResultsId" class="docs-search-results" role="region" aria-label="Search results">
+    @if (HasQuery)
+    {
+        @if (Hits.Count == 0)
+        {
+            <div class="docs-search-empty">No matches for "@Query"</div>
+        }
+        else
+        {
+            @foreach (var hit in Hits)
+            {
+                <a class="docs-search-hit" href="@hit.Href" data-on:click="@DocsNav.Link">
+                    <span class="docs-search-hit-meta">@hit.Section</span>
+                    <span class="docs-search-hit-title">@hit.Title</span>
+                    <span class="docs-search-hit-snippet">@hit.Snippet</span>
+                </a>
+            }
+        }
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string Query { get; set; } = string.Empty;
+
+    [Parameter]
+    public IReadOnlyList<DocsSearchHit> Hits { get; set; } = [];
+
+    private bool HasQuery => !string.IsNullOrWhiteSpace(Query);
+}

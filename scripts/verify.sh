@@ -25,7 +25,7 @@ step() {
 }
 
 roots=()
-for root in src sdk sites e2e scripts .github Makefile Dockerfile .dockerignore; do
+for root in src sdk e2e scripts .github Makefile Dockerfile .dockerignore; do
   if [[ -e "$root" ]]; then
     roots+=("$root")
   fi
@@ -93,11 +93,11 @@ fi
 echo "ok"
 
 step "legacy leak check"
-legacy_pattern='[/]v1[/]|[p]ostgres|[n]pgsql|[e]ntityframework|[e]fcore|[d]apper|[d]rizzle|[p]risma|sites[/]landing|sites[/]status'
+legacy_pattern='[/]v1[/]|[p]ostgres|[n]pgsql|[e]ntityframework|[e]fcore|[d]apper|[d]rizzle|[p]risma|sites[/]landing|sites[/]status|sites[/]docs'
 leak_files=()
 for file in "${files[@]}"; do
   case "$file" in
-    scripts/verify.sh|*/package-lock.json|package-lock.json|*/packages.lock.json|packages.lock.json) continue ;;
+    scripts/verify.sh|*/AGENTS.md|*/package-lock.json|package-lock.json|*/packages.lock.json|packages.lock.json) continue ;;
   esac
   leak_files+=("$file")
 done
@@ -234,12 +234,6 @@ if [[ -f sdk/ts/package.json ]]; then
     exit 1
   fi
   echo "ok"
-fi
-
-if [[ -f sites/docs/package.json ]]; then
-  step "sites/docs build"
-  npm_install sites/docs
-  (cd sites/docs && npm run build)
 fi
 
 if [[ -f e2e/package.json ]]; then

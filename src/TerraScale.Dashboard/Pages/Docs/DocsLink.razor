@@ -1,0 +1,12 @@
+<a href="@Href" class="@Class" data-on:click="@DocsNav.Link">@ChildContent</a>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Href { get; set; } = DashboardUrls.Docs;
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

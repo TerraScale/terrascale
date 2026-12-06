@@ -1,0 +1,19 @@
+<aside id="@DocsNav.TocId" class="docs-toc" aria-label="On this page">
+    @if (Headings.Count > 0)
+    {
+        <div class="docs-toc-title">On this page</div>
+        <ul class="docs-toc-list">
+            @foreach (var heading in Headings)
+            {
+                <li>
+                    <a class="@(heading.Level >= 3 ? "docs-toc-link docs-toc-level-3" : "docs-toc-link")" href="@($"#{heading.Id}")">@heading.Text</a>
+                </li>
+            }
+        </ul>
+    }
+</aside>
+
+@code {
+    [Parameter]
+    public IReadOnlyList<DocsHeading> Headings { get; set; } = [];
+}

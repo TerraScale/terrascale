@@ -1,0 +1,62 @@
+<div id="@DocsNav.ArticleId" class="docs-article-wrap">
+    @if (Page is { } active)
+    {
+        @if (active.Slug.Length > 0)
+        {
+            <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+                <DocsLink Href="@DashboardUrls.Docs">Docs</DocsLink>
+                <span class="docs-breadcrumb-sep" aria-hidden="true">/</span>
+                <span>@active.Section</span>
+                <span class="docs-breadcrumb-sep" aria-hidden="true">/</span>
+                <span class="docs-breadcrumb-current">@active.Title</span>
+            </nav>
+        }
+
+        <article class="docs-prose">
+            <DynamicComponent Type="@active.ComponentType" />
+        </article>
+
+        @if (Previous is not null || Next is not null)
+        {
+            <nav class="docs-pager" aria-label="Page navigation">
+                @if (Previous is { } prev)
+                {
+                    <DocsLink Href="@prev.Href" Class="docs-pager-card">
+                        <span class="docs-pager-dir">Previous</span>
+                        <span class="docs-pager-title">← @prev.Title</span>
+                    </DocsLink>
+                }
+                else
+                {
+                    <span></span>
+                }
+
+                @if (Next is { } next)
+                {
+                    <DocsLink Href="@next.Href" Class="docs-pager-card docs-pager-next">
+                        <span class="docs-pager-dir">Next</span>
+                        <span class="docs-pager-title">@next.Title →</span>
+                    </DocsLink>
+                }
+            </nav>
+        }
+    }
+    else
+    {
+        <DocsNotFoundPage MissingSlug="@MissingSlug" />
+    }
+</div>
+
+@code {
+    [Parameter]
+    public DocsPageEntry? Page { get; set; }
+
+    [Parameter]
+    public DocsPageEntry? Previous { get; set; }
+
+    [Parameter]
+    public DocsPageEntry? Next { get; set; }
+
+    [Parameter]
+    public string? MissingSlug { get; set; }
+}

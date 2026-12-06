@@ -1,0 +1,20 @@
+<div class="empty-state">
+    <h1>Documentation page not found</h1>
+    @if (MissingSlug is { Length: > 0 })
+    {
+        <p>No documentation page matches <code>@MissingSlug</code>.</p>
+    }
+    else
+    {
+        <p>The requested documentation page does not exist.</p>
+    }
+    <div class="empty-actions">
+        <DocsLink Href="@DashboardUrls.Docs" Class="btn btn-primary btn-sm">Docs overview</DocsLink>
+        <DocsLink Href="/docs/quickstart" Class="btn btn-secondary btn-sm">Quickstart</DocsLink>
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public string? MissingSlug { get; set; }
+}

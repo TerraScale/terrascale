@@ -6,6 +6,7 @@ public static class DashboardUrls
     public const string Login = "/login";
     public const string Register = "/register";
     public const string Logout = "/logout";
+    public const string Docs = "/docs";
     public const string ApiDocs = "/api/docs";
     public const string OpenApi = "/openapi/terrascale.json";
 
