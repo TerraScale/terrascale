@@ -23,7 +23,8 @@ using TerraScale.Server.Infrastructure.ObjectStorage;
 
 var config = ServerConfig.FromEnvironment();
 var security = SecurityConfig.FromEnvironment();
-if (ProductionConfigFailure(ProductionConfigValidator.Validate(config, TrustedProxies.FromEnvironment().TrustAll)) is { } productionFailure)
+var productionConfig = ProductionConfigValidator.Validate(config, TrustedProxies.FromEnvironment().TrustAll);
+if (ProductionConfigFailure(productionConfig) is { } productionFailure)
 {
     throw new InvalidOperationException(productionFailure);
 }
@@ -117,6 +118,12 @@ builder.Services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
 
 var app = builder.Build();
 
+var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TerraScale.Startup");
+foreach (var warning in ProductionConfigWarnings(productionConfig))
+{
+    StartupLog.OptionalIntegrationDisabled(startupLogger, warning);
+}
+
 var systemStore = app.Services.GetRequiredService<SystemStore>();
 await systemStore.InitializeAsync(app.Lifetime.ApplicationStopping);
 
@@ -156,6 +163,12 @@ static string? ProductionConfigFailure(ProductionConfigOutcome outcome) => outco
 {
     ProductionConfigValid => null,
     ProductionConfigInvalid invalid => "Production configuration is incomplete:" + Environment.NewLine + "  - " + string.Join(Environment.NewLine + "  - ", invalid.Problems),
+};
+
+static IReadOnlyList<string> ProductionConfigWarnings(ProductionConfigOutcome outcome) => outcome switch
+{
+    ProductionConfigValid valid => valid.Warnings,
+    ProductionConfigInvalid => [],
 };
 
 static void ListenInternal(KestrelServerOptions options, string bind, int port)

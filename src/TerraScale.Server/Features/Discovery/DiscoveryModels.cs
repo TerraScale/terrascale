@@ -7,7 +7,8 @@ public sealed record DiscoveryDocument(
     string PublicUrl,
     IReadOnlyList<RegionPeer> Regions,
     DiscoveryEndpoints Endpoints,
-    DiscoveryCapabilities Capabilities);
+    DiscoveryCapabilities Capabilities,
+    IReadOnlyList<string> Warnings);
 
 public sealed record DiscoveryCapabilities(
     TieringCapability Tiering,

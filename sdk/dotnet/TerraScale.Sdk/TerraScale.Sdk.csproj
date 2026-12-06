@@ -10,11 +10,19 @@
     <PackageId>TerraScale.Sdk</PackageId>
     <Version>0.1.0</Version>
     <Authors>TerraScale</Authors>
+    <Company>TerraScale</Company>
+    <Product>TerraScale</Product>
+    <Title>TerraScale .NET SDK</Title>
+    <Copyright>Copyright (c) TerraScale</Copyright>
     <Description>TerraScale .NET SDK for databases, documents, realtime change streams, files, webhooks, auth, OAuth, and billing.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageProjectUrl>https://terrascale.tech</PackageProjectUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <PackageProjectUrl>https://terrascale.tech/docs/sdk-dotnet</PackageProjectUrl>
+    <PackageReleaseNotes>Changes for every release: https://github.com/TerraScale/terrascale/commits/main/sdk/dotnet</PackageReleaseNotes>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageTags>terrascale;database;sqlite;baas;sdk;aot</PackageTags>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

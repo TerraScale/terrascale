@@ -26,6 +26,9 @@ public static class CapabilityReport
             Live(services));
     }
 
+    public static IReadOnlyList<string> Warnings(ServerConfig config) =>
+        ProductionConfigValidator.OptionalIntegrationWarnings(config);
+
     private static TieringCapability Tiering(IServiceProvider services)
     {
         var tiering = services.GetService<TieredStorageService>();

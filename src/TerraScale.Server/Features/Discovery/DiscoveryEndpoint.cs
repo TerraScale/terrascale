@@ -11,7 +11,7 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
         AllowAnonymous();
         Tags("Discovery");
         Summary("Get discovery document");
-        Description("Describes this node: region, public URL, peer regions, endpoint templates and enabled capabilities. No authentication.");
+        Description("Describes this node: region, public URL, peer regions, endpoint templates, enabled capabilities and configuration warnings for partially configured optional integrations. No authentication.");
     }
 
     public override ValueTask<DiscoveryDocument> HandleAsync(CancellationToken cancellationToken) =>
@@ -32,5 +32,6 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
                 $"{config.PublicUrl}/regions",
                 $"{config.PublicUrl}/api/docs",
                 $"{config.PublicUrl}/openapi/terrascale.json"),
-            CapabilityReport.Build(config, services)));
+            CapabilityReport.Build(config, services),
+            CapabilityReport.Warnings(config)));
 }

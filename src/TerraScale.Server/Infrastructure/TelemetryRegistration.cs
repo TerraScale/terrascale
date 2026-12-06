@@ -15,7 +15,7 @@ public sealed record TelemetryConfig(string Dsn, string Environment, double Trac
     public bool IsEnabled => Dsn.Length > 0;
 
     public static TelemetryConfig FromEnvironment() => new(
-        Read("TS_SENTRY_DSN") is { Length: > 0 } dsn ? dsn : Read("SENTRY_DSN"),
+        ServerConfig.ReadSecret(["TS_SENTRY_DSN", "SENTRY_DSN"], ["TS_SENTRY_DSN_FILE", "SENTRY_DSN_FILE"]),
         Read("TS_SENTRY_ENVIRONMENT") is { Length: > 0 } environment ? environment
             : Read("ASPNETCORE_ENVIRONMENT") is { Length: > 0 } aspNetCore ? aspNetCore.ToLowerInvariant()
             : "production",

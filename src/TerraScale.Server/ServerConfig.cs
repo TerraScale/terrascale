@@ -363,7 +363,7 @@ public sealed record ServerConfig(
     }
 }
 
-public readonly record struct ProductionConfigValid;
+public readonly record struct ProductionConfigValid(IReadOnlyList<string> Warnings);
 
 public readonly record struct ProductionConfigInvalid(IReadOnlyList<string> Problems);
 
@@ -374,30 +374,16 @@ public static class ProductionConfigValidator
     public static ProductionConfigOutcome Validate(ServerConfig config, bool trustAllProxies)
     {
         ArgumentNullException.ThrowIfNull(config);
+        var warnings = OptionalIntegrationWarnings(config);
         if (!config.IsProduction)
         {
-            return new ProductionConfigValid();
+            return new ProductionConfigValid(warnings);
         }
 
         List<string> problems = [];
         if (!config.MasterKeyExplicit)
         {
             problems.Add("TS_MASTER_KEY or TS_MASTER_KEY_FILE must be set explicitly in production.");
-        }
-
-        if (config.Stripe.IsPartial)
-        {
-            problems.Add($"Stripe is partially configured; also set {string.Join(", ", config.Stripe.MissingPieces())}.");
-        }
-
-        if (config.Google.IsPartial)
-        {
-            problems.Add("Google OAuth needs both a client id and a client secret (TS_GOOGLE_CLIENT_ID / TS_OAUTH_GOOGLE_CLIENT_SECRET_FILE).");
-        }
-
-        if (config.GitHub.IsPartial)
-        {
-            problems.Add("GitHub OAuth needs both a client id and a client secret (TS_GITHUB_CLIENT_ID / TS_OAUTH_GITHUB_CLIENT_SECRET_FILE).");
         }
 
         if (config.PeersFile is { } peersFile && PeersFileProblem(peersFile) is { } peersProblem)
@@ -410,7 +396,37 @@ public static class ProductionConfigValidator
             problems.Add("TS_TRUSTED_PROXIES='*' is not allowed in production; list the edge proxy addresses or CIDR networks.");
         }
 
-        return problems.Count == 0 ? new ProductionConfigValid() : new ProductionConfigInvalid(problems);
+        return problems.Count == 0 ? new ProductionConfigValid(warnings) : new ProductionConfigInvalid(problems);
+    }
+
+    public static IReadOnlyList<string> OptionalIntegrationWarnings(ServerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        List<string> warnings = [];
+        if (config.Stripe.IsPartial)
+        {
+            warnings.Add($"Stripe billing is disabled because it is partially configured; set {string.Join(", ", config.Stripe.MissingPieces())}.");
+        }
+
+        if (config.Google.IsPartial)
+        {
+            warnings.Add(SocialProviderWarning("Google", "GOOGLE", config.Google));
+        }
+
+        if (config.GitHub.IsPartial)
+        {
+            warnings.Add(SocialProviderWarning("GitHub", "GITHUB", config.GitHub));
+        }
+
+        return warnings;
+    }
+
+    private static string SocialProviderWarning(string displayName, string envName, SocialProviderConfig provider)
+    {
+        var missing = provider.ClientId.Length == 0
+            ? $"TS_OAUTH_{envName}_CLIENT_ID (or TS_{envName}_CLIENT_ID)"
+            : $"TS_OAUTH_{envName}_CLIENT_SECRET_FILE (or TS_{envName}_CLIENT_SECRET)";
+        return $"{displayName} OAuth is disabled because it is partially configured; set {missing}.";
     }
 
     private static string? PeersFileProblem(string path)

@@ -2,6 +2,7 @@ import { arr, equal, isObject, obj, ok, str, type JsonObject } from "../assert.t
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { serverLimits } from "../server.ts";
 import { SseStream, type SseEvent } from "../sse.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
 
@@ -87,6 +88,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     for (const path of ["/webhooks", "/analytics", "/metrics/summary", "/usage", "/events"]) {
       obj(obj(paths[path], path)["get"], `GET ${path}`);
     }
+  });
+
+  await step("discovery reports partial Stripe as a warning and keeps billing disabled", async () => {
+    const discovery = expectJson(await http.get("/discovery"), 200, "GET /discovery");
+    const capabilities = obj(discovery["capabilities"], "discovery.capabilities");
+    equal(obj(capabilities["billing"], "capabilities.billing")["enabled"], false, "partially configured Stripe must stay disabled");
+    const warnings = arr(discovery["warnings"], "discovery.warnings").map((w, i) => str(w, `warnings[${i}]`));
+    ok(warnings.some((w) => w.startsWith("Stripe billing is disabled") && w.includes("TS_STRIPE_SECRET_KEY") && !w.includes(serverLimits.stripeWebhookSecret)), `discovery must warn about partial Stripe without leaking secrets (got ${JSON.stringify(warnings)})`);
   });
 
   await step("Scalar API reference (/api/docs) and assets", async () => {

@@ -1,0 +1,292 @@
+name: Release SDKs
+
+on:
+  push:
+    tags: ['v*', 'sdk-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected SDK version (optional, leading v or sdk-v is stripped). Must match both SDK manifests.
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: Verify and pack only, without publishing to NuGet or npm.
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-sdks-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare release directories
+        run: |
+          echo "NUGET_OUT=$RUNNER_TEMP/release/nuget" >> "$GITHUB_ENV"
+          echo "NPM_OUT=$RUNNER_TEMP/release/npm" >> "$GITHUB_ENV"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: |
+            sdk/ts/package-lock.json
+            e2e/package-lock.json
+
+      - name: Resolve and validate SDK version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          csproj=sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj
+          version_count="$(grep -c '<Version>' "$csproj" || true)"
+          if [ "$version_count" != 1 ]; then
+            echo "::error title=SDK version::$csproj must declare exactly one <Version> element (found $version_count)."
+            exit 1
+          fi
+          dotnet_version="$(sed -n 's:.*<Version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</Version>.*:\1:p' "$csproj")"
+          npm_version="$(jq -r '.version // empty' sdk/ts/package.json)"
+          for pair in "TerraScale.Sdk.csproj:$dotnet_version" "sdk/ts/package.json:$npm_version"; do
+            source="${pair%%:*}"
+            value="${pair#*:}"
+            if ! [[ "$value" =~ $semver ]]; then
+              echo "::error title=SDK version::$source version '$value' is not valid SemVer."
+              exit 1
+            fi
+          done
+          if [ "$dotnet_version" != "$npm_version" ]; then
+            echo "::error title=SDK version::TerraScale.Sdk.csproj ($dotnet_version) and sdk/ts/package.json ($npm_version) versions differ."
+            exit 1
+          fi
+          requested=""
+          if [ "$EVENT_NAME" = push ] && [ "$REF_TYPE" = tag ]; then
+            requested="$REF_NAME"
+          elif [ "$EVENT_NAME" = workflow_dispatch ]; then
+            requested="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+          fi
+          requested="${requested#sdk-v}"
+          requested="${requested#v}"
+          if [ -n "$requested" ]; then
+            if ! [[ "$requested" =~ $semver ]]; then
+              echo "::error title=SDK version::Requested version '$requested' is not valid SemVer."
+              exit 1
+            fi
+            if [ "$requested" != "$dotnet_version" ]; then
+              echo "::error title=SDK version::Requested version $requested does not match the SDK manifests ($dotnet_version)."
+              exit 1
+            fi
+          fi
+          echo "version=$dotnet_version" >> "$GITHUB_OUTPUT"
+          echo "nuget_version=${dotnet_version%%+*}" >> "$GITHUB_OUTPUT"
+          if [[ "$dotnet_version" == *-* ]]; then
+            echo "npm_tag=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "npm_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Releasing SDK version $dotnet_version (dry run: $DRY_RUN)"
+
+      - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks)
+        run: bash scripts/verify.sh
+
+      - name: Pack TerraScale.Sdk
+        env:
+          NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
+        run: |
+          set -euo pipefail
+          rm -rf "$NUGET_OUT"
+          mkdir -p "$NUGET_OUT"
+          dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$NUGET_OUT" -p:ContinuousIntegrationBuild=true
+          nupkg="$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.nupkg"
+          snupkg="$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.snupkg"
+          for file in "$nupkg" "$snupkg"; do
+            if [ ! -s "$file" ]; then
+              ls -la "$NUGET_OUT"
+              echo "::error title=NuGet pack::$(basename "$file") was not produced."
+              exit 1
+            fi
+          done
+          listing="$(unzip -l "$nupkg")"
+          for entry in analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll lib/net11.0/TerraScale.Sdk.dll TerraScale.Sdk.nuspec; do
+            if ! grep -qF "$entry" <<< "$listing"; then
+              printf '%s\n' "$listing"
+              echo "::error title=NuGet pack::$(basename "$nupkg") is missing $entry."
+              exit 1
+            fi
+          done
+          if ! unzip -l "$snupkg" | grep -qF 'lib/net11.0/TerraScale.Sdk.pdb'; then
+            unzip -l "$snupkg"
+            echo "::error title=NuGet pack::$(basename "$snupkg") is missing lib/net11.0/TerraScale.Sdk.pdb."
+            exit 1
+          fi
+          nuspec="$(unzip -p "$nupkg" TerraScale.Sdk.nuspec)"
+          if ! grep -qF "<version>$NUGET_VERSION</version>" <<< "$nuspec"; then
+            printf '%s\n' "$nuspec"
+            echo "::error title=NuGet pack::nuspec version does not match $NUGET_VERSION."
+            exit 1
+          fi
+          echo "Packed $(basename "$nupkg") and $(basename "$snupkg")"
+
+      - name: Pack @terrascale/sdk and smoke test the tarball
+        env:
+          SDK_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf "$NPM_OUT"
+          mkdir -p "$NPM_OUT"
+          (cd sdk/ts && npm ci --no-audit --no-fund && npm pack --pack-destination "$NPM_OUT")
+          mapfile -t tarballs < <(find "$NPM_OUT" -maxdepth 1 -type f -name 'terrascale-sdk-*.tgz')
+          if [ "${#tarballs[@]}" != 1 ]; then
+            ls -la "$NPM_OUT"
+            echo "::error title=npm pack::expected exactly one terrascale-sdk tarball, found ${#tarballs[@]}."
+            exit 1
+          fi
+          tarball="${tarballs[0]}"
+          packed_version="$(tar -xzOf "$tarball" package/package.json | jq -r .version)"
+          if [ "$packed_version" != "${SDK_VERSION%%+*}" ]; then
+            echo "::error title=npm pack::tarball version $packed_version does not match $SDK_VERSION."
+            exit 1
+          fi
+          contents="$(tar -tzf "$tarball")"
+          for entry in package/dist/index.js package/dist/index.d.ts package/dist/signals.js package/dist/signals.d.ts package/dist/react.js package/dist/react.d.ts; do
+            if ! grep -qxF "$entry" <<< "$contents"; then
+              printf '%s\n' "$contents"
+              echo "::error title=npm pack::tarball is missing $entry."
+              exit 1
+            fi
+          done
+          if grep -qE '^package/src/' <<< "$contents"; then
+            echo "::error title=npm pack::tarball must ship dist only."
+            exit 1
+          fi
+          smoke="$RUNNER_TEMP/npm-smoke"
+          rm -rf "$smoke"
+          mkdir -p "$smoke"
+          cd "$smoke"
+          printf '{"name":"terrascale-sdk-smoke","private":true,"type":"module"}\n' > package.json
+          npm install --no-audit --no-fund --ignore-scripts "$tarball" react@19
+          node --input-type=module <<'JS'
+          const expectations = {
+            "@terrascale/sdk": ["createClient", "TerraScaleClient", "DiscoveryClient"],
+            "@terrascale/sdk/signals": ["signal", "computed", "effect"],
+            "@terrascale/sdk/react": ["useLive", "useSignal"],
+          };
+          for (const [specifier, names] of Object.entries(expectations)) {
+            const module = await import(specifier);
+            for (const name of names) {
+              if (typeof module[name] !== "function") {
+                throw new Error(`${specifier} must export function ${name}`);
+              }
+            }
+            console.log(`${specifier}: ${Object.keys(module).length} exports`);
+          }
+          const client = (await import("@terrascale/sdk")).createClient({ url: "https://example.invalid" });
+          if (client === null || typeof client !== "object" || typeof client.discovery !== "object") {
+            throw new Error("createClient must return a client instance with a discovery client");
+          }
+          JS
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+
+      - name: Upload release packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: terrascale-sdk-${{ steps.version.outputs.version }}
+          path: |
+            ${{ runner.temp }}/release/nuget/*.nupkg
+            ${{ runner.temp }}/release/nuget/*.snupkg
+            ${{ runner.temp }}/release/npm/*.tgz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Require publish secrets
+        if: env.DRY_RUN != 'true'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "::error title=Missing secret::NUGET_API_KEY is not configured; refusing to publish TerraScale.Sdk."
+            missing=1
+          fi
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error title=Missing secret::NPM_TOKEN is not configured; refusing to publish @terrascale/sdk."
+            missing=1
+          fi
+          exit "$missing"
+
+      - name: Publish TerraScale.Sdk to NuGet
+        if: env.DRY_RUN != 'true'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "::error title=Missing secret::NUGET_API_KEY is not configured."
+            exit 1
+          fi
+          dotnet nuget push "$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --no-symbols
+          dotnet nuget push "$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.snupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Publish @terrascale/sdk to npm
+        if: env.DRY_RUN != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SDK_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TAG: ${{ steps.version.outputs.npm_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error title=Missing secret::NPM_TOKEN is not configured."
+            exit 1
+          fi
+          published="$(npm view "@terrascale/sdk@${SDK_VERSION%%+*}" version 2>/dev/null || true)"
+          if [ -n "$published" ]; then
+            echo "@terrascale/sdk@$published is already published; skipping."
+            exit 0
+          fi
+          npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG"
+
+      - name: Summary
+        env:
+          SDK_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            echo "### TerraScale SDK $SDK_VERSION"
+            echo ""
+            if [ "$DRY_RUN" = true ]; then
+              echo "Dry run: verified and packed TerraScale.Sdk and @terrascale/sdk without publishing."
+            else
+              echo "Published TerraScale.Sdk to NuGet and @terrascale/sdk to npm."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

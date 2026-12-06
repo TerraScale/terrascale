@@ -111,6 +111,7 @@ export interface DiscoveryResponse {
   readonly regions: readonly RegionPeer[];
   readonly endpoints: DiscoveryEndpoints;
   readonly capabilities: DiscoveryCapabilities;
+  readonly warnings?: readonly string[];
 }
 
 export interface RegisterRequest {

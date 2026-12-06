@@ -47,6 +47,8 @@ public sealed record DiscoveryResponse(
     DiscoveryEndpoints Endpoints)
 {
     public DiscoveryCapabilities? Capabilities { get; init; }
+
+    public IReadOnlyList<string>? Warnings { get; init; }
 }
 
 public sealed record OpenIdConfiguration(
