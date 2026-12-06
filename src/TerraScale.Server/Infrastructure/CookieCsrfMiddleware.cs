@@ -117,6 +117,7 @@ public sealed class CookieCsrfMiddleware(ServerConfig config)
         ArgumentNullException.ThrowIfNull(request);
         return HttpMethods.IsPost(request.Method)
             && (request.Path.Equals(DashboardUrls.Login, StringComparison.OrdinalIgnoreCase)
+                || request.Path.Equals(DashboardUrls.LoginMfa, StringComparison.OrdinalIgnoreCase)
                 || request.Path.Equals(DashboardUrls.Register, StringComparison.OrdinalIgnoreCase)
                 || request.Path.Equals(DashboardUrls.Logout, StringComparison.OrdinalIgnoreCase)
                 || request.Path.Equals(DashboardUrls.ForgotPassword, StringComparison.OrdinalIgnoreCase)

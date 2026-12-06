@@ -4,6 +4,7 @@ public static class DashboardUrls
 {
     public const string AppHome = "/app";
     public const string Login = "/login";
+    public const string LoginMfa = "/login/mfa";
     public const string Register = "/register";
     public const string Logout = "/logout";
     public const string ForgotPassword = "/forgot-password";

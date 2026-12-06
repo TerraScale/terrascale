@@ -1,5 +1,25 @@
 export { createClient, TerraScaleClient, type ClientOptions } from './client.js';
 export { AuthClient, type SessionOptions } from './auth.js';
+export {
+  isMfaChallenge,
+  type AccountExport,
+  type AccountExportApiKey,
+  type AccountExportNamedResource,
+  type AccountExportOAuthClient,
+  type AccountExportProfile,
+  type AccountExportProject,
+  type AccountExportSession,
+  type AccountExportSubscription,
+  type AccountExportWebhook,
+  type LoginResponse,
+  type MfaChallengeInput,
+  type MfaChallengeResponse,
+  type MfaConfirmation,
+  type MfaDisabled,
+  type MfaDisableInput,
+  type MfaSetup,
+  type MfaStatus,
+} from './auth-mfa.js';
 export { ProjectsClient, type CreateApiKeyOptions, type ProjectSubscribeOptions } from './projects.js';
 export type { PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';

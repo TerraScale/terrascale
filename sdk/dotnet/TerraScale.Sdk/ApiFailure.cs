@@ -108,6 +108,9 @@ public static class ApiErrorCodes
     public const string UserNotFound = "user_not_found";
     public const string PublicClient = "public_client";
     public const string InvalidReturnUrl = "invalid_return_url";
+    public const string InvalidMfaCode = "invalid_mfa_code";
+    public const string InvalidMfaChallenge = "invalid_mfa_challenge";
+    public const string MfaNotPending = "mfa_not_pending";
     public const string ProviderNotSupported = "provider_not_supported";
     public const string ProviderNotConfigured = "provider_not_configured";
     public const string InvalidEvents = "invalid_events";

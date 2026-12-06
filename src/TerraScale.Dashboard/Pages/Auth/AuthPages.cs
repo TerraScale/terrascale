@@ -48,6 +48,13 @@ public static class AuthPages
                 (nameof(VerifyEmailPage.Error), error)),
             error?.StatusCode ?? StatusCodes.Status200OK));
 
+    public static IResult MfaChallenge(string next, DashboardError? error = null) =>
+        NoStore(RazorResults.Page<MfaChallengePage>(
+            DashboardResponses.Parameters(
+                (nameof(MfaChallengePage.Next), next),
+                (nameof(MfaChallengePage.Error), error)),
+            error?.StatusCode ?? StatusCodes.Status200OK));
+
     public static DashboardError Missing(string message) =>
         new("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null);
 

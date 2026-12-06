@@ -28,8 +28,15 @@ public sealed class LoginSubmitEndpoint(DashboardSdkFactory sdk, DashboardOption
         return outcome switch
         {
             AuthResponse signedIn => Complete(signedIn, next),
+            MfaChallengeRequired challenge => RequireMfa(challenge, next),
             ApiFailure failure => AuthPages.Login(options, next, email, DashboardErrorMapper.Map(failure)),
         };
+    }
+
+    private IResult RequireMfa(MfaChallengeRequired challenge, string next)
+    {
+        DashboardCookies.SetMfaChallenge(HttpContext, challenge.ChallengeToken);
+        return AuthPages.SeeOther(DashboardUrls.WithNext(DashboardUrls.LoginMfa, next));
     }
 
     private IResult Complete(AuthResponse signedIn, string next)

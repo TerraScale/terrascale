@@ -69,6 +69,13 @@ public static class AuthHttp
         }
     }
 
+    public static async ValueTask<IResult> SignedInAsync(HttpContext context, SystemStore systemStore, AuthResponse auth, CancellationToken cancellationToken)
+    {
+        await RevokePriorSessionAsync(context, systemStore, auth.Token, cancellationToken);
+        AppendSessionCookie(context, auth.Token);
+        return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status200OK);
+    }
+
     public static IResult Busy(HttpContext context, TimeSpan retryAfter)
     {
         SetRetryAfter(context, retryAfter);

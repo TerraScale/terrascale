@@ -136,6 +136,8 @@ export interface UserInfo {
 export interface AuthResponse {
   readonly token: string;
   readonly user: UserInfo;
+  readonly mfaRequired?: false;
+  readonly challengeToken?: never;
 }
 
 export interface LogoutResponse {

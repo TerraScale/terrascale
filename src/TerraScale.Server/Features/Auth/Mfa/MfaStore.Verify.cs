@@ -1,0 +1,135 @@
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth.Mfa;
+
+public sealed partial class MfaStore
+{
+    private const int MaxCodeLength = 32;
+
+    public async ValueTask<MfaVerifyOutcome> VerifyCodeAsync(string userId, string? code, CancellationToken cancellationToken)
+    {
+        if (code?.Trim() is not { Length: > 0 and <= MaxCodeLength } trimmed)
+        {
+            return new MfaCodeRejected("Enter an authenticator code or a recovery code.");
+        }
+
+        var found = await FindOneAsync(UserMfaCol, Eq("user_id", userId), cancellationToken);
+        return found switch
+        {
+            StoredDocument doc when !GetBool(doc, "enabled") => new MfaNotEnabled(userId),
+            StoredDocument doc when TotpCodec.IsTotpShape(trimmed) => await VerifyTotpAsync(doc, userId, trimmed, cancellationToken),
+            StoredDocument doc => await VerifyRecoveryAsync(doc, userId, trimmed, cancellationToken),
+            NoMatch => new MfaNotEnabled(userId),
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<MfaDisableOutcome> DisableAsync(string userId, CancellationToken cancellationToken)
+    {
+        var revoked = await PurgeAsync(ChallengesCol, Eq("user_id", userId), cancellationToken);
+        if (revoked is SystemStorageError revokeFailure)
+        {
+            return revokeFailure;
+        }
+
+        var purged = await PurgeAsync(UserMfaCol, Eq("user_id", userId), cancellationToken);
+        return purged switch
+        {
+            int => new MfaDisabledResponse(false),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<MfaVerifyOutcome> VerifyTotpAsync(StoredDocument doc, string userId, string code, CancellationToken cancellationToken)
+    {
+        if (DecryptSecret(doc) is not { } secret)
+        {
+            return new SystemStorageError("Stored MFA secret could not be decrypted.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        if (TotpCodec.MatchStep(secret, code, TotpCodec.TimeStep(now), GetLong(doc, "last_used_step")) is not { } step)
+        {
+            return new MfaCodeRejected("The authenticator code is invalid, expired or already used.");
+        }
+
+        var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
+        {
+            writer.WriteNumber("last_used_step", step);
+            writer.WriteString("updated_at", FormatTimestamp(now));
+        }), cancellationToken);
+        return updated switch
+        {
+            StoredDocument saved => new MfaVerified(userId, false, RecoveryHashes(saved).Count),
+            CasLost => new MfaCodeRejected("The authenticator code was already used."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<MfaVerifyOutcome> VerifyRecoveryAsync(StoredDocument doc, string userId, string code, CancellationToken cancellationToken)
+    {
+        if (TotpCodec.NormalizeRecoveryCode(code) is not { } normalized)
+        {
+            return new MfaCodeRejected("The code is not a valid authenticator or recovery code.");
+        }
+
+        var hash = HashRecoveryCode(normalized);
+        var hashes = RecoveryHashes(doc);
+        var index = hashes.FindIndex(candidate => CryptoEquals(candidate, hash));
+        if (index < 0)
+        {
+            return new MfaCodeRejected("The recovery code is invalid or already used.");
+        }
+
+        hashes.RemoveAt(index);
+        var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
+        {
+            writer.WriteString("recovery_hashes_json", JsonSerializer.Serialize(hashes, ServerJson.Options));
+            writer.WriteString("updated_at", FormatTimestamp(timeProvider.GetUtcNow()));
+        }), cancellationToken);
+        return updated switch
+        {
+            StoredDocument saved => new MfaVerified(userId, true, RecoveryHashes(saved).Count),
+            CasLost => new MfaCodeRejected("The recovery code was already used."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<MfaPruneOutcome> PurgeAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
+    {
+        var purged = 0;
+        for (var page = 0; page < MaxPages; page++)
+        {
+            var found = await FindManyAsync(collection, filter, cancellationToken);
+            if (found is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            var batch = found is IReadOnlyList<StoredDocument> docs ? docs : [];
+            foreach (var doc in batch)
+            {
+                if (await RemoveAsync(collection, doc.Id, cancellationToken) is { } removeFailure)
+                {
+                    return removeFailure;
+                }
+
+                purged++;
+            }
+
+            if (batch.Count < PageSize)
+            {
+                return purged;
+            }
+        }
+
+        return purged;
+    }
+
+    private static bool CryptoEquals(string left, string right) =>
+        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.ASCII.GetBytes(left),
+            System.Text.Encoding.ASCII.GetBytes(right));
+}

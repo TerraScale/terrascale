@@ -11,6 +11,7 @@ using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
@@ -74,6 +75,8 @@ builder.Services.AddSingleton<FileBlobStore>();
 builder.Services.AddSingleton<RequestAuth>();
 builder.Services.AddSingleton<DatabaseAccess>();
 builder.Services.AddSingleton<AuthStore>();
+builder.Services.AddSingleton<MfaStore>();
+builder.Services.AddSingleton<AccountExportBuilder>();
 builder.Services.AddSingleton<OidcKeyService>();
 builder.Services.AddSingleton<SocialAuthAdapter>();
 builder.Services.AddSingleton<BillingStore>();
@@ -134,6 +137,12 @@ var authStoreOutcome = await app.Services.GetRequiredService<AuthStore>().Initia
 if (InitializeFailure(authStoreOutcome) is { } authStoreFailure)
 {
     throw new InvalidOperationException(authStoreFailure);
+}
+
+var mfaStoreOutcome = await app.Services.GetRequiredService<MfaStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
+if (InitializeFailure(mfaStoreOutcome) is { } mfaStoreFailure)
+{
+    throw new InvalidOperationException(mfaStoreFailure);
 }
 
 var oidcKeyOutcome = await app.Services.GetRequiredService<OidcKeyService>().InitializeAsync(app.Lifetime.ApplicationStopping);

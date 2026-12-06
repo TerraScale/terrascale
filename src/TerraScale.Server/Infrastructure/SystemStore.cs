@@ -30,8 +30,6 @@ public sealed partial class SystemStore(
 
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
 
-    private readonly union SessionIssueOutcome(AuthResponse, SystemStorageError);
-
     public async ValueTask InitializeAsync(CancellationToken cancellationToken)
     {
         await EnsureCollectionAsync(new CreateCollectionRequest(
@@ -141,7 +139,7 @@ public sealed partial class SystemStore(
         };
     }
 
-    public async ValueTask<AccountLoginOutcome> LoginAsync(LoginRequest request, LocalRateLimiter limiter, CancellationToken cancellationToken)
+    public async ValueTask<AccountLoginOutcome> VerifyLoginAsync(LoginRequest request, LocalRateLimiter limiter, CancellationToken cancellationToken)
     {
         if (request.Password is not { Length: > 0 and <= MaxPasswordLength } password)
         {
@@ -205,7 +203,7 @@ public sealed partial class SystemStore(
         var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
         return decision switch
         {
-            RateLimitAllowed => await VerifyAndIssueLoginAsync(userDoc, password, cancellationToken),
+            RateLimitAllowed => await VerifyLoginPasswordAsync(userDoc, password, cancellationToken),
             RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
         };
     }
@@ -325,7 +323,7 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<SessionIssueOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
+    public async ValueTask<SessionIssueOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
     {
         var rawToken = crypto.GenerateSecretToken("ts_sess");
         var expiresAt = timeProvider.GetUtcNow().Add(SessionLifetime).ToString("O", CultureInfo.InvariantCulture);
@@ -348,23 +346,17 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<AccountLoginOutcome> VerifyAndIssueLoginAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
     {
         var hash = GetOptionalString(userDoc, "password_hash") ?? string.Empty;
         var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
         return verified switch
         {
-            bool matched when matched => FromSessionLogin(await IssueSessionAsync(ToUserInfo(userDoc), cancellationToken)),
+            bool matched when matched => ToUserInfo(userDoc),
             bool => new SystemValidation("Invalid email or password."),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }
-
-    private static AccountLoginOutcome FromSessionLogin(SessionIssueOutcome issued) => issued switch
-    {
-        AuthResponse auth => auth,
-        SystemStorageError s => s,
-    };
 
     private async ValueTask<bool> DeleteDocQuietlyAsync(string collection, string id, CancellationToken cancellationToken)
     {

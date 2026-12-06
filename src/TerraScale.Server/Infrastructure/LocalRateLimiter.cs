@@ -168,7 +168,8 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
                 || PathIs(path, "/auth/reset-password")
                 || PathIs(path, "/oauth/token")
                 || PathIs(path, "/oauth/revoke")
-                || PathIs(path, "/oauth/consent"))
+                || PathIs(path, "/oauth/consent")
+                || path.StartsWith("/auth/mfa/", StringComparison.OrdinalIgnoreCase))
             {
                 return new AuthRateLimit();
             }
@@ -188,6 +189,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
 
         if (HttpMethods.IsGet(request.Method)
             && (PathIs(path, "/oauth/authorize")
+                || PathIs(path, "/auth/me/export")
                 || PathIs(path, "/oauth/consent")
                 || (path.StartsWith("/auth/social/", StringComparison.OrdinalIgnoreCase)
                     && (path.EndsWith("/start", StringComparison.OrdinalIgnoreCase)

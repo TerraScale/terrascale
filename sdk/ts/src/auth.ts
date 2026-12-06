@@ -1,3 +1,20 @@
+import {
+  completeMfaChallenge,
+  confirmMfa,
+  disableMfa,
+  exportAccountData,
+  getMfaStatus,
+  isMfaChallenge,
+  setupMfa,
+  type AccountExport,
+  type LoginResponse,
+  type MfaChallengeInput,
+  type MfaConfirmation,
+  type MfaDisabled,
+  type MfaDisableInput,
+  type MfaSetup,
+  type MfaStatus,
+} from './auth-mfa.js';
 import { buildUrl, pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
 import { fail, ok, type SdkResult } from './result.js';
 import type { AuthResponse, DeletedResponse, LoginRequest, LogoutResponse, RegisterRequest, UserInfo } from './types.js';
@@ -42,17 +59,45 @@ export class AuthClient {
     return result;
   }
 
-  async login(input: LoginRequest, options?: SessionOptions): Promise<SdkResult<AuthResponse>> {
-    const result = await this.#transport.json<AuthResponse>({
+  async login(input: LoginRequest, options?: SessionOptions): Promise<SdkResult<LoginResponse>> {
+    const result = await this.#transport.json<LoginResponse>({
       method: 'POST',
       path: '/auth/login',
       json: { email: input.email, password: input.password },
       options,
     });
+    if (result.ok && !isMfaChallenge(result.data) && options?.persistToken !== false) {
+      this.#transport.setToken(result.data.token);
+    }
+    return result;
+  }
+
+  async completeMfaChallenge(input: MfaChallengeInput, options?: SessionOptions): Promise<SdkResult<AuthResponse>> {
+    const result = await completeMfaChallenge(this.#transport, input, options);
     if (result.ok && options?.persistToken !== false) {
       this.#transport.setToken(result.data.token);
     }
     return result;
+  }
+
+  getMfaStatus(options?: RequestOptions): Promise<SdkResult<MfaStatus>> {
+    return getMfaStatus(this.#transport, options);
+  }
+
+  setupMfa(options?: RequestOptions): Promise<SdkResult<MfaSetup>> {
+    return setupMfa(this.#transport, options);
+  }
+
+  confirmMfa(code: string, options?: RequestOptions): Promise<SdkResult<MfaConfirmation>> {
+    return confirmMfa(this.#transport, code, options);
+  }
+
+  disableMfa(input: MfaDisableInput, options?: RequestOptions): Promise<SdkResult<MfaDisabled>> {
+    return disableMfa(this.#transport, input, options);
+  }
+
+  exportAccountData(options?: RequestOptions): Promise<SdkResult<AccountExport>> {
+    return exportAccountData(this.#transport, options);
   }
 
   async logout(options?: SessionOptions): Promise<SdkResult<LogoutResponse>> {

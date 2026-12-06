@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class LoginEndpoint(SystemStore systemStore, LocalRateLimiter limiter) : Endpoint<LoginRequest, IResult>
+public sealed class LoginEndpoint(SystemStore systemStore, MfaStore mfaStore, LocalRateLimiter limiter) : Endpoint<LoginRequest, IResult>
 {
     public override void Configure()
     {
@@ -11,7 +12,7 @@ public sealed class LoginEndpoint(SystemStore systemStore, LocalRateLimiter limi
         AllowAnonymous();
         Tags("Auth");
         Summary("Log in");
-        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. Rate limited.");
+        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. When two-factor authentication is enabled no session is issued; the response is { mfaRequired: true, challengeToken } and sign-in finishes at POST /auth/mfa/challenge. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
@@ -21,21 +22,45 @@ public sealed class LoginEndpoint(SystemStore systemStore, LocalRateLimiter limi
     public override async ValueTask<IResult> HandleAsync(LoginRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
-        var outcome = await systemStore.LoginAsync(request, limiter, cancellationToken);
+        var outcome = await systemStore.VerifyLoginAsync(request, limiter, cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => await SignedInAsync(auth, cancellationToken),
+            UserInfo user => await ContinueAsync(user, cancellationToken),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_credentials", v.Message),
             AuthThrottled throttled => AuthHttp.Throttled(HttpContext, throttled.RetryAfter),
             AuthBusy busy => AuthHttp.Busy(HttpContext, busy.RetryAfter),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> SignedInAsync(AuthResponse auth, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ContinueAsync(UserInfo user, CancellationToken cancellationToken)
     {
-        await AuthHttp.RevokePriorSessionAsync(HttpContext, systemStore, auth.Token, cancellationToken);
-        AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
-        return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status200OK);
+        var enabled = await mfaStore.IsEnabledAsync(user.Id, cancellationToken);
+        return enabled switch
+        {
+            bool required when required => await ChallengeAsync(user, cancellationToken),
+            bool => await SignInAsync(user, cancellationToken),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> ChallengeAsync(UserInfo user, CancellationToken cancellationToken)
+    {
+        var challenge = await mfaStore.CreateChallengeAsync(user.Id, cancellationToken);
+        return challenge switch
+        {
+            IssuedMfaChallenge issued => Results.Json(new MfaRequiredResponse(true, issued.ChallengeToken), ServerJson.Options),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> SignInAsync(UserInfo user, CancellationToken cancellationToken)
+    {
+        var issued = await systemStore.IssueSessionAsync(user, cancellationToken);
+        return issued switch
+        {
+            AuthResponse auth => await AuthHttp.SignedInAsync(HttpContext, systemStore, auth, cancellationToken),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
     }
 }

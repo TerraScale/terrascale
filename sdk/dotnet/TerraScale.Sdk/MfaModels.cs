@@ -1,0 +1,105 @@
+namespace TerraScale.Sdk;
+
+public readonly record struct MfaChallengeRequired(string ChallengeToken);
+
+public sealed record MfaStatus(bool Enabled, int RecoveryCodesRemaining, DateTimeOffset? EnabledAt);
+
+public sealed record MfaSetup(string Secret, string OtpauthUri, IReadOnlyList<string> RecoveryCodes);
+
+public sealed record MfaConfirmation(bool Enabled, int RecoveryCodesRemaining);
+
+public sealed record MfaDisabled(bool Enabled);
+
+public sealed record MfaCodeRequest(string Code);
+
+public sealed record MfaDisableRequest(string? Password, string Code);
+
+public sealed record MfaChallengeRequest(string ChallengeToken, string Code);
+
+public sealed record LoginWireResponse(string? Token, UserInfo? User, bool MfaRequired = false, string? ChallengeToken = null);
+
+public sealed record AccountDataExport(
+    DateTimeOffset ExportedAt,
+    AccountExportProfile Account,
+    IReadOnlyList<AccountExportSession> Sessions,
+    IReadOnlyList<AccountExportOAuthClient> OAuthClients,
+    IReadOnlyList<AccountExportProject> Projects,
+    AccountExportSubscription? Subscription,
+    AccountUsage? Usage);
+
+public sealed record AccountExportProfile(string Id, string Email, string Name, DateTimeOffset CreatedAt, bool EmailVerified, bool MfaEnabled);
+
+public sealed record AccountExportSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt);
+
+public sealed record AccountExportOAuthClient(
+    string Id,
+    string ProjectId,
+    string ClientId,
+    string Name,
+    IReadOnlyList<string> RedirectUris,
+    string Scopes,
+    bool IsPublic,
+    DateTimeOffset CreatedAt);
+
+public sealed record AccountExportProject(
+    string Id,
+    string Name,
+    DateTimeOffset CreatedAt,
+    IReadOnlyList<AccountExportApiKey> ApiKeys,
+    IReadOnlyList<AccountExportDatabase> Databases,
+    IReadOnlyList<AccountExportBucket> Buckets,
+    IReadOnlyList<AccountExportWebhook> Webhooks);
+
+public sealed record AccountExportApiKey(
+    string Id,
+    string Name,
+    string Prefix,
+    IReadOnlyList<string>? Scopes,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset? LastUsedAt);
+
+public sealed record AccountExportDatabase(string Id, string Name, DateTimeOffset CreatedAt);
+
+public sealed record AccountExportBucket(string Id, string Name, DateTimeOffset CreatedAt);
+
+public sealed record AccountExportWebhook(
+    string Id,
+    string Url,
+    IReadOnlyList<string> Events,
+    bool Enabled,
+    string? Description,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record AccountExportSubscription(string PlanSlug, string PlanName, string Status, DateTimeOffset? CurrentPeriodEnd, bool CancelAtPeriodEnd);
+
+public readonly union GetMfaStatusOutcome(MfaStatus, ApiFailure) : ISdkOutcome<GetMfaStatusOutcome>
+{
+    static GetMfaStatusOutcome ISdkOutcome<GetMfaStatusOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union SetupMfaOutcome(MfaSetup, ApiFailure) : ISdkOutcome<SetupMfaOutcome>
+{
+    static SetupMfaOutcome ISdkOutcome<SetupMfaOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union ConfirmMfaOutcome(MfaConfirmation, ApiFailure) : ISdkOutcome<ConfirmMfaOutcome>
+{
+    static ConfirmMfaOutcome ISdkOutcome<ConfirmMfaOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union DisableMfaOutcome(MfaDisabled, ApiFailure) : ISdkOutcome<DisableMfaOutcome>
+{
+    static DisableMfaOutcome ISdkOutcome<DisableMfaOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union CompleteMfaChallengeOutcome(AuthResponse, ApiFailure) : ISdkOutcome<CompleteMfaChallengeOutcome>
+{
+    static CompleteMfaChallengeOutcome ISdkOutcome<CompleteMfaChallengeOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union ExportAccountDataOutcome(AccountDataExport, ApiFailure) : ISdkOutcome<ExportAccountDataOutcome>
+{
+    static ExportAccountDataOutcome ISdkOutcome<ExportAccountDataOutcome>.FromFailure(ApiFailure failure) => failure;
+}

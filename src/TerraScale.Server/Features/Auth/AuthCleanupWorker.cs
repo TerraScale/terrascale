@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
@@ -5,6 +6,7 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class AuthCleanupWorker(
     AuthStore authStore,
+    MfaStore mfaStore,
     BillingStore billingStore,
     TimeProvider timeProvider,
     ILogger<AuthCleanupWorker> logger) : BackgroundService
@@ -45,6 +47,17 @@ public sealed partial class AuthCleanupWorker(
                     break;
             }
 
+            var challenges = await mfaStore.PruneExpiredChallengesAsync(cancellationToken);
+            switch (challenges)
+            {
+                case int count:
+                    LogChallengesPruned(logger, count);
+                    break;
+                case SystemStorageError failure:
+                    LogPruneFailed(logger, failure.Message);
+                    break;
+            }
+
             var compacted = await billingStore.CompactBillingEventsAsync(timeProvider.GetUtcNow() - BillingEventRetention, cancellationToken);
             LogCompacted(logger, compacted);
         }
@@ -58,6 +71,9 @@ public sealed partial class AuthCleanupWorker(
         Level = LogLevel.Information,
         Message = "Auth cleanup pruned {Sessions} sessions, {AuthCodes} auth codes, {SocialStates} social states, {ConsumedConsents} consents, {RefreshTokens} refresh tokens, {MailTokens} email tokens")]
     private static partial void LogPruned(ILogger logger, int sessions, int authCodes, int socialStates, int consumedConsents, int refreshTokens, int mailTokens);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Challenges} expired MFA challenges")]
+    private static partial void LogChallengesPruned(ILogger logger, int challenges);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Auth cleanup failed: {Reason}")]
     private static partial void LogPruneFailed(ILogger logger, string reason);

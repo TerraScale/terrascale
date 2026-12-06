@@ -36,13 +36,13 @@ public sealed partial class AuthClient
         LoginAsync(email, password, persistToken: false, cancellationToken);
 
     public Task<LoginOutcome> LoginAsync(string email, string password, bool persistToken, CancellationToken cancellationToken = default) =>
-        _transport.SendBodyAsync<LoginRequest, AuthResponse, LoginOutcome>(
+        _transport.SendBodyAsync<LoginRequest, LoginWireResponse, LoginOutcome>(
             HttpMethod.Post,
             "auth/login",
             new LoginRequest(email, password),
             SdkWireJsonContext.Default.LoginRequest,
-            SdkWireJsonContext.Default.AuthResponse,
-            body => Persist(body, persistToken),
+            SdkWireJsonContext.Default.LoginWireResponse,
+            body => MapLogin(body, persistToken),
             cancellationToken);
 
     public Task<LogoutOutcome> LogoutAsync(CancellationToken cancellationToken = default) =>

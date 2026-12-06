@@ -43,6 +43,8 @@
         </section>
     </div>
 
+    <MfaPanel Model="@Model" />
+
     <section class="card stack" id="account-sessions">
         <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider.">
             <Actions>
@@ -86,6 +88,14 @@
                 </tr>
             </Row>
         </DataTable>
+    </section>
+
+    <section class="card stack" id="account-export">
+        <SectionHeader Title="Your data" Kicker="Privacy" Subtitle="Download a JSON copy of your account, sessions, projects, keys, databases, buckets, webhooks, OAuth clients, subscription and usage (GDPR / LGPD). Passwords, secrets and hashes are never included.">
+            <Actions>
+                <a class="btn btn-secondary btn-sm" href="@AccountMfaView.ExportUrl" download="@AccountMfaView.ExportFileName" id="account-export-download">Export account data (JSON)</a>
+            </Actions>
+        </SectionHeader>
     </section>
 
     <section class="card stack danger-zone" id="account-delete" data-signals__ifmissing="@($"{{{AccountView.DeleteConfirmSignal}: ''}}")">

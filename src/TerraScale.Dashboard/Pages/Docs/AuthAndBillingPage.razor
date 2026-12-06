@@ -18,6 +18,7 @@
 <p>Emails must contain <code>@@</code>, passwords need at least 8 characters.</p>
 <DocsHeadingAnchor Level="3" Id="login" Text="Login" />
 <p><code>POST /auth/login</code> returns <code>200</code> with the same <code>AuthResponse</code>, or <code>401 invalid_credentials</code>.</p>
+<p>When two-factor authentication is on, login returns <code>{ "mfaRequired": true, "challengeToken": "…" }</code> without a session or cookie. Finish within 5 minutes with <code>POST /auth/mfa/challenge</code> and <code>{ "challengeToken", "code" }</code>, where <code>code</code> is a current 6-digit TOTP code or a single-use recovery code. Manage two-factor with <code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup</code>, <code>POST /auth/mfa/confirm</code> and <code>POST /auth/mfa/disable</code>. <code>GET /auth/me/export</code> downloads a JSON copy of your account data without any secrets or hashes.</p>
 <CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S03" Id="auth-and-billing-code-03" />
 <DocsHeadingAnchor Level="3" Id="session-cookie" Text="Session cookie" />
 <p>Register and login set:</p>

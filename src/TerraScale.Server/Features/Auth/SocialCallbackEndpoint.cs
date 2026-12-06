@@ -1,9 +1,12 @@
+using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social, SystemStore systemStore, MfaStore mfaStore)
+    : EndpointWithoutRequest<IResult>
 {
     private const string DefaultReturnUrl = "/app";
 
@@ -89,7 +92,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
             cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => await CompleteAsync(auth, returnUrl, cancellationToken),
+            AuthResponse auth => await EnforceMfaAsync(auth, returnUrl, cancellationToken),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
@@ -104,10 +107,47 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
         };
     }
 
+    private async ValueTask<IResult> EnforceMfaAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)
+    {
+        var enabled = await mfaStore.IsEnabledAsync(auth.User.Id, cancellationToken);
+        return enabled switch
+        {
+            bool required when required => await ChallengeAsync(auth, returnUrl, cancellationToken),
+            bool => await CompleteAsync(auth, returnUrl, cancellationToken),
+            SystemStorageError s => await RejectAsync(auth, s, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> ChallengeAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)
+    {
+        await systemStore.RevokeSessionAsync(auth.Token, cancellationToken);
+        var challenge = await mfaStore.CreateChallengeAsync(auth.User.Id, cancellationToken);
+        return challenge switch
+        {
+            IssuedMfaChallenge issued => ChallengeRedirect(issued, returnUrl),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private IResult ChallengeRedirect(IssuedMfaChallenge issued, string? returnUrl)
+    {
+        DashboardCookies.SetMfaChallenge(HttpContext, issued.ChallengeToken);
+        return Results.Redirect(DashboardUrls.WithNext(DashboardUrls.LoginMfa, SafeReturnUrl(returnUrl)));
+    }
+
+    private async ValueTask<IResult> RejectAsync(AuthResponse auth, SystemStorageError failure, CancellationToken cancellationToken)
+    {
+        await systemStore.RevokeSessionAsync(auth.Token, cancellationToken);
+        return AccountAccess.StorageFailure(failure);
+    }
+
     private async ValueTask<IResult> CompleteAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)
     {
         await AuthHttp.RevokePriorSessionAsync(HttpContext, systemStore, auth.Token, cancellationToken);
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
-        return Results.Redirect(returnUrl is { } target && AuthHttp.IsSafeReturnUrl(target) ? target : DefaultReturnUrl);
+        return Results.Redirect(SafeReturnUrl(returnUrl));
     }
+
+    private static string SafeReturnUrl(string? returnUrl) =>
+        returnUrl is { } target && AuthHttp.IsSafeReturnUrl(target) ? target : DefaultReturnUrl;
 }

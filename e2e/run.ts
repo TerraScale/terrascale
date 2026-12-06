@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { apiSurfacePhase } from "./src/phases/api-surface.ts";
+import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
@@ -13,6 +14,7 @@ import { resolveServerBinary, ServerProcess } from "./src/server.ts";
 
 const phases = {
   auth: authPhase,
+  auth_security: authSecurityPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
   live: livePhase,

@@ -5,6 +5,9 @@ public static class DashboardCookies
     public const string Session = "ts_session";
     public const string Bookmark = "ts_bookmark";
     public const string Project = "ts_project";
+    public const string MfaChallenge = "ts_mfa";
+
+    public static readonly TimeSpan MfaChallengeLifetime = TimeSpan.FromMinutes(5);
 
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
 
@@ -28,6 +31,12 @@ public static class DashboardCookies
     public static void SetProject(HttpContext context, string projectId) =>
         context.Response.Cookies.Append(Project, projectId, Options(context, PreferenceLifetime, httpOnly: true));
 
+    public static void SetMfaChallenge(HttpContext context, string challengeToken) =>
+        context.Response.Cookies.Append(MfaChallenge, challengeToken, Options(context, MfaChallengeLifetime, httpOnly: true, DashboardUrls.LoginMfa));
+
+    public static void ClearMfaChallenge(HttpContext context) =>
+        context.Response.Cookies.Delete(MfaChallenge, Options(context, maxAge: null, httpOnly: true, DashboardUrls.LoginMfa));
+
     public static void ClearProject(HttpContext context) =>
         context.Response.Cookies.Delete(Project, Options(context, maxAge: null, httpOnly: true));
 
@@ -39,13 +48,13 @@ public static class DashboardCookies
                 && options.PublicUri.AbsoluteUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static CookieOptions Options(HttpContext context, TimeSpan? maxAge, bool httpOnly) =>
+    private static CookieOptions Options(HttpContext context, TimeSpan? maxAge, bool httpOnly, string path = "/") =>
         new()
         {
             HttpOnly = httpOnly,
             SameSite = SameSiteMode.Lax,
             Secure = IsSecure(context),
-            Path = "/",
+            Path = path,
             MaxAge = maxAge,
             IsEssential = true,
         };

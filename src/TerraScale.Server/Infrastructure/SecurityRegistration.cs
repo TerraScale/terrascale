@@ -229,6 +229,7 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         path is "/" or ""
         || IsAccountEmailPage(path)
         || string.Equals(path, "/login", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/login/mfa", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/register", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/logout", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/app", StringComparison.OrdinalIgnoreCase)

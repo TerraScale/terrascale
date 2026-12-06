@@ -1,0 +1,70 @@
+using TerraScale.Server.Features.Billing;
+
+namespace TerraScale.Server.Features.Auth;
+
+public sealed record AccountExport(
+    DateTimeOffset ExportedAt,
+    AccountExportProfile Account,
+    IReadOnlyList<AccountExportSession> Sessions,
+    IReadOnlyList<AccountExportOAuthClient> OAuthClients,
+    IReadOnlyList<AccountExportProject> Projects,
+    AccountExportSubscription? Subscription,
+    AccountUsageResponse? Usage);
+
+public sealed record AccountExportProfile(
+    string Id,
+    string Email,
+    string Name,
+    DateTimeOffset CreatedAt,
+    bool EmailVerified,
+    bool MfaEnabled);
+
+public sealed record AccountExportSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt);
+
+public sealed record AccountExportOAuthClient(
+    string Id,
+    string ProjectId,
+    string ClientId,
+    string Name,
+    IReadOnlyList<string> RedirectUris,
+    string Scopes,
+    bool IsPublic,
+    DateTimeOffset CreatedAt);
+
+public sealed record AccountExportProject(
+    string Id,
+    string Name,
+    DateTimeOffset CreatedAt,
+    IReadOnlyList<AccountExportApiKey> ApiKeys,
+    IReadOnlyList<AccountExportDatabase> Databases,
+    IReadOnlyList<AccountExportBucket> Buckets,
+    IReadOnlyList<AccountExportWebhook> Webhooks);
+
+public sealed record AccountExportApiKey(
+    string Id,
+    string Name,
+    string Prefix,
+    IReadOnlyList<string>? Scopes,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset? LastUsedAt);
+
+public sealed record AccountExportDatabase(string Id, string Name, DateTimeOffset CreatedAt);
+
+public sealed record AccountExportBucket(string Id, string Name, DateTimeOffset CreatedAt);
+
+public sealed record AccountExportWebhook(
+    string Id,
+    string Url,
+    IReadOnlyList<string> Events,
+    bool Enabled,
+    string? Description,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record AccountExportSubscription(
+    string PlanSlug,
+    string PlanName,
+    string Status,
+    DateTimeOffset? CurrentPeriodEnd,
+    bool CancelAtPeriodEnd);

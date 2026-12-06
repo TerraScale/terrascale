@@ -35,7 +35,7 @@ public readonly union RegisterOutcome(AuthResponse, ApiFailure) : ISdkOutcome<Re
     static RegisterOutcome ISdkOutcome<RegisterOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
-public readonly union LoginOutcome(AuthResponse, ApiFailure) : ISdkOutcome<LoginOutcome>
+public readonly union LoginOutcome(AuthResponse, MfaChallengeRequired, ApiFailure) : ISdkOutcome<LoginOutcome>
 {
     static LoginOutcome ISdkOutcome<LoginOutcome>.FromFailure(ApiFailure failure) => failure;
 }

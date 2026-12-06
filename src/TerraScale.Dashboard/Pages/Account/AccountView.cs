@@ -8,6 +8,7 @@ public sealed record AccountModel(
     DashboardUser User,
     string? ProjectId,
     IReadOnlyList<AccountSession> Sessions,
+    MfaStatus? Mfa,
     DashboardError? Error,
     DateTimeOffset RenderedAt)
 {
@@ -31,7 +32,7 @@ public static class AccountView
     public const int MaxPasswordLength = 256;
     public const int MaxNameLength = 100;
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "sessions", "users" };
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "sessions", "users", "user_mfa" };
 
     public static bool Relevant(DashboardLiveEvent live)
     {
@@ -50,15 +51,21 @@ public static class AccountView
     {
         ArgumentNullException.ThrowIfNull(scope);
         var listed = await scope.Client.Auth.ListSessionsAsync(cancellationToken);
+        var mfa = await scope.Client.Auth.GetMfaStatusAsync(cancellationToken) switch
+        {
+            MfaStatus status => status,
+            ApiFailure => null,
+        };
         var model = listed switch
         {
             IReadOnlyList<AccountSession> sessions => new AccountModel(
                 scope.User,
                 scope.ProjectId,
                 [.. sessions.OrderByDescending(static session => session.Current).ThenByDescending(static session => session.CreatedAt)],
+                mfa,
                 actionError,
                 now),
-            ApiFailure failure => new AccountModel(scope.User, scope.ProjectId, [], actionError ?? DashboardErrorMapper.Map(failure), now),
+            ApiFailure failure => new AccountModel(scope.User, scope.ProjectId, [], mfa, actionError ?? DashboardErrorMapper.Map(failure), now),
         };
         await DashboardResponses.PatchTabAsync<AccountTab>(writer, DashboardResponses.Parameters((nameof(AccountTab.Model), model)), cancellationToken);
     }

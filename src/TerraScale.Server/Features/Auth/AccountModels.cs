@@ -9,7 +9,17 @@ public readonly record struct AuthThrottled(TimeSpan RetryAfter);
 
 public readonly union AccountRegisterOutcome(AuthResponse, SystemConflict, SystemValidation, AuthBusy, SystemStorageError);
 
-public readonly union AccountLoginOutcome(AuthResponse, SystemValidation, AuthThrottled, AuthBusy, SystemStorageError);
+public readonly union AccountLoginOutcome(UserInfo, SystemValidation, AuthThrottled, AuthBusy, SystemStorageError);
+
+public readonly union SessionIssueOutcome(AuthResponse, SystemStorageError);
+
+public readonly record struct PasswordAccepted(string UserId);
+
+public readonly record struct PasswordNotSet(string UserId);
+
+public readonly union PasswordCheckOutcome(PasswordAccepted, PasswordNotSet, WrongPassword, AuthBusy, UserNotFound, SystemStorageError);
+
+public readonly union UserSessionIssueOutcome(AuthResponse, UserNotFound, SystemStorageError);
 
 public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 
