@@ -71,6 +71,18 @@ public sealed partial class CollectionClient<T>
         return SendConditionalPatchAsync(id, SdkDynamicWriter.PatchContent(changes, options.Unset), options, cancellationToken);
     }
 
+    public Task<UpsertTypedDocumentOutcome<T>> UpsertAsync(
+        string id,
+        T document,
+        DateTimeOffset expectedUpdatedAt,
+        CancellationToken cancellationToken = default) =>
+        SendDocumentAsync<UpsertTypedDocumentOutcome<T>>(
+            HttpMethod.Put,
+            Untyped.ConditionalDocumentPath(id, expectedUpdatedAt),
+            DocumentContent(document),
+            static typed => typed,
+            cancellationToken);
+
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, DateTimeOffset expectedUpdatedAt, CancellationToken cancellationToken = default) =>
         Untyped.DeleteAsync(id, expectedUpdatedAt, cancellationToken);
 

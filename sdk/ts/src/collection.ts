@@ -307,10 +307,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
-  upsert(id: string, data: TShape['insert'], options?: RequestOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+  upsert(id: string, data: TShape['insert'], options?: WriteConditionOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PUT',
       path: this.#path('documents', id),
+      query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
       json: data,
       options,
     });

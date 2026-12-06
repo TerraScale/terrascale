@@ -42,6 +42,13 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     const backup = expectJson(await http.post(`${base}/backups`, { label: "critical-e2e" }, { token }), 201, "POST backup");
     const backupId = str(backup["id"], "backup.id");
     equal(backup["status"], "completed", "backup.status");
+    const listed = expectJson(await http.get(`${base}/backups`, { token }), 200, "GET backups");
+    ok(arr(listed["items"], "backups.items").some((item, i) => obj(item, `backups[${i}]`)["id"] === backupId), "backup list must include the new backup");
+    const schedule = obj(listed["schedule"], "backups.schedule");
+    ok(typeof schedule["enabled"] === "boolean", "schedule.enabled must be a boolean");
+    ok(num(schedule["intervalHours"], "schedule.intervalHours") >= 1, "schedule.intervalHours >= 1");
+    ok(num(schedule["retentionCount"], "schedule.retentionCount") >= 1, "schedule.retentionCount >= 1");
+    ok(num(schedule["retentionDays"], "schedule.retentionDays") >= 0, "schedule.retentionDays >= 0");
     expectStatus(await http.delete(`${base}/collections/ledger/documents/led_00`, { token }), 200, "DELETE led_00");
     expectJson(await http.post(`${base}/collections/ledger/documents`, { id: "led_extra", memo: "after backup" }, { token }), 201, "insert led_extra");
     const restored = expectJson(await http.post(`${base}/backups/${backupId}/restore`, {}, { token }), 200, "POST restore");

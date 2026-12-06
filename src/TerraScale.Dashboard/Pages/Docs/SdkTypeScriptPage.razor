@@ -59,7 +59,7 @@
 <CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S14" Id="sdk-typescript-code-14" />
 <p><code>posts</code> is a <code>hybrid</code> collection, so <code>tags</code> is stored as JSON next to the typed columns. Every read returns <code>StoredDocument&lt;T&gt;</code>: <code>{ id, createdAt, updatedAt, data }</code>. <code>get(id, { include, select })</code> sends <code>?include=</code> and <code>?select=</code>, so <code>data</code> holds only the selected fields plus the included relations.</p>
 <DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<p>Pass the <code>updatedAt</code> you last read as <code>expectedUpdatedAt</code> to make an update or delete fail if someone else changed the document first. List fields in <code>unset</code> to remove them in the same patch.</p>
+<p>Pass the <code>updatedAt</code> you last read as <code>expectedUpdatedAt</code> to make an update, upsert or delete fail if someone else changed the document first. List fields in <code>unset</code> to remove them in the same patch.</p>
 <CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S15" Id="sdk-typescript-code-15" />
 <p><code>expectedUpdatedAt</code> takes the ISO string or a <code>Date</code>. A mismatch fails with <code>412 precondition_failed</code> (category <code>conflict</code>). See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>.</p>
 <DocsHeadingAnchor Level="3" Id="bulk-inserts-updates-and-deletes" Text="Bulk inserts, updates and deletes" />

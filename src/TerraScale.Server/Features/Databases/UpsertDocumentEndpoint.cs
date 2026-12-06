@@ -15,7 +15,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Upsert document");
-        Description("Creates or fully replaces a document by id. Requires the write scope for API keys.");
+        Description("Creates or fully replaces a document by id. With If-Match / expectedUpdatedAt it only replaces an existing document whose updatedAt matches. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
     }
 
@@ -33,6 +33,22 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> UpsertAsync(string dbKey, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
     {
+        if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
+        {
+            var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: false, expected, cancellationToken);
+            return conditional switch
+            {
+                StoredDocument doc => Results.Json(doc, ServerJson.Options),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                PreconditionFailed pf => Preconditions.Failed(pf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+                ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+
         var res = await engine.UpsertDocumentAsync(dbKey, collection, id, payload, cancellationToken);
         return res switch
         {

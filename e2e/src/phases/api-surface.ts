@@ -10,7 +10,13 @@ const methods = ["get", "put", "post", "delete", "patch", "head", "options", "tr
 
 const forbiddenPrefixes = ["/app", "/docs", "/internal", "/auth/social", "/api/docs", "/openapi"];
 
-const forbiddenExact = ["/", "/login", "/register", "/logout", "/billing/webhook", "/oauth/authorize", "/oauth/consent"];
+const forbiddenExact = ["/", "/login", "/register", "/logout", "/terms", "/privacy", "/security", "/billing/webhook", "/oauth/authorize", "/oauth/consent"];
+
+const legalPages = [
+  ["/terms", "Terms of Service"],
+  ["/privacy", "Privacy Policy"],
+  ["/security", "Responsible disclosure"],
+] as const;
 
 const isForbidden = (path: string): boolean =>
   forbiddenExact.includes(path) || forbiddenPrefixes.some((prefix) => path.startsWith(prefix));
@@ -120,6 +126,20 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     });
   });
 
+  await step("legal and trust pages (/terms, /privacy, /security) are frame-protected HTML", async () => {
+    const pages = await Promise.all(legalPages.map(([path]) => http.get(path)));
+    legalPages.forEach(([path, needle], i) => {
+      const res = at(pages, i, path);
+      expectStatus(res, 200, `GET ${path}`);
+      ok((res.headers.get("content-type") ?? "").startsWith("text/html"), `${path} content-type must be text/html`);
+      equal(res.headers.get("x-frame-options"), "DENY", `${path} X-Frame-Options`);
+      ok(res.text.includes(needle), `${path} must contain ${needle}`);
+      for (const link of ['href="/terms"', 'href="/privacy"', 'href="/security"', "https://atlas.terrascale.tech", "mailto:support@terrascale.tech"]) {
+        ok(res.text.includes(link), `${path} footer must link ${link}`);
+      }
+    });
+  });
+
   await step("bulk/insert atomic 201/409, filtered count and project-inferred short routes", async () => {
     tenant = await createTenant(http, "surface", db);
     const token = tenant.key;
@@ -157,6 +177,27 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       expectJson(at(shortRoutes, i * 2, route), 200, `GET ${route} with API key`);
       equal(expectJson(at(shortRoutes, i * 2 + 1, route), 403, `GET ${route} with user JWT`)["code"], "api_key_required", `${route} JWT code`);
     });
+  });
+
+  await step("optimistic concurrency: stale expectedUpdatedAt / If-Match is 412, matching version writes", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const doc = `/databases/${db}/collections/${col}/documents/i2`;
+    const stale = "2000-01-01T00:00:00.0000000+00:00";
+    const version = str(expectJson(await http.get(doc, { token }), 200, "GET i2")["updatedAt"], "i2.updatedAt");
+    const [stalePatch, stalePut] = await Promise.all([
+      http.send("PATCH", `${doc}?expectedUpdatedAt=${encodeURIComponent(stale)}`, { token, json: { status: "stale" } }),
+      http.send("PUT", doc, { token, json: { sku: "B", status: "stale" }, headers: { "if-match": `"${stale}"` } }),
+    ]);
+    equal(expectJson(stalePatch, 412, "stale PATCH")["code"], "precondition_failed", "stale PATCH code");
+    equal(expectJson(stalePut, 412, "stale PUT")["code"], "precondition_failed", "stale PUT code");
+    const replaced = expectJson(await http.send("PUT", doc, { token, json: { sku: "B", status: "replaced" }, headers: { "if-match": `"${version}"` } }), 200, "matching PUT");
+    const patched = expectJson(
+      await http.send("PATCH", `${doc}?expectedUpdatedAt=${encodeURIComponent(str(replaced["updatedAt"], "replaced.updatedAt"))}`, { token, json: { status: "open" } }),
+      200,
+      "matching PATCH",
+    );
+    equal(obj(patched["data"], "patched.data")["status"], "open", "matching PATCH applied");
   });
 
   await step("dashboard Datastar shell, confirm dialog and surgical live-query row patches", async () => {
@@ -204,5 +245,17 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     } finally {
       live.close();
     }
+    const update = `/app/_/explorer/update?projectId=${projectId}`;
+    const fields = { db, col, id: "i1", mode: "patch" };
+    const headers = { cookie, origin: http.baseUrl };
+    const version = str(expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1")["updatedAt"], "i1.updatedAt");
+    const conflict = await http.form(update, { ...fields, json: JSON.stringify({ status: "stale" }), expectedUpdatedAt: "2000-01-01T00:00:00.0000000+00:00" }, { headers });
+    expectStatus(conflict, 200, "explorer stale save");
+    ok(conflict.text.includes("Document changed elsewhere"), "explorer stale save must toast a version conflict");
+    ok(conflict.text.includes(`selector #docver-${col}-i1`), "explorer stale save must refresh the row version");
+    const saved = await http.form(update, { ...fields, json: JSON.stringify({ status: "saved" }), expectedUpdatedAt: version }, { headers });
+    expectStatus(saved, 200, "explorer matching save");
+    ok(saved.text.includes("Document updated"), "explorer matching save must succeed");
+    equal(obj(expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1 after save")["data"], "i1.data")["status"], "saved", "explorer save applied once");
   });
 }

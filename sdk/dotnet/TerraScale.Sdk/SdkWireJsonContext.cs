@@ -88,6 +88,8 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(EvictDatabaseResponse))]
 [JsonSerializable(typeof(CreateBackupRequest))]
 [JsonSerializable(typeof(BackupInfo))]
+[JsonSerializable(typeof(BackupSchedule))]
+[JsonSerializable(typeof(BackupList))]
 [JsonSerializable(typeof(RestoreBackupResponse))]
 [JsonSerializable(typeof(BackupDeletedResponse))]
 [JsonSerializable(typeof(FilterOperator))]

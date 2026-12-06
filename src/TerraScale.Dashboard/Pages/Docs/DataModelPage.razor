@@ -96,7 +96,7 @@
 </ul>
 <p><code>$unset</code> only applies to partial updates: <code>PATCH</code>, transaction <code>Update</code> operations and bulk updates.</p>
 <DocsHeadingAnchor Level="3" Id="optimistic-concurrency" Text="Optimistic concurrency" />
-<p><code>PATCH</code> and <code>DELETE</code> accept the <code>updatedAt</code> you last read, either as an <code>If-Match</code> header or an <code>expectedUpdatedAt</code> query parameter. The write happens only if the document is unchanged; otherwise it returns <code>412 precondition_failed</code> with the current <code>updatedAt</code> in the message, and you can re-read and retry.</p>
+<p><code>PATCH</code>, <code>PUT</code> and <code>DELETE</code> accept the <code>updatedAt</code> you last read, either as an <code>If-Match</code> header or an <code>expectedUpdatedAt</code> query parameter. The write happens only if the document is unchanged; otherwise it returns <code>412 precondition_failed</code> with the current <code>updatedAt</code> in the message, and you can re-read and retry. With a precondition, <code>PUT</code> only replaces an existing document and never creates one.</p>
 <CodeSnippet Language="Shell" Code="@DataModelSnippets.S13" Id="data-model-code-13" />
 <p>The value must be the ISO 8601 <code>updatedAt</code> exactly as returned; surrounding quotes are optional.</p>
 <DocsHeadingAnchor Level="3" Id="bulk-updates-and-deletes" Text="Bulk updates and deletes" />

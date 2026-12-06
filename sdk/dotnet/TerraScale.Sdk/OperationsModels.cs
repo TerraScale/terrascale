@@ -72,6 +72,10 @@ public sealed record BackupInfo(
     string? Label,
     DateTimeOffset CreatedAt);
 
+public sealed record BackupSchedule(bool Enabled, int IntervalHours, int RetentionCount, int RetentionDays);
+
+public sealed record BackupList(IReadOnlyList<BackupInfo> Items, BackupSchedule? Schedule = null);
+
 public sealed record RestoreBackupResponse(
     string BackupId,
     string DatabaseName,

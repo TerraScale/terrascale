@@ -17,6 +17,7 @@
             <span class="field-hint">Minimum 8 characters</span>
         </label>
         <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Creating account…' : 'Create account'">Create account</button>
+        <p class="auth-legal">By creating an account you agree to the <a href="@DashboardUrls.Terms">Terms of Service</a> and <a href="@DashboardUrls.Privacy">Privacy Policy</a>.</p>
     </form>
     <p class="auth-footer">Already have an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Login, Next)">Sign in</a></p>
 </AuthLayout>

@@ -1,0 +1,12 @@
+<input type="hidden" name="@ExplorerVersion.FieldName" id="@ExplorerVersion.FieldId(Collection, DocumentId)" value="@ExplorerVersion.Format(UpdatedAt)" data-ignore-morph />
+
+@code {
+    [Parameter, EditorRequired]
+    public string Collection { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string DocumentId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public DateTimeOffset UpdatedAt { get; set; }
+}

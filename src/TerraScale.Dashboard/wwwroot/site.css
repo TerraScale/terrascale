@@ -313,6 +313,66 @@
   color: var(--text);
 }
 
+.site-footer .row {
+  flex-wrap: wrap;
+}
+
+.legal-main {
+  padding: 48px 0 72px;
+  background: radial-gradient(800px 360px at 15% -10%, rgba(33, 88, 232, 0.14), transparent 70%);
+}
+
+.legal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 28px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.legal-tab {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+.legal-tab:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.legal-tab.active {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.legal-updated {
+  margin-top: -8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.legal-footer {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.auth-legal {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.auth-legal a {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .auth-shell {
   display: flex;
   align-items: center;

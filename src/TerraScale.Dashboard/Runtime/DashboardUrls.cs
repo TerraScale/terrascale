@@ -9,6 +9,11 @@ public static class DashboardUrls
     public const string Docs = "/docs";
     public const string ApiDocs = "/api/docs";
     public const string OpenApi = "/openapi/terrascale.json";
+    public const string Terms = "/terms";
+    public const string Privacy = "/privacy";
+    public const string Security = "/security";
+    public const string Status = "https://atlas.terrascale.tech";
+    public const string Support = "mailto:support@terrascale.tech";
 
     public static string SafeNext(string? raw, string fallback = AppHome) =>
         raw is { Length: > 0 and <= 2048 }

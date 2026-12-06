@@ -98,7 +98,7 @@
 <CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S24" Id="sdk-dotnet-code-24" />
 <p><code>SdkJson.CreateReflectionResolver()</code> returns a reflection-based resolver, and <code>SdkJson.CreateReflectionOptions()</code> returns it inside <code>JsonSerializerOptions</code> with the SDK's camelCase and null-handling settings. Both are marked <code>[RequiresUnreferencedCode]</code> and <code>[RequiresDynamicCode]</code>, so calling them in a trimmed or AOT app reports <code>IL2026</code> and <code>IL3050</code> at your call site. If you never call them, the trimmer removes the reflection code entirely.</p>
 <DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<p><code>UpdateOptions</code> makes an update conditional on the <code>updatedAt</code> you last read, removes fields, or both. <code>DeleteAsync(id, expectedUpdatedAt)</code> does the same for deletes.</p>
+<p><code>UpdateOptions</code> makes an update conditional on the <code>updatedAt</code> you last read, removes fields, or both. <code>UpsertAsync(id, document, expectedUpdatedAt)</code> does the same for full replacements, and <code>DeleteAsync(id, expectedUpdatedAt)</code> for deletes.</p>
 <CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S25" Id="sdk-dotnet-code-25" />
 <p>A mismatch returns <code>412 precondition_failed</code>, which arrives as <code>UnexpectedResponse</code> with <code>Code</code> <code>ApiErrorCodes.PreconditionFailed</code>. See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>.</p>
 <DocsHeadingAnchor Level="3" Id="bulk-updates-and-deletes" Text="Bulk updates and deletes" />

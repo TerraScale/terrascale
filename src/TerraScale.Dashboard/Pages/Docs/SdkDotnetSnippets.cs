@@ -597,7 +597,10 @@ internal static partial class SdkDotnetSnippets
             ApiFailure failure => throw new InvalidOperationException(failure.Message),
         };
 
-        await db.ListBackupsAsync();
+        if (await db.GetBackupListAsync() is BackupList { Schedule: { } schedule } list)
+        {
+            Console.WriteLine($"{list.Items.Count} backups, automatic: {schedule.Enabled}, every {schedule.IntervalHours}h");
+        }
 
         var archive = await db.DownloadBackupAsync(backupId);
         if (archive is DownloadedBackup snapshot)

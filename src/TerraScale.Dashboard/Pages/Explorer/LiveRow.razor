@@ -31,6 +31,7 @@
         <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(ActionUrl("update"))">
             <ExplorerStateFields State="@State" />
             <input type="hidden" name="id" value="@Document.Id" />
+            <ExplorerVersionField Collection="@State.Collection" DocumentId="@Document.Id" UpdatedAt="@Document.UpdatedAt" />
             <div class="row" role="radiogroup" aria-label="Write mode">
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerView.PatchMode" checked /> PATCH · merge these fields</label>
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerView.ReplaceMode" /> PUT · replace the whole document</label>

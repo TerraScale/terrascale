@@ -142,27 +142,86 @@ public sealed class ExplorerUpdateEndpoint(DashboardTabScopes scopes, TimeProvid
             return WorkspaceResponses.Invalid("Choose a document to update.");
         }
 
+        return ExplorerVersion.Parse(form[ExplorerVersion.FieldName]) switch
+        {
+            DateTimeOffset version => await SaveAsync(collection, id, form, version, render, cancellationToken),
+            ExplorerVersionAbsent => await SaveAsync(collection, id, form, null, render, cancellationToken),
+            ExplorerVersionInvalid invalid => WorkspaceResponses.Invalid(invalid.Message),
+        };
+    }
+
+    private static async ValueTask<DatastarResponse> SaveAsync(
+        CollectionClient collection,
+        string id,
+        DashboardForm form,
+        DateTimeOffset? expected,
+        WorkspaceRender render,
+        CancellationToken cancellationToken)
+    {
         var input = ExplorerSamples.Parse(form.Raw("json"));
         var replace = string.Equals(form["mode"], ExplorerView.ReplaceMode, StringComparison.Ordinal);
         return input switch
         {
-            JsonObject document when replace => Replaced(await collection.UpsertAsync(id, document, cancellationToken), collection.Name, render),
-            JsonObject changes => Updated(await collection.UpdateAsync(id, changes, cancellationToken), collection.Name, render),
+            JsonObject document when replace => Replaced(await ReplaceAsync(collection, id, document, expected, cancellationToken), collection, id, render),
+            JsonObject changes => Updated(
+                await collection.UpdateAsync(id, changes, new UpdateOptions { ExpectedUpdatedAt = expected }, cancellationToken),
+                collection,
+                id,
+                render),
             DocumentInputInvalid invalid => WorkspaceResponses.Invalid(invalid.Message),
         };
     }
 
-    private static DatastarResponse Replaced(UpsertDocumentOutcome outcome, string collection, WorkspaceRender render) => outcome switch
+    private static Task<UpsertDocumentOutcome> ReplaceAsync(
+        CollectionClient collection,
+        string id,
+        JsonObject document,
+        DateTimeOffset? expected,
+        CancellationToken cancellationToken) =>
+        expected is { } version
+            ? collection.UpsertAsync(id, document, version, cancellationToken)
+            : collection.UpsertAsync(id, document, cancellationToken);
+
+    private static DatastarResponse Replaced(UpsertDocumentOutcome outcome, CollectionClient collection, string id, WorkspaceRender render) => outcome switch
     {
-        StoredDocument document => WorkspaceResponses.Success("Document replaced", $"{collection}/{document.Id} replaced with PUT at {DashboardFormat.Time(document.UpdatedAt)}.", render),
-        ApiFailure failure => WorkspaceResponses.Failure(failure, render),
+        StoredDocument document => Saved("Document replaced", $"{collection.Name}/{document.Id} replaced with PUT at {DashboardFormat.Time(document.UpdatedAt)}.", collection.Name, document, render),
+        ApiFailure failure => Failed(failure, collection, id, render),
     };
 
-    private static DatastarResponse Updated(UpdateDocumentOutcome outcome, string collection, WorkspaceRender render) => outcome switch
+    private static DatastarResponse Updated(UpdateDocumentOutcome outcome, CollectionClient collection, string id, WorkspaceRender render) => outcome switch
     {
-        StoredDocument document => WorkspaceResponses.Success("Document updated", $"{collection}/{document.Id} updated at {DashboardFormat.Time(document.UpdatedAt)}.", render),
-        ApiFailure failure => WorkspaceResponses.Failure(failure, render),
+        StoredDocument document => Saved("Document updated", $"{collection.Name}/{document.Id} updated at {DashboardFormat.Time(document.UpdatedAt)}.", collection.Name, document, render),
+        ApiFailure failure => Failed(failure, collection, id, render),
     };
+
+    private static DatastarResponse Saved(string title, string message, string collection, StoredDocument document, WorkspaceRender render) =>
+        DatastarResults.Stream(async (writer, cancellationToken) =>
+        {
+            await render(writer, null, cancellationToken);
+            await ExplorerVersion.PatchAsync(writer, collection, document, cancellationToken);
+            await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, message, title, cancellationToken);
+        });
+
+    private static DatastarResponse Failed(ApiFailure failure, CollectionClient collection, string id, WorkspaceRender render)
+    {
+        if (!ExplorerVersion.IsConflict(failure))
+        {
+            return WorkspaceResponses.Failure(failure, render);
+        }
+
+        var error = ExplorerVersion.ConflictError(failure, collection.Name, id);
+        return DatastarResults.Stream(async (writer, cancellationToken) =>
+        {
+            var latest = await collection.GetAsync(id, cancellationToken);
+            await render(writer, error, cancellationToken);
+            await (latest switch
+            {
+                StoredDocument document => ExplorerVersion.PatchAsync(writer, collection.Name, document, cancellationToken),
+                ApiFailure => ValueTask.CompletedTask,
+            });
+            await DashboardResponses.PatchToastAsync(writer, error.Tone, error.Message, error.Title, cancellationToken);
+        });
+    }
 }
 
 public sealed class ExplorerDeleteEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : ExplorerDocumentEndpoint(scopes, timeProvider)

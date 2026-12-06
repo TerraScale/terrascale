@@ -64,7 +64,7 @@ jobs:
           tags: terrascale:ci
           cache-from: type=gha
 
-      - name: Container smoke test (/ready, /app.css, /docs, /docs/quickstart, /docs.css, /_/landing/health)
+      - name: Container smoke test (/ready, /app.css, /docs, /docs/quickstart, /docs.css, /terms, /privacy, /security, /_/landing/health)
         run: |
           docker run -d --name terrascale-smoke -p 8080:8080 \
             -e TS_MASTER_KEY="$(openssl rand -hex 32)" \
@@ -82,7 +82,7 @@ jobs:
             echo "::error title=Container smoke test::/ready never returned 200"
             exit 1
           fi
-          for path in /ready /app.css /docs /docs/quickstart /docs.css /_/landing/health; do
+          for path in /ready /app.css /docs /docs/quickstart /docs.css /terms /privacy /security /_/landing/health; do
             status="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$path")"
             echo "$path -> $status"
             if [ "$status" != 200 ]; then

@@ -228,6 +228,9 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         || path.StartsWith("/app/", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/docs", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/docs/", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/terms", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/privacy", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/security", StringComparison.OrdinalIgnoreCase)
         || IsAuthRoute(path);
 
     private static async Task RejectAsync(HttpContext context, int statusCode, string code, string message)

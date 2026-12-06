@@ -16,6 +16,11 @@
   background: var(--surface-2);
 }
 
+.backup-schedule {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
 .error-banner {
   align-items: center;
   justify-content: space-between;

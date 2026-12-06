@@ -34,7 +34,20 @@ public sealed record BackupInfo(
     string? Label,
     DateTimeOffset CreatedAt);
 
-public sealed record BackupListResponse(IReadOnlyList<BackupInfo> Items);
+public sealed record BackupSchedule(bool Enabled, int IntervalHours, int RetentionCount, int RetentionDays)
+{
+    public static BackupSchedule From(BackupConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return new BackupSchedule(
+            config.ScheduleEnabled,
+            (int)Math.Round(config.ScheduleInterval.TotalHours),
+            Math.Min(config.RetentionCount, config.MaxPerDatabase),
+            config.RetentionDays);
+    }
+}
+
+public sealed record BackupListResponse(IReadOnlyList<BackupInfo> Items, BackupSchedule? Schedule = null);
 
 public sealed record RestoreBackupResponse(
     string BackupId,

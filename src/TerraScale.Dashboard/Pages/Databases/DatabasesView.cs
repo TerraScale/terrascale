@@ -11,6 +11,7 @@ public sealed record DatabaseDetail(
     IReadOnlyList<CollectionDefinition> Collections,
     DashboardError? CollectionsError,
     IReadOnlyList<BackupInfo> Backups,
+    BackupSchedule? BackupSchedule,
     DashboardError? BackupsError);
 
 public sealed record DatabasesModel(
@@ -28,15 +29,25 @@ public sealed record DatabasesModel(
     public static bool CanHydrate(DatabaseStorageStatus? storage) =>
         storage is not null && string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 
-    public string BackupSchedule => Capabilities?.Backups switch
+    public string BackupScheduleText(DatabaseDetail detail)
     {
-        null => "Backup policy unknown",
-        { Enabled: false } => "Backups disabled on this deployment",
-        { Scheduled: true } backups => $"Scheduled backups on · keeps {backups.MaxPerDatabase} per database",
-        { } backups => $"Manual backups only · keeps {backups.MaxPerDatabase} per database",
-    };
+        ArgumentNullException.ThrowIfNull(detail);
+        if (Capabilities?.Backups is { Enabled: false })
+        {
+            return "Automatic backups: unavailable · backups are disabled on this deployment";
+        }
 
-    public bool BackupsScheduled => Capabilities?.Backups is { Enabled: true, Scheduled: true };
+        return detail.BackupSchedule switch
+        {
+            { Enabled: true } schedule => $"Automatic backups: every {schedule.IntervalHours}h · keep {Snapshots(schedule.RetentionCount)}{(schedule.RetentionDays > 0 ? $" / {schedule.RetentionDays} days" : string.Empty)}",
+            { Enabled: false } => "Automatic backups: off · manual snapshots only",
+            null => "Automatic backups: status unavailable",
+        };
+    }
+
+    public static bool BackupScheduleEnabled(DatabaseDetail detail) => detail is { BackupSchedule.Enabled: true };
+
+    private static string Snapshots(int count) => count == 1 ? "1 snapshot" : $"{count} snapshots";
 
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(DatabasesView.Key, action, ProjectId);
 
@@ -141,7 +152,7 @@ public static class DatabasesView
         var db = client.Database(projectId, database);
         var storageTask = db.GetStorageAsync(cancellationToken);
         var collectionsTask = db.ListCollectionsAsync(cancellationToken);
-        var backupsTask = db.ListBackupsAsync(cancellationToken);
+        var backupsTask = db.GetBackupListAsync(cancellationToken);
         await Task.WhenAll(storageTask, collectionsTask, backupsTask);
         var storageOutcome = await storageTask;
         var collectionsOutcome = await collectionsTask;
@@ -156,11 +167,11 @@ public static class DatabasesView
             IReadOnlyList<CollectionDefinition> items => (items, (DashboardError?)null),
             ApiFailure failure => ((IReadOnlyList<CollectionDefinition>)[], DashboardErrorMapper.Map(failure)),
         };
-        var (backups, backupsError) = backupsOutcome switch
+        var (backups, schedule, backupsError) = backupsOutcome switch
         {
-            IReadOnlyList<BackupInfo> items => (items, (DashboardError?)null),
-            ApiFailure failure => ((IReadOnlyList<BackupInfo>)[], DashboardErrorMapper.Map(failure)),
+            BackupList list => (list.Items, list.Schedule, (DashboardError?)null),
+            ApiFailure failure => ((IReadOnlyList<BackupInfo>)[], (BackupSchedule?)null, DashboardErrorMapper.Map(failure)),
         };
-        return new DatabaseDetail(database, storage, storageError, collections, collectionsError, backups, backupsError);
+        return new DatabaseDetail(database, storage, storageError, collections, collectionsError, backups, schedule, backupsError);
     }
 }

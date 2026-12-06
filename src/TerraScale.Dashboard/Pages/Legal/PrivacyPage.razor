@@ -1,0 +1,64 @@
+<LegalLayout Title="Privacy Policy" Description="How TerraScale collects, uses, shares and protects personal data, and your rights under GDPR and LGPD." Path="@DashboardUrls.Privacy" SignedIn="@SignedIn">
+    <p>This Privacy Policy explains what personal data TerraScale collects when you use the console, API, SDKs and documentation (the "Service"), why we collect it, and the rights you have. It is written to meet the EU and UK General Data Protection Regulation (GDPR) and Brazil's Lei Geral de Proteção de Dados (LGPD). TerraScale is the controller of the account data described here. For the documents and files you store in your projects, you are the controller and TerraScale acts as your processor.</p>
+
+    <h2 class="docs-heading docs-heading-2" id="data-we-collect">1. Data we collect</h2>
+    <ul>
+        <li><strong>Account data:</strong> your email address, name and password hash. Passwords are hashed with Argon2id and are never stored in plain text.</li>
+        <li><strong>OAuth profile:</strong> when you sign in with Google or GitHub, we receive your provider account id, email address, verification status and display name. We do not receive your provider password.</li>
+        <li><strong>Usage and billing metadata:</strong> projects, databases and storage you create, request counts per project, plan and subscription status. Card details are collected and stored by Stripe, never by TerraScale.</li>
+        <li><strong>Request telemetry:</strong> request ids, routes, status codes, latency and region, used for analytics, debugging and abuse prevention. Error reports are scrubbed of secrets, API keys, cookies and personal data before they leave our servers.</li>
+        <li><strong>Customer Data:</strong> the content you store in your projects. We process it only to provide the Service, as described in the <a href="@DashboardUrls.Terms#customer-data">Terms of Service</a>.</li>
+    </ul>
+
+    <h2 class="docs-heading docs-heading-2" id="cookies">2. Cookies</h2>
+    <p>We use one essential cookie, <code>ts_session</code>, to keep you signed in to the console. It is <code>HttpOnly</code>, <code>Secure</code> on HTTPS and <code>SameSite</code>-restricted, lasts up to 30 days, and is deleted when you sign out. During social sign-in we set a short-lived state cookie to protect against cross-site request forgery. We do not use advertising or third-party tracking cookies, so no cookie banner is needed.</p>
+
+    <h2 class="docs-heading docs-heading-2" id="legal-bases">3. Why we use your data</h2>
+    <ul>
+        <li><strong>To provide the Service (contract):</strong> creating your account, authenticating requests, running your workloads, billing and support.</li>
+        <li><strong>Security and reliability (legitimate interests):</strong> detecting abuse, preventing fraud, debugging errors and capacity planning.</li>
+        <li><strong>Legal obligations:</strong> keeping invoices and tax records and responding to lawful requests.</li>
+        <li><strong>Service emails:</strong> we send transactional emails about your account, security and billing. We do not send marketing email without your consent.</li>
+    </ul>
+
+    <h2 class="docs-heading docs-heading-2" id="sub-processors">4. Sub-processors</h2>
+    <p>We share personal data only with the providers we need to run the Service:</p>
+    <div class="table-wrap"><table class="table"><thead><tr><th>Provider</th><th>Purpose</th></tr></thead><tbody>
+        <tr><td>Oracle Cloud Infrastructure</td><td>Compute, storage and backups in our hosting regions</td></tr>
+        <tr><td>Cloudflare</td><td>DNS, TLS termination, edge network and DDoS protection</td></tr>
+        <tr><td>Stripe</td><td>Payments, subscriptions, invoices and tax</td></tr>
+        <tr><td>GlitchTip</td><td>Error and performance monitoring, with personal data scrubbed</td></tr>
+    </tbody></table></div>
+    <p>Where these providers process data outside your country, transfers are protected by Standard Contractual Clauses or an equivalent safeguard recognized under GDPR and LGPD. We never sell personal data.</p>
+
+    <h2 class="docs-heading docs-heading-2" id="retention">5. Retention</h2>
+    <ul>
+        <li>Account data is kept while your account is active and deleted when you delete your account.</li>
+        <li>Per-minute request analytics are kept for 48 hours and hourly aggregates for 90 days. Billing event logs are compacted after 90 days.</li>
+        <li>Invoices and tax records are kept by Stripe and by us for as long as tax law requires.</li>
+        <li>Backups you create are kept until you delete them or the retention policy for your database removes them.</li>
+    </ul>
+
+    <h2 class="docs-heading docs-heading-2" id="your-rights">6. Your rights</h2>
+    <p>Under GDPR and LGPD you can access, correct, delete or port your personal data, object to or restrict processing, withdraw consent, and request information about who we share data with. You can exercise most of these rights yourself:</p>
+    <ul>
+        <li><strong>Correction:</strong> update your name and email from the Account page.</li>
+        <li><strong>Deletion:</strong> delete your account from the Account page. This permanently removes your account, projects, databases, files, keys and webhooks.</li>
+        <li><strong>Export and portability:</strong> export your data as JSON at any time through the API and SDKs, where every query returns JSON, and download database backups and files from the console. For a JSON copy of your account data, email us.</li>
+    </ul>
+    <p>For any other request, email <a href="mailto:@LegalPages.PrivacyEmail">@LegalPages.PrivacyEmail</a>. We answer within 30 days, or within 15 days for LGPD requests where required. You also have the right to lodge a complaint with your data protection authority, such as your EU supervisory authority or Brazil's Autoridade Nacional de Proteção de Dados (ANPD).</p>
+
+    <h2 class="docs-heading docs-heading-2" id="security">7. Security</h2>
+    <p>We protect personal data with encryption in transit and at rest, scoped credentials and strict access controls. See the <a href="@DashboardUrls.Security">Security overview</a> for details.</p>
+
+    <h2 class="docs-heading docs-heading-2" id="children">8. Children</h2>
+    <p>The Service is not directed to children under 16, and we do not knowingly collect their personal data.</p>
+
+    <h2 class="docs-heading docs-heading-2" id="changes">9. Changes and contact</h2>
+    <p>We will notify account owners of material changes to this policy by email or in the console before they take effect. For privacy questions or requests, contact our privacy team at <a href="mailto:@LegalPages.PrivacyEmail">@LegalPages.PrivacyEmail</a>.</p>
+</LegalLayout>
+
+@code {
+    [Parameter]
+    public bool SignedIn { get; set; }
+}

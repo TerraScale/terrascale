@@ -145,6 +145,11 @@ public readonly union ListBackupsOutcome(IReadOnlyList<BackupInfo>, ApiFailure) 
     static ListBackupsOutcome ISdkOutcome<ListBackupsOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union GetBackupListOutcome(BackupList, ApiFailure) : ISdkOutcome<GetBackupListOutcome>
+{
+    static GetBackupListOutcome ISdkOutcome<GetBackupListOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union DownloadBackupOutcome(DownloadedBackup, ApiFailure) : ISdkOutcome<DownloadBackupOutcome>
 {
     static DownloadBackupOutcome ISdkOutcome<DownloadBackupOutcome>.FromFailure(ApiFailure failure) => failure;

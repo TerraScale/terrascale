@@ -43,6 +43,42 @@ public sealed partial class CollectionClient
         CancellationToken cancellationToken = default) =>
         UpdateAsync(id, new JsonObject(), new UpdateOptions { Unset = fields, ExpectedUpdatedAt = expectedUpdatedAt }, cancellationToken);
 
+    public Task<UpsertDocumentOutcome> UpsertAsync(
+        string id,
+        JsonElement document,
+        DateTimeOffset expectedUpdatedAt,
+        CancellationToken cancellationToken = default) =>
+        SendDocumentAsync<UpsertDocumentOutcome>(
+            HttpMethod.Put,
+            ConditionalDocumentPath(id, expectedUpdatedAt),
+            ElementContent(document),
+            static body => body,
+            cancellationToken);
+
+    public Task<UpsertDocumentOutcome> UpsertAsync(
+        string id,
+        JsonObject document,
+        DateTimeOffset expectedUpdatedAt,
+        CancellationToken cancellationToken = default) =>
+        SendDocumentAsync<UpsertDocumentOutcome>(
+            HttpMethod.Put,
+            ConditionalDocumentPath(id, expectedUpdatedAt),
+            ObjectContent(document),
+            static body => body,
+            cancellationToken);
+
+    public Task<UpsertDocumentOutcome> UpsertAsync(
+        string id,
+        IReadOnlyDictionary<string, object?> document,
+        DateTimeOffset expectedUpdatedAt,
+        CancellationToken cancellationToken = default) =>
+        SendDocumentAsync<UpsertDocumentOutcome>(
+            HttpMethod.Put,
+            ConditionalDocumentPath(id, expectedUpdatedAt),
+            SdkDynamicWriter.Content(document),
+            static body => body,
+            cancellationToken);
+
     public Task<DeleteDocumentOutcome> DeleteAsync(string id, DateTimeOffset expectedUpdatedAt, CancellationToken cancellationToken = default) =>
         Transport.DeleteAsync<DeletedResponse, DeleteDocumentOutcome>(
             ConditionalDocumentPath(id, expectedUpdatedAt),

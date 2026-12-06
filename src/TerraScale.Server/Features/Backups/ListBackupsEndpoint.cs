@@ -23,7 +23,7 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
         AuthenticateInHandler();
         Tags("Backups");
         Summary("List backups");
-        Description("Lists a database's backups and their status. Requires the admin scope for API keys.");
+        Description("Lists a database's backups and their status, plus the automatic backup schedule and retention policy. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<ListBackupsResult> HandleAsync(CancellationToken cancellationToken)
@@ -55,7 +55,7 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
         var listed = await backups.ListBackupsAsync(database.Project.Id, database.Database.Name, cancellationToken);
         return listed switch
         {
-            BackupListResponse response => response,
+            BackupListResponse response => response with { Schedule = BackupSchedule.From(backups.Config) },
             BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
         };
     }

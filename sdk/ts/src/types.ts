@@ -518,6 +518,18 @@ export interface BackupInfo {
   readonly createdAt: string;
 }
 
+export interface BackupSchedule {
+  readonly enabled: boolean;
+  readonly intervalHours: number;
+  readonly retentionCount: number;
+  readonly retentionDays: number;
+}
+
+export interface BackupList {
+  readonly items: readonly BackupInfo[];
+  readonly schedule?: BackupSchedule | null;
+}
+
 export interface RestoreBackupResponse {
   readonly backupId: string;
   readonly databaseName: string;

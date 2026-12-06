@@ -19,6 +19,7 @@ import { TransactionBuilder } from './transaction.js';
 import type {
   BackupDeletedResponse,
   BackupInfo,
+  BackupList,
   CollectionDefinition,
   CreateCollectionRequest,
   DatabaseStorageStatus,
@@ -203,6 +204,10 @@ export class DatabaseClient {
     return this.#transport
       .json<unknown>({ method: 'GET', path: this.#path('backups'), options })
       .then((result) => unwrapItems<BackupInfo>(result));
+  }
+
+  backupList(options?: RequestOptions): Promise<SdkResult<BackupList>> {
+    return this.#transport.json<BackupList>({ method: 'GET', path: this.#path('backups'), options });
   }
 
   async downloadBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<DownloadedBackup>> {
