@@ -166,6 +166,7 @@ public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth au
         return !path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
+            && !path.EndsWith("/live", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/evict", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/hydrate", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/bulk/delete", StringComparison.OrdinalIgnoreCase);

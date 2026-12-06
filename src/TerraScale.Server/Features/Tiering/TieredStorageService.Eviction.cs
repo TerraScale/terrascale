@@ -137,6 +137,12 @@ public sealed partial class TieredStorageService
                 continue;
             }
 
+            if (_livePins.IsPinned(candidate.DatabaseKey))
+            {
+                deferred++;
+                continue;
+            }
+
             var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, requirePeerCatchUp: true, cancellationToken);
             var succeeded = outcome switch
             {

@@ -10,6 +10,7 @@ public static class RealtimeRegistration
         public IServiceCollection AddTerraScaleRealtime()
         {
             services.TryAddSingleton(static sp => RealtimeConfig.FromEnvironment());
+            services.TryAddSingleton<RealtimeAdmission>();
             services.TryAddSingleton<ChangeStreamHub>();
             return services;
         }
@@ -18,6 +19,7 @@ public static class RealtimeRegistration
         {
             ArgumentNullException.ThrowIfNull(config);
             services.TryAddSingleton(config);
+            services.TryAddSingleton<RealtimeAdmission>();
             services.TryAddSingleton<ChangeStreamHub>();
             return services;
         }
@@ -27,6 +29,7 @@ public static class RealtimeRegistration
     {
         public WebApplication UseTerraScaleRealtime()
         {
+            app.Services.GetRequiredService<RealtimeAdmission>();
             app.Services.GetRequiredService<ChangeStreamHub>();
             return app;
         }

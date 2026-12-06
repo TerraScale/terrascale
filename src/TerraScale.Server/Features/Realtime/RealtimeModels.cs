@@ -61,6 +61,8 @@ public readonly record struct RealtimeCapacityExceeded(int MaxSubscribers, TimeS
 
 public readonly union SubscribeOutcome(RealtimeSubscription, RealtimeCapacityExceeded);
 
+public readonly union AcquireLeaseOutcome(RealtimeLease, RealtimeCapacityExceeded);
+
 public readonly record struct RealtimeCursor(long AfterSeq)
 {
     public string? NodeId { get; init; }
@@ -179,6 +181,8 @@ public sealed class RealtimeSubscription : IDisposable
     public string Topic { get; }
 
     public RealtimeSubscriberIdentity Identity { get; }
+
+    internal RealtimeLease? Lease { get; set; }
 
     public ChannelReader<bool> ReauthorizeRequests => _reauthorize.Reader;
 

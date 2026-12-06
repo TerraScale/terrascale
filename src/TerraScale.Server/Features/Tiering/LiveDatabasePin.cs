@@ -1,0 +1,94 @@
+namespace TerraScale.Server.Features.Tiering;
+
+public sealed class LiveDatabasePin
+{
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, int> _references = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _projects = new(StringComparer.Ordinal);
+
+    public LiveDatabasePin(TieredStorageConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        MaxPinnedDatabasesPerProject = Math.Max(0, config.MaxLivePinnedDatabasesPerProject);
+    }
+
+    public int MaxPinnedDatabasesPerProject { get; }
+
+    public int PinnedDatabases
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _references.Count;
+            }
+        }
+    }
+
+    public bool TryPin(string projectId, string databaseKey)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ArgumentException.ThrowIfNullOrEmpty(databaseKey);
+        lock (_lock)
+        {
+            if (_references.TryGetValue(databaseKey, out var count))
+            {
+                _references[databaseKey] = count + 1;
+                return true;
+            }
+
+            if (!_projects.TryGetValue(projectId, out var pinned))
+            {
+                if (MaxPinnedDatabasesPerProject == 0)
+                {
+                    return false;
+                }
+
+                pinned = new HashSet<string>(StringComparer.Ordinal);
+                _projects[projectId] = pinned;
+            }
+            else if (pinned.Count >= MaxPinnedDatabasesPerProject)
+            {
+                return false;
+            }
+
+            pinned.Add(databaseKey);
+            _references[databaseKey] = 1;
+            return true;
+        }
+    }
+
+    public void Unpin(string projectId, string databaseKey)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ArgumentException.ThrowIfNullOrEmpty(databaseKey);
+        lock (_lock)
+        {
+            if (!_references.TryGetValue(databaseKey, out var count))
+            {
+                return;
+            }
+
+            if (count > 1)
+            {
+                _references[databaseKey] = count - 1;
+                return;
+            }
+
+            _references.Remove(databaseKey);
+            if (_projects.TryGetValue(projectId, out var pinned) && pinned.Remove(databaseKey) && pinned.Count == 0)
+            {
+                _projects.Remove(projectId);
+            }
+        }
+    }
+
+    public bool IsPinned(string databaseKey)
+    {
+        ArgumentNullException.ThrowIfNull(databaseKey);
+        lock (_lock)
+        {
+            return _references.ContainsKey(databaseKey);
+        }
+    }
+}

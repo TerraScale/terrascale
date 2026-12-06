@@ -22,7 +22,8 @@ public static class CapabilityReport
             Analytics(services),
             new BillingCapability(config.Stripe.IsConfigured, "stripe"),
             new OAuthCapability(true, config.Oidc.Issuer, SocialProviders(config)),
-            Limits(services));
+            Limits(services),
+            Live(services));
     }
 
     private static TieringCapability Tiering(IServiceProvider services)
@@ -52,6 +53,9 @@ public static class CapabilityReport
             ? new RealtimeCapability(false, "sse", "v1", 0, 0)
             : new RealtimeCapability(true, "sse", hub.Config.EventIdV2 ? "v2" : "v1", hub.Config.MaxPerProject, hub.Config.MaxPerCaller);
     }
+
+    private static LiveCapability Live(IServiceProvider services) =>
+        services.GetService<LiveCapability>() ?? LiveCapability.Unavailable;
 
     private static WebhooksCapability Webhooks(IServiceProvider services)
     {

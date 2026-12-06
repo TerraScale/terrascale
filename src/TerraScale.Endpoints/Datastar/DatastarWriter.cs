@@ -39,21 +39,38 @@ public sealed class DatastarWriter
 
     public SseClient Sse { get; }
 
-    public async ValueTask PatchComponentAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TComponent>(
+    public ValueTask PatchComponentAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TComponent>(
         IReadOnlyDictionary<string, object?>? parameters = null,
         string? selector = null,
         DatastarPatchMode mode = DatastarPatchMode.Outer,
         CancellationToken cancellationToken = default)
+        where TComponent : IComponent =>
+        PatchComponentAsync<TComponent>(parameters, selector, mode, eventId: null, cancellationToken);
+
+    public async ValueTask PatchComponentAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TComponent>(
+        IReadOnlyDictionary<string, object?>? parameters,
+        string? selector,
+        DatastarPatchMode mode,
+        string? eventId,
+        CancellationToken cancellationToken = default)
         where TComponent : IComponent
     {
         var html = await renderer.RenderAsync<TComponent>(parameters, cancellationToken).ConfigureAwait(false);
-        await PatchElementsAsync(html, selector, mode, cancellationToken).ConfigureAwait(false);
+        await PatchElementsAsync(html, selector, mode, eventId, cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask PatchElementsAsync(
         string html,
         string? selector = null,
         DatastarPatchMode mode = DatastarPatchMode.Outer,
+        CancellationToken cancellationToken = default) =>
+        PatchElementsAsync(html, selector, mode, eventId: null, cancellationToken);
+
+    public ValueTask PatchElementsAsync(
+        string html,
+        string? selector,
+        DatastarPatchMode mode,
+        string? eventId,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(html);
@@ -64,18 +81,24 @@ public sealed class DatastarWriter
             lines.Add("elements " + line);
         }
 
-        return new(Sse.SendEventAsync(PatchElementsEvent, lines, cancellationToken: cancellationToken));
+        return new(Sse.SendEventAsync(PatchElementsEvent, lines, eventId, cancellationToken: cancellationToken));
     }
 
-    public ValueTask RemoveElementsAsync(string selector, CancellationToken cancellationToken = default)
+    public ValueTask RemoveElementsAsync(string selector, CancellationToken cancellationToken = default) =>
+        RemoveElementsAsync(selector, eventId: null, cancellationToken);
+
+    public ValueTask RemoveElementsAsync(string selector, string? eventId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(selector);
         List<string> lines = [];
         AddTarget(lines, selector, DatastarPatchMode.Remove);
-        return new(Sse.SendEventAsync(PatchElementsEvent, lines, cancellationToken: cancellationToken));
+        return new(Sse.SendEventAsync(PatchElementsEvent, lines, eventId, cancellationToken: cancellationToken));
     }
 
-    public ValueTask PatchSignalsAsync(object signals, bool onlyIfMissing = false, CancellationToken cancellationToken = default)
+    public ValueTask PatchSignalsAsync(object signals, bool onlyIfMissing = false, CancellationToken cancellationToken = default) =>
+        PatchSignalsAsync(signals, onlyIfMissing, eventId: null, cancellationToken);
+
+    public ValueTask PatchSignalsAsync(object signals, bool onlyIfMissing, string? eventId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(signals);
         var payload = signals as string ?? JsonSerializer.Serialize(signals, EndpointJson.GetTypeInfo(json, signals.GetType()));
@@ -90,7 +113,7 @@ public sealed class DatastarWriter
             lines.Add("signals " + line);
         }
 
-        return new(Sse.SendEventAsync(PatchSignalsEvent, lines, cancellationToken: cancellationToken));
+        return new(Sse.SendEventAsync(PatchSignalsEvent, lines, eventId, cancellationToken: cancellationToken));
     }
 
     public static bool IsSafeRedirect(string? url)

@@ -26,6 +26,10 @@ public sealed record TieredStorageConfig(
 
     public const long DefaultMaxSnapshotBytes = 64L * 1024 * 1024 * 1024;
 
+    public const int DefaultMaxLivePinnedDatabasesPerProject = 16;
+
+    public int MaxLivePinnedDatabasesPerProject { get; init; } = DefaultMaxLivePinnedDatabasesPerProject;
+
     public static TieredStorageConfig Disabled { get; } = new(
         false,
         DefaultHotMaxBytes,
@@ -46,6 +50,7 @@ public sealed record TieredStorageConfig(
         var blobEnabled = enabled && ParseBool(Read("TS_TIERED_BLOB_ENABLED"), false);
         var blobIdle = ParseLong(Read("TS_TIERED_BLOB_IDLE_SECONDS"), DefaultBlobIdleSeconds, MinIdleSeconds);
         var maxSnapshot = ParseLong(Read("TS_TIERED_MAX_SNAPSHOT_BYTES"), DefaultMaxSnapshotBytes, 1024);
+        var maxLivePinned = ParseLong(Read("TS_LIVE_MAX_PINNED_DATABASES_PER_PROJECT"), DefaultMaxLivePinnedDatabasesPerProject, 0);
         return new TieredStorageConfig(
             enabled,
             hotMax,
@@ -53,7 +58,10 @@ public sealed record TieredStorageConfig(
             TimeSpan.FromSeconds(scan),
             blobEnabled,
             TimeSpan.FromSeconds(blobIdle),
-            maxSnapshot);
+            maxSnapshot)
+        {
+            MaxLivePinnedDatabasesPerProject = (int)Math.Min(maxLivePinned, int.MaxValue),
+        };
     }
 
     private static string Read(string name) =>

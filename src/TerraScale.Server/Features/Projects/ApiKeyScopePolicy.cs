@@ -14,7 +14,7 @@ public static class ApiKeyScopePolicy
 
     private const int MaxRequestedScopes = 16;
 
-    private static readonly string[] ReadOnlyCollectionActions = ["query", "search", "aggregate", "events"];
+    private static readonly string[] ReadOnlyCollectionActions = ["query", "search", "aggregate", "events", "live"];
 
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
     {
@@ -125,6 +125,11 @@ public static class ApiKeyScopePolicy
         if (segments.Length == 3 && Is(segments[2], "transactions"))
         {
             return ApiKeyScopes.Write;
+        }
+
+        if (segments.Length == 3 && Is(segments[2], "live"))
+        {
+            return ApiKeyScopes.Read;
         }
 
         if (segments.Length < 5 || !Is(segments[2], "collections"))

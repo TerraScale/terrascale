@@ -109,7 +109,8 @@ public sealed class RequestMetricsMiddleware(
         var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
         return path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase);
+            || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/live", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async ValueTask CompleteQuietlyAsync(CountingResponseBodyFeature feature, bool streaming)
@@ -335,6 +336,7 @@ public static class EndpointGroups
             ?? Match(sub, "backups", "backups", Backups)
             ?? Match(sub, "storage", "evict", Storage)
             ?? Match(sub, "events", "stream", Realtime)
+            ?? Match(sub, "live", "live", Realtime)
             ?? Match(sub, "webhooks", "webhooks", Webhooks)
             ?? Databases;
     }
@@ -345,6 +347,7 @@ public static class EndpointGroups
             ?? Match(action, "search", "search", Search)
             ?? Match(action, "aggregate", "aggregate", Aggregate)
             ?? Match(action, "events", "stream", Realtime)
+            ?? Match(action, "live", "live", Realtime)
             ?? Collections;
 
     private static string? Match(ReadOnlySpan<char> segment, string first, string second, string group) =>

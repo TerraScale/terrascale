@@ -12,9 +12,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 {
     private const char TopicSeparator = '\u001f';
 
-    private static readonly TimeSpan CapacityRetryAfter = TimeSpan.FromSeconds(5);
-
-    private readonly RealtimeConfig _config;
+    private readonly RealtimeAdmission _admission;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ChangeStreamHub> _logger;
     private readonly ConcurrentDictionary<string, RealtimeSubscription[]> _topics = new(StringComparer.Ordinal);
@@ -22,14 +20,7 @@ public sealed partial class ChangeStreamHub : IDisposable
     private readonly SystemChangeScopes _systemScopes = new();
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
-    private readonly Dictionary<string, int> _projectCounts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _callerCounts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<RealtimeSubscription>> _watchers = new(StringComparer.Ordinal);
-    private readonly HashSet<RealtimeSubscription> _userSessions = [];
-    private readonly HashSet<RealtimeSubscription> _all = [];
     private readonly Channel<CommittedOpBatch> _dispatch;
-    private readonly CancellationTokenSource _stopping = new();
-    private readonly CancellationTokenRegistration _lifetimeRegistration;
     private int _activeSubscribers;
     private long _published;
     private long _rejected;
@@ -39,17 +30,17 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public ChangeStreamHub(
         DocumentEngine engine,
-        RealtimeConfig config,
+        RealtimeAdmission admission,
         TimeProvider timeProvider,
-        ILogger<ChangeStreamHub> logger,
-        IHostApplicationLifetime? lifetime = null)
+        ILogger<ChangeStreamHub> logger)
     {
         ArgumentNullException.ThrowIfNull(engine);
-        _config = config;
+        ArgumentNullException.ThrowIfNull(admission);
+        _admission = admission;
         _timeProvider = timeProvider;
         _logger = logger;
         NodeId = engine.NodeId;
-        _dispatch = Channel.CreateBounded<CommittedOpBatch>(new BoundedChannelOptions(Math.Max(16, config.DispatchQueueCapacity))
+        _dispatch = Channel.CreateBounded<CommittedOpBatch>(new BoundedChannelOptions(Math.Max(16, admission.Config.DispatchQueueCapacity))
         {
             FullMode = BoundedChannelFullMode.DropWrite,
             SingleReader = true,
@@ -58,23 +49,21 @@ public sealed partial class ChangeStreamHub : IDisposable
         _ = Task.Run(PumpAsync);
         _localListener = engine.AddLocalCommitListener(OnCommitted);
         _remoteListener = engine.AddRemoteApplyListener(OnCommitted);
-        if (lifetime is not null)
-        {
-            _lifetimeRegistration = lifetime.ApplicationStopping.Register(static state => ((ChangeStreamHub)state!).BeginShutdown(), this);
-        }
     }
 
     public string NodeId { get; }
 
-    public CancellationToken Stopping => _stopping.Token;
+    public RealtimeAdmission Admission => _admission;
 
-    public bool IsStopping => _stopping.IsCancellationRequested;
+    public CancellationToken Stopping => _admission.Stopping;
+
+    public bool IsStopping => _admission.IsStopping;
 
     public int DispatchQueueDepth => _dispatch.Reader.Count;
 
     public long DroppedBatches => Interlocked.Read(ref _droppedBatches);
 
-    public RealtimeConfig Config => _config;
+    public RealtimeConfig Config => _admission.Config;
 
     public int ActiveSubscribers => Volatile.Read(ref _activeSubscribers);
 
@@ -101,27 +90,7 @@ public sealed partial class ChangeStreamHub : IDisposable
     public SubscribeOutcome SubscribeSystem() =>
         Subscribe(SystemTopic(), RealtimeSubscriberIdentity.DashboardFeed);
 
-    public void BeginShutdown()
-    {
-        if (_stopping.IsCancellationRequested)
-        {
-            return;
-        }
-
-        _stopping.Cancel();
-        RealtimeSubscription[] all;
-        lock (_topicLock)
-        {
-            all = [.. _all];
-        }
-
-        foreach (var subscription in all)
-        {
-            subscription.Terminate(RealtimeEventTypes.Shutdown, "server_shutting_down");
-        }
-
-        LogShutdown(_logger, all.Length);
-    }
+    public void BeginShutdown() => _admission.BeginShutdown();
 
     public static string? MapEventType(string kind)
     {
@@ -193,9 +162,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 
         _localListener.Dispose();
         _remoteListener.Dispose();
-        _lifetimeRegistration.Dispose();
         _dispatch.Writer.TryComplete();
-        _stopping.Cancel();
         lock (_topicLock)
         {
             foreach (var (_, subscribers) in _topics)
@@ -210,34 +177,26 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     private SubscribeOutcome Subscribe(string topic, RealtimeSubscriberIdentity identity)
     {
-        if (Volatile.Read(ref _disposed) != 0 || _stopping.IsCancellationRequested)
+        if (Volatile.Read(ref _disposed) != 0)
         {
-            Interlocked.Increment(ref _rejected);
-            return new RealtimeCapacityExceeded(_config.MaxSubscribers, CapacityRetryAfter);
+            return Reject(new RealtimeCapacityExceeded(Config.MaxSubscribers, RealtimeAdmission.CapacityRetryAfter));
         }
 
-        RealtimeSubscription subscription;
+        var subscription = new RealtimeSubscription(topic, Config.SubscriberBuffer, identity, Release);
+        return _admission.TryAcquire(identity, subscription.Terminate, subscription.RequestReauthorization) switch
+        {
+            RealtimeLease lease => Attach(subscription, lease),
+            RealtimeCapacityExceeded rejected => Reject(rejected),
+        };
+    }
+
+    private SubscribeOutcome Attach(RealtimeSubscription subscription, RealtimeLease lease)
+    {
+        var topic = subscription.Topic;
         lock (_topicLock)
         {
-            var limit = identity.Dashboard ? _config.MaxSubscribers : _config.MaxSubscribers - _config.DashboardReserve;
-            if (_activeSubscribers >= limit)
-            {
-                return Reject(_config.MaxSubscribers, "node");
-            }
-
-            if (identity.ProjectId is { } projectId && _projectCounts.GetValueOrDefault(projectId) >= _config.MaxPerProject)
-            {
-                return Reject(_config.MaxPerProject, "project");
-            }
-
-            if (identity.Caller is { } caller && _callerCounts.GetValueOrDefault(caller) >= _config.MaxPerCaller)
-            {
-                return Reject(_config.MaxPerCaller, "caller");
-            }
-
-            subscription = new RealtimeSubscription(topic, _config.SubscriberBuffer, identity, Release);
+            subscription.Lease = lease;
             Interlocked.Increment(ref _activeSubscribers);
-            Track(subscription);
             _topics[topic] = _topics.TryGetValue(topic, out var existing) ? [.. existing, subscription] : [subscription];
             if (Volatile.Read(ref _disposed) != 0)
             {
@@ -249,81 +208,19 @@ public sealed partial class ChangeStreamHub : IDisposable
         return subscription;
     }
 
-    private RealtimeCapacityExceeded Reject(int limit, string scope)
+    private SubscribeOutcome Reject(RealtimeCapacityExceeded rejected)
     {
         Interlocked.Increment(ref _rejected);
-        return new RealtimeCapacityExceeded(limit, CapacityRetryAfter) { Scope = scope };
-    }
-
-    private void Track(RealtimeSubscription subscription)
-    {
-        var identity = subscription.Identity;
-        _all.Add(subscription);
-        if (identity.ProjectId is { } projectId)
-        {
-            _projectCounts[projectId] = _projectCounts.GetValueOrDefault(projectId) + 1;
-        }
-
-        if (identity.Caller is { } caller)
-        {
-            _callerCounts[caller] = _callerCounts.GetValueOrDefault(caller) + 1;
-        }
-
-        if (identity.UserSession)
-        {
-            _userSessions.Add(subscription);
-        }
-
-        foreach (var key in identity.WatchKeys)
-        {
-            if (!_watchers.TryGetValue(key, out var list))
-            {
-                list = [];
-                _watchers[key] = list;
-            }
-
-            list.Add(subscription);
-        }
-    }
-
-    private void Untrack(RealtimeSubscription subscription)
-    {
-        var identity = subscription.Identity;
-        _all.Remove(subscription);
-        _userSessions.Remove(subscription);
-        Decrement(_projectCounts, identity.ProjectId);
-        Decrement(_callerCounts, identity.Caller);
-        foreach (var key in identity.WatchKeys)
-        {
-            if (_watchers.TryGetValue(key, out var list) && list.Remove(subscription) && list.Count == 0)
-            {
-                _watchers.Remove(key);
-            }
-        }
-    }
-
-    private static void Decrement(Dictionary<string, int> counts, string? key)
-    {
-        if (key is null || !counts.TryGetValue(key, out var current))
-        {
-            return;
-        }
-
-        if (current <= 1)
-        {
-            counts.Remove(key);
-        }
-        else
-        {
-            counts[key] = current - 1;
-        }
+        return rejected;
     }
 
     private void Release(RealtimeSubscription subscription)
     {
+        RealtimeLease? lease;
         lock (_topicLock)
         {
-            Untrack(subscription);
+            lease = subscription.Lease;
+            subscription.Lease = null;
             if (_topics.TryGetValue(subscription.Topic, out var existing))
             {
                 var index = Array.IndexOf(existing, subscription);
@@ -341,13 +238,19 @@ public sealed partial class ChangeStreamHub : IDisposable
             }
         }
 
+        if (lease is null)
+        {
+            return;
+        }
+
+        lease.Dispose();
         var active = Interlocked.Decrement(ref _activeSubscribers);
         LogReleased(_logger, active, _topics.Count);
     }
 
     private void OnCommitted(CommittedOpBatch batch)
     {
-        if (Volatile.Read(ref _activeSubscribers) == 0)
+        if (_admission.ActiveSubscribers == 0)
         {
             return;
         }
@@ -377,10 +280,13 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     private void OverflowAll()
     {
-        RealtimeSubscription[] all;
+        List<RealtimeSubscription> all = [];
         lock (_topicLock)
         {
-            all = [.. _all];
+            foreach (var (_, subscribers) in _topics)
+            {
+                all.AddRange(subscribers);
+            }
         }
 
         foreach (var subscription in all)
@@ -388,57 +294,10 @@ public sealed partial class ChangeStreamHub : IDisposable
             subscription.MarkOverflowed();
         }
 
-        LogQueueOverflow(_logger, _config.DispatchQueueCapacity, all.Length);
+        LogQueueOverflow(_logger, Config.DispatchQueueCapacity, all.Count);
     }
 
-    private void HandleSystemDeletes(CommittedOpBatch batch)
-    {
-        foreach (var entry in batch.Entries)
-        {
-            if (!string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal) || entry.DocId is not { Length: > 0 } docId)
-            {
-                continue;
-            }
-
-            (string? EventType, string? Reason) action = entry.Collection switch
-            {
-                "api_keys" => (RealtimeEventTypes.Revoked, "api_key_revoked"),
-                "projects" => (RealtimeEventTypes.Closed, "project_deleted"),
-                "databases" => (RealtimeEventTypes.Closed, "database_deleted"),
-                "sessions" => (string.Empty, string.Empty),
-                _ => (null, null),
-            };
-            var eventType = action.EventType;
-            var reason = action.Reason;
-            if (eventType is null || reason is null)
-            {
-                continue;
-            }
-
-            RealtimeSubscription[] affected;
-            lock (_topicLock)
-            {
-                affected = eventType.Length == 0
-                    ? [.. _userSessions]
-                    : _watchers.TryGetValue(WatchKey(entry.Collection, docId), out var list) ? [.. list] : [];
-            }
-
-            foreach (var subscription in affected)
-            {
-                if (eventType.Length == 0)
-                {
-                    subscription.RequestReauthorization();
-                }
-                else
-                {
-                    subscription.Terminate(eventType, reason);
-                }
-            }
-        }
-    }
-
-    public static string WatchKey(string collection, string documentId) =>
-        string.Concat(collection, TopicSeparator.ToString(), documentId);
+    public static string WatchKey(string collection, string documentId) => RealtimeAdmission.WatchKey(collection, documentId);
 
     private void Dispatch(CommittedOpBatch batch)
     {
@@ -446,7 +305,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         var isSystem = string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
         if (isSystem)
         {
-            HandleSystemDeletes(batch);
+            _admission.HandleSystemDeletes(batch);
         }
 
         var databaseSubscribers = isSystem ? null : Lookup(DatabaseTopic(databaseKey));
@@ -537,9 +396,6 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     [LoggerMessage(EventId = 7621, Level = LogLevel.Debug, Message = "Realtime subscriber closed: {Active} active subscribers across {Topics} topics")]
     private static partial void LogReleased(ILogger logger, int active, int topics);
-
-    [LoggerMessage(EventId = 7623, Level = LogLevel.Information, Message = "Realtime hub shutting down; notified {Subscribers} subscribers")]
-    private static partial void LogShutdown(ILogger logger, int subscribers);
 
     [LoggerMessage(EventId = 7624, Level = LogLevel.Warning, Message = "Realtime dispatch queue ({Capacity}) is full; overflowed {Subscribers} subscribers")]
     private static partial void LogQueueOverflow(ILogger logger, int capacity, int subscribers);

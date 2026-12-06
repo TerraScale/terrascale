@@ -25,6 +25,7 @@ public sealed partial class TieredStorageService : IDisposable
     private readonly PendingS3TaskStore _pending;
     private readonly BackupStore _backups;
     private readonly PlatformEventBus _bus;
+    private readonly LiveDatabasePin _livePins;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<TieredStorageService> _logger;
     private readonly KeyedGatePool _gates = new();
@@ -42,9 +43,11 @@ public sealed partial class TieredStorageService : IDisposable
         PendingS3TaskStore pending,
         BackupStore backups,
         PlatformEventBus bus,
+        LiveDatabasePin livePins,
         TimeProvider timeProvider,
         ILogger<TieredStorageService> logger)
     {
+        ArgumentNullException.ThrowIfNull(livePins);
         _config = config;
         _serverConfig = serverConfig;
         _s3 = s3;
@@ -54,6 +57,7 @@ public sealed partial class TieredStorageService : IDisposable
         _pending = pending;
         _backups = backups;
         _bus = bus;
+        _livePins = livePins;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -82,6 +86,8 @@ public sealed partial class TieredStorageService : IDisposable
     public string ManifestKey(string databaseKey) => ManifestKey(NodeId, databaseKey);
 
     public PendingS3TaskStore PendingTasks => _pending;
+
+    public LiveDatabasePin LivePins => _livePins;
 
     public void SetPeerCatchUpChecker(Func<string, long, bool>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
 

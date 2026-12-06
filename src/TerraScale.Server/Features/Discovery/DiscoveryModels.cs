@@ -17,13 +17,31 @@ public sealed record DiscoveryCapabilities(
     AnalyticsCapability Analytics,
     BillingCapability Billing,
     OAuthCapability OAuth,
-    DiscoveryLimits Limits);
+    DiscoveryLimits Limits,
+    LiveCapability? Live = null);
 
 public sealed record TieringCapability(bool Enabled, string ColdStore);
 
 public sealed record BackupsCapability(bool Enabled, string Storage, bool Scheduled, int MaxPerDatabase, long MaxBytes);
 
 public sealed record RealtimeCapability(bool Enabled, string Transport, string EventIdFormat, int MaxPerProject, int MaxPerCaller);
+
+public sealed record LiveCapability(
+    bool Enabled,
+    string Protocol,
+    int MaxQueriesPerStream,
+    int MaxRowsPerQuery,
+    IReadOnlyList<string> Formats,
+    string Consistency)
+{
+    public const string DefaultProtocol = "ts-live/1";
+
+    public const string DefaultConsistency = "database-snapshot";
+
+    public static IReadOnlyList<string> DefaultFormats { get; } = ["json", "datastar"];
+
+    public static LiveCapability Unavailable { get; } = new(false, DefaultProtocol, 0, 0, DefaultFormats, DefaultConsistency);
+}
 
 public sealed record WebhooksCapability(bool Enabled, int MaxPerProject, int MaxAttempts, IReadOnlyList<string> Events);
 
