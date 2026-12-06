@@ -87,6 +87,15 @@ public static class AuthHttp
             $"Too many sign-in attempts for this account. Retry after {seconds} seconds.");
     }
 
+    public static IResult TooManyEmails(HttpContext context, TimeSpan retryAfter)
+    {
+        var seconds = SetRetryAfter(context, retryAfter);
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status429TooManyRequests,
+            "rate_limited",
+            $"Too many emails were requested for this account. Retry after {seconds} seconds.");
+    }
+
     public static void NoStore(HttpContext context)
     {
         context.Response.Headers.CacheControl = "no-store";

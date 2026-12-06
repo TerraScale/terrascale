@@ -130,6 +130,7 @@ export interface UserInfo {
   readonly email: string;
   readonly name: string;
   readonly createdAt: string;
+  readonly emailVerified?: boolean;
 }
 
 export interface AuthResponse {

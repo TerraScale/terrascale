@@ -4,6 +4,7 @@ using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Discovery;
@@ -23,7 +24,8 @@ public static class CapabilityReport
             new BillingCapability(config.Stripe.IsConfigured, "stripe"),
             new OAuthCapability(true, config.Oidc.Issuer, SocialProviders(config)),
             Limits(services),
-            Live(services));
+            Live(services),
+            services.GetService<IMailer>()?.IsConfigured ?? false);
     }
 
     public static IReadOnlyList<string> Warnings(ServerConfig config) =>

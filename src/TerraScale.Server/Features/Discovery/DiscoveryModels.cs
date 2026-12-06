@@ -19,7 +19,8 @@ public sealed record DiscoveryCapabilities(
     BillingCapability Billing,
     OAuthCapability OAuth,
     DiscoveryLimits Limits,
-    LiveCapability? Live = null);
+    LiveCapability? Live = null,
+    bool Email = false);
 
 public sealed record TieringCapability(bool Enabled, string ColdStore);
 

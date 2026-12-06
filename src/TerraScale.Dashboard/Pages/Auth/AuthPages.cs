@@ -24,6 +24,30 @@ public static class AuthPages
                 (nameof(RegisterPage.Error), error)),
             error?.StatusCode ?? StatusCodes.Status200OK));
 
+    public static IResult ForgotPassword(string? email = null, string? sent = null, DashboardError? error = null) =>
+        NoStore(RazorResults.Page<ForgotPasswordPage>(
+            DashboardResponses.Parameters(
+                (nameof(ForgotPasswordPage.Email), email),
+                (nameof(ForgotPasswordPage.Sent), sent),
+                (nameof(ForgotPasswordPage.Error), error)),
+            error?.StatusCode ?? StatusCodes.Status200OK));
+
+    public static IResult ResetPassword(string? token, bool done = false, DashboardError? error = null) =>
+        NoStore(RazorResults.Page<ResetPasswordPage>(
+            DashboardResponses.Parameters(
+                (nameof(ResetPasswordPage.Token), token),
+                (nameof(ResetPasswordPage.Done), done),
+                (nameof(ResetPasswordPage.Error), error)),
+            error?.StatusCode ?? StatusCodes.Status200OK));
+
+    public static IResult VerifyEmail(string? token, bool done = false, DashboardError? error = null) =>
+        NoStore(RazorResults.Page<VerifyEmailPage>(
+            DashboardResponses.Parameters(
+                (nameof(VerifyEmailPage.Token), token),
+                (nameof(VerifyEmailPage.Done), done),
+                (nameof(VerifyEmailPage.Error), error)),
+            error?.StatusCode ?? StatusCodes.Status200OK));
+
     public static DashboardError Missing(string message) =>
         new("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null);
 

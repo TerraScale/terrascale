@@ -4,7 +4,14 @@ import type { AuthResponse, DeletedResponse, LoginRequest, LogoutResponse, Regis
 import type {
   AccountDeletedResponse,
   ChangePasswordRequest,
+  EmailVerifiedResponse,
+  ForgotPasswordRequest,
+  ForgotPasswordResponse,
   PasswordChangedResponse,
+  PasswordResetResponse,
+  ResendVerificationResponse,
+  ResetPasswordRequest,
+  VerifyEmailRequest,
   SessionInfo,
   SessionsRevokedResponse,
   SocialProvider,
@@ -85,6 +92,37 @@ export class AuthClient {
       method: 'POST',
       path: '/auth/password',
       json: { currentPassword: input.currentPassword, newPassword: input.newPassword },
+      options,
+    });
+  }
+
+  verifyEmail(input: VerifyEmailRequest, options?: RequestOptions): Promise<SdkResult<EmailVerifiedResponse>> {
+    return this.#transport.json<EmailVerifiedResponse>({
+      method: 'POST',
+      path: '/auth/verify-email',
+      json: { token: input.token },
+      options,
+    });
+  }
+
+  resendVerification(options?: RequestOptions): Promise<SdkResult<ResendVerificationResponse>> {
+    return this.#transport.json<ResendVerificationResponse>({ method: 'POST', path: '/auth/resend-verification', options });
+  }
+
+  forgotPassword(input: ForgotPasswordRequest, options?: RequestOptions): Promise<SdkResult<ForgotPasswordResponse>> {
+    return this.#transport.json<ForgotPasswordResponse>({
+      method: 'POST',
+      path: '/auth/forgot-password',
+      json: { email: input.email },
+      options,
+    });
+  }
+
+  resetPassword(input: ResetPasswordRequest, options?: RequestOptions): Promise<SdkResult<PasswordResetResponse>> {
+    return this.#transport.json<PasswordResetResponse>({
+      method: 'POST',
+      path: '/auth/reset-password',
+      json: { token: input.token, newPassword: input.newPassword },
       options,
     });
   }

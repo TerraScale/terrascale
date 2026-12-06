@@ -1,7 +1,11 @@
-import { arr, equal, ok, str } from "../assert.ts";
+import { randomUUID } from "node:crypto";
+import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
+import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+
+const ForgotAccepted = "If an account exists for that email, a password reset link has been sent.";
 import { serverIdentity } from "../server.ts";
 
 export async function authPhase(ctx: Context, step: Step): Promise<void> {
@@ -62,6 +66,55 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     equal(next.userId, userId, "login.user.id");
     ok(next.token !== firstToken, "login must issue a fresh token");
     ctx.session = next;
+  });
+
+  await step("email verification, forgot and reset password via captured mail", async () => {
+    const seen = new Set<string>();
+    const email = `mail-${randomUUID().slice(0, 8)}@example.com`;
+    const firstPassword = "first-password-1234";
+    const nextPassword = "second-password-5678";
+    equal(field(expectJson(await http.get("/discovery"), 200, "GET /discovery"), "capabilities.email", "discovery"), true, "capabilities.email");
+    const reg = expectJson(await http.post("/auth/register", { email, password: firstPassword, name: "Mail Runner" }), 201, "register mail account");
+    const session = str(reg["token"], "mail register token");
+    equal(field(reg, "user.emailVerified", "mail register"), false, "register emailVerified");
+    const verifyToken = linkToken(await waitForMail(ctx.mailDir, email, "Verify", seen), "/verify-email");
+    const confirmPage = await http.get(`/verify-email?token=${verifyToken}`);
+    expectStatus(confirmPage, 200, "GET /verify-email?token");
+    ok(confirmPage.text.includes(`value="${verifyToken}"`), "verify page posts the token on confirm");
+    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }), 200, "POST /auth/verify-email")["verified"], true, "verified");
+    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }), 400, "verify token replay")["code"], "invalid_token", "replay code");
+    equal(expectJson(await http.get("/auth/me", { token: session }), 200, "GET /auth/me verified")["emailVerified"], true, "me.emailVerified");
+    equal(expectJson(await http.send("POST", "/auth/resend-verification", { token: session }), 200, "resend when verified")["alreadyVerified"], true, "alreadyVerified");
+    const accepted = expectJson(await http.post("/auth/forgot-password", { email }), 202, "POST /auth/forgot-password");
+    const unknown = expectJson(await http.post("/auth/forgot-password", { email: `nobody-${randomUUID().slice(0, 8)}@example.com` }), 202, "forgot unknown email");
+    equal(unknown, accepted, "forgot-password response must not reveal whether the account exists");
+    equal(accepted["message"], ForgotAccepted, "forgot-password message");
+    const resetToken = linkToken(await waitForMail(ctx.mailDir, email, "Reset", seen), "/reset-password");
+    expectStatus(await http.get(`/reset-password?token=${resetToken}`), 200, "GET /reset-password?token");
+    equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: "short" }), 400, "reset weak password")["code"], "validation_error", "weak password code");
+    equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: nextPassword }), 200, "POST /auth/reset-password")["reset"], true, "reset");
+    expectStatus(await http.get("/auth/me", { token: session }), 401, "old session after reset");
+    equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: nextPassword }), 400, "reset token replay")["code"], "invalid_token", "reset replay code");
+    expectJson(await http.post("/auth/login", { email, password: firstPassword }), 401, "login with old password");
+    const login = expectJson(await http.post("/auth/login", { email, password: nextPassword }), 200, "login with new password");
+    equal(field(login, "user.emailVerified", "login"), true, "login emailVerified");
+    const formPost = await http.send("POST", "/forgot-password", {
+      body: `email=${encodeURIComponent(`nobody-${randomUUID().slice(0, 8)}@example.com`)}`,
+      contentType: "application/x-www-form-urlencoded",
+      headers: { origin: http.baseUrl },
+    });
+    expectStatus(formPost, 200, "browser POST /forgot-password");
+    ok(formPost.text.includes(ForgotAccepted), "forgot-password page confirms the request");
+    const paths = obj(expectJson(await http.get("/openapi/terrascale.json"), 200, "GET openapi")["paths"], "openapi paths");
+    for (const route of ["/forgot-password", "/reset-password", "/verify-email"]) {
+      const page = await http.get(route);
+      expectStatus(page, 200, `GET ${route}`);
+      ok((page.headers.get("content-type") ?? "").startsWith("text/html"), `${route} is html`);
+      equal(page.headers.get("x-frame-options"), "DENY", `${route} frame protection`);
+      equal(page.headers.get("referrer-policy"), "same-origin", `${route} keeps tokens out of cross-origin referrers`);
+      ok(!(route in paths), `${route} must be excluded from OpenAPI`);
+      ok(`/auth${route}` in paths, `/auth${route} must be documented in OpenAPI`);
+    }
   });
 
   await step("projects, API key and cross-project isolation (403)", async () => {

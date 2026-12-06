@@ -19,6 +19,7 @@ using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
 var config = ServerConfig.FromEnvironment();
@@ -98,6 +99,8 @@ builder.Services.AddTerraScaleAnalytics();
 builder.Services.AddTerraScaleRealtime();
 builder.Services.AddTerraScaleLive();
 builder.Services.AddTerraScaleAuthCleanup();
+builder.Services.AddTerraScaleMail();
+builder.Services.AddSingleton<AuthEmailService>();
 builder.Services.AddTerraScaleEndpoints(options =>
 {
     options.Title = "TerraScale";
@@ -144,6 +147,7 @@ await app.UseTerraScaleBackupsAsync(app.Lifetime.ApplicationStopping);
 await app.UseTerraScaleTieringAsync(app.Lifetime.ApplicationStopping);
 await app.UseTerraScaleWebhooksAsync(app.Lifetime.ApplicationStopping);
 app.WireTerraScaleEngineTiering();
+app.ReportTerraScaleMail();
 
 app.UseTerraScaleTelemetry(config);
 app.UseTerraScaleHttpHardening(config);

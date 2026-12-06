@@ -26,6 +26,7 @@ export type Account = {
 export class Context {
   readonly http: HttpClient;
   readonly dataDir: string;
+  readonly mailDir: string;
   readonly account: Account;
   readonly databaseName = "appdb";
   session: Session | undefined;
@@ -34,9 +35,10 @@ export class Context {
   apiKey: ApiKey | undefined;
   databaseReady = false;
 
-  constructor(http: HttpClient, dataDir: string) {
+  constructor(http: HttpClient, dataDir: string, mailDir: string) {
     this.http = http;
     this.dataDir = dataDir;
+    this.mailDir = mailDir;
     const suffix = randomUUID().slice(0, 8);
     this.account = {
       email: `journey-${suffix}@example.com`,

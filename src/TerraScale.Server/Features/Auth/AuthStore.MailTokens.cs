@@ -1,0 +1,287 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth;
+
+public readonly record struct IssuedMailToken(string Token, DateTimeOffset ExpiresAt);
+
+public readonly union MailTokenIssueOutcome(IssuedMailToken, SystemStorageError);
+
+public readonly record struct MailTokenInvalid(string Reason);
+
+public readonly record struct EmailVerificationConsumed(string UserId);
+
+public readonly union EmailVerifyOutcome(EmailVerificationConsumed, MailTokenInvalid, SystemStorageError);
+
+public readonly record struct PasswordResetConsumed(string UserId);
+
+public readonly union PasswordResetOutcome(PasswordResetConsumed, MailTokenInvalid, SystemValidation, AuthBusy, SystemStorageError);
+
+public readonly union AuthUserByEmailOutcome(UserInfo, UserNotFound, SystemStorageError);
+
+public sealed partial class AuthStore
+{
+    public static readonly TimeSpan EmailVerificationLifetime = TimeSpan.FromHours(24);
+    public static readonly TimeSpan PasswordResetLifetime = TimeSpan.FromHours(1);
+
+    private const string EmailVerificationTokensCol = "email_verification_tokens";
+    private const string PasswordResetTokensCol = "password_reset_tokens";
+    private const string UsedAtField = "used_at";
+    private const int MailTokenBytes = 32;
+    private const int MailTokenLength = 43;
+
+    private static readonly MailTokenInvalid InvalidMailToken = new("This link is invalid, expired or was already used.");
+
+    private readonly HashSet<string> _mailTokensInFlight = new(StringComparer.Ordinal);
+
+    private readonly record struct MailTokenCommitted;
+
+    private readonly union MailTokenCommitOutcome(MailTokenCommitted, MailTokenInvalid, SystemStorageError);
+
+    private readonly union MailTokenUserOutcome(StoredDocument, MailTokenInvalid, SystemStorageError);
+
+    public async ValueTask<AuthUserByEmailOutcome> FindUserByEmailAsync(string normalizedEmail, CancellationToken cancellationToken)
+    {
+        var found = await FindOneAsync(UsersCol, Eq("email", normalizedEmail), cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => ToUserInfo(doc),
+            NoMatchingDocument => new UserNotFound(normalizedEmail),
+            SystemStorageError s => s,
+        };
+    }
+
+    public ValueTask<MailTokenIssueOutcome> IssueEmailVerificationTokenAsync(UserInfo user, CancellationToken cancellationToken) =>
+        IssueMailTokenAsync(EmailVerificationTokensCol, user, EmailVerificationLifetime, cancellationToken);
+
+    public ValueTask<MailTokenIssueOutcome> IssuePasswordResetTokenAsync(UserInfo user, CancellationToken cancellationToken) =>
+        IssueMailTokenAsync(PasswordResetTokensCol, user, PasswordResetLifetime, cancellationToken);
+
+    public async ValueTask<EmailVerifyOutcome> VerifyEmailAsync(string? token, CancellationToken cancellationToken)
+    {
+        if (!IsWellFormedMailToken(token))
+        {
+            return InvalidMailToken;
+        }
+
+        var tokenHash = crypto.HashToken(token);
+        if (!TryClaim(_mailTokensInFlight, tokenHash))
+        {
+            return InvalidMailToken;
+        }
+
+        try
+        {
+            var found = await FindRedeemableAsync(EmailVerificationTokensCol, tokenHash, cancellationToken);
+            return found switch
+            {
+                StoredDocument doc => FromVerifyCommit(GetString(doc, "user_id"), await CommitMailTokenAsync(
+                    EmailVerificationTokensCol,
+                    doc,
+                    Payload(writer => writer.WriteBoolean("email_verified", true)),
+                    cancellationToken)),
+                MailTokenInvalid invalid => invalid,
+                SystemStorageError s => s,
+            };
+        }
+        finally
+        {
+            Release(_mailTokensInFlight, tokenHash);
+        }
+    }
+
+    public async ValueTask<PasswordResetOutcome> ResetPasswordAsync(string? token, string? newPassword, CancellationToken cancellationToken)
+    {
+        if (AccountRules.ValidNewPassword(newPassword) is not { } password)
+        {
+            return new SystemValidation(AccountRules.NewPasswordError);
+        }
+
+        if (!IsWellFormedMailToken(token))
+        {
+            return InvalidMailToken;
+        }
+
+        var tokenHash = crypto.HashToken(token);
+        if (!TryClaim(_mailTokensInFlight, tokenHash))
+        {
+            return InvalidMailToken;
+        }
+
+        try
+        {
+            var found = await FindRedeemableAsync(PasswordResetTokensCol, tokenHash, cancellationToken);
+            return found switch
+            {
+                StoredDocument doc => await HashAndResetAsync(doc, password, cancellationToken),
+                MailTokenInvalid invalid => invalid,
+                SystemStorageError s => s,
+            };
+        }
+        finally
+        {
+            Release(_mailTokensInFlight, tokenHash);
+        }
+    }
+
+    private static CreateCollectionRequest[] MailTokenCollections() =>
+        [MailTokenCollection(EmailVerificationTokensCol), MailTokenCollection(PasswordResetTokensCol)];
+
+    private static CreateCollectionRequest MailTokenCollection(string name) =>
+        new(
+            name,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("token_hash", FieldType.Text, Required: true, Unique: true),
+                new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("email", FieldType.Text, Required: true),
+                new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
+                new FieldDefinition(UsedAtField, FieldType.DateTime),
+                new FieldDefinition("created_at", FieldType.DateTime, Required: true),
+            ]);
+
+    private static bool IsWellFormedMailToken([NotNullWhen(true)] string? token) =>
+        token is { Length: MailTokenLength } && token.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static EmailVerifyOutcome FromVerifyCommit(string userId, MailTokenCommitOutcome committed) => committed switch
+    {
+        MailTokenCommitted => new EmailVerificationConsumed(userId),
+        MailTokenInvalid invalid => invalid,
+        SystemStorageError s => s,
+    };
+
+    private async ValueTask<MailTokenIssueOutcome> IssueMailTokenAsync(string collection, UserInfo user, TimeSpan lifetime, CancellationToken cancellationToken)
+    {
+        var revoked = await RevokeUnusedMailTokensAsync(collection, user.Id, cancellationToken);
+        if (revoked is SystemStorageError revokeFailure)
+        {
+            return revokeFailure;
+        }
+
+        var token = crypto.GenerateUrlSafeToken(MailTokenBytes);
+        var now = timeProvider.GetUtcNow();
+        var expiresAt = now.Add(lifetime);
+        var payload = Payload(writer =>
+        {
+            writer.WriteString("token_hash", crypto.HashToken(token));
+            writer.WriteString("user_id", user.Id);
+            writer.WriteString("email", user.Email);
+            writer.WriteString("expires_at", FormatTimestamp(expiresAt));
+            writer.WriteString("created_at", FormatTimestamp(now));
+        });
+        var inserted = await InsertAsync(collection, payload, cancellationToken);
+        return inserted switch
+        {
+            StoredDocument => new IssuedMailToken(token, expiresAt),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
+            SystemStorageError s => s,
+        };
+    }
+
+    private ValueTask<PurgeOutcome> RevokeUnusedMailTokensAsync(string collection, string userId, CancellationToken cancellationToken) =>
+        PurgeByFilterAsync(
+            collection,
+            new FilterNode(FilterOperator.And, Children: [Eq("user_id", userId), new FilterNode(FilterOperator.IsNull, UsedAtField)]),
+            cancellationToken);
+
+    private async ValueTask<MailTokenUserOutcome> FindRedeemableAsync(string collection, string tokenHash, CancellationToken cancellationToken)
+    {
+        var found = await FindOneAsync(collection, Eq("token_hash", tokenHash), cancellationToken);
+        return found switch
+        {
+            StoredDocument doc when GetOptionalString(doc, UsedAtField) is not null || IsExpired(doc) => InvalidMailToken,
+            StoredDocument doc => doc,
+            NoMatchingDocument => InvalidMailToken,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<PasswordResetOutcome> HashAndResetAsync(StoredDocument tokenDoc, string newPassword, CancellationToken cancellationToken)
+    {
+        var hashed = await crypto.HashPasswordAsync(newPassword, cancellationToken);
+        return hashed switch
+        {
+            string hash => await CommitResetAsync(tokenDoc, hash, cancellationToken),
+            PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
+        };
+    }
+
+    private async ValueTask<PasswordResetOutcome> CommitResetAsync(StoredDocument tokenDoc, string hash, CancellationToken cancellationToken)
+    {
+        var userId = GetString(tokenDoc, "user_id");
+        var committed = await CommitMailTokenAsync(
+            PasswordResetTokensCol,
+            tokenDoc,
+            Payload(writer =>
+            {
+                writer.WriteString("password_hash", hash);
+                writer.WriteBoolean("email_verified", true);
+            }),
+            cancellationToken);
+        return committed switch
+        {
+            MailTokenCommitted => await RevokeRemainingResetTokensAsync(userId, cancellationToken),
+            MailTokenInvalid invalid => invalid,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<PasswordResetOutcome> RevokeRemainingResetTokensAsync(string userId, CancellationToken cancellationToken)
+    {
+        var revoked = await RevokeUnusedMailTokensAsync(PasswordResetTokensCol, userId, cancellationToken);
+        return revoked switch
+        {
+            int => new PasswordResetConsumed(userId),
+            SystemStorageError => new PasswordResetConsumed(userId),
+        };
+    }
+
+    private async ValueTask<MailTokenCommitOutcome> CommitMailTokenAsync(
+        string collection,
+        StoredDocument tokenDoc,
+        JsonElement userPatch,
+        CancellationToken cancellationToken)
+    {
+        var userId = GetString(tokenDoc, "user_id");
+        var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var mismatch = user switch
+        {
+            StoredDocument doc => string.Equals(GetString(doc, "email"), GetString(tokenDoc, "email"), StringComparison.OrdinalIgnoreCase)
+                ? (MailTokenCommitOutcome?)null
+                : new MailTokenInvalid("This link was issued for a different email address."),
+            DocumentNotFound => InvalidMailToken,
+            EngineValidationFailure => InvalidMailToken,
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+        if (mismatch is { } stop)
+        {
+            return stop;
+        }
+
+        var request = new TransactionRequest(
+        [
+            new TransactionOperation(
+                TransactionOpKind.Update,
+                collection,
+                tokenDoc.Id,
+                Payload(writer => writer.WriteString(UsedAtField, FormatTimestamp(timeProvider.GetUtcNow())))),
+            new TransactionOperation(TransactionOpKind.Update, UsersCol, userId, userPatch),
+        ]);
+        var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
+        return committed switch
+        {
+            TransactionResponse => new MailTokenCommitted(),
+            DocumentNotFound => InvalidMailToken,
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure st => new SystemStorageError(st.Detail),
+        };
+    }
+}

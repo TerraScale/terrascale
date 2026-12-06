@@ -380,7 +380,12 @@ public sealed partial class SystemStore(
     }
 
     private static UserInfo ToUserInfo(StoredDocument doc) =>
-        new(doc.Id, GetString(doc, "email"), GetString(doc, "name"), doc.CreatedAt);
+        new(
+            doc.Id,
+            GetString(doc, "email"),
+            GetString(doc, "name"),
+            doc.CreatedAt,
+            doc.Data.TryGetValue(EmailVerifiedField, out var verified) && verified.ValueKind == JsonValueKind.True);
 
     private static ProjectInfo ToProjectInfo(StoredDocument doc) =>
         new(doc.Id, GetString(doc, "name"), GetString(doc, "owner_id"), doc.CreatedAt);

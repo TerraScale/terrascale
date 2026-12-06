@@ -48,3 +48,17 @@ public sealed record OAuthRevokeRequest(
     [property: JsonPropertyName("client_secret")] string? ClientSecret = null);
 
 public sealed record OAuthRevokeResponse(bool Revoked);
+
+public sealed record VerifyEmailRequest(string Token);
+
+public sealed record EmailVerifiedResponse(bool Verified);
+
+public sealed record ResendVerificationResponse(bool Sent, bool AlreadyVerified);
+
+public sealed record ForgotPasswordRequest(string Email);
+
+public sealed record ForgotPasswordResponse(bool Accepted, string Message);
+
+public sealed record ResetPasswordRequest(string Token, string NewPassword);
+
+public sealed record PasswordResetResponse(bool Reset, int RevokedSessions);

@@ -1,5 +1,6 @@
 <div class="stack-lg" data-tab="account" id="account-tab">
     <ErrorBanner Error="@Model.Error" Id="account-error" />
+    <EmailVerificationBanner Model="@Model" />
     <div class="grid-3">
         <StatCard Label="Signed in as" Value="@Model.User.DisplayName" Subtitle="@Model.User.Email" Tone="@DashboardTones.Accent" Id="account-user" />
         <StatCard Label="Active sessions" Value="@DashboardFormat.Count(Model.Sessions.Count)" Subtitle="@($"{Model.OtherSessions} besides this browser")" Tone="@(Model.OtherSessions > 0 ? DashboardTones.Warn : DashboardTones.Ok)" Id="account-sessions-count" />

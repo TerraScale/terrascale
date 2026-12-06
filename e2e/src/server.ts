@@ -154,6 +154,7 @@ export class ServerProcess {
   readonly port: number;
   readonly dataDir: string;
   readonly s3Dir: string;
+  readonly mailDir: string;
   readonly binary: string;
   readonly logs = new LogBuffer(400);
   #child: ChildProcess | undefined;
@@ -162,12 +163,13 @@ export class ServerProcess {
 
   readonly dotnetRoot: string | undefined;
 
-  private constructor(binary: string, port: number, dataDir: string, s3Dir: string, dotnetRoot: string | undefined) {
+  private constructor(binary: string, port: number, dataDir: string, s3Dir: string, mailDir: string, dotnetRoot: string | undefined) {
     this.binary = binary;
     this.dotnetRoot = dotnetRoot;
     this.port = port;
     this.dataDir = dataDir;
     this.s3Dir = s3Dir;
+    this.mailDir = mailDir;
     this.baseUrl = `http://127.0.0.1:${port}`;
   }
 
@@ -175,13 +177,14 @@ export class ServerProcess {
     const port = await freePort();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
-    return new ServerProcess(binary, port, dataDir, s3Dir, resolveDotnetRoot());
+    const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
+    return new ServerProcess(binary, port, dataDir, s3Dir, mailDir, resolveDotnetRoot());
   }
 
   start(): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (key.startsWith("TS_S3_") || key.startsWith("TS_TIERED_") || key.startsWith("TS_WEBHOOKS_") || key.startsWith("TS_METRICS_")) {
+      if (key.startsWith("TS_S3_") || key.startsWith("TS_TIERED_") || key.startsWith("TS_WEBHOOKS_") || key.startsWith("TS_METRICS_") || key.startsWith("TS_SMTP_")) {
         delete env[key];
       }
     }
@@ -201,6 +204,7 @@ export class ServerProcess {
       TS_TIERED_ENABLED: serverFeatures.tieredEnabled,
       TS_METRICS_FLUSH_INTERVAL_SECONDS: String(serverFeatures.metricsFlushIntervalSeconds),
       TS_WEBHOOKS_ALLOW_LOOPBACK: serverFeatures.webhooksAllowLoopback,
+      TS_SMTP_CAPTURE_DIR: this.mailDir,
       DOTNET_NOLOGO: "1",
     });
     if (this.dotnetRoot !== undefined) {
@@ -264,6 +268,7 @@ export class ServerProcess {
     } finally {
       fs.rmSync(this.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.s3Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      fs.rmSync(this.mailDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 }

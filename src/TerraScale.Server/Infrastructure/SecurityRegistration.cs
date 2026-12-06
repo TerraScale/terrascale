@@ -154,16 +154,16 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
 
         var sensitiveRequest = IsSensitiveRequest(request, path);
         var framedRoute = IsFrameProtectedRoute(path);
-        var strictReferrer = IsAuthRoute(path);
+        var referrerPolicy = IsAuthRoute(path) ? "no-referrer" : IsAccountEmailPage(path) ? "same-origin" : "strict-origin-when-cross-origin";
         context.Response.OnStarting(() =>
         {
-            ApplyHeaders(context.Response, sensitiveRequest, framedRoute, strictReferrer);
+            ApplyHeaders(context.Response, sensitiveRequest, framedRoute, referrerPolicy);
             return Task.CompletedTask;
         });
         return next(context);
     }
 
-    private void ApplyHeaders(HttpResponse response, bool sensitiveRequest, bool framedRoute, bool strictReferrer)
+    private void ApplyHeaders(HttpResponse response, bool sensitiveRequest, bool framedRoute, string referrerPolicy)
     {
         var headers = response.Headers;
         if (!headers.ContainsKey("X-Content-Type-Options"))
@@ -173,7 +173,7 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
 
         if (!headers.ContainsKey("Referrer-Policy"))
         {
-            headers["Referrer-Policy"] = strictReferrer ? "no-referrer" : "strict-origin-when-cross-origin";
+            headers["Referrer-Policy"] = referrerPolicy;
         }
 
         if (config.PublicUrlIsHttps && !headers.ContainsKey("Strict-Transport-Security"))
@@ -210,6 +210,7 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         request.Headers.ContainsKey("Authorization")
         || request.Cookies.ContainsKey(RequestAuth.SessionCookieName)
         || IsAuthRoute(path)
+        || IsAccountEmailPage(path)
         || path.StartsWith("/billing/", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase);
 
@@ -219,8 +220,14 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         || string.Equals(path, "/auth", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/oauth", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsAccountEmailPage(string path) =>
+        string.Equals(path, "/forgot-password", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/reset-password", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/verify-email", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsFrameProtectedRoute(string path) =>
         path is "/" or ""
+        || IsAccountEmailPage(path)
         || string.Equals(path, "/login", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/register", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/logout", StringComparison.OrdinalIgnoreCase)

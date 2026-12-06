@@ -165,6 +165,7 @@ public sealed partial class AuthStore(
                     new FieldDefinition("jti", FieldType.Text, Required: true, Unique: true),
                     new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
                 ]),
+            .. MailTokenCollections(),
         ];
 
         foreach (var request in collections)
@@ -321,7 +322,7 @@ public sealed partial class AuthStore(
     }
 
     private static UserInfo ToUserInfo(StoredDocument doc) =>
-        new(doc.Id, GetString(doc, "email"), GetString(doc, "name"), doc.CreatedAt);
+        new(doc.Id, GetString(doc, "email"), GetString(doc, "name"), doc.CreatedAt, GetOptionalBool(doc, "email_verified"));
 
     private static StoredSigningKey ToSigningKey(StoredDocument doc) =>
         new(GetString(doc, "kid"), GetString(doc, "algorithm"), GetString(doc, "encrypted_private_pem"), doc.CreatedAt);

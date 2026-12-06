@@ -15,6 +15,38 @@ export interface PasswordChangedResponse {
   readonly revokedSessions: number;
 }
 
+export interface VerifyEmailRequest {
+  readonly token: string;
+}
+
+export interface EmailVerifiedResponse {
+  readonly verified: boolean;
+}
+
+export interface ResendVerificationResponse {
+  readonly sent: boolean;
+  readonly alreadyVerified: boolean;
+}
+
+export interface ForgotPasswordRequest {
+  readonly email: string;
+}
+
+export interface ForgotPasswordResponse {
+  readonly accepted: boolean;
+  readonly message: string;
+}
+
+export interface ResetPasswordRequest {
+  readonly token: string;
+  readonly newPassword: string;
+}
+
+export interface PasswordResetResponse {
+  readonly reset: boolean;
+  readonly revokedSessions: number;
+}
+
 export interface UpdateProfileRequest {
   readonly name: string;
 }
@@ -183,4 +215,5 @@ export interface DiscoveryCapabilities {
   readonly oAuth: OAuthCapability;
   readonly limits: DiscoveryLimits;
   readonly live?: LiveCapability;
+  readonly email?: boolean;
 }

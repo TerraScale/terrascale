@@ -1,4 +1,5 @@
 using System.Net.Mail;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -42,6 +43,12 @@ public static class AccountRules
                 ? normalized
                 : null;
     }
+
+    public static string NewPasswordError =>
+        $"newPassword must be between {MinPasswordLength} and {SystemStore.MaxPasswordLength} characters.";
+
+    public static string? ValidNewPassword(string? password) =>
+        password is { Length: >= MinPasswordLength and <= SystemStore.MaxPasswordLength } ? password : null;
 
     public static string? NormalizeDisplayName(string? name)
     {

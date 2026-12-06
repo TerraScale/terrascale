@@ -102,6 +102,31 @@ public sealed class AccountPasswordEndpoint(DashboardTabScopes scopes, TimeProvi
     }
 }
 
+public sealed class AccountResendVerificationEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => AccountView.Key;
+
+    protected override string ActionPath => "verification/resend";
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken)
+    {
+        var resent = await scope.Client.Auth.ResendVerificationAsync(cancellationToken);
+        return resent switch
+        {
+            ResendVerificationResponse { AlreadyVerified: true } => DatastarResults.Redirect(DashboardTabs.PageUrl(AccountView.Key, scope.ProjectId)),
+            ResendVerificationResponse => WorkspaceResponses.Success(
+                "Verification email sent",
+                $"Check {scope.User.Email} for a new verification link. It expires in 24 hours.",
+                AccountView.For(scope, timeProvider)),
+            ApiFailure failure => WorkspaceResponses.Failure(failure, AccountView.For(scope, timeProvider)),
+        };
+    }
+}
+
 public sealed class AccountRevokeSessionEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
 {
     protected override string TabKey => AccountView.Key;

@@ -3,7 +3,8 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class RegisterEndpoint(SystemStore systemStore) : Endpoint<RegisterRequest, IResult>
+public sealed partial class RegisterEndpoint(SystemStore systemStore, AuthEmailService emails, ILogger<RegisterEndpoint> logger)
+    : Endpoint<RegisterRequest, IResult>
 {
     public override void Configure()
     {
@@ -11,7 +12,7 @@ public sealed class RegisterEndpoint(SystemStore systemStore) : Endpoint<Registe
         AllowAnonymous();
         Tags("Auth");
         Summary("Register account");
-        Description("Creates a user account and returns a session token, also set as the ts_session cookie. Rate limited.");
+        Description("Creates a user account and returns a session token, also set as the ts_session cookie. When the node has email delivery configured, a verification link that expires after 24 hours is emailed to the address. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -36,6 +37,31 @@ public sealed class RegisterEndpoint(SystemStore systemStore) : Endpoint<Registe
     {
         await AuthHttp.RevokePriorSessionAsync(HttpContext, systemStore, auth.Token, cancellationToken);
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
+        await SendVerificationAsync(auth.User, cancellationToken);
         return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status201Created);
     }
+
+    private async ValueTask SendVerificationAsync(UserInfo user, CancellationToken cancellationToken)
+    {
+        if (!emails.IsEnabled)
+        {
+            return;
+        }
+
+        var sent = await emails.SendVerificationAsync(user, cancellationToken);
+        switch (sent)
+        {
+            case AuthEmailQueued:
+                break;
+            case AuthEmailUnavailable unavailable:
+                LogVerificationFailed(logger, unavailable.Reason);
+                break;
+            case SystemStorageError failure:
+                LogVerificationFailed(logger, failure.Message);
+                break;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Verification email was not queued after registration: {Reason}")]
+    private static partial void LogVerificationFailed(ILogger logger, string reason);
 }

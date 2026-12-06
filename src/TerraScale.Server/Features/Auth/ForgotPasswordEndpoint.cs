@@ -1,0 +1,72 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth;
+
+public sealed partial class ForgotPasswordEndpoint(
+    AuthStore authStore,
+    AuthEmailService emails,
+    LocalRateLimiter limiter,
+    ILogger<ForgotPasswordEndpoint> logger) : Endpoint<ForgotPasswordRequest, IResult>
+{
+    public const int PerEmailLimitPerMinute = 3;
+    public const string AcceptedMessage = "If an account exists for that email, a password reset link has been sent.";
+
+    public override void Configure()
+    {
+        Post("/auth/forgot-password");
+        AllowAnonymous();
+        Tags("Auth");
+        Summary("Request password reset");
+        Description("Emails a single-use password reset link that expires after 1 hour to the account with this address and invalidates earlier unused links. Always returns 202 with the same body whether or not an account exists, so the response never reveals which addresses are registered. Rate limited per client and per email address.");
+        Produces<ForgotPasswordResponse>(StatusCodes.Status202Accepted);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(ForgotPasswordRequest request, CancellationToken cancellationToken)
+    {
+        AuthHttp.NoStore(HttpContext);
+        if (AccountRules.NormalizeEmail(request.Email) is { } email
+            && emails.IsEnabled
+            && limiter.Acquire($"forgot-email:{email}", PerEmailLimitPerMinute) is RateLimitAllowed)
+        {
+            await SendIfRegisteredAsync(email, cancellationToken);
+        }
+
+        return Results.Json(new ForgotPasswordResponse(true, AcceptedMessage), ServerJson.Options, statusCode: StatusCodes.Status202Accepted);
+    }
+
+    private async ValueTask SendIfRegisteredAsync(string email, CancellationToken cancellationToken)
+    {
+        var lookup = await authStore.FindUserByEmailAsync(email, cancellationToken);
+        switch (lookup)
+        {
+            case UserInfo user:
+                Report(await emails.SendPasswordResetAsync(user, cancellationToken));
+                break;
+            case UserNotFound:
+                break;
+            case SystemStorageError failure:
+                LogResetFailed(logger, failure.Message);
+                break;
+        }
+    }
+
+    private void Report(AuthEmailOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case AuthEmailQueued:
+                break;
+            case AuthEmailUnavailable unavailable:
+                LogResetFailed(logger, unavailable.Reason);
+                break;
+            case SystemStorageError failure:
+                LogResetFailed(logger, failure.Message);
+                break;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Password reset email was not queued: {Reason}")]
+    private static partial void LogResetFailed(ILogger logger, string reason);
+}

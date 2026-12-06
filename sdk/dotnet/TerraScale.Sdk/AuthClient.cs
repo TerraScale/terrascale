@@ -1,6 +1,6 @@
 namespace TerraScale.Sdk;
 
-public sealed class AuthClient
+public sealed partial class AuthClient
 {
     private const string NextQuery = "next";
 

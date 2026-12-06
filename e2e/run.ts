@@ -50,7 +50,7 @@ async function main(): Promise<number> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  console.log(`server  ${binary}\nruntime ${server.dotnetRoot ?? process.env["DOTNET_ROOT"] ?? "default"}\nurl     ${server.baseUrl}\ndata    ${server.dataDir}\ns3      ${server.s3Dir}\nphases  ${selected.join(", ")}`);
+  console.log(`server  ${binary}\nruntime ${server.dotnetRoot ?? process.env["DOTNET_ROOT"] ?? "default"}\nurl     ${server.baseUrl}\ndata    ${server.dataDir}\ns3      ${server.s3Dir}\nmail    ${server.mailDir}\nphases  ${selected.join(", ")}`);
   const started = Date.now();
   try {
     server.start();
@@ -60,7 +60,7 @@ async function main(): Promise<number> {
       console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
       return 1;
     }
-    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir);
+    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir);
     const runner = new Runner(server);
     for (const name of selected) {
       await runner.phase(name, (step) => phases[name](ctx, step));
@@ -77,7 +77,7 @@ async function main(): Promise<number> {
     return 0;
   } finally {
     await server.stop();
-    console.log(`server stopped, removed ${server.dataDir} and ${server.s3Dir}`);
+    console.log(`server stopped, removed ${server.dataDir}, ${server.s3Dir} and ${server.mailDir}`);
   }
 }
 

@@ -80,7 +80,7 @@ public sealed record RegisterRequest(string Email, string Password, string Name)
 
 public sealed record LoginRequest(string Email, string Password);
 
-public sealed record UserInfo(string Id, string Email, string Name, DateTimeOffset CreatedAt);
+public sealed record UserInfo(string Id, string Email, string Name, DateTimeOffset CreatedAt, bool EmailVerified = false);
 
 public sealed record AuthResponse(string Token, UserInfo User);
 
