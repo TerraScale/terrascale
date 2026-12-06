@@ -11,7 +11,7 @@
     </div>
     <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
         <summary class="btn btn-ghost btn-sm">Import JSON / NDJSON</summary>
-        <form action="@Model.ActionUrl("import")" method="post" class="stack-sm" id="@ExplorerView.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("import"))">
+        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@ExplorerView.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("import"))">
             <ExplorerStateFields State="@Model.State" />
             <label class="field">
                 <span class="field-label">Load a file</span>

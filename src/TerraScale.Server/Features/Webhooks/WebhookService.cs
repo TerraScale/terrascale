@@ -77,7 +77,8 @@ public sealed class WebhookService(
         string projectId,
         string webhookId,
         UpdateWebhookRequest? request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? updatedBy = null)
     {
         if (request is null)
         {
@@ -87,7 +88,7 @@ public sealed class WebhookService(
         var found = await FindAsync(projectId, webhookId, cancellationToken);
         return found switch
         {
-            WebhookRecord record => await ApplyUpdateAsync(record, request, cancellationToken),
+            WebhookRecord record => await ApplyUpdateAsync(record, request, updatedBy, cancellationToken),
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -264,6 +265,7 @@ public sealed class WebhookService(
     private async ValueTask<WebhookUpdateOutcome> ApplyUpdateAsync(
         WebhookRecord record,
         UpdateWebhookRequest request,
+        string? updatedBy,
         CancellationToken cancellationToken)
     {
         var changes = new Dictionary<string, object?>();
@@ -311,6 +313,11 @@ public sealed class WebhookService(
             if (invalidUrl is not null)
             {
                 return new WebhookInvalid(invalidUrl);
+            }
+
+            if (updatedBy is { Length: > 0 })
+            {
+                changes[CredentialAttribution.Field] = updatedBy;
             }
         }
 

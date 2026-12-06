@@ -64,16 +64,25 @@ public sealed partial class UpdateMeEndpoint(
             return;
         }
 
-        var synced = await stripe.UpdateCustomerAsync(customerId, info.Email, info.Name, cancellationToken);
-        switch (synced)
+        using var syncTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        syncTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
         {
-            case StripeCustomerReady:
-                break;
-            case StripeNotConfigured:
-                break;
-            case StripeApiFailure failure:
-                LogStripeSyncFailed(logger, failure.Message);
-                break;
+            var synced = await stripe.UpdateCustomerAsync(customerId, info.Email, info.Name, syncTimeout.Token);
+            switch (synced)
+            {
+                case StripeCustomerReady:
+                    break;
+                case StripeNotConfigured:
+                    break;
+                case StripeApiFailure failure:
+                    LogStripeSyncFailed(logger, failure.Message);
+                    break;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogStripeSyncFailed(logger, "Stripe customer sync timed out after 5 seconds.");
         }
     }
 

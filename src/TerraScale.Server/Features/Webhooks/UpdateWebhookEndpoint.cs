@@ -55,7 +55,8 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, We
         CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
-        var updated = await webhooks.UpdateAsync(projectId, webhookId, request, cancellationToken);
+        var updatedBy = await CredentialAttribution.ResolveAsync(auth, HttpContext, cancellationToken);
+        var updated = await webhooks.UpdateAsync(projectId, webhookId, request, cancellationToken, updatedBy);
         return updated switch
         {
             WebhookInfo info => await audit.RecordedAsync(

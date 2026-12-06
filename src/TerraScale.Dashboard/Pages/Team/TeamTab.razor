@@ -53,7 +53,7 @@
                                 <input type="hidden" name="userId" value="@member.UserId" />
                                 @if (!Model.IsSelf(member))
                                 {
-                                    <label class="checkbox-row"><input type="checkbox" name="revokeCreated" value="true" aria-label="@($"Revoke API keys and disable webhooks created by {member.Email}")" /> Revoke API keys &amp; disable webhooks created by this member</label>
+                                    <label class="checkbox-row"><input type="checkbox" name="revokeCreated" value="true" aria-label="@($"Revoke API keys and disable webhooks created or rotated by {member.Email}")" /> Revoke API keys &amp; disable webhooks created or rotated by this member</label>
                                 }
                                 <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
                             </form>

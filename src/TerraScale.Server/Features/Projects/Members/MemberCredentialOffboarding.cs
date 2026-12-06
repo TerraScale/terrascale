@@ -48,9 +48,16 @@ public sealed class MemberCredentialOffboarding(SystemStore systemStore, Webhook
             return clientFailure;
         }
 
+        var keyList = keys is IReadOnlyList<ApiKeyInfo> list ? list : [];
+        var actors = new HashSet<string>(StringComparer.Ordinal) { userId };
+        foreach (var key in keyList)
+        {
+            actors.Add($"{CredentialAttribution.ApiKeyPrefix}{key.Id}");
+        }
+
         return new MemberCredentials(
-            keys is IReadOnlyList<ApiKeyInfo> keyList ? keyList : [],
-            [.. (hooks is IReadOnlyList<WebhookRecord> hookList ? hookList : []).Where(hook => string.Equals(hook.CreatedBy, userId, StringComparison.Ordinal))],
+            keyList,
+            [.. (hooks is IReadOnlyList<WebhookRecord> hookList ? hookList : []).Where(hook => hook.CreatedBy is { Length: > 0 } actor && actors.Contains(actor))],
             clients is long count ? (int)Math.Min(count, int.MaxValue) : 0);
     }
 

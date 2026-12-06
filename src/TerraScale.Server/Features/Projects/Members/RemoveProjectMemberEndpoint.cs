@@ -67,15 +67,30 @@ public sealed class RemoveProjectMemberEndpoint(
 
     private async ValueTask<IResult> OffboardAsync(ProjectMembership member, bool leaving, bool revokeCreated, CancellationToken cancellationToken)
     {
-        var found = await offboarding.FindAsync(member.ProjectId, member.UserId, cancellationToken);
-        return found switch
+        var removed = await team.RemoveAsync(member, cancellationToken);
+        return removed switch
         {
-            MemberCredentials credentials => await RevokeThenDeleteAsync(member, leaving, revokeCreated, credentials, cancellationToken),
+            bool => await FinalizeCredentialsAsync(member, leaving, revokeCreated, cancellationToken),
+            SystemNotFound => ProjectTeamHttp.MemberNotFound(member.UserId),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
-    private async ValueTask<IResult> RevokeThenDeleteAsync(
+    private async ValueTask<IResult> FinalizeCredentialsAsync(
+        ProjectMembership member,
+        bool leaving,
+        bool revokeCreated,
+        CancellationToken cancellationToken)
+    {
+        var found = await offboarding.FindAsync(member.ProjectId, member.UserId, cancellationToken);
+        return found switch
+        {
+            MemberCredentials credentials => await MaybeRevokeAsync(member, leaving, revokeCreated, credentials, cancellationToken),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> MaybeRevokeAsync(
         ProjectMembership member,
         bool leaving,
         bool revokeCreated,
@@ -84,29 +99,13 @@ public sealed class RemoveProjectMemberEndpoint(
     {
         if (!revokeCreated)
         {
-            return await DeleteAsync(member, leaving, credentials.Counts, new MemberRevokedCredentials(0, 0), cancellationToken);
+            return await CompleteAsync(member, leaving, credentials.Counts, new MemberRevokedCredentials(0, 0));
         }
 
         var revoked = await offboarding.RevokeAsync(HttpContext, member.ProjectId, member.UserId, credentials, cancellationToken);
         return revoked switch
         {
-            MemberRevokedCredentials counts => await DeleteAsync(member, leaving, credentials.Counts, counts, cancellationToken),
-            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
-        };
-    }
-
-    private async ValueTask<IResult> DeleteAsync(
-        ProjectMembership member,
-        bool leaving,
-        MemberCreatedCredentials created,
-        MemberRevokedCredentials revoked,
-        CancellationToken cancellationToken)
-    {
-        var removed = await team.RemoveAsync(member, cancellationToken);
-        return removed switch
-        {
-            bool => await CompleteAsync(member, leaving, created, revoked),
-            SystemNotFound => ProjectTeamHttp.MemberNotFound(member.UserId),
+            MemberRevokedCredentials counts => await CompleteAsync(member, leaving, credentials.Counts, counts),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }

@@ -108,7 +108,7 @@ public sealed partial class StripeWebhookEndpoint(
         var processed = await billingStore.ProcessWebhookEventAsync(stripeEvent, cancellationToken);
         return processed switch
         {
-            WebhookApplied applied => await AppliedAsync(applied, cancellationToken),
+            WebhookApplied applied => await AppliedAsync(applied),
             WebhookAlreadyProcessed duplicate => Results.Json(
                 new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true),
                 ServerJson.Options),
@@ -117,12 +117,12 @@ public sealed partial class StripeWebhookEndpoint(
         };
     }
 
-    private async ValueTask<IResult> AppliedAsync(WebhookApplied applied, CancellationToken cancellationToken)
+    private async ValueTask<IResult> AppliedAsync(WebhookApplied applied)
     {
         if (applied.Transition is { } transition)
         {
             events.Publish(new BillingUpdatedEvent(transition.UserId, transition.NewPlanSlug, transition.NewStatus, timeProvider.GetUtcNow()));
-            await NotifyAsync(transition, cancellationToken);
+            await NotifyAsync(transition, CancellationToken.None);
         }
 
         return Results.Json(new WebhookReceiptResponse(true, applied.EventId, applied.EventType, Duplicate: false), ServerJson.Options);

@@ -26,7 +26,9 @@ public sealed class MeSummaryEndpoint(
     SystemStore systemStore,
     ProjectTeamStore team) : EndpointWithoutRequest<IResult>
 {
-    private sealed record SummaryParts(UserInfo User, bool MfaEnabled, IReadOnlyList<string> LinkedProviders, SubscriptionInfo Subscription);
+    private sealed record SummarySubscription(string PlanSlug, string PlanName, string Status, bool CancelAtPeriodEnd, DateTimeOffset? CurrentPeriodEnd);
+
+    private sealed record SummaryParts(UserInfo User, bool MfaEnabled, IReadOnlyList<string> LinkedProviders, SummarySubscription Subscription);
 
     public override void Configure()
     {
@@ -84,11 +86,15 @@ public sealed class MeSummaryEndpoint(
         IReadOnlyList<string> providers,
         CancellationToken cancellationToken)
     {
-        var subscription = await billingStore.GetOrCreateSubscriptionAsync(user.Id, cancellationToken);
+        var subscription = await billingStore.GetSubscriptionAsync(user.Id, cancellationToken);
         return subscription switch
         {
-            SubscriptionInfo info => await LoadProjectsAsync(new SummaryParts(user, mfaEnabled, providers, info), cancellationToken),
-            BillingNotFound => AccountAccess.UserGone(),
+            SubscriptionInfo info => await LoadProjectsAsync(
+                new SummaryParts(user, mfaEnabled, providers, new SummarySubscription(info.PlanSlug, info.PlanName, info.Status, info.CancelAtPeriodEnd, info.CurrentPeriodEnd)),
+                cancellationToken),
+            BillingNotFound => await LoadProjectsAsync(
+                new SummaryParts(user, mfaEnabled, providers, new SummarySubscription("free", "Free", "active", false, null)),
+                cancellationToken),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
