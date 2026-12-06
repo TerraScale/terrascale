@@ -11,6 +11,8 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Post("/projects");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Create project");
+        Description("Creates a project owned by the signed-in user. Requires a user session.");
         Produces<ProjectInfo>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

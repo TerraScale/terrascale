@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
@@ -11,23 +11,25 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
         Alias("/databases");
         AuthenticateInHandler();
         Tags("Databases");
+        Summary("List databases");
+        Description("Lists the project's databases with limit/cursor paging. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<DatabaseListResponse>(StatusCodes.Status200OK);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(PageQuery request, CancellationToken cancellationToken)
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ListAsync(granted.Project.Id, cancellationToken),
+            AuthorizedProjectAccess granted => await ListAsync(granted.Project.Id, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string projectId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListAsync(string projectId, PageQuery query, CancellationToken cancellationToken)
     {
-        var parsed = CursorPagination.Parse(HttpContext.Request);
+        var parsed = CursorPagination.Parse(query);
         return parsed switch
         {
             PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),

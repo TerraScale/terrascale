@@ -18,6 +18,8 @@ public sealed class OpenIdConfigurationEndpoint(ServerConfig config) : EndpointW
         Get("/.well-known/openid-configuration");
         AllowAnonymous();
         Tags("OAuth");
+        Summary("Get OpenID configuration");
+        Description("OpenID Connect discovery document listing issuer, endpoints, scopes and supported grants. No authentication.");
         Produces<OpenIdConfigurationResponse>(StatusCodes.Status200OK);
     }
 

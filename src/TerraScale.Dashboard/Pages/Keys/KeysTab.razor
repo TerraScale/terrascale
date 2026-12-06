@@ -8,7 +8,7 @@
 
     <section class="card stack" id="keys-api">
         <SectionHeader Title="API keys" Kicker="Project access" Subtitle="Keys authenticate the SDKs and REST API as this project. The secret is shown once when created." />
-        <form class="stack" id="@KeysView.ApiKeyFormId" method="post" action="@Model.CreateApiKeyUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateApiKeyUrl)">
+        <form class="stack" id="@KeysView.ApiKeyFormId" method="post" action="@Model.CreateApiKeyUrl" data-indicator="@Model.Busy("create-key")" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateApiKeyUrl)">
             <div class="form-grid-3">
                 <div class="field">
                     <label class="field-label" for="keys-api-name">Key name</label>
@@ -34,9 +34,13 @@
                     </select>
                 </div>
             </div>
-            <div><button type="submit" class="btn btn-primary">Create API key</button></div>
+            <div><SubmitButton Busy="@Model.Busy("create-key")">Create API key</SubmitButton></div>
         </form>
         <ErrorBanner Error="@Model.ApiKeysError" />
+        @if (Model.ApiKeys.Count > 0)
+        {
+            <TableFilter Signal="@KeysFilter" TableId="keys-api-table" Placeholder="Filter keys by name, prefix or scope…" Label="Filter API keys" />
+        }
         <DataTable TItem="ApiKeyInfo" Items="@Model.ApiKeys" Id="keys-api-table" Caption="API keys" EmptyTitle="No API keys yet" EmptyMessage="Create a key to call TerraScale from your servers.">
             <Header>
                 <th>Name</th>
@@ -48,7 +52,7 @@
                 <th class="sr-only">Actions</th>
             </Header>
             <Row Context="key">
-                <tr data-key-id="@key.Id">
+                <tr data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysView.ScopesText(key))" data-show="@KeysFilterShow">
                     <td><strong>@key.Name</strong></td>
                     <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{key.Prefix}…")" /></td>
                     <td class="mono muted">@KeysView.ScopesText(key)</td>
@@ -57,13 +61,13 @@
                     <td class="muted">@DashboardFormat.Date(key.CreatedAt)</td>
                     <td>
                         <div class="row">
-                            <form method="post" action="@Model.RotateApiKeyUrl" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"Rotate API key '{key.Name}'? The current secret stops working immediately.")">
+                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{key.Name}' and the current secret stops working immediately.", "Rotate this API key?", "Rotate key", danger: false)">
                                 <input type="hidden" name="keyId" value="@key.Id" />
-                                <button type="submit" class="btn btn-ghost btn-sm">Rotate</button>
+                                <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Class="btn btn-ghost btn-sm">Rotate</SubmitButton>
                             </form>
-                            <form method="post" action="@Model.RevokeApiKeyUrl" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Revoke API key '{key.Name}'? Clients using it stop working immediately.")">
+                            <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{key.Name}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
                                 <input type="hidden" name="keyId" value="@key.Id" />
-                                <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                                <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
                             </form>
                         </div>
                     </td>
@@ -74,7 +78,7 @@
 
     <section class="card stack" id="keys-oauth">
         <SectionHeader Title="OAuth applications" Kicker="Sign in with TerraScale" Subtitle="Clients live in the TerraScale auth store and work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
-        <form class="stack" id="@KeysView.OAuthFormId" method="post" action="@Model.CreateOAuthUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateOAuthUrl)">
+        <form class="stack" id="@KeysView.OAuthFormId" method="post" action="@Model.CreateOAuthUrl" data-indicator="@Model.Busy("create-oauth")" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateOAuthUrl)">
             <div class="form-grid-2">
                 <div class="field">
                     <label class="field-label" for="keys-oauth-name">Application name</label>
@@ -101,7 +105,7 @@
                 </div>
             </div>
             <div class="row">
-                <button type="submit" class="btn btn-primary">Create OAuth application</button>
+                <SubmitButton Busy="@Model.Busy("create-oauth")">Create OAuth application</SubmitButton>
             </div>
         </form>
         <ErrorBanner Error="@Model.OAuthError" />
@@ -122,7 +126,7 @@
                             <strong>@client.Name</strong>
                             <details class="inline-edit" data-preserve-attr="open">
                                 <summary class="btn btn-ghost btn-sm">Edit</summary>
-                                <form class="stack-sm" method="post" action="@Model.UpdateOAuthUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateOAuthUrl)">
+                                <form class="stack-sm" method="post" action="@Model.UpdateOAuthUrl" data-indicator="@Model.Busy("update-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateOAuthUrl)">
                                     <input type="hidden" name="clientId" value="@client.ClientId" />
                                     <label class="field">
                                         <span class="field-label">Application name</span>
@@ -132,7 +136,7 @@
                                         <span class="field-label">Redirect URIs</span>
                                         <textarea class="textarea mono" name="redirectUris" rows="3" required>@string.Join("\n", client.RedirectUris)</textarea>
                                     </label>
-                                    <div><button type="submit" class="btn btn-primary btn-sm">Save changes</button></div>
+                                    <div><SubmitButton Busy="@Model.Busy("update-oauth", client.ClientId)" Class="btn btn-primary btn-sm">Save changes</SubmitButton></div>
                                 </form>
                             </details>
                         </div>
@@ -153,14 +157,14 @@
                         <div class="row">
                             @if (!client.IsPublic)
                             {
-                                <form method="post" action="@Model.RotateOAuthUrl" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateOAuthUrl, $"Rotate the client secret for '{client.Name}'? The current secret stops working immediately.")">
+                                <form method="post" action="@Model.RotateOAuthUrl" data-indicator="@Model.Busy("rotate-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateOAuthUrl, $"A new client secret is issued for '{client.Name}' and the current secret stops working immediately.", "Rotate the client secret?", "Rotate secret", danger: false)">
                                     <input type="hidden" name="clientId" value="@client.ClientId" />
-                                    <button type="submit" class="btn btn-ghost btn-sm">Rotate secret</button>
+                                    <SubmitButton Busy="@Model.Busy("rotate-oauth", client.ClientId)" Class="btn btn-ghost btn-sm">Rotate secret</SubmitButton>
                                 </form>
                             }
-                            <form method="post" action="@Model.DeleteOAuthUrl" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteOAuthUrl, $"Delete OAuth application '{client.Name}'? Its tokens stop working.")">
+                            <form method="post" action="@Model.DeleteOAuthUrl" data-indicator="@Model.Busy("delete-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteOAuthUrl, $"'{client.Name}' is deleted and every token it issued stops working.", "Delete this OAuth application?", "Delete application")">
                                 <input type="hidden" name="clientId" value="@client.ClientId" />
-                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                <SubmitButton Busy="@Model.Busy("delete-oauth", client.ClientId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete OAuth application {client.Name}")">Delete</SubmitButton>
                             </form>
                         </div>
                     </td>
@@ -172,6 +176,10 @@
 
 @code {
     private static readonly string[] Scopes = ["openid", "profile", "email", "offline_access"];
+
+    private const string KeysFilter = "_keysFilter";
+
+    private static readonly string KeysFilterShow = DashboardFilter.Show(KeysFilter);
 
     [Parameter, EditorRequired]
     public KeysTabModel Model { get; set; } = default!;

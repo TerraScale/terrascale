@@ -11,6 +11,8 @@ public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, SystemStore syst
         Delete("/projects/{projectId}/oauth/clients/{clientId}");
         AuthenticateInHandler();
         Tags("OAuth");
+        Summary("Delete OAuth client");
+        Description("Deletes a project's OAuth client; its tokens stop working. Requires the project owner's user session; API keys are rejected.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

@@ -17,8 +17,11 @@ public sealed class GetWebhookEndpoint(RequestAuth auth, WebhookService? webhook
     public override void Configure()
     {
         Get("/projects/{projectId}/webhooks/{webhookId}");
+        Alias("/webhooks/{webhookId}");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Get webhook");
+        Description("Returns a webhook's URL, events and status. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<GetWebhookResult> HandleAsync(CancellationToken cancellationToken)

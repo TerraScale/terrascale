@@ -10,6 +10,8 @@ public sealed class JwksEndpoint(OidcKeyService keys) : EndpointWithoutRequest<I
         Get("/.well-known/jwks.json");
         AllowAnonymous();
         Tags("OAuth");
+        Summary("Get JSON Web Key Set");
+        Description("Publishes the public keys that verify TerraScale-issued OIDC ID tokens. No authentication.");
         Produces<JwksResponse>(StatusCodes.Status200OK);
     }
 

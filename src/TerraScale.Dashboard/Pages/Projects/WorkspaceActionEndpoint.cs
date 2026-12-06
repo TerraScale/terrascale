@@ -52,10 +52,16 @@ public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes) : Endpoint
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
         var view = WorkspaceView.FromRequest(HttpContext, TabKey);
+        var query = HttpContext.Request.Query;
         return scopes.RespondAsync(
             HttpContext,
             TabKey,
-            scope => ValueTask.FromResult(DatastarResults.Stream((writer, ct) => RenderAsync(writer, scope, view, ct))),
+            scope => ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
+            {
+                await RenderAsync(writer, scope, view, ct);
+                await DashboardResponses.RepointStreamAsync(writer, DashboardTabs.StreamUrl(TabKey, scope.ProjectId, query), ct);
+                await DashboardResponses.TabLoadedAsync(writer, ct);
+            })),
             cancellationToken);
     }
 

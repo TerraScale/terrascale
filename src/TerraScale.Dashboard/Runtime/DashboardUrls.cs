@@ -7,6 +7,7 @@ public static class DashboardUrls
     public const string Register = "/register";
     public const string Logout = "/logout";
     public const string ApiDocs = "/api/docs";
+    public const string OpenApi = "/openapi/terrascale.json";
 
     public static string SafeNext(string? raw, string fallback = AppHome) =>
         raw is { Length: > 0 and <= 2048 }
@@ -20,6 +21,19 @@ public static class DashboardUrls
 
     private static ReadOnlySpan<char> PathOf(string raw) =>
         raw.AsSpan(0, raw.AsSpan().IndexOfAny('?', '#') is var end and >= 0 ? end : raw.Length);
+
+    public static string Append(string url, string name, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (value is not { Length: > 0 })
+        {
+            return url;
+        }
+
+        var separator = url.Contains('?', StringComparison.Ordinal) ? '&' : '?';
+        return $"{url}{separator}{Uri.EscapeDataString(name)}={Uri.EscapeDataString(value)}";
+    }
 
     public static string WithNext(string path, string next) =>
         string.Equals(next, AppHome, StringComparison.Ordinal) ? path : $"{path}?next={Uri.EscapeDataString(next)}";

@@ -10,6 +10,8 @@ public sealed class HealthEndpoint(ServerConfig config) : EndpointWithoutRequest
         Get("/health");
         AllowAnonymous();
         Tags("Health");
+        Summary("Health check");
+        Description("Liveness probe reporting status, region and node. No authentication.");
     }
 
     public override ValueTask<HealthResponse> HandleAsync(CancellationToken cancellationToken)

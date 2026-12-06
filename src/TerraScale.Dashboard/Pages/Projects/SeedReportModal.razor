@@ -12,7 +12,7 @@
             }
         </div>
         <div class="modal-footer">
-            <a class="btn btn-secondary btn-sm" href="@ExplorerUrl">Open orders with customer included</a>
+            <a class="btn btn-secondary btn-sm" href="@ExplorerUrl" data-on:click="@($"{DashboardNav.Page}; evt.defaultPrevented && el.closest('.modal-backdrop').remove()")">Open orders with customer included</a>
             <button type="button" class="btn btn-primary btn-sm" data-on:click="el.closest('.modal-backdrop').remove()">Close</button>
         </div>
     </div>

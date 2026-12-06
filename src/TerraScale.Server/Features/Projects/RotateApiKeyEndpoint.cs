@@ -10,6 +10,8 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         Post("/projects/{projectId}/keys/{keyId}/rotate");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Rotate API key");
+        Description("Replaces an API key's secret, keeping its scopes, and returns the new secret once. Requires the project owner's user session; API keys are rejected.");
         Produces<CreatedApiKeyResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Reflection;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.OpenApi;
@@ -10,61 +9,6 @@ using Microsoft.OpenApi;
 using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Endpoints;
-
-public sealed class EndpointOptions
-{
-    public string Title { get; set; } = "TerraScale API";
-
-    public string Version { get; set; } = "terrascale";
-
-    public string OpenApiRoute { get; set; } = "/openapi/{documentName}.json";
-
-    public string ScalarRoute { get; set; } = "/api/docs";
-
-    public bool DocsEnabled { get; set; } = DocsEnabledFromEnvironment();
-
-    public static bool DocsEnabledFromEnvironment() =>
-        Environment.GetEnvironmentVariable("TS_DOCS_ENABLED")?.Trim() is not { } raw
-        || !(raw.Equals("false", StringComparison.OrdinalIgnoreCase)
-            || raw.Equals("0", StringComparison.Ordinal)
-            || raw.Equals("no", StringComparison.OrdinalIgnoreCase)
-            || raw.Equals("off", StringComparison.OrdinalIgnoreCase));
-
-    internal EndpointResponseRegistry Responses { get; } = new();
-
-    public EndpointOptions MapResponse<TCase>(
-        Func<HttpContext, TCase, IResult> map,
-        int statusCode,
-        Type? bodyType = null,
-        string? contentType = null)
-    {
-        Responses.Map(map, statusCode, bodyType, contentType);
-        return this;
-    }
-
-    public EndpointOptions MapResponse<TCase>(
-        Func<TCase, IResult> map,
-        int statusCode,
-        Type? bodyType = null,
-        string? contentType = null)
-    {
-        Responses.Map(map, statusCode, bodyType, contentType);
-        return this;
-    }
-
-    public EndpointOptions MapResponse<TCase>()
-        where TCase : IEndpointResponse<TCase>
-    {
-        Responses.Map<TCase>();
-        return this;
-    }
-
-    public EndpointOptions RegisterTerraScaleStandardResponses()
-    {
-        Responses.RegisterTerraScaleStandardResponses();
-        return this;
-    }
-}
 
 internal static class RequestBinderMethods
 {
@@ -153,16 +97,13 @@ public static class EndpointServiceCollectionExtensions
             }
 
             docs.MapOpenApi(options.OpenApiRoute);
-            docs.MapScalarApiReference(options.ScalarRoute, scalar =>
+            if (options.OpenApiAliasRoute is { } alias)
             {
-                scalar
-                    .WithTitle(options.Title)
-                    .DisableDefaultFonts()
-                    .DisableTelemetry()
-                    .DisableAgent()
-                    .WithOpenApiRoutePattern(options.OpenApiRoute)
-                    .AddDocument(options.Version, options.Title, options.OpenApiRoute, isDefault: true);
-            });
+                docs.MapGet(alias, TerraScaleOpenApi.WriteAliasAsync).ExcludeFromDescription();
+            }
+
+            docs.MapScalarApiReference(options.ScalarRoute, scalar => TerraScaleOpenApi.ConfigureScalar(scalar, options))
+                .ExcludeFromDescription();
             return docs;
         }
     }
@@ -192,53 +133,39 @@ public static class EndpointServiceCollectionExtensions
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(options.Title);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.Version);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.ApiVersion);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.OpenApiRoute);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.ScalarRoute);
+        if (options.OpenApiAliasRoute is { } alias && !alias.StartsWith('/'))
+        {
+            throw new ArgumentException("The OpenAPI alias route must start with '/'.", nameof(options));
+        }
+
+        if (options.ServerUrl is { } server && !server.StartsWith('/') && !Uri.TryCreate(server, UriKind.Absolute, out _))
+        {
+            throw new ArgumentException("The OpenAPI server URL must be absolute or start with '/'.", nameof(options));
+        }
     }
 
-    private static void AddOpenApi(IServiceCollection services, EndpointOptions options)
-    {
-        services.AddOpenApi(options.Version, openApi => openApi
-            .AddDocumentTransformer((document, _, _) =>
-            {
-                document.Info.Title = options.Title;
-                document.Info.Version = options.Version;
-                return Task.CompletedTask;
-            })
-            .AddOperationTransformer(AddRequestParametersAsync)
-            .AddOperationTransformer((operation, context, _) =>
-            {
-                if (operation.Responses is null)
+    private static void AddOpenApi(IServiceCollection services, EndpointOptions options) =>
+        services.AddOpenApi(options.Version, openApi =>
+        {
+            openApi.OpenApiVersion = OpenApiSpecVersion.OpenApi3_1;
+            var defaultInclude = openApi.ShouldInclude;
+            openApi.ShouldInclude = description => defaultInclude(description) && OpenApiInclusion.Allows(description, options);
+            openApi
+                .AddOperationTransformer(AddRequestParametersAsync)
+                .AddOperationTransformer((operation, context, _) =>
                 {
+                    OpenApiOperationConventions.Apply(operation, context);
                     return Task.CompletedTask;
-                }
-
-                foreach (var response in operation.Responses.Values.OfType<OpenApiResponse>())
+                })
+                .AddDocumentTransformer((document, _, _) =>
                 {
-                    response.Headers ??= new Dictionary<string, IOpenApiHeader>(StringComparer.Ordinal);
-                    response.Headers[RequestIdentity.Header] = new OpenApiHeader
-                    {
-                        Description = "Customer request correlation ULID; retained across authenticated first-party hops. Request logs are tenant-scoped and best effort.",
-                        Schema = new OpenApiSchema { Type = JsonSchemaType.String, MinLength = 26, MaxLength = 26 },
-                    };
-                }
-
-                foreach (var header in context.Description.ActionDescriptor.EndpointMetadata.OfType<ResponseHeaderMetadata>())
-                {
-                    if (operation.Responses.TryGetValue(header.StatusCode.ToString(CultureInfo.InvariantCulture), out var declared) && declared is OpenApiResponse response)
-                    {
-                        (response.Headers ??= new Dictionary<string, IOpenApiHeader>(StringComparer.Ordinal))[header.Name] = new OpenApiHeader
-                        {
-                            Description = header.Description,
-                            Required = true,
-                            Schema = new OpenApiSchema { Type = header.Type },
-                        };
-                    }
-                }
-
-                return Task.CompletedTask;
-            }));
-    }
+                    TerraScaleOpenApi.Finish(document, options);
+                    return Task.CompletedTask;
+                });
+        });
 
     private static async Task AddRequestParametersAsync(
         OpenApiOperation operation,

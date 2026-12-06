@@ -11,6 +11,8 @@ public sealed class UpdateOAuthClientEndpoint(RequestAuth auth, SystemStore syst
         Patch("/projects/{projectId}/oauth/clients/{clientId}");
         AuthenticateInHandler();
         Tags("OAuth");
+        Summary("Update OAuth client");
+        Description("Updates a project's OAuth client name or redirect URIs. Requires the project owner's user session; API keys are rejected.");
         Produces<OAuthClientInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

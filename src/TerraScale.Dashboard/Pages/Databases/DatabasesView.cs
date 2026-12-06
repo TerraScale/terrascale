@@ -42,6 +42,11 @@ public sealed record DatabasesModel(
 
     public string SelectUrl(string database) => DatabasesView.SelectUrl(ProjectId, database);
 
+    public string FragmentUrl(string database) => DatabasesView.FragmentUrl(ProjectId, database);
+
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([DatabasesView.Key, ProjectId, action, .. keys]);
+
     public string ExplorerUrl(string database, string? collection) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl("explorer", ProjectId), ("db", database), ("col", collection));
 
@@ -62,6 +67,9 @@ public static class DatabasesView
 
     public static string SelectUrl(string projectId, string database) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database));
+
+    public static string FragmentUrl(string projectId, string database) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseField, database));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,

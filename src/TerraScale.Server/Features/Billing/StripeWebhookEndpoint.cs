@@ -21,6 +21,7 @@ public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapt
         Post("/billing/webhook");
         AllowAnonymous();
         Tags("Billing");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces<WebhookReceiptResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);

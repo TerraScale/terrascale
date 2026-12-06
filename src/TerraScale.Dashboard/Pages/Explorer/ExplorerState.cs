@@ -74,6 +74,10 @@ public sealed record ExplorerState(
 
     public bool IsSearch => Search.Length > 0;
 
+    public bool IsNullOp => FilterOp is "isNull" or "isNotNull";
+
+    public bool IsFirstPage => Offset == 0;
+
     public static ExplorerState From(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
@@ -95,9 +99,23 @@ public sealed record ExplorerState(
 
     public ExplorerState For(string database, string collection) => this with { Database = database, Collection = collection };
 
-    public string PageUrl(string projectId) =>
+    public string PageUrl(string projectId) => Url(DashboardTabs.PageUrl(ExplorerView.Key, projectId));
+
+    public string FragmentUrl(string projectId) => Url(DashboardTabs.FragmentUrl(ExplorerView.Key, projectId));
+
+    public string StreamUrl(string projectId) => Url(DashboardTabs.StreamUrl(ExplorerView.Key, projectId));
+
+    public string LiveQueryUrl(string projectId) =>
+        (this with { Offset = 0 }).Url(WorkspaceExpressions.WithQuery(ExplorerView.LiveQueryRoute, (DashboardTabScopes.ProjectQuery, projectId)));
+
+    public string FragmentAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).FragmentUrl(projectId);
+
+    public static ExplorerState Initial(string database, string collection) =>
+        new(database, collection, string.Empty, [], DefaultSort, DefaultLimit, 0, string.Empty, "eq", string.Empty);
+
+    private string Url(string baseUrl) =>
         WorkspaceExpressions.WithQuery(
-            DashboardTabs.PageUrl(ExplorerView.Key, projectId),
+            baseUrl,
             ("db", Database),
             ("col", Collection),
             ("q", Search),

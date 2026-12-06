@@ -10,6 +10,8 @@ public sealed class RegisterEndpoint(SystemStore systemStore) : Endpoint<Registe
         Post("/auth/register");
         AllowAnonymous();
         Tags("Auth");
+        Summary("Register account");
+        Description("Creates a user account and returns a session token, also set as the ts_session cookie. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status409Conflict);

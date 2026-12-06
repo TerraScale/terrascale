@@ -7,14 +7,14 @@
         <div class="row">
             @if (DatabasesModel.CanHydrate(Detail.Storage))
             {
-                <form action="@Model.ActionUrl("hydrate")" method="post" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("hydrate"))">
+                <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@Model.Busy("hydrate", Detail.Name)" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("hydrate"))">
                     <input type="hidden" name="db" value="@Detail.Name" />
-                    <button type="submit" class="btn btn-primary btn-sm">Hydrate now</button>
+                    <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
                 </form>
             }
-            <form action="@Model.ActionUrl("evict")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("evict"), $"Evict {Detail.Name} to S3 cold storage?")">
+            <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("evict"), $"'{Detail.Name}' is snapshotted, Zstd-compressed to S3 and removed from local disk. The next read rehydrates it automatically.", "Evict to cold storage?", "Evict to S3", danger: false)">
                 <input type="hidden" name="db" value="@Detail.Name" />
-                <button type="submit" class="btn btn-secondary btn-sm" disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" title="@EvictHint">Evict to S3</button>
+                <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@EvictHint">Evict to S3</SubmitButton>
             </form>
         </div>
     </div>
@@ -61,11 +61,11 @@
                     <span class="muted">@collection.Fields.Count fields · @collection.Relations.Count relations · @collection.Indexes.Count indexes</span>
                 </div>
                 <div class="row">
-                    <a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)">Explore</a>
-                    <form action="@Model.ActionUrl("collections/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("collections/drop"), $"Drop collection {collection.Name} and its documents?")">
+                    <a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">Explore</a>
+                    <form action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, collection.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("collections/drop"), $"Collection '{collection.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <input type="hidden" name="collection" value="@collection.Name" />
-                        <button type="submit" class="btn btn-danger btn-sm">Drop</button>
+                        <SubmitButton Busy="@Model.Busy("drop-collection", Detail.Name, collection.Name)" Class="btn btn-danger btn-sm">Drop</SubmitButton>
                     </form>
                 </div>
             </div>
@@ -82,11 +82,11 @@
                                     <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@field.Type.ToString()" /></td>
                                     <td>@StorageText.Constraints(field)</td>
                                     <td>
-                                        <form action="@Model.ActionUrl("fields/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("fields/drop"), $"Drop field {collection.Name}.{field.Name}? Existing values are removed from every document.")">
+                                        <form action="@Model.ActionUrl("fields/drop")" method="post" data-indicator="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("fields/drop"), $"Field '{collection.Name}.{field.Name}' is removed from the schema and its values are deleted from every document.", "Drop this field?", "Drop field")">
                                             <input type="hidden" name="db" value="@Detail.Name" />
                                             <input type="hidden" name="collection" value="@collection.Name" />
                                             <input type="hidden" name="field" value="@field.Name" />
-                                            <button type="submit" class="btn btn-ghost btn-sm">Drop field</button>
+                                            <SubmitButton Busy="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" Class="btn btn-ghost btn-sm">Drop field</SubmitButton>
                                         </form>
                                     </td>
                                 </tr>
@@ -102,11 +102,11 @@
                         <Badge Tone="@DashboardTones.Accent" Text="relation" />
                         <span class="mono">@relation.Name: @collection.Name.@relation.LocalField → @relation.TargetCollection.@relation.TargetField @(relation.Many ? "(many)" : "(one)")</span>
                     </span>
-                    <form action="@Model.ActionUrl("relations/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("relations/drop"), $"Drop relation {collection.Name}.{relation.Name}?")">
+                    <form action="@Model.ActionUrl("relations/drop")" method="post" data-indicator="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("relations/drop"), $"Relation '{collection.Name}.{relation.Name}' is removed. Queries can no longer include it.", "Drop this relation?", "Drop relation")">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <input type="hidden" name="collection" value="@collection.Name" />
                         <input type="hidden" name="relation" value="@relation.Name" />
-                        <button type="submit" class="btn btn-ghost btn-sm">Drop relation</button>
+                        <SubmitButton Busy="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" Class="btn btn-ghost btn-sm">Drop relation</SubmitButton>
                     </form>
                 </div>
             }
@@ -117,11 +117,11 @@
                         <Badge Tone="@(index.Unique ? DashboardTones.Warn : DashboardTones.Info)" Text="@(index.Unique ? "unique index" : "index")" />
                         <span class="mono">@index.Name (@string.Join(", ", index.Fields))</span>
                     </span>
-                    <form action="@Model.ActionUrl("indexes/drop")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("indexes/drop"), $"Drop index {index.Name}?")">
+                    <form action="@Model.ActionUrl("indexes/drop")" method="post" data-indicator="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("indexes/drop"), $"Index '{index.Name}' on '{collection.Name}' is dropped. Queries that relied on it may slow down.", "Drop this index?", "Drop index")">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <input type="hidden" name="collection" value="@collection.Name" />
                         <input type="hidden" name="index" value="@index.Name" />
-                        <button type="submit" class="btn btn-ghost btn-sm">Drop index</button>
+                        <SubmitButton Busy="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" Class="btn btn-ghost btn-sm">Drop index</SubmitButton>
                     </form>
                 </div>
             }

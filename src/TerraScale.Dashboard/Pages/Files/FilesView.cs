@@ -21,6 +21,11 @@ public sealed record FilesModel(
 
     public string SelectUrl(string bucket) => FilesView.SelectUrl(ProjectId, bucket);
 
+    public string FragmentUrl(string bucket) => FilesView.FragmentUrl(ProjectId, bucket);
+
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([FilesView.Key, ProjectId, action, .. keys]);
+
     public string DownloadUrl(string bucket, string key) =>
         $"/projects/{Uri.EscapeDataString(ProjectId)}/buckets/{Uri.EscapeDataString(bucket)}/objects/{WorkspaceExpressions.PathSegments(key)}";
 }
@@ -42,6 +47,9 @@ public static class FilesView
 
     public static string SelectUrl(string projectId, string bucket) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (BucketField, bucket));
+
+    public static string FragmentUrl(string projectId, string bucket) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (BucketField, bucket));
 
     public static async ValueTask RenderAsync(
         DatastarWriter writer,

@@ -10,6 +10,8 @@ public sealed class LogoutEndpoint(SystemStore systemStore) : EndpointWithoutReq
         Post("/auth/logout");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("Log out");
+        Description("Revokes the current session token or cookie and clears the session cookie.");
         Produces<LogoutResponse>(StatusCodes.Status200OK);
     }
 

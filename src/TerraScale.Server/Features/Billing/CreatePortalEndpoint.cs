@@ -11,6 +11,8 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
         Post("/billing/portal");
         AuthenticateInHandler();
         Tags("Billing");
+        Summary("Create billing portal session");
+        Description("Returns a Stripe customer portal URL for managing the subscription. Requires a user session.");
         Produces<PortalSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

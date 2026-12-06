@@ -1,10 +1,16 @@
+using System.ComponentModel;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed record ListObjectsRequest(
+    [property: Description("Only list object keys that start with this prefix, e.g. invoices/2026/.")] string? Prefix = null,
+    [property: Description(CursorPagination.LimitDescription)] int? Limit = null,
+    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null);
+
+public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<ListObjectsRequest, IResult>
 {
     public override void Configure()
     {
@@ -12,11 +18,13 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStor
         Alias("/buckets/{bucket}/objects");
         AuthenticateInHandler();
         Tags("Files");
+        Summary("List objects");
+        Description("Lists objects in a bucket, optionally under a key prefix, with limit/cursor paging. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ObjectListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(ListObjectsRequest request, CancellationToken cancellationToken)
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
@@ -24,20 +32,14 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStor
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ValidateAsync(granted.Project.Id, bucketName, cancellationToken),
+            AuthorizedProjectAccess granted => await ValidateAsync(granted.Project.Id, bucketName, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ValidateAsync(string projectId, string bucketName, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ValidateAsync(string projectId, string bucketName, ListObjectsRequest query, CancellationToken cancellationToken)
     {
-        var query = HttpContext.Request.Query;
-        if (query["prefix"].Count > 1)
-        {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "prefix may be given at most once.");
-        }
-
-        var prefix = ObjectKeys.ValidatePrefix(query["prefix"].ToString());
-        var page = CursorPagination.Parse(HttpContext.Request);
+        var prefix = ObjectKeys.ValidatePrefix(query.Prefix);
+        var page = CursorPagination.Parse(query.Limit, query.Cursor);
         return (prefix, page) switch
         {
             (InvalidObjectKey invalid, _) => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),

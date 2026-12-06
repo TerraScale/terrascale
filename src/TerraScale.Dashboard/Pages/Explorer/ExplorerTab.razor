@@ -4,7 +4,7 @@
     <div class="grid-4">
         <StatCard Label="Database" Value="@(Model.State.Database.Length > 0 ? Model.State.Database : "None")" Subtitle="@($"{Model.Databases.Count} in project")" Tone="@DashboardTones.Accent" Id="explorer-db" />
         <StatCard Label="Collection" Value="@(Model.Definition?.Name ?? "None")" Subtitle="@(Model.Definition is { } shown ? StorageText.ModeLabel(shown.Mode) : "Create one in Databases")" Tone="@(Model.Definition is { } toned ? StorageText.ModeTone(toned.Mode) : DashboardTones.Muted)" Id="explorer-col" />
-        <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" Subtitle="@PageSummary" Tone="@DashboardTones.Info" Id="explorer-total" />
+        <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" ValueExpression="@(Model.IsLive ? TotalExpression : null)" Subtitle="@PageSummary" Tone="@DashboardTones.Info" Id="explorer-total" />
         <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
     </div>
     <section class="card stack-sm" id="explorer-selectors">
@@ -12,25 +12,25 @@
             <span class="field-label">Databases</span>
             @foreach (var database in Model.Databases)
             {
-                <a class="@Chip(database.Name == Model.State.Database)" href="@SelectUrl(database.Name, string.Empty)" data-db="@database.Name">@database.Name</a>
+                <a class="@Chip(database.Name == Model.State.Database)" href="@SelectUrl(database.Name, string.Empty)" aria-current="@(database.Name == Model.State.Database ? "true" : null)" data-db="@database.Name" data-on:click="@SelectClick(database.Name, string.Empty)">@database.Name</a>
             }
             @if (Model.Databases.Count == 0)
             {
-                <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", Model.ProjectId)">Seed the starter demo</a>
+                <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", Model.ProjectId)" data-on:click="@DashboardNav.Page">Seed the starter demo</a>
             }
         </div>
         <div class="row">
             <span class="field-label">Collections</span>
             @foreach (var collection in Model.Collections)
             {
-                <a class="@Chip(collection.Name == Model.State.Collection)" href="@SelectUrl(Model.State.Database, collection.Name)" data-col="@collection.Name">@collection.Name · @StorageText.ModeLabel(collection.Mode)</a>
+                <a class="@Chip(collection.Name == Model.State.Collection)" href="@SelectUrl(Model.State.Database, collection.Name)" aria-current="@(collection.Name == Model.State.Collection ? "true" : null)" data-col="@collection.Name" data-on:click="@SelectClick(Model.State.Database, collection.Name)">@collection.Name · @StorageText.ModeLabel(collection.Mode)</a>
             }
         </div>
     </section>
     @if (Model.Definition is { } definition)
     {
         <div class="grid-2">
-            <form class="card stack-sm" id="explorer-query" method="get" action="@DashboardTabs.PageUrl(ExplorerView.Key, null)" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("query"))">
+            <form class="card stack-sm explorer-filter-bar" id="explorer-query" method="get" action="@DashboardTabs.PageUrl(ExplorerView.Key, null)" data-signals="@FilterOpSignals" data-indicator="@QueryBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("query"))">
                 <strong>Query via SDK</strong>
                 <input type="hidden" name="projectId" value="@Model.ProjectId" />
                 <input type="hidden" name="db" value="@Model.State.Database" />
@@ -74,23 +74,23 @@
                     <div class="form-grid-2">
                         <label class="field">
                             <span class="field-label">Operator</span>
-                            <select class="select" name="op">
+                            <select class="select" name="op" data-bind="@ExplorerView.FilterOpSignal">
                                 @foreach (var (value, label) in ExplorerState.FilterOps)
                                 {
                                     <option value="@value" selected="@(value == Model.State.FilterOp)">@label</option>
                                 }
                             </select>
                         </label>
-                        <label class="field"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" title="@ExplorerState.InSeparatorHint" /></label>
+                        <label class="field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" /></label>
                     </div>
                 </div>
-                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Values compare using the field type, so Text fields always match as text. Use commas for "in list". Search uses the collection full-text index and ignores filters and includes.</span>
+                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Values compare using the field type, so Text fields always match as text. Use commas for "in list"; "is null" and "is not null" need no value. Full-text search ranks matches with the collection index and still applies the filter and relation includes above.</span>
                 <div class="row">
-                    <button type="submit" class="btn btn-primary btn-sm">Run query</button>
-                    <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)">Reset</a>
+                    <SubmitButton Busy="@QueryBusy" Class="btn btn-primary btn-sm">Run query</SubmitButton>
+                    <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)" data-on:click="@SelectClick(Model.State.Database, Model.State.Collection)">Reset</a>
                 </div>
             </form>
-            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="@ExplorerView.InsertFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
+            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="@ExplorerView.InsertFormId" data-indicator="@InsertBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("insert"))">
                 <strong>Insert document</strong>
                 <ExplorerStateFields State="@Model.State" />
                 <label class="field">
@@ -98,20 +98,30 @@
                     <textarea class="textarea mono" name="json" rows="9" required data-ignore-morph>@ExplorerSamples.For(definition)</textarea>
                 </label>
                 <span class="field-hint">@ExplorerSamples.Hint(definition)</span>
-                <div><button type="submit" class="btn btn-primary btn-sm">Insert</button></div>
+                <div><SubmitButton Busy="@InsertBusy" Class="btn btn-primary btn-sm">Insert</SubmitButton></div>
             </form>
         </div>
-        <DocumentList Model="@Model" />
+        @if (Model.IsLive)
+        {
+            <div class="row-between explorer-live-bar" id="explorer-live-query" data-signals="@LiveSignals" data-signals:_explorer-live-status__ifmissing="'Connecting to LiveQuery…'" data-indicator="@ExplorerView.LiveActiveSignal" data-init="@LiveInit">
+                <span class="badge badge-muted" data-class:badge-ok="@($"${ExplorerView.LiveActiveSignal}")" data-preserve-attr="class" role="status">
+                    <span class="badge-dot" aria-hidden="true"></span>
+                    <span id="explorer-live-query-status" data-text="@($"${ExplorerView.LiveStatusSignal}")">Connecting to LiveQuery…</span>
+                </span>
+                <span class="muted">This page updates in place as documents change.</span>
+            </div>
+        }
+        <DocumentList Items="@Model.Page?.Items" ProjectId="@Model.ProjectId" State="@Model.State" />
         <div class="row-between" id="explorer-pager">
             <span class="muted">@PageSummary</span>
             <div class="row">
                 @if (Model.State.Offset > 0)
                 {
-                    <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit)">Previous</a>
+                    <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset - Model.State.Limit))">Previous</a>
                 }
                 @if (Model.Page is { } page && Model.State.Offset + page.Items.Count < page.Total)
                 {
-                    <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit)">Next</a>
+                    <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset + Model.State.Limit))">Next</a>
                 }
             </div>
         </div>
@@ -120,7 +130,7 @@
     else
     {
         <EmptyState Title="No collection selected" Message="Create a collection in Databases & Schema or seed the starter demo from Projects." Icon="⌕">
-            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("databases", Model.ProjectId)">Open Databases</a>
+            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("databases", Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Databases</a>
         </EmptyState>
     }
 </div>
@@ -133,8 +143,25 @@
         ? $"Showing {page.Offset + (page.Items.Count > 0 ? 1 : 0)}–{page.Offset + page.Items.Count} of {DashboardFormat.Count(page.Total)}"
         : "No results yet";
 
-    private string SelectUrl(string database, string collection) =>
-        new ExplorerState(database, collection, string.Empty, [], ExplorerState.DefaultSort, ExplorerState.DefaultLimit, 0, string.Empty, "eq", string.Empty).PageUrl(Model.ProjectId);
+    private const string NullOp = $"${ExplorerView.FilterOpSignal} === 'isNull' || ${ExplorerView.FilterOpSignal} === 'isNotNull'";
+
+    private const string TotalExpression = $"(+${ExplorerView.LiveTotalSignal} || 0).toLocaleString('en-US')";
+
+    private string QueryBusy => ExplorerView.Busy(Model.ProjectId, "query");
+
+    private string InsertBusy => ExplorerView.Busy(Model.ProjectId, "insert", Model.State.Database, Model.State.Collection);
+
+    private string FilterOpSignals => $"{{{ExplorerView.FilterOpSignal}: {DashboardJson.JsString(Model.State.FilterOp)}}}";
+
+    private string LiveSignals => $"{{{ExplorerView.LiveTotalSignal}: {(Model.Page?.Total ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture)}}}";
+
+    private string LiveInit =>
+        $"@get({DashboardJson.JsString(Model.State.LiveQueryUrl(Model.ProjectId))}, {{requestCancellation: 'cleanup', retry: 'error', retryInterval: 2000, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 20}})";
+
+    private string SelectUrl(string database, string collection) => ExplorerState.Initial(database, collection).PageUrl(Model.ProjectId);
+
+    private string SelectClick(string database, string collection) =>
+        DashboardNav.InTab(ExplorerState.Initial(database, collection).FragmentUrl(Model.ProjectId));
 
     private static string Chip(bool active) => active ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm";
 

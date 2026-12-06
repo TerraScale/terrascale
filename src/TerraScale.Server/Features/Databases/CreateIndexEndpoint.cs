@@ -13,6 +13,8 @@ public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Alias("/databases/{database}/collections/{collection}/indexes");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Create index");
+        Description("Creates a secondary index on one or more fields to speed up filters and sorts. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status201Created);
     }
 

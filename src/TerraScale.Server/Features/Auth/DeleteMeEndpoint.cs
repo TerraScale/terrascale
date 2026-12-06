@@ -12,6 +12,8 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, 
         Delete("/auth/me");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("Delete account");
+        Description("Permanently deletes the signed-in user's account and clears the session cookie. Requires a user session.");
         Produces<AccountDeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

@@ -15,6 +15,8 @@ public sealed class DeleteDatabaseEndpoint(
         Alias("/databases/{database}");
         AuthenticateInHandler();
         Tags("Databases");
+        Summary("Delete database");
+        Description("Permanently deletes a database and all of its collections. Requires the admin scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }

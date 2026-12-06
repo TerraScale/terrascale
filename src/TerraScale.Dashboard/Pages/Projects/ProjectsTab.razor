@@ -14,9 +14,9 @@
                     <p class="card-sub">Lowercase letters, digits and underscores; TerraScale assigns the project id.</p>
                 </div>
             </div>
-            <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="projects-create-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+            <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="projects-create-form" data-indicator="@CreateBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
                 <input class="input" name="name" placeholder="acme_production" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Project name" />
-                <button type="submit" class="btn btn-primary">Create project</button>
+                <SubmitButton Busy="@CreateBusy">Create project</SubmitButton>
             </form>
         </section>
         <section class="card stack" id="projects-seed">
@@ -28,9 +28,9 @@
             </div>
             @if (Model.Active is { } active)
             {
-                <form action="@Model.ActionUrl("seed-starter")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("seed-starter"))">
+                <form action="@Model.ActionUrl("seed-starter")" method="post" class="inline-form" data-indicator="@SeedBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("seed-starter"))">
                     <input type="hidden" name="target" value="@active.Id" />
-                    <button type="submit" class="btn btn-primary">Seed Relational + Schemaless Demo</button>
+                    <SubmitButton Busy="@SeedBusy">Seed Relational + Schemaless Demo</SubmitButton>
                     <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@active.Name" />
                 </form>
             }
@@ -40,6 +40,10 @@
             }
         </section>
     </div>
+    @if (Filterable)
+    {
+        <TableFilter Signal="_projectsFilter" TableId="projects-table" Placeholder="Filter projects by name or id…" Label="Filter projects" />
+    }
     <DataTable TItem="ProjectInfo" Items="@Model.Projects" Id="projects-table" Caption="Projects" EmptyTitle="No projects yet" EmptyMessage="Create your first project to unlock databases, files and API keys.">
         <Header>
             <th>Name</th>
@@ -49,14 +53,14 @@
             <th class="sr-only">Actions</th>
         </Header>
         <Row Context="project">
-            <tr data-project-id="@project.Id">
+            <tr data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Filterable ? ProjectsFilter : null)">
                 <td>
                     <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
                         <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
-                        <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("rename"))">
+                        <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-indicator="@Busy("rename", project.Id)" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("rename"))">
                             <input type="hidden" name="target" value="@project.Id" />
                             <input class="input" name="name" value="@project.Name" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="@($"New name for {project.Name}")" />
-                            <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+                            <SubmitButton Busy="@Busy("rename", project.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
                         </form>
                     </details>
                 </td>
@@ -76,15 +80,15 @@
                     <div class="row">
                         @if (!IsActive(project))
                         {
-                            <form action="@Model.ActionUrl("switch")" method="post" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("switch"))">
+                            <form action="@Model.ActionUrl("switch")" method="post" data-indicator="@Busy("switch", project.Id)" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("switch"))">
                                 <input type="hidden" name="target" value="@project.Id" />
-                                <button type="submit" class="btn btn-secondary btn-sm">Switch</button>
+                                <SubmitButton Busy="@Busy("switch", project.Id)" Class="btn btn-secondary btn-sm">Switch</SubmitButton>
                             </form>
                         }
-                        <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)">Databases</a>
-                        <form action="@Model.ActionUrl("delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete project {project.Name} and all of its data?")">
+                        <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">Databases</a>
+                        <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Busy("delete", project.Id)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Project '{project.Name}' ({project.Id}) and every database, file, key and webhook in it will be permanently deleted.", "Delete this project?", "Delete project")">
                             <input type="hidden" name="target" value="@project.Id" />
-                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            <SubmitButton Busy="@Busy("delete", project.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
                         </form>
                     </div>
                 </td>
@@ -97,6 +101,15 @@
     [Parameter, EditorRequired]
     public ProjectsModel Model { get; set; } = default!;
 
-    private bool IsActive(ProjectInfo project) => string.Equals(project.Id, Model.ActiveProjectId, StringComparison.Ordinal);
+    private static readonly string ProjectsFilter = DashboardFilter.Show("_projectsFilter");
 
+    private bool Filterable => Model.Projects.Count > 5;
+
+    private string CreateBusy => DashboardBusy.Signal(Model.ActionUrl("create"));
+
+    private string SeedBusy => DashboardBusy.Signal(Model.ActionUrl("seed-starter"));
+
+    private string Busy(string action, string id) => DashboardBusy.Signal(ProjectsView.Key, action, id);
+
+    private bool IsActive(ProjectInfo project) => string.Equals(project.Id, Model.ActiveProjectId, StringComparison.Ordinal);
 }

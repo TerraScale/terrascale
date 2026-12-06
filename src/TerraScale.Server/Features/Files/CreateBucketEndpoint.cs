@@ -13,6 +13,8 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemSto
         Alias("/buckets");
         AuthenticateInHandler();
         Tags("Files");
+        Summary("Create bucket");
+        Description("Creates an object storage bucket in the project. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<BucketInfo>(StatusCodes.Status201Created);
     }

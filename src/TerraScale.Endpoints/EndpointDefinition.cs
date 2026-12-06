@@ -14,6 +14,7 @@ public sealed class EndpointDefinition
     private readonly List<object> metadata = [];
     private readonly List<(Type? Type, int StatusCode, string? ContentType)> responses = [];
     private string[]? acceptedContentTypes;
+    private Type? acceptedRequestType;
     private EndpointAuthorization? authorization;
     private bool routeConfigured;
 
@@ -192,6 +193,7 @@ public sealed class EndpointDefinition
             throw new ArgumentException("Content types cannot be empty.", nameof(contentTypes));
         }
 
+        acceptedRequestType = requestType;
         acceptedContentTypes = contentTypes;
         return this;
     }
@@ -227,6 +229,29 @@ public sealed class EndpointDefinition
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(description);
         metadata.Add(new ResponseHeaderMetadata(statusCode, name, description, type));
+        return this;
+    }
+
+    public EndpointDefinition ExcludeFromOpenApi()
+    {
+        if (!metadata.OfType<IExcludeFromDescriptionMetadata>().Any(static item => item.ExcludeFromDescription))
+        {
+            metadata.Add(new ExcludeFromDescriptionAttribute());
+        }
+
+        return this;
+    }
+
+    public EndpointDefinition QueryParameter(string name, string description, JsonSchemaType type = JsonSchemaType.String, bool required = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(description);
+        if (metadata.OfType<QueryParameterMetadata>().Any(existing => string.Equals(existing.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException($"The query parameter '{name}' is already documented for this endpoint.", nameof(name));
+        }
+
+        metadata.Add(new QueryParameterMetadata(name, description, type, required));
         return this;
     }
 
@@ -308,11 +333,15 @@ public sealed class EndpointDefinition
             builder.WithTags(literal.Content);
         }
 
-        if (requestType is not null || acceptedContentTypes is not null)
+        var hasBody = acceptedContentTypes is not null
+            || (requestType is not null
+                && (!methods.All(RequestBinderMethods.IsBodyless)
+                    || (requestProperties is not null && requestProperties.Any(static property => !RequestValues.CanBindFromString(property)))));
+        if (hasBody)
         {
             builder.WithMetadata(new AcceptsMetadata(
                 acceptedContentTypes ?? ["application/json"],
-                requestType,
+                acceptedRequestType ?? requestType,
                 isOptional: requestProperties is not null));
         }
 
@@ -370,6 +399,10 @@ internal sealed record HandlerAuthentication;
 internal readonly union EndpointAuthorization(AnonymousAccess, PolicyAuthorization, HandlerAuthentication);
 
 internal sealed record ResponseHeaderMetadata(int StatusCode, string Name, string Description, JsonSchemaType Type);
+
+internal sealed record QueryParameterMetadata(string Name, string Description, JsonSchemaType Type, bool Required);
+
+internal sealed record EndpointIdentityMetadata(Type EndpointType, string? Name, IReadOnlyList<string> Routes, IReadOnlyList<string> Methods);
 
 internal sealed record RequestParametersMetadata(Type? RequestType, IReadOnlyList<JsonPropertyInfo>? Properties, bool Validated);
 

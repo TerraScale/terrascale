@@ -16,6 +16,8 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
+        Summary("Download object");
+        Description("Streams an object's bytes with ETag, Last-Modified and Range support. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces(StatusCodes.Status200OK);
         Produces(StatusCodes.Status206PartialContent);
         Produces(StatusCodes.Status304NotModified);

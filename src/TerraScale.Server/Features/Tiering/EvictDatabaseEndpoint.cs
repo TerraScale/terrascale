@@ -23,6 +23,8 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, TieredStorageSe
         Alias("/databases/{database}/evict");
         AuthenticateInHandler();
         Tags("Storage");
+        Summary("Evict database");
+        Description("Moves an idle database to cold object storage; it is hydrated again on next access. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<EvictDatabaseResult> HandleAsync(CancellationToken cancellationToken)

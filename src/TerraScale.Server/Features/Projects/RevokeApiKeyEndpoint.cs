@@ -10,6 +10,8 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         Delete("/projects/{projectId}/keys/{keyId}");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Revoke API key");
+        Description("Revokes a project API key immediately. Requires the project owner's user session; API keys are rejected.");
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<DeletedResponse>(StatusCodes.Status200OK);

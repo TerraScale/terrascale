@@ -14,6 +14,8 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         Post("/oauth/token");
         AllowAnonymous();
         Tags("OAuth");
+        Summary("Exchange OAuth token");
+        Description("OAuth 2.0 token endpoint supporting the authorization_code (with PKCE) and refresh_token grants.");
         Accepts<OAuthTokenRequest>("application/x-www-form-urlencoded", "application/json");
         Produces<OAuthTokenResponse>(StatusCodes.Status200OK);
         Produces<OAuthErrorResponse>(StatusCodes.Status400BadRequest);

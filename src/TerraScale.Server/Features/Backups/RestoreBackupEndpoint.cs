@@ -24,6 +24,8 @@ public sealed class RestoreBackupEndpoint(DatabaseAccess access, BackupService? 
         Alias("/databases/{database}/backups/{backupId}/restore");
         AuthenticateInHandler();
         Tags("Backups");
+        Summary("Restore backup");
+        Description("Replaces the database contents with a completed backup. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<RestoreBackupResult> HandleAsync(CancellationToken cancellationToken)

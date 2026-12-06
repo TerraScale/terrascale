@@ -25,6 +25,8 @@ public sealed class GetDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Alias("/databases/{database}");
         AuthenticateInHandler();
         Tags("Databases");
+        Summary("Get database");
+        Description("Returns a database's metadata. Requires the read scope for API keys.");
         Produces<DatabaseDetailsResponse>(StatusCodes.Status200OK);
     }
 

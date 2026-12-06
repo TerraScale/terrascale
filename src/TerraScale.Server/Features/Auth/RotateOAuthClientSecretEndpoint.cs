@@ -11,6 +11,8 @@ public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, SystemStor
         Post("/projects/{projectId}/oauth/clients/{clientId}/rotate-secret");
         AuthenticateInHandler();
         Tags("OAuth");
+        Summary("Rotate OAuth client secret");
+        Description("Issues a new client secret for a project's OAuth client and returns it once. Requires the project owner's user session; API keys are rejected.");
         Produces<CreatedOAuthClientResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

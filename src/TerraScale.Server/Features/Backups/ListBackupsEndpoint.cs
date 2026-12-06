@@ -22,6 +22,8 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
         Alias("/databases/{database}/backups");
         AuthenticateInHandler();
         Tags("Backups");
+        Summary("List backups");
+        Description("Lists a database's backups and their status. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<ListBackupsResult> HandleAsync(CancellationToken cancellationToken)

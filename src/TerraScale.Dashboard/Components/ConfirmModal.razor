@@ -1,0 +1,13 @@
+<div class="confirm-backdrop" id="@DashboardConfirm.DialogId" style="display: none" data-show="@($"${DashboardConfirm.OpenSignal}")" data-on:click="@DashboardConfirm.Backdrop" data-on:keydown__window="@DashboardConfirm.Escape" data-effect="@DashboardConfirm.FocusOnOpen">
+    <div class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ts-confirm-title" aria-describedby="ts-confirm-message" data-on:keydown="@DashboardConfirm.TrapFocus" data-class:confirm-dialog-danger="@($"${DashboardConfirm.DangerSignal}")">
+        <div class="confirm-icon" aria-hidden="true" data-text="@($"${DashboardConfirm.DangerSignal} ? '!' : '?'")">!</div>
+        <div class="confirm-copy">
+            <h2 class="confirm-title" id="ts-confirm-title" data-text="@($"${DashboardConfirm.TitleSignal}")">Please confirm</h2>
+            <p class="confirm-message" id="ts-confirm-message" data-text="@($"${DashboardConfirm.MessageSignal}")"></p>
+        </div>
+        <div class="confirm-actions">
+            <button type="button" class="btn btn-ghost" id="@DashboardConfirm.CancelId" data-on:click="@DashboardConfirm.Dismiss">Cancel</button>
+            <button type="button" class="btn btn-danger" id="ts-confirm-accept" data-class:btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-text="@($"${DashboardConfirm.LabelSignal}")" data-on:click="@DashboardConfirm.Accept">Confirm</button>
+        </div>
+    </div>
+</div>

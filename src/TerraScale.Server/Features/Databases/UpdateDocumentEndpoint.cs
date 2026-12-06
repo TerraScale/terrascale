@@ -14,6 +14,8 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Update document");
+        Description("Partially updates a document by id with the fields in the body. Supports If-Match / expectedUpdatedAt preconditions. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
     }
 

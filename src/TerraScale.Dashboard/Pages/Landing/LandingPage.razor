@@ -89,21 +89,21 @@
         </section>
 
         <section class="section" id="sdks">
-            <div class="container" data-signals="{sdkLang: 'dotnet'}">
+            <div class="container" data-signals="{_sdkLang: 'dotnet'}">
                 <div class="section-head">
                     <span class="section-kicker">SDKs</span>
                     <h2 class="section-title">Typed clients with exhaustive results</h2>
                     <p class="section-lead">The .NET SDK returns <code>readonly union</code> outcomes you consume with exhaustive <code>switch</code> expressions. The TypeScript SDK returns a discriminated <code>Result</code> union. Neither throws for expected failures.</p>
                 </div>
                 <div class="tabs" role="tablist">
-                    <button type="button" class="tab active" role="tab" data-class:active="$sdkLang === 'dotnet'" data-on:click="$sdkLang = 'dotnet'">.NET</button>
-                    <button type="button" class="tab" role="tab" data-class:active="$sdkLang === 'ts'" data-on:click="$sdkLang = 'ts'">TypeScript</button>
+                    <button type="button" class="tab active" role="tab" data-class:active="$_sdkLang === 'dotnet'" data-on:click="$_sdkLang = 'dotnet'">.NET</button>
+                    <button type="button" class="tab" role="tab" data-class:active="$_sdkLang === 'ts'" data-on:click="$_sdkLang = 'ts'">TypeScript</button>
                 </div>
                 <div class="sdk-panels">
-                    <div data-show="$sdkLang === 'dotnet'">
+                    <div data-show="$_sdkLang === 'dotnet'">
                         <CodeSnippet Title="Schema-full, hybrid and schemaless collections" Language="C#" Code="@DotnetSnippet" Id="sdk-dotnet" />
                     </div>
-                    <div data-show="$sdkLang === 'ts'" style="display: none">
+                    <div data-show="$_sdkLang === 'ts'" style="display: none">
                         <CodeSnippet Title="Typed collections with f.text() and f.ref()" Language="TypeScript" Code="@TypeScriptSnippet" Id="sdk-ts" />
                     </div>
                 </div>

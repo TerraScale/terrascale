@@ -1,0 +1,46 @@
+<button type="submit" class="@Class" id="@Id" title="@Title" disabled="@Disabled" aria-label="@AriaLabel" @attributes="BusyAttributes">@ChildContent</button>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Busy { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Class { get; set; } = "btn btn-primary";
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? DisabledWhen { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private Dictionary<string, object>? BusyAttributes
+    {
+        get
+        {
+            if (Disabled || Busy.Length == 0)
+            {
+                return null;
+            }
+
+            var busy = $"${Busy}";
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["data-attr:disabled"] = DisabledWhen is { Length: > 0 } guard ? $"{busy} || ({guard})" : busy,
+                ["data-class:is-loading"] = busy,
+                ["data-attr:aria-busy"] = $"{busy} ? 'true' : false",
+            };
+        }
+    }
+}

@@ -1,16 +1,16 @@
 @inject DashboardAssets StaticAssets
-<DocumentShell Title="@($"{Tab.Label} · TerraScale Console")" BodyClass="app-page">
-    <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@Toast.ErrorExpression">
+<DocumentShell Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
+    <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState">
         <aside class="sidebar" id="ts-sidebar">
             <div class="sidebar-top">
                 <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
-                <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="$navOpen ? 'true' : 'false'" data-on:click="$navOpen = !$navOpen">
+                <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
                     <span aria-hidden="true">☰</span>
-                    <span data-text="$navOpen ? 'Close' : 'Menu'">Menu</span>
+                    <span data-text="@($"${DashboardTabs.NavSignal} ? 'Close' : 'Menu'")">Menu</span>
                 </button>
             </div>
-            <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="$navOpen">
-                <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")">
+            <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="@($"${DashboardTabs.NavSignal}")">
+                <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
                     <label class="field-label" for="ts-project">Project</label>
                     @if (Projects.Count == 0)
                     {
@@ -18,7 +18,7 @@
                     }
                     else
                     {
-                        <select id="ts-project" name="projectId" class="select" data-on:change="el.form.submit()">
+                        <select id="ts-project" name="projectId" class="select" data-bind="@DashboardTabs.ProjectSignal" data-on:change="@DashboardNav.ProjectChange">
                             @foreach (var project in Projects)
                             {
                                 <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
@@ -33,12 +33,23 @@
                         <div class="sidebar-section">@section</div>
                         @foreach (var item in DashboardTabs.All.Where(t => t.Section == section))
                         {
-                            <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)">
+                            <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)" data-class:active="@DashboardNav.IsTab(item.Key)" data-attr:aria-current="@($"{DashboardNav.IsTab(item.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
                                 <span class="nav-icon" aria-hidden="true">@item.Icon</span>
                                 <span>@item.Label</span>
                             </a>
                         }
                     }
+                    <div class="sidebar-section">Developers</div>
+                    <a class="nav-item" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener">
+                        <span class="nav-icon" aria-hidden="true">⌘</span>
+                        <span>API Reference</span>
+                        <span class="nav-external" aria-hidden="true">↗</span>
+                    </a>
+                    <a class="nav-item" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener">
+                        <span class="nav-icon" aria-hidden="true">{ }</span>
+                        <span>OpenAPI document</span>
+                        <span class="nav-external" aria-hidden="true">↗</span>
+                    </a>
                 </nav>
                 <div class="sidebar-footer">
                     <div class="user-chip">
@@ -52,64 +63,18 @@
                 </div>
             </div>
         </aside>
-        <main id="ts-main" class="workspace" data-tab="@Tab.Key">
-            <header class="workspace-header">
-                <div>
-                    <h1 class="workspace-title">@Tab.Label</h1>
-                    <p class="workspace-sub">@Tab.Description</p>
-                </div>
-                <div class="row">
-                    @if (ActiveProject is { } active)
-                    {
-                        <span class="badge badge-accent mono" title="Active project">@active.Name · @active.Id</span>
-                    }
-                    @if (Tab.ProjectScoped && ActiveProject is null)
-                    {
-                        <span class="live-pill" role="status">
-                            <span class="live-dot" aria-hidden="true"></span>
-                            <span>Idle</span>
-                        </span>
-                    }
-                    else
-                    {
-                        <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
-                            <span class="live-dot" aria-hidden="true"></span>
-                            <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : 'Connecting…'")">Connecting…</span>
-                        </span>
-                    }
-                </div>
-            </header>
-            <div class="workspace-body">
-                <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
-                @if (Tab.ProjectScoped && ActiveProject is null)
-                {
-                    <EmptyState Title="Select or create a project" Message="This view works on a single project. Create one from Projects to get started." Icon="▦">
-                        <a class="btn btn-primary btn-sm" href="@DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)">Open Projects</a>
-                    </EmptyState>
-                }
-                else
-                {
-                    <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(StreamUrl ?? DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId))">
-                        <div class="tab-loading" aria-busy="true">
-                            <div class="skeleton skeleton-title"></div>
-                            <div class="grid-3">
-                                <div class="skeleton skeleton-card"></div>
-                                <div class="skeleton skeleton-card"></div>
-                                <div class="skeleton skeleton-card"></div>
-                            </div>
-                            <div class="skeleton skeleton-table"></div>
-                        </div>
-                    </LiveRegion>
-                }
-            </div>
-        </main>
+        <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" StreamUrl="@(StreamUrl ?? DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId))" />
     </div>
     <Toast />
+    <ConfirmModal />
     <div id="@DashboardTabs.ModalId"></div>
 </DocumentShell>
 
 @code {
     private static readonly string[] Sections = [DashboardTabs.WorkspaceSection, DashboardTabs.PlatformSection, DashboardTabs.AccountSection];
+
+    private static readonly string FetchExpression =
+        $"(evt.detail.type === 'error' || evt.detail.type === 'retries-failed') && (${DashboardTabs.LoadingSignal} = false); {Toast.ErrorExpression}";
 
     [Parameter, EditorRequired]
     public DashboardUser User { get; set; } = default!;
@@ -132,15 +97,21 @@
     [Parameter]
     public string? StreamUrl { get; set; }
 
-    private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
-
-    private string Signals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    private string Signals
     {
-        [DashboardTabs.LiveSignal] = false,
-        ["navOpen"] = false,
-        ["projectId"] = ActiveProjectId ?? string.Empty,
-        ["tab"] = Tab.Key,
-    });
+        get
+        {
+            var signals = new Dictionary<string, object?>(DashboardConfirm.Signals(), StringComparer.Ordinal)
+            {
+                [DashboardTabs.LiveSignal] = false,
+                [DashboardTabs.NavSignal] = false,
+                [DashboardTabs.LoadingSignal] = false,
+                [DashboardTabs.ProjectSignal] = ActiveProjectId ?? string.Empty,
+                [DashboardTabs.TabSignal] = Tab.Key,
+            };
+            return DashboardResponses.Signals(signals);
+        }
+    }
 
     private string NavClass(DashboardTab item) => item.Key == Tab.Key ? "nav-item active" : "nav-item";
 }

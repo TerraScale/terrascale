@@ -12,6 +12,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
         Get("/auth/social/{provider}/callback");
         AllowAnonymous();
         Tags("Auth");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

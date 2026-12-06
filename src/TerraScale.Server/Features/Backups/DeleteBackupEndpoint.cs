@@ -22,6 +22,8 @@ public sealed class DeleteBackupEndpoint(DatabaseAccess access, BackupService? b
         Alias("/databases/{database}/backups/{backupId}");
         AuthenticateInHandler();
         Tags("Backups");
+        Summary("Delete backup");
+        Description("Deletes a database backup and its stored snapshot. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<DeleteBackupResult> HandleAsync(CancellationToken cancellationToken)

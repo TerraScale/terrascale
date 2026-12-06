@@ -9,8 +9,11 @@ public sealed class GetProjectUsageEndpoint(RequestAuth auth, BillingStore billi
     public override void Configure()
     {
         Get("/projects/{projectId}/usage");
+        Alias("/usage");
         AuthenticateInHandler();
         Tags("Billing");
+        Summary("Get project usage");
+        Description("Returns a project's plan, resource counts and usage for the current billing period. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ProjectUsageResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

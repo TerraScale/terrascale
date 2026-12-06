@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<GetDocumentRequest, IResult>
 {
     public override void Configure()
     {
@@ -13,10 +13,12 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Get document");
+        Description("Returns one document by id. Use include to embed related documents and select to return only some fields. Requires the read scope.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(GetDocumentRequest request, CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
         var id = DatabaseAccess.RouteValue(HttpContext, "id");
@@ -24,7 +26,7 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => DocumentQueryStringParser.ParseRead(HttpContext.Request.Query) switch
+            AuthorizedDatabase db => DocumentQueryStringParser.ParseRead(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
                 DocumentReadOptions options => await GetAsync(db.EngineKey, collection, id, options, cancellationToken),

@@ -11,6 +11,8 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, SystemStore syst
         Post("/projects/{projectId}/oauth/clients");
         AuthenticateInHandler();
         Tags("OAuth");
+        Summary("Create OAuth client");
+        Description("Registers an OAuth 2.0 / OIDC client for a project and returns its client secret once. Requires the project owner's user session; API keys are rejected.");
         Produces<CreatedOAuthClientResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

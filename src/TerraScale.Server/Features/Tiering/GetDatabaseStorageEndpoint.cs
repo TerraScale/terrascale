@@ -21,6 +21,8 @@ public sealed class GetDatabaseStorageEndpoint(DatabaseAccess access, TieredStor
         Alias("/databases/{database}/storage");
         AuthenticateInHandler();
         Tags("Storage");
+        Summary("Get database storage");
+        Description("Reports a database's storage tier and tiering state. Requires the read scope for API keys.");
     }
 
     public override async ValueTask<DatabaseStorageResult> HandleAsync(CancellationToken cancellationToken)

@@ -11,7 +11,18 @@ public static class DashboardTabs
     public const string ToastSelector = "#ts-toast";
     public const string ModalId = "ts-modal";
     public const string ModalSelector = "#ts-modal";
-    public const string LiveSignal = "tsLive";
+    public const string LiveSignal = "_tsLive";
+    public const string NavSignal = "_navOpen";
+    public const string TabSignal = "_tab";
+    public const string ProjectSignal = "_projectId";
+    public const string LoadingSignal = "_tabLoading";
+    public const string MainId = "ts-main";
+    public const string MainSelector = "#ts-main";
+    public const string LinkId = "ts-tab-link";
+    public const string LinkSelector = "#ts-tab-link";
+    public const string NavigateRoute = "/app/_/navigate";
+    public const string NavigateQuery = "to";
+    public const string NavigationQuery = "nav";
     public const string WorkspaceSection = "Workspace";
     public const string PlatformSection = "Platform";
     public const string AccountSection = "Account";
@@ -53,6 +64,14 @@ public static class DashboardTabs
     public static string PageUrl(string tab, string? projectId) => WithProject($"/app/{Uri.EscapeDataString(tab)}", projectId);
 
     public static string FragmentUrl(string tab, string? projectId) => WithProject($"/app/_/tabs/{Uri.EscapeDataString(tab)}", projectId);
+
+    public static string NavigateUrl(string target) => $"{NavigateRoute}?{NavigateQuery}={Uri.EscapeDataString(target)}";
+
+    public static string Title(DashboardTab tab)
+    {
+        ArgumentNullException.ThrowIfNull(tab);
+        return $"{tab.Label} · TerraScale Console";
+    }
 
     public static string StreamUrl(string tab, string? projectId) => WithProject($"/app/_/stream/{Uri.EscapeDataString(tab)}", projectId);
 

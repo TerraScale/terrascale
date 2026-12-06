@@ -13,6 +13,9 @@ public sealed record KeysTabModel(
 {
     public string CreateApiKeyUrl => ConsoleActions.Url(KeysView.Key, "api-keys/create", ProjectId);
 
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([KeysView.Key, ProjectId, action, .. keys]);
+
     public string RevokeApiKeyUrl => ConsoleActions.Url(KeysView.Key, "api-keys/revoke", ProjectId);
 
     public string RotateApiKeyUrl => ConsoleActions.Url(KeysView.Key, "api-keys/rotate", ProjectId);

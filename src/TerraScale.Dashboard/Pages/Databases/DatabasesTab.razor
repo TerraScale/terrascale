@@ -11,28 +11,32 @@
         <div class="split-sidebar stack">
             <section class="card stack" id="databases-create">
                 <h3 class="card-title">Create database</h3>
-                <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="@DatabasesView.CreateFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
+                <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="@DatabasesView.CreateFormId" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("create"))">
                     <input type="hidden" name="db" value="@Model.Detail?.Name" />
                     <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
-                    <button type="submit" class="btn btn-primary btn-sm">Create</button>
+                    <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
                 </form>
                 <span class="field-hint">Lowercase letters, digits and underscores.</span>
             </section>
+            @if (Model.Databases.Count > 0)
+            {
+                <TableFilter Signal="@FilterSignal" TableId="databases-table" Placeholder="Filter databases…" Label="Filter databases" />
+            }
             <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Caption="Databases" EmptyTitle="No databases yet" EmptyMessage="Create a database or seed the starter demo from Projects.">
                 <Header>
                     <th>Database</th>
                     <th class="sr-only">Actions</th>
                 </Header>
                 <Row Context="database">
-                    <tr data-database="@database.Name" class="@(IsSelected(database) ? "active" : null)">
+                    <tr data-database="@database.Name" class="@(IsSelected(database) ? "selectable active" : "selectable")" aria-selected="@(IsSelected(database) ? "true" : "false")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
                         <td>
-                            <a href="@Model.SelectUrl(database.Name)"><strong class="mono">@database.Name</strong></a>
+                            <a class="row-link" href="@Model.SelectUrl(database.Name)" aria-current="@(IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))"><strong class="mono">@database.Name</strong></a>
                             <div class="muted">@DashboardFormat.Date(database.CreatedAt)</div>
                         </td>
                         <td>
-                            <form action="@Model.ActionUrl("delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete database {database.Name} and every collection in it?")">
+                            <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Database '{database.Name}' and every collection, document and backup in it will be permanently deleted.", "Delete this database?", "Delete database")">
                                 <input type="hidden" name="db" value="@database.Name" />
-                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
                             </form>
                         </td>
                     </tr>
@@ -56,6 +60,10 @@
 @code {
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
+
+    private const string FilterSignal = "_databasesFilter";
+
+    private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
 
     private bool IsSelected(DatabaseInfo database) => string.Equals(database.Name, Model.Detail?.Name, StringComparison.Ordinal);
 

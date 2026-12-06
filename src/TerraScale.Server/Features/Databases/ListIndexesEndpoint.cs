@@ -14,6 +14,8 @@ public sealed class ListIndexesEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Alias("/databases/{database}/collections/{collection}/indexes");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("List indexes");
+        Description("Lists a collection's secondary indexes. Requires the read scope for API keys.");
         Produces<IndexListResponse>(StatusCodes.Status200OK);
     }
 

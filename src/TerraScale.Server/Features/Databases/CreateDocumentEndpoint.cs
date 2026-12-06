@@ -14,6 +14,8 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Alias("/databases/{database}/collections/{collection}/documents");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Create document");
+        Description("Inserts one document; the body is the document and may include an id. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status201Created);
     }
 

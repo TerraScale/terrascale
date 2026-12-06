@@ -13,6 +13,8 @@ public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
         Alias("/databases/{database}/collections");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Create collection");
+        Description("Creates a schemaless or schema-full collection with typed fields, unique constraints and references. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status201Created);
     }
 

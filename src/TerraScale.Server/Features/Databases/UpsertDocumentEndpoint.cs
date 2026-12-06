@@ -14,6 +14,8 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Upsert document");
+        Description("Creates or fully replaces a document by id. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
     }
 

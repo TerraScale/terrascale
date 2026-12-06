@@ -11,6 +11,8 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         Post("/billing/checkout");
         AuthenticateInHandler();
         Tags("Billing");
+        Summary("Create checkout session");
+        Description("Starts a Stripe Checkout session for a plan and returns its URL. Requires a user session.");
         Produces<CheckoutSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

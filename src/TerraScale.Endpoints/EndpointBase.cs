@@ -50,6 +50,9 @@ public abstract class EndpointBase : IEndpoint
     protected EndpointDefinition RequireAuthorization(params string[] policies) => Definition.RequireAuthorization(policies);
     protected EndpointDefinition AuthenticateInHandler() => Definition.AuthenticateInHandler();
     protected EndpointDefinition Metadata(params object[] metadata) => Definition.WithMetadata(metadata);
+    protected EndpointDefinition ExcludeFromOpenApi() => Definition.ExcludeFromOpenApi();
+    protected EndpointDefinition QueryParameter(string name, string description, JsonSchemaType type = JsonSchemaType.String, bool required = false) =>
+        Definition.QueryParameter(name, description, type, required);
 
     public RouteHandlerBuilder Map(IEndpointRouteBuilder routes)
     {
@@ -73,7 +76,9 @@ public abstract class EndpointBase : IEndpoint
                 $"Endpoint '{endpointType.FullName}' is not registered. Register it with AddTerraScaleEndpoints() before mapping.");
         }
 
-        return MapCore(routes, configured, new EndpointActivator(endpointType));
+        var builder = MapCore(routes, configured, new EndpointActivator(endpointType));
+        builder.WithMetadata(new EndpointIdentityMetadata(endpointType, configured.Name, [configured.Route, .. configured.AliasRoutes], [.. configured.Methods]));
+        return builder;
     }
 
     private protected abstract RouteHandlerBuilder MapCore(IEndpointRouteBuilder routes, EndpointDefinition definition, EndpointActivator activator);

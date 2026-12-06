@@ -13,6 +13,8 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Alias("/databases/{database}/collections/{collection}/query");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Query documents");
+        Description("Queries documents with a JSON body: where filter (shorthand or canonical), sort, include, select and limit/offset or cursor paging. Requires the read scope for API keys.");
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 

@@ -95,6 +95,7 @@ builder.Services.AddTerraScaleCors(config);
 builder.Services.AddTerraScaleReplication(config);
 builder.Services.AddTerraScaleAnalytics();
 builder.Services.AddTerraScaleRealtime();
+builder.Services.AddTerraScaleLive();
 builder.Services.AddTerraScaleAuthCleanup();
 builder.Services.AddTerraScaleEndpoints(options =>
 {

@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<ListDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -13,20 +13,22 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         Alias("/databases/{database}/collections/{collection}/documents");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("List documents");
+        Description("Lists documents in a collection with optional where filter (shorthand or canonical JSON), comma-separated sort/include/select, and limit/offset or cursor paging. Requires the read scope; honors X-TerraScale-Bookmark for read-your-writes.");
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(ListDocumentsRequest request, CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
         var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => DocumentQueryStringParser.ParseQuery(HttpContext.Request.Query) switch
+            AuthorizedDatabase db => DocumentQueryStringParser.ParseQuery(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                QueryRequest request => await QueryAsync(db.EngineKey, collection, request, cancellationToken),
+                QueryRequest query => await QueryAsync(db.EngineKey, collection, query, cancellationToken),
             },
         };
     }

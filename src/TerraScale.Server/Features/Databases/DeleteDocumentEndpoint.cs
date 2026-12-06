@@ -12,6 +12,8 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Delete document");
+        Description("Deletes a document by id, applying cascade and restrict rules on references. Supports If-Match / expectedUpdatedAt preconditions. Requires the write scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
     }
 

@@ -10,6 +10,8 @@ public sealed class GetProjectEndpoint(RequestAuth auth) : EndpointWithoutReques
         Get("/projects/{projectId}");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Get project");
+        Description("Returns a project's details. Accepts the owner's session or an API key for that project.");
         Produces<ProjectInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

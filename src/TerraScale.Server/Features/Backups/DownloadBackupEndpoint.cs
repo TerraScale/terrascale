@@ -23,6 +23,8 @@ public sealed class DownloadBackupEndpoint(DatabaseAccess access, BackupService?
         Alias("/databases/{database}/backups/{backupId}/download");
         AuthenticateInHandler();
         Tags("Backups");
+        Summary("Download backup");
+        Description("Streams a completed backup snapshot file. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<DownloadBackupResult> HandleAsync(CancellationToken cancellationToken)

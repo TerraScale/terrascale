@@ -1,0 +1,390 @@
+using System.Threading.Channels;
+using TerraScale.Engine;
+using TerraScale.Engine.Live;
+using TerraScale.Engine.Replication;
+
+namespace TerraScale.Server.Features.Live;
+
+public sealed record LiveView(LiveWatermark? Watermark, IReadOnlyList<LiveQueryState?> States);
+
+public readonly record struct LiveSharedCapacityExceeded(int Limit, string Scope);
+
+public readonly record struct LiveDatabaseGone;
+
+public sealed record LiveAttached(IReadOnlyList<LiveSharedQuery> Queries);
+
+public readonly union LiveAttachOutcome(LiveAttached, LiveSharedCapacityExceeded, LiveDatabaseGone);
+
+public sealed partial class LiveDatabase : IDisposable
+{
+    private readonly LiveRegistry _registry;
+    private readonly DocumentEngine _engine;
+    private readonly LiveConfig _config;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger _logger;
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, LiveSharedQuery> _queries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<LiveSharedQuery>> _byCollection = new(StringComparer.Ordinal);
+    private readonly Dictionary<LiveSharedQuery, List<LiveStreamSession>> _subscribers = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<LiveStreamSession> _streams = new(ReferenceEqualityComparer.Instance);
+    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+    {
+        FullMode = BoundedChannelFullMode.DropWrite,
+        SingleReader = true,
+        SingleWriter = false,
+        AllowSynchronousContinuations = false,
+    });
+    private readonly CancellationTokenSource _stop = new();
+    private Task _loop = Task.CompletedTask;
+    private LiveWatermark? _watermark;
+    private TaskCompletionSource? _seqWaiter;
+    private long _seqTarget;
+    private long _notifiedSeq;
+    private int _dirty;
+    private bool _dependenciesStale;
+    private bool _deleted;
+    private int _disposed;
+
+    public LiveDatabase(LiveRegistry registry, string databaseKey)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentException.ThrowIfNullOrEmpty(databaseKey);
+        _registry = registry;
+        _engine = registry.Engine;
+        _config = registry.Config;
+        _timeProvider = registry.TimeProvider;
+        _logger = registry.Logger;
+        DatabaseKey = databaseKey;
+    }
+
+    public string DatabaseKey { get; }
+
+    public bool IsDeleted
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _deleted;
+            }
+        }
+    }
+
+    public void Start() => _loop = Task.Run(() => RunAsync(_stop.Token));
+
+    public LiveAttachOutcome Attach(LiveStreamSession stream, IReadOnlyList<LivePlannedQuery> plan)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(plan);
+        var keys = new string[plan.Count];
+        for (var i = 0; i < plan.Count; i++)
+        {
+            keys[i] = LiveCanonical.QuerySpecKey(plan[i].Spec);
+        }
+
+        var attached = new LiveSharedQuery[plan.Count];
+        lock (_lock)
+        {
+            if (_deleted)
+            {
+                return new LiveDatabaseGone();
+            }
+
+            var fresh = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < keys.Length; i++)
+            {
+                if (!_queries.ContainsKey(keys[i]))
+                {
+                    fresh.Add(keys[i]);
+                }
+            }
+
+            if (_queries.Count + fresh.Count > _config.MaxSharedQueriesPerDatabase)
+            {
+                return new LiveSharedCapacityExceeded(_config.MaxSharedQueriesPerDatabase, "database");
+            }
+
+            if (!_registry.TryReserveShared(fresh.Count))
+            {
+                return new LiveSharedCapacityExceeded(_config.MaxSharedQueriesPerNode, "node");
+            }
+
+            for (var i = 0; i < keys.Length; i++)
+            {
+                if (!_queries.TryGetValue(keys[i], out var shared))
+                {
+                    shared = new LiveSharedQuery(keys[i], plan[i].Spec);
+                    _queries[keys[i]] = shared;
+                    _subscribers[shared] = [];
+                    Index(shared);
+                    MarkDirty(shared);
+                }
+
+                _subscribers[shared].Add(stream);
+                shared.Subscribers++;
+                attached[i] = shared;
+            }
+
+            _streams.Add(stream);
+        }
+
+        Wake();
+        return new LiveAttached(attached);
+    }
+
+    public int Detach(LiveStreamSession stream, IReadOnlyList<LiveSharedQuery> shared)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(shared);
+        var released = 0;
+        int remaining;
+        lock (_lock)
+        {
+            _streams.Remove(stream);
+            for (var i = 0; i < shared.Count; i++)
+            {
+                var query = shared[i];
+                if (!_subscribers.TryGetValue(query, out var subscribers) || !subscribers.Remove(stream))
+                {
+                    continue;
+                }
+
+                query.Subscribers--;
+                if (query.Subscribers > 0)
+                {
+                    continue;
+                }
+
+                if (_queries.TryGetValue(query.Key, out var current) && ReferenceEquals(current, query))
+                {
+                    _queries.Remove(query.Key);
+                }
+
+                _subscribers.Remove(query);
+                Unindex(query);
+                ClearDirty(query);
+                released++;
+            }
+
+            remaining = _streams.Count;
+        }
+
+        _registry.ReleaseShared(released);
+        return remaining;
+    }
+
+    public LiveView Read(IReadOnlyList<LiveSharedQuery> shared)
+    {
+        ArgumentNullException.ThrowIfNull(shared);
+        var states = new LiveQueryState?[shared.Count];
+        lock (_lock)
+        {
+            for (var i = 0; i < shared.Count; i++)
+            {
+                states[i] = shared[i].Latest;
+            }
+
+            return new LiveView(_watermark, states);
+        }
+    }
+
+    public void OnCommitted(CommittedOpBatch batch)
+    {
+        var entries = batch.Entries;
+        lock (_lock)
+        {
+            if (_deleted)
+            {
+                return;
+            }
+
+            var maxSeq = _notifiedSeq;
+            var schemaChanged = false;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (entry.Seq > maxSeq)
+                {
+                    maxSeq = entry.Seq;
+                }
+
+                if (IsSchemaChange(entry.Kind))
+                {
+                    schemaChanged = true;
+                }
+                else if (_byCollection.TryGetValue(entry.Collection, out var affected))
+                {
+                    for (var j = 0; j < affected.Count; j++)
+                    {
+                        MarkDirty(affected[j]);
+                    }
+                }
+            }
+
+            if (schemaChanged)
+            {
+                _dependenciesStale = true;
+                MarkAllDirty();
+            }
+
+            _notifiedSeq = maxSeq;
+            ReleaseSeqWaiter();
+        }
+
+        Wake();
+    }
+
+    public void OnRestored(DatabaseRestoredEvent restored)
+    {
+        lock (_lock)
+        {
+            if (_deleted)
+            {
+                return;
+            }
+
+            _notifiedSeq = restored.LastSeq;
+            _dependenciesStale = true;
+            MarkAllDirty();
+            ReleaseSeqWaiter();
+        }
+
+        Wake();
+    }
+
+    public void OnDeleted()
+    {
+        LiveStreamSession[] streams;
+        lock (_lock)
+        {
+            if (_deleted)
+            {
+                return;
+            }
+
+            _deleted = true;
+            streams = [.. _streams];
+            _seqWaiter?.TrySetResult();
+            _seqWaiter = null;
+        }
+
+        foreach (var stream in streams)
+        {
+            stream.Terminate(LiveEvents.Closed, LiveReasons.DatabaseDeleted);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _stop.Cancel();
+        _wake.Writer.TryComplete();
+        lock (_lock)
+        {
+            _seqWaiter?.TrySetResult();
+            _seqWaiter = null;
+        }
+
+        _ = _loop.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), _stop, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static bool IsSchemaChange(string kind) =>
+        string.Equals(kind, OpLogKinds.CollectionCreate, StringComparison.Ordinal)
+        || string.Equals(kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal)
+        || string.Equals(kind, OpLogKinds.CollectionAddField, StringComparison.Ordinal)
+        || string.Equals(kind, OpLogKinds.CollectionDropField, StringComparison.Ordinal)
+        || string.Equals(kind, OpLogKinds.CollectionAddRelation, StringComparison.Ordinal)
+        || string.Equals(kind, OpLogKinds.CollectionDropRelation, StringComparison.Ordinal);
+
+    private void Wake() => _wake.Writer.TryWrite(true);
+
+    private void MarkDirty(LiveSharedQuery query)
+    {
+        if (!query.Dirty)
+        {
+            query.Dirty = true;
+            _dirty++;
+        }
+    }
+
+    private void ClearDirty(LiveSharedQuery query)
+    {
+        if (query.Dirty)
+        {
+            query.Dirty = false;
+            _dirty--;
+        }
+    }
+
+    private void MarkAllDirty()
+    {
+        foreach (var query in _queries.Values)
+        {
+            MarkDirty(query);
+        }
+    }
+
+    private void ReleaseSeqWaiter()
+    {
+        if (_seqWaiter is { } waiter && _notifiedSeq >= _seqTarget)
+        {
+            _seqWaiter = null;
+            waiter.TrySetResult();
+        }
+    }
+
+    private void Index(LiveSharedQuery query)
+    {
+        foreach (var collection in query.Dependencies)
+        {
+            if (!_byCollection.TryGetValue(collection, out var list))
+            {
+                list = [];
+                _byCollection[collection] = list;
+            }
+
+            list.Add(query);
+        }
+    }
+
+    private void Unindex(LiveSharedQuery query)
+    {
+        foreach (var collection in query.Dependencies)
+        {
+            if (_byCollection.TryGetValue(collection, out var list) && list.Remove(query) && list.Count == 0)
+            {
+                _byCollection.Remove(collection);
+            }
+        }
+    }
+
+    private void Reindex(LiveSharedQuery query, HashSet<string> dependencies)
+    {
+        Unindex(query);
+        dependencies.Add(query.Spec.Collection);
+        query.Dependencies = dependencies;
+        query.DependenciesResolved = true;
+        Index(query);
+    }
+
+    private HashSet<LiveStreamSession> SubscribersOf(LiveSharedQuery query, HashSet<LiveStreamSession>? notify)
+    {
+        notify ??= new HashSet<LiveStreamSession>(ReferenceEqualityComparer.Instance);
+        if (_subscribers.TryGetValue(query, out var streams))
+        {
+            notify.UnionWith(streams);
+        }
+
+        return notify;
+    }
+
+    [LoggerMessage(EventId = 7800, Level = LogLevel.Warning, Message = "Live evaluation failed for database {DatabaseKey}: {Detail}")]
+    private static partial void LogBatchFailure(ILogger logger, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7801, Level = LogLevel.Error, Message = "Live evaluation crashed for database {DatabaseKey}")]
+    private static partial void LogBatchCrash(ILogger logger, string databaseKey, Exception exception);
+}

@@ -16,6 +16,10 @@ public static class ApiKeyScopePolicy
 
     private static readonly string[] ReadOnlyCollectionActions = ["query", "search", "aggregate", "events", "live"];
 
+    private static readonly string[] BulkWriteActions = ["insert", "update", "delete"];
+
+    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage"];
+
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
     {
         if (requested is null)
@@ -117,7 +121,7 @@ public static class ApiKeyScopePolicy
             return segments.Length > 2 ? segments[2..] : [];
         }
 
-        return segments.Length > 0 && (Is(segments[0], "databases") || Is(segments[0], "buckets")) ? segments : [];
+        return segments.Length > 0 && IsProjectInferredRoot(segments[0]) ? segments : [];
     }
 
     private static ApiKeyScopes DatabaseWriteScope(string[] segments)
@@ -143,7 +147,7 @@ public static class ApiKeyScopePolicy
             return ApiKeyScopes.Read;
         }
 
-        if (segments.Length == 6 && Is(action, "bulk") && (Is(segments[5], "update") || Is(segments[5], "delete")))
+        if (segments.Length == 6 && Is(action, "bulk") && BulkWriteActions.Contains(segments[5], StringComparer.OrdinalIgnoreCase))
         {
             return ApiKeyScopes.Write;
         }
@@ -162,6 +166,19 @@ public static class ApiKeyScopePolicy
         segments.Length >= 3
         && Is(segments[0], "databases")
         && Is(segments[2], "backups");
+
+    public static bool IsProjectInferredRoot(ReadOnlySpan<char> segment)
+    {
+        foreach (var root in ProjectInferredRoots)
+        {
+            if (segment.Equals(root, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool Is(string segment, string expected) => string.Equals(segment, expected, StringComparison.OrdinalIgnoreCase);
 

@@ -8,7 +8,7 @@ namespace TerraScale.Dashboard.Pages.Explorer;
 public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : EndpointWithoutRequest<DatastarResponse>
 {
     private const int MaxFeedItems = 40;
-    private const string StatusSignal = "explorerFeedStatus";
+    public const string StatusSignal = "_explorerFeedStatus";
 
     private static readonly SubscribeOptions Options = new() { Reconnect = true, MaxReconnectAttempts = 10 };
 
@@ -54,7 +54,7 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
             try
             {
                 await using var changes = subscription.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
-                while (await NextAsync(writer, changes, cancellationToken))
+                while (await DatastarHeartbeat.NextAsync(writer, changes, timeProvider, cancellationToken))
                 {
                     var change = changes.Current;
                     await writer.RemoveElementsAsync("#explorer-live-empty", cancellationToken);
@@ -74,27 +74,6 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
 
             var reason = subscription.End is { } end ? Reason(end) : "stream ended";
             await StatusAsync(writer, $"Feed closed: {reason}", cancellationToken);
-        }
-    }
-
-    private async ValueTask<bool> NextAsync(
-        DatastarWriter writer,
-        IAsyncEnumerator<CollectionChangeEvent> changes,
-        CancellationToken cancellationToken)
-    {
-        var next = changes.MoveNextAsync().AsTask();
-        while (true)
-        {
-            using var beat = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var delay = Task.Delay(DashboardLiveFeed.Heartbeat, timeProvider, beat.Token);
-            var finished = await Task.WhenAny(next, delay);
-            if (finished == next || cancellationToken.IsCancellationRequested)
-            {
-                await beat.CancelAsync();
-                return await next;
-            }
-
-            await writer.HeartbeatAsync(cancellationToken);
         }
     }
 

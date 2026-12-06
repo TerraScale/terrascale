@@ -30,6 +30,8 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorage
         Alias("/databases/{database}/hydrate");
         AuthenticateInHandler();
         Tags("Storage");
+        Summary("Hydrate database");
+        Description("Restores a cold database to local hot storage ahead of traffic. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<HydrateDatabaseResult> HandleAsync(CancellationToken cancellationToken)

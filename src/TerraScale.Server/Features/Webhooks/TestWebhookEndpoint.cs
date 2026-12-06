@@ -18,8 +18,11 @@ public sealed class TestWebhookEndpoint(RequestAuth auth, WebhookService? webhoo
     public override void Configure()
     {
         Post("/projects/{projectId}/webhooks/{webhookId}/test");
+        Alias("/webhooks/{webhookId}/test");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Send test webhook");
+        Description("Sends a signed test event to the webhook URL and records the delivery. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<TestWebhookResult> HandleAsync(CancellationToken cancellationToken)

@@ -4,25 +4,27 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
         Get("/projects");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("List projects");
+        Description("Lists the signed-in user's projects with limit/cursor paging; an API key sees only its own project.");
         Produces<ProjectListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(PageQuery request, CancellationToken cancellationToken)
     {
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await ListForOwnerAsync(user.UserId, CursorPagination.Parse(HttpContext.Request), cancellationToken),
+            AuthenticatedUser user => await ListForOwnerAsync(user.UserId, CursorPagination.Parse(request), cancellationToken),
             AuthenticatedApiKey key when !key.Scopes.HasFlag(ApiKeyScopes.Read) => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "insufficient_scope",

@@ -9,7 +9,7 @@
     <div class="grid-2">
         <section class="card stack" id="account-profile">
             <SectionHeader Title="Profile" Kicker="Account" Subtitle="Your display name appears in the console and on OAuth consent screens." />
-            <form action="@Model.ActionUrl("profile")" method="post" class="stack-sm" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("profile"))">
+            <form action="@Model.ActionUrl("profile")" method="post" class="stack-sm" data-indicator="@Model.Busy("profile")" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("profile"))">
                 <label class="field">
                     <span class="field-label">Display name</span>
                     <input class="input" name="name" value="@Model.User.Info.Name" maxlength="@AccountView.MaxNameLength" required autocomplete="name" />
@@ -18,13 +18,13 @@
                     <span class="field-label">Email</span>
                     <input class="input" type="email" value="@Model.User.Email" readonly aria-readonly="true" />
                 </label>
-                <div><button type="submit" class="btn btn-primary btn-sm">Save profile</button></div>
+                <div><SubmitButton Busy="@Model.Busy("profile")" Class="btn btn-primary btn-sm">Save profile</SubmitButton></div>
             </form>
         </section>
 
         <section class="card stack" id="account-password">
             <SectionHeader Title="Password" Kicker="Security" Subtitle="Changing your password signs out every other session. This browser stays signed in." />
-            <form action="@Model.ActionUrl("password")" method="post" class="stack-sm" id="@AccountView.PasswordFormId" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("password"))">
+            <form action="@Model.ActionUrl("password")" method="post" class="stack-sm" id="@AccountView.PasswordFormId" data-indicator="@Model.Busy("password")" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("password"))">
                 <label class="field">
                     <span class="field-label">Current password</span>
                     <input class="input" type="password" name="current" autocomplete="current-password" required />
@@ -37,7 +37,7 @@
                     <span class="field-label">Confirm new password</span>
                     <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@AccountView.MinPasswordLength" maxlength="@AccountView.MaxPasswordLength" required />
                 </label>
-                <div><button type="submit" class="btn btn-primary btn-sm">Change password</button></div>
+                <div><SubmitButton Busy="@Model.Busy("password")" Class="btn btn-primary btn-sm">Change password</SubmitButton></div>
             </form>
         </section>
     </div>
@@ -45,11 +45,11 @@
     <section class="card stack" id="account-sessions">
         <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider.">
             <Actions>
-                <form action="@Model.ActionUrl("sessions/revoke-others")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/revoke-others"), "Sign out every other session? This browser stays signed in.")">
-                    <button type="submit" class="btn btn-secondary btn-sm" disabled="@(Model.OtherSessions == 0)">Sign out other sessions</button>
+                <form action="@Model.ActionUrl("sessions/revoke-others")" method="post" data-indicator="@Model.Busy("revoke-others")" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/revoke-others"), "Every other device signed in to your account is signed out. This browser stays signed in.", "Sign out other sessions?", "Sign out others", danger: false)">
+                    <SubmitButton Busy="@Model.Busy("revoke-others")" Class="btn btn-secondary btn-sm" Disabled="@(Model.OtherSessions == 0)">Sign out other sessions</SubmitButton>
                 </form>
-                <form action="@Model.ActionUrl("sessions/logout-all")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/logout-all"), "Sign out everywhere, including this browser?")">
-                    <button type="submit" class="btn btn-ghost btn-sm">Sign out everywhere</button>
+                <form action="@Model.ActionUrl("sessions/logout-all")" method="post" data-indicator="@Model.Busy("logout-all")" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/logout-all"), "Every session is signed out, including this browser. You will need to sign in again.", "Sign out everywhere?", "Sign out everywhere")">
+                    <SubmitButton Busy="@Model.Busy("logout-all")" Class="btn btn-ghost btn-sm">Sign out everywhere</SubmitButton>
                 </form>
             </Actions>
         </SectionHeader>
@@ -76,9 +76,9 @@
                     <td>
                         @if (!session.Current)
                         {
-                            <form action="@Model.ActionUrl("sessions/revoke")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/revoke"), "Sign out this session?")">
+                            <form action="@Model.ActionUrl("sessions/revoke")" method="post" data-indicator="@Model.Busy("revoke", session.Id)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("sessions/revoke"), "The device using this session is signed out immediately.", "Revoke this session?", "Revoke session")">
                                 <input type="hidden" name="sessionId" value="@session.Id" />
-                                <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                                <SubmitButton Busy="@Model.Busy("revoke", session.Id)" Class="btn btn-danger btn-sm">Revoke</SubmitButton>
                             </form>
                         }
                     </td>
@@ -87,14 +87,14 @@
         </DataTable>
     </section>
 
-    <section class="card stack danger-zone" id="account-delete" data-signals:delete-confirm__ifmissing="''">
+    <section class="card stack danger-zone" id="account-delete" data-signals__ifmissing="@($"{{{AccountView.DeleteConfirmSignal}: ''}}")">
         <SectionHeader Title="Delete account" Kicker="Danger zone" Subtitle="Permanently deletes your account, every project you own and all of their databases, files, keys and webhooks. This cannot be undone." />
-        <form action="@Model.ActionUrl("delete")" method="post" class="stack-sm" data-on:submit__prevent="@($"!({Model.DeleteGuard}) && {WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), "Delete your TerraScale account and all of its projects permanently?")}")">
+        <form action="@Model.ActionUrl("delete")" method="post" class="stack-sm" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@($"!({Model.DeleteGuard}) && {WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), "Your account, every project you own and all of their databases, files, keys and webhooks are permanently deleted. This cannot be undone.", "Delete your account?", "Delete my account")}")">
             <label class="field">
                 <span class="field-label">Type <span class="mono">@Model.User.Email</span> to confirm</span>
-                <input class="input mono" name="confirm" autocomplete="off" spellcheck="false" required data-bind:delete-confirm />
+                <input class="input mono" name="confirm" autocomplete="off" spellcheck="false" required data-bind="@AccountView.DeleteConfirmSignal" />
             </label>
-            <div><button type="submit" class="btn btn-danger btn-sm" data-attr:disabled="@Model.DeleteGuard">Delete my account</button></div>
+            <div><SubmitButton Busy="@Model.Busy("delete")" Class="btn btn-danger btn-sm" DisabledWhen="@Model.DeleteGuard">Delete my account</SubmitButton></div>
         </form>
     </section>
 </div>

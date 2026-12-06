@@ -10,6 +10,8 @@ public sealed class UpdateMeEndpoint(RequestAuth auth, SystemStore systemStore) 
         Patch("/auth/me");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("Update current user");
+        Description("Updates the signed-in user's profile. Requires a user session.");
         Produces<UserInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

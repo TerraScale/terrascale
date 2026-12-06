@@ -10,6 +10,8 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         Post("/projects/{projectId}/keys");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Create API key");
+        Description("Creates a project API key with read, write and/or admin scopes and an optional expiry; the secret is returned once. Requires the project owner's user session; API keys are rejected.");
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<CreatedApiKeyResponse>(StatusCodes.Status201Created);

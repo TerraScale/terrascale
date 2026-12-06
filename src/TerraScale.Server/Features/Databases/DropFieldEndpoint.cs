@@ -13,6 +13,8 @@ public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         Alias("/databases/{database}/collections/{collection}/fields/{field}");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Drop field");
+        Description("Removes a field from a schema collection. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
     }
 

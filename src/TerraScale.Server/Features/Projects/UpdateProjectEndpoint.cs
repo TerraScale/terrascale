@@ -10,6 +10,8 @@ public sealed class UpdateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Patch("/projects/{projectId}");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Update project");
+        Description("Renames a project. Requires the project owner's user session; API keys are rejected.");
         Produces<ProjectInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

@@ -1,0 +1,116 @@
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.OpenApi;
+
+namespace TerraScale.Endpoints;
+
+public sealed class EndpointOptions
+{
+    public const string DefaultDescription = """
+        TerraScale is a multi-region document database and object storage platform. This reference lists every public HTTP endpoint served by this node.
+
+        ## Authentication
+
+        Send `Authorization: Bearer <token>` on every protected request.
+
+        - **API keys** (`ts_...`) belong to a single project. Use them with the short routes such as `/databases/...`, `/buckets/...`, `/webhooks/...`, `/events`, `/analytics`, `/metrics/summary` and `/usage`; the project is inferred from the key.
+        - **User JWTs** (issued by `/auth/login`, `/auth/register` and `/oauth/token`) act for a user across all of their projects. Use them with the project-scoped routes under `/projects/{projectId}/...`.
+
+        Every short route has a project-scoped twin with the same request and response contract.
+
+        ## Causal consistency
+
+        Responses carry an `X-TerraScale-Bookmark` header. Send the latest bookmark back on the next request as `X-TerraScale-Bookmark` to read your own writes on any node or region.
+
+        ## Request IDs
+
+        Every response carries an `X-Request-ID` header. Include it when you report a problem.
+        """;
+
+    public string Title { get; set; } = "TerraScale API";
+
+    public string Version { get; set; } = "terrascale";
+
+    public string ApiVersion { get; set; } = "1.0";
+
+    public string? Description { get; set; } = DefaultDescription;
+
+    public string? ServerUrl { get; set; }
+
+    public string OpenApiRoute { get; set; } = "/openapi/{documentName}.json";
+
+    public string? OpenApiAliasRoute { get; set; } = "/openapi.json";
+
+    public string ScalarRoute { get; set; } = "/api/docs";
+
+    public string? FaviconUrl { get; set; } = "/assets/logo.svg";
+
+    public IList<OpenApiTag> Tags { get; } = DefaultTags();
+
+    public Func<ApiDescription, bool>? ShouldIncludeInOpenApi { get; set; }
+
+    public bool DocsEnabled { get; set; } = DocsEnabledFromEnvironment();
+
+    public static bool DocsEnabledFromEnvironment() =>
+        Environment.GetEnvironmentVariable("TS_DOCS_ENABLED")?.Trim() is not { } raw
+        || !(raw.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("0", StringComparison.Ordinal)
+            || raw.Equals("no", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("off", StringComparison.OrdinalIgnoreCase));
+
+    internal EndpointResponseRegistry Responses { get; } = new();
+
+    public EndpointOptions MapResponse<TCase>(
+        Func<HttpContext, TCase, IResult> map,
+        int statusCode,
+        Type? bodyType = null,
+        string? contentType = null)
+    {
+        Responses.Map(map, statusCode, bodyType, contentType);
+        return this;
+    }
+
+    public EndpointOptions MapResponse<TCase>(
+        Func<TCase, IResult> map,
+        int statusCode,
+        Type? bodyType = null,
+        string? contentType = null)
+    {
+        Responses.Map(map, statusCode, bodyType, contentType);
+        return this;
+    }
+
+    public EndpointOptions MapResponse<TCase>()
+        where TCase : IEndpointResponse<TCase>
+    {
+        Responses.Map<TCase>();
+        return this;
+    }
+
+    public EndpointOptions RegisterTerraScaleStandardResponses()
+    {
+        Responses.RegisterTerraScaleStandardResponses();
+        return this;
+    }
+
+    private static List<OpenApiTag> DefaultTags() =>
+    [
+        Tag("Auth", "Register, sign in, manage the signed-in user and their sessions. Sign-in issues the user JWTs used with project-scoped routes."),
+        Tag("Projects", "Create and manage projects and their API keys."),
+        Tag("Databases", "Create, inspect and delete document databases."),
+        Tag("Collections", "Define schema-full collections with fields, indexes and relations."),
+        Tag("Documents", "Create, read, update, query, search, aggregate and bulk-edit documents."),
+        Tag("Transactions", "Apply several document writes atomically."),
+        Tag("Realtime", "Stream live reactive query diffs and change events over Server-Sent Events (including Datastar signal output)."),
+        Tag("Files", "Create buckets and store, list, read and delete objects."),
+        Tag("Storage", "Inspect a database's storage tier and evict it to or hydrate it from object storage."),
+        Tag("Backups", "Create, list, download, restore and delete database backups."),
+        Tag("Webhooks", "Subscribe to project events, then inspect, test and redeliver webhook deliveries."),
+        Tag("Analytics", "Read project request analytics and metrics summaries."),
+        Tag("Billing", "Plans, subscriptions, checkout, the customer portal and usage."),
+        Tag("OAuth", "OAuth 2.0 and OpenID Connect provider endpoints and per-project OAuth clients."),
+        Tag("Discovery", "Discover this node, its region, live regions and service URLs."),
+        Tag("Health", "Liveness and readiness probes."),
+    ];
+
+    private static OpenApiTag Tag(string name, string description) => new() { Name = name, Description = description };
+}

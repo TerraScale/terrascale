@@ -10,6 +10,7 @@ public sealed class SocialStartEndpoint(AuthStore authStore, SocialAuthAdapter s
         Get("/auth/social/{provider}/start");
         AllowAnonymous();
         Tags("Auth");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

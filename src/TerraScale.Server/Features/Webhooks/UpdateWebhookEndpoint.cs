@@ -18,8 +18,11 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, WebhookService? webh
     public override void Configure()
     {
         Patch("/projects/{projectId}/webhooks/{webhookId}");
+        Alias("/webhooks/{webhookId}");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Update webhook");
+        Description("Changes a webhook's URL, events, description or enabled flag. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<UpdateWebhookResult> HandleAsync(UpdateWebhookRequest request, CancellationToken cancellationToken)

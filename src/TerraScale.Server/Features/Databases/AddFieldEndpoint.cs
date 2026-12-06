@@ -13,6 +13,8 @@ public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine eng
         Alias("/databases/{database}/collections/{collection}/fields");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Add field");
+        Description("Adds a field to a schema collection. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
     }
 

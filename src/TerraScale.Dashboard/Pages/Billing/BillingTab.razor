@@ -18,8 +18,8 @@
     <section class="card stack" id="billing-subscription">
         <SectionHeader Title="Subscription" Kicker="Account plan" Subtitle="Your plan applies to every project you own.">
             <Actions>
-                <form method="post" action="@Model.PortalUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                    <button type="submit" class="btn btn-secondary btn-sm" disabled="@(!Model.CanOpenPortal)" title="@(Model.CanOpenPortal ? null : PortalHint)">Manage billing in Stripe</button>
+                <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                    <SubmitButton Busy="@PortalBusy" Class="btn btn-secondary btn-sm" Disabled="@(!Model.CanOpenPortal)" Title="@(Model.CanOpenPortal ? null : PortalHint)">Manage billing in Stripe</SubmitButton>
                 </form>
             </Actions>
         </SectionHeader>
@@ -64,8 +64,8 @@
                     }
                     else if (plan.MonthlyPriceCents == 0)
                     {
-                        <form method="post" action="@Model.PortalUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                            <button type="submit" class="btn btn-ghost btn-block" disabled="@(!Model.CanOpenPortal)">Downgrade in billing portal</button>
+                        <form method="post" action="@Model.PortalUrl" data-indicator="@BusyFor("downgrade", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                            <SubmitButton Busy="@BusyFor("downgrade", plan.Slug)" Class="btn btn-ghost btn-block" Disabled="@(!Model.CanOpenPortal)">Downgrade in billing portal</SubmitButton>
                         </form>
                         @if (!Model.CanOpenPortal)
                         {
@@ -74,9 +74,9 @@
                     }
                     else
                     {
-                        <form method="post" action="@Model.CheckoutUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
+                        <form method="post" action="@Model.CheckoutUrl" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
                             <input type="hidden" name="planSlug" value="@plan.Slug" />
-                            <button type="submit" class="btn btn-primary btn-block" disabled="@(!Model.CanCheckout(plan))">@($"Upgrade to {plan.Name}")</button>
+                            <SubmitButton Busy="@BusyFor("checkout", plan.Slug)" Class="btn btn-primary btn-block" Disabled="@(!Model.CanCheckout(plan))">@($"Upgrade to {plan.Name}")</SubmitButton>
                         </form>
                         @if (!Model.CanCheckout(plan))
                         {
@@ -112,6 +112,10 @@
 @code {
     [Parameter, EditorRequired]
     public BillingTabModel Model { get; set; } = default!;
+
+    private static readonly string PortalBusy = DashboardBusy.Signal(BillingView.Key, "portal");
+
+    private static string BusyFor(string action, string slug) => DashboardBusy.Signal(BillingView.Key, action, slug);
 
     private string Status => Model.Subscription?.Status is { Length: > 0 } status ? status : BillingView.FreeSlug;
 

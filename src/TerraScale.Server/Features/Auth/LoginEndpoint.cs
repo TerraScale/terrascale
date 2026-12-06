@@ -10,6 +10,8 @@ public sealed class LoginEndpoint(SystemStore systemStore, LocalRateLimiter limi
         Post("/auth/login");
         AllowAnonymous();
         Tags("Auth");
+        Summary("Log in");
+        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);

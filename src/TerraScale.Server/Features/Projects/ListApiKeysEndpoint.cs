@@ -3,27 +3,29 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
         Get("/projects/{projectId}/keys");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("List API keys");
+        Description("Lists a project's API keys (never their secrets) with limit/cursor paging. Requires the project owner's user session; API keys are rejected.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiKeyListResponse>(StatusCodes.Status200OK);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(PageQuery request, CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
         var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await ListAsync(projectId, CursorPagination.Parse(HttpContext.Request), cancellationToken),
+            OwnerSessionGranted => await ListAsync(projectId, CursorPagination.Parse(request), cancellationToken),
         };
     }
 

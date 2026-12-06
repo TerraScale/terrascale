@@ -16,6 +16,7 @@ public sealed class OAuthAuthorizeEndpoint(RequestAuth auth, AuthStore authStore
         Get("/oauth/authorize");
         AllowAnonymous();
         Tags("OAuth");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);

@@ -17,8 +17,11 @@ public sealed class DeleteWebhookEndpoint(RequestAuth auth, WebhookService? webh
     public override void Configure()
     {
         Delete("/projects/{projectId}/webhooks/{webhookId}");
+        Alias("/webhooks/{webhookId}");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Delete webhook");
+        Description("Deletes a webhook and stops its deliveries. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<DeleteWebhookResult> HandleAsync(CancellationToken cancellationToken)

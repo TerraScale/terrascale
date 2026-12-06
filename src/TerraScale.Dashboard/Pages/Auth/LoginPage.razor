@@ -1,6 +1,6 @@
 <AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale" Subtitle="Use your email and password or a linked provider.">
     <SocialButtons Options="@Options" Next="@Next" />
-    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Next)" data-signals="{busy: false}" data-on:submit="if ($busy) { return; } $busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($busy = false)">
+    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Error" />
         <input type="hidden" name="next" value="@Next" />
         <label class="field">
@@ -11,7 +11,7 @@
             <span class="field-label">Password</span>
             <input class="input" type="password" name="password" autocomplete="current-password" required />
         </label>
-        <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$busy" data-text="$busy ? 'Signing in…' : 'Sign in'">Sign in</button>
+        <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Signing in…' : 'Sign in'">Sign in</button>
     </form>
     <p class="auth-footer">Need an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Next)">Create one</a></p>
 </AuthLayout>

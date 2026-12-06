@@ -1,9 +1,10 @@
-<div class="live-region @Class" data-live-region="@Id">
-    <div id="@Id" class="live-region-body">@ChildContent</div>
-    @if (StreamUrl is { Length: > 0 })
+<div class="live-region @Class" data-live-region="@Id" @attributes="LoadingAttributes">
+    @if (LoadingSignal is { Length: > 0 })
     {
-        <div class="live-region-link" hidden data-indicator="@IndicatorSignal" data-on:datastar-fetch="@RetryExpression" data-init="@StreamExpression"></div>
+        <div class="live-region-progress" aria-hidden="true"></div>
     }
+    <div id="@Id" class="live-region-body" data-ignore-morph="@PreserveContent">@ChildContent</div>
+    <LiveLink Id="@($"{Id}-link")" StreamUrl="@StreamUrl" IndicatorSignal="@IndicatorSignal" LoadingSignal="@LoadingSignal" />
     @if (PollAttributes is { } poll)
     {
         <div class="live-region-poll" @attributes="poll"></div>
@@ -27,16 +28,24 @@
     public string IndicatorSignal { get; set; } = DashboardTabs.LiveSignal;
 
     [Parameter]
+    public string? LoadingSignal { get; set; }
+
+    [Parameter]
+    public bool PreserveContent { get; set; }
+
+    [Parameter]
     public string? Class { get; set; }
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private string StreamExpression =>
-        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retry: 'always', retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 100000}})";
-
-    private string RetryExpression =>
-        $"evt.detail.el === el && (evt.detail.type === 'retrying' || evt.detail.type === 'retries-failed') && (${IndicatorSignal} = false)";
+    private Dictionary<string, object>? LoadingAttributes => LoadingSignal is { Length: > 0 } loading
+        ? new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["data-class:live-region-loading"] = $"${loading}",
+            ["data-attr:aria-busy"] = $"${loading} ? 'true' : false",
+        }
+        : null;
 
     private Dictionary<string, object>? PollAttributes
     {

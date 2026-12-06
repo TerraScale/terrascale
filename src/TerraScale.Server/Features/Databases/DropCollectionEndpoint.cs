@@ -12,6 +12,8 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Alias("/databases/{database}/collections/{collection}");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Drop collection");
+        Description("Permanently deletes a collection and its documents. Requires the admin scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
     }
 

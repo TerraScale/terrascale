@@ -13,6 +13,8 @@ public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, Document
         Alias("/databases/{database}/collections/{collection}/aggregate");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Aggregate documents");
+        Description("Computes count, sum, avg, min and max metrics over filtered documents, optionally grouped by fields. Requires the read scope for API keys.");
         Produces<AggregateResponse>(StatusCodes.Status200OK);
     }
 

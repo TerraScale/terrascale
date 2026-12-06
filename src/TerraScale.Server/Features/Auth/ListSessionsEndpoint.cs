@@ -10,6 +10,8 @@ public sealed class ListSessionsEndpoint(RequestAuth auth, SystemStore systemSto
         Get("/auth/sessions");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("List sessions");
+        Description("Lists the signed-in user's active sessions. Requires a user session.");
         Produces<SessionListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

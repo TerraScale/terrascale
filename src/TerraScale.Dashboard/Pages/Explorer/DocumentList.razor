@@ -1,59 +1,33 @@
-<section class="stack" id="explorer-documents" data-collection="@Model.State.Collection">
-    @if (Model.Page is not { } page)
+<section class="stack" id="@ExplorerView.DocumentsId" data-collection="@State.Collection">
+    @if (Items is not { } items)
     {
-        <EmptyState Title="No results" Message="Fix the query above or reset it to list the newest documents." Icon="⌕" />
+        <EmptyState Title="No results" Message="Fix the query above or reset it to list the newest documents." Icon="⌕" Id="explorer-documents-empty" />
     }
-    else if (page.Items.Count == 0)
+    else if (items.Count == 0)
     {
-        <EmptyState Title="No documents match" Message="Insert a document or loosen the filter. New documents appear here live." Icon="▤" />
+        <EmptyState Title="No documents match" Message="Insert a document or loosen the filter. New documents appear here live." Icon="▤" Id="explorer-documents-empty" />
     }
     else
     {
-        @foreach (var document in page.Items)
+        @foreach (var document in items)
         {
-            <article class="card stack-sm" id="@($"doc-{document.Id}")" data-document-id="@document.Id">
-                <div class="row-between">
-                    <div class="row">
-                        <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@($"id {document.Id}")" />
-                        <Badge Tone="@DashboardTones.Muted" Mono="true" Title="createdAt" Text="@($"createdAt {DashboardFormat.Date(document.CreatedAt)}")" />
-                        <Badge Tone="@DashboardTones.Info" Mono="true" Title="updatedAt" Text="@($"updatedAt {DashboardFormat.Date(document.UpdatedAt)}")" />
-                    </div>
-                    <form action="@Model.ActionUrl("delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("delete"), $"Delete document {document.Id}?")">
-                        <ExplorerStateFields State="@Model.State" />
-                        <input type="hidden" name="id" value="@document.Id" />
-                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                    </form>
-                </div>
-                <pre class="code-block" data-document-json><code>@ExplorerSamples.Editable(document, Model.State.Include)</code></pre>
-                @foreach (var (name, json, count) in ExplorerSamples.Included(document, Model.State.Include))
-                {
-                    <div class="stack-sm" data-included="@name">
-                        <div class="row">
-                            <Badge Tone="@DashboardTones.Ok" Dot="true" Text="@($"included · {name}")" />
-                            <span class="muted">@(count == 1 ? "1 related document" : $"{count} related documents")</span>
-                        </div>
-                        <pre class="code-block"><code>@json</code></pre>
-                    </div>
-                }
-                <details id="@($"doc-edit-{document.Id}")" data-preserve-attr="open">
-                    <summary class="muted">Edit document</summary>
-                    <form action="@Model.ActionUrl("update")" method="post" class="stack-sm" id="@($"doc-edit-form-{document.Id}")" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("update"))">
-                        <ExplorerStateFields State="@Model.State" />
-                        <input type="hidden" name="id" value="@document.Id" />
-                        <div class="row" role="radiogroup" aria-label="Write mode">
-                            <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerView.PatchMode" checked /> PATCH · merge these fields</label>
-                            <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerView.ReplaceMode" /> PUT · replace the whole document</label>
-                        </div>
-                        <textarea class="textarea mono" name="json" rows="6" required data-ignore-morph>@ExplorerSamples.Editable(document, Model.State.Include)</textarea>
-                        <div><button type="submit" class="btn btn-secondary btn-sm">Save changes</button></div>
-                    </form>
-                </details>
-            </article>
+            <LiveRow Document="@document" ProjectId="@ProjectId" State="@State" Flash="@FlashOf(document.Id)" />
         }
     }
 </section>
 
 @code {
+    [Parameter]
+    public IReadOnlyList<StoredDocument>? Items { get; set; }
+
     [Parameter, EditorRequired]
-    public ExplorerModel Model { get; set; } = default!;
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string>? Flash { get; set; }
+
+    private string? FlashOf(string id) => Flash is { } flash && flash.TryGetValue(id, out var value) ? value : null;
 }

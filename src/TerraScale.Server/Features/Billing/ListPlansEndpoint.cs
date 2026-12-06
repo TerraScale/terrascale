@@ -10,6 +10,8 @@ public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWitho
         Get("/billing/plans");
         AllowAnonymous();
         Tags("Billing");
+        Summary("List plans");
+        Description("Lists the available billing plans with prices and limits. No authentication.");
         Produces<PlanListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
     }

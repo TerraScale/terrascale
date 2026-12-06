@@ -12,6 +12,8 @@ public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore,
         Get("/oauth/userinfo");
         AuthenticateInHandler();
         Tags("OAuth");
+        Summary("Get OIDC user info");
+        Description("Returns OpenID Connect claims for the user behind an OAuth access token.");
         Produces<OidcUserInfoResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

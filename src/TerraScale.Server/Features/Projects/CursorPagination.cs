@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 
@@ -10,31 +11,34 @@ public readonly record struct PageRequestInvalid(string Message);
 
 public readonly union PageRequestOutcome(PageRequest, PageRequestInvalid);
 
+public sealed record PageQuery(
+    [property: Description(CursorPagination.LimitDescription)] int? Limit = null,
+    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null);
+
 public static class CursorPagination
 {
     public const int DefaultLimit = 1000;
     public const int MaxLimit = 1000;
 
+    public const string LimitDescription = "Page size, 1-1000 (default 1000).";
+
+    public const string CursorDescription = "Opaque nextCursor from the previous page.";
+
     private const string OffsetPrefix = "o:";
 
-    public static PageRequestOutcome Parse(HttpRequest request, int defaultLimit = DefaultLimit)
+    public static PageRequestOutcome Parse(PageQuery query) => Parse(query.Limit, query.Cursor);
+
+    public static PageRequestOutcome Parse(int? limit, string? cursor)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        var limit = defaultLimit;
-        if (request.Query.TryGetValue("limit", out var rawLimit) && rawLimit.Count > 0 && rawLimit[0] is { Length: > 0 } limitText)
+        if (limit is < 1 or > MaxLimit)
         {
-            if (rawLimit.Count != 1
-                || !int.TryParse(limitText, NumberStyles.None, CultureInfo.InvariantCulture, out limit)
-                || limit is < 1 or > MaxLimit)
-            {
-                return new PageRequestInvalid($"limit must be an integer between 1 and {MaxLimit}.");
-            }
+            return new PageRequestInvalid($"limit must be an integer between 1 and {MaxLimit}.");
         }
 
         var offset = 0;
-        if (request.Query.TryGetValue("cursor", out var rawCursor) && rawCursor.Count > 0 && rawCursor[0] is { Length: > 0 } cursorText)
+        if (cursor is { Length: > 0 })
         {
-            if (rawCursor.Count != 1 || DecodeOffset(cursorText) is not { } decoded)
+            if (DecodeOffset(cursor) is not { } decoded)
             {
                 return new PageRequestInvalid("cursor is invalid.");
             }
@@ -42,7 +46,7 @@ public static class CursorPagination
             offset = decoded;
         }
 
-        return new PageRequest(limit, offset);
+        return new PageRequest(limit ?? DefaultLimit, offset);
     }
 
     public static string? NextCursor(PageRequest page, int returned, long total)

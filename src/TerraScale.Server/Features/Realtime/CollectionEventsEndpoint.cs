@@ -34,7 +34,7 @@ public sealed class CollectionEventsEndpoint(
     RequestAuth auth,
     DocumentEngine engine,
     TimeProvider timeProvider,
-    ChangeStreamHub? hub = null) : EndpointWithoutRequest<CollectionEventsResult>
+    ChangeStreamHub? hub = null) : Endpoint<ChangeStreamRequest, CollectionEventsResult>
 {
     public const string LastEventIdHeader = RealtimeEndpointSupport.LastEventIdHeader;
 
@@ -44,26 +44,32 @@ public sealed class CollectionEventsEndpoint(
         Alias("/databases/{database}/collections/{collection}/events");
         AuthenticateInHandler();
         Tags("Realtime");
+        Summary("Stream collection events");
+        Description("Server-Sent Events stream of insert, update and delete changes in one collection. Filter with events and documentId; resume with Last-Event-ID or afterSeq. Requires the read scope for API keys.");
         ProducesSse();
     }
 
-    public override async ValueTask<CollectionEventsResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<CollectionEventsResult> HandleAsync(ChangeStreamRequest request, CancellationToken cancellationToken)
     {
         if (hub is null)
         {
             return DatabaseAccessResults.FeatureUnavailable("Realtime");
         }
 
-        return RealtimeEndpointSupport.ParseFilter(HttpContext) switch
+        return RealtimeEndpointSupport.ParseFilter(request.Events, request.DocumentId) switch
         {
             ApiBadRequest invalid => invalid,
-            RealtimeStreamFilter filter => await WithCursorAsync(hub, filter, cancellationToken),
+            RealtimeStreamFilter filter => await WithCursorAsync(hub, filter, request.AfterSeq, cancellationToken),
         };
     }
 
-    private async ValueTask<CollectionEventsResult> WithCursorAsync(ChangeStreamHub hub, RealtimeStreamFilter filter, CancellationToken cancellationToken)
+    private async ValueTask<CollectionEventsResult> WithCursorAsync(
+        ChangeStreamHub hub,
+        RealtimeStreamFilter filter,
+        string? afterSeq,
+        CancellationToken cancellationToken)
     {
-        var cursor = RealtimeEndpointSupport.ParseCursor(HttpContext);
+        var cursor = RealtimeEndpointSupport.ParseCursor(HttpContext, afterSeq);
         return cursor switch
         {
             RealtimeInvalidCursor invalid => new ApiBadRequest(invalid.Message, "invalid_cursor"),

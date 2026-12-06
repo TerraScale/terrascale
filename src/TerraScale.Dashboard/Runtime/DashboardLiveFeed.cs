@@ -15,7 +15,20 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, cancellationToken));
+        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, true, cancellationToken));
+    }
+
+    public ValueTask FollowAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        DashboardLiveRender render,
+        Func<DashboardLiveEvent, bool>? filter,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(render);
+        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, false, cancellationToken);
     }
 
     public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render)
@@ -31,6 +44,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         string userId,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
+        bool tab,
         CancellationToken cancellationToken)
     {
         var pending = Channel.CreateBounded<DashboardLiveEvent>(new BoundedChannelOptions(1)
@@ -48,8 +62,17 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         });
         try
         {
-            await MarkLiveAsync(writer, cancellationToken);
+            if (tab)
+            {
+                await MarkLiveAsync(writer, cancellationToken);
+            }
+
             await render(writer, null, cancellationToken);
+            if (tab)
+            {
+                await MarkRenderedAsync(writer, cancellationToken);
+            }
+
             while (!cancellationToken.IsCancellationRequested)
             {
                 using var heartbeat = new CancellationTokenSource(Heartbeat, timeProvider);
@@ -87,6 +110,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         {
             await MarkLiveAsync(writer, cancellationToken);
             await render(writer, null, cancellationToken);
+            await MarkRenderedAsync(writer, cancellationToken);
             using var timer = new PeriodicTimer(interval, timeProvider);
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
@@ -105,7 +129,15 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         return writer.PatchSignalsAsync(LiveSignals, cancellationToken: cancellationToken);
     }
 
+    public static ValueTask MarkRenderedAsync(DatastarWriter writer, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return writer.PatchSignalsAsync(RenderedSignals, cancellationToken: cancellationToken);
+    }
+
     private static readonly string LiveSignals = $"{{\"{DashboardTabs.LiveSignal}\":true}}";
+
+    private static readonly string RenderedSignals = $"{{\"{DashboardTabs.LoadingSignal}\":false}}";
 
     private static async ValueTask<bool> WaitAsync(ChannelReader<DashboardLiveEvent> reader, CancellationToken wait, CancellationToken request)
     {

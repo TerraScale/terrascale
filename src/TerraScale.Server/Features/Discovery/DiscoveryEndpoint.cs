@@ -10,6 +10,8 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
         Get("/discovery");
         AllowAnonymous();
         Tags("Discovery");
+        Summary("Get discovery document");
+        Description("Describes this node: region, public URL, peer regions, endpoint templates and enabled capabilities. No authentication.");
     }
 
     public override ValueTask<DiscoveryDocument> HandleAsync(CancellationToken cancellationToken) =>

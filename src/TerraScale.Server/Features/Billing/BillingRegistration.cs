@@ -23,6 +23,8 @@ public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth au
     private const string ProjectsPrefix = "/projects/";
     private const int MaxProjectIdLength = 64;
 
+    private static readonly string[] BillableInferredRoots = ["/databases", "/buckets", "/webhooks", "/events"];
+
     public async Task InvokeAsync(HttpContext context, RequestDelegate next)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -127,7 +129,7 @@ public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth au
         }
 
         var path = request.Path.Value;
-        return path is not null && (IsResourceRoot(path, "/databases") || IsResourceRoot(path, "/buckets"));
+        return path is not null && Array.Exists(BillableInferredRoots, root => IsResourceRoot(path, root));
     }
 
     private static bool IsResourceRoot(string path, string root) =>

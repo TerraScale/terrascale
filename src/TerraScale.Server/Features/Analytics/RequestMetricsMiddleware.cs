@@ -240,7 +240,7 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
             return true;
         }
 
-        if (!first.Equals("databases", StringComparison.OrdinalIgnoreCase) && !first.Equals("buckets", StringComparison.OrdinalIgnoreCase))
+        if (!ApiKeyScopePolicy.IsProjectInferredRoot(first))
         {
             return false;
         }
@@ -343,7 +343,7 @@ public static class EndpointGroups
 
     private static string ClassifyCollection(ReadOnlySpan<char> action) =>
         Match(action, "documents", "documents", Documents)
-            ?? Match(action, "query", "query", Queries)
+            ?? Match(action, "query", "count", Queries)
             ?? Match(action, "search", "search", Search)
             ?? Match(action, "aggregate", "aggregate", Aggregate)
             ?? Match(action, "events", "stream", Realtime)

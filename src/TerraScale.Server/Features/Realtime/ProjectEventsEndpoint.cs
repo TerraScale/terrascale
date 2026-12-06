@@ -19,24 +19,27 @@ public sealed class ProjectEventsEndpoint(
     RequestAuth auth,
     DocumentEngine engine,
     TimeProvider timeProvider,
-    ChangeStreamHub? hub = null) : EndpointWithoutRequest<ProjectEventsResult>
+    ChangeStreamHub? hub = null) : Endpoint<ProjectEventsRequest, ProjectEventsResult>
 {
     public override void Configure()
     {
         Get("/projects/{projectId}/events");
+        Alias("/events");
         AuthenticateInHandler();
         Tags("Realtime");
+        Summary("Stream project events");
+        Description("Server-Sent Events stream of document changes across every database in the project. Filter with events and documentId. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         ProducesSse();
     }
 
-    public override async ValueTask<ProjectEventsResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<ProjectEventsResult> HandleAsync(ProjectEventsRequest request, CancellationToken cancellationToken)
     {
         if (hub is null)
         {
             return DatabaseAccessResults.FeatureUnavailable("Realtime");
         }
 
-        return RealtimeEndpointSupport.ParseFilter(HttpContext) switch
+        return RealtimeEndpointSupport.ParseFilter(request.Events, request.DocumentId) switch
         {
             ApiBadRequest invalid => invalid,
             RealtimeStreamFilter filter => await AuthorizeAsync(hub, filter, cancellationToken),

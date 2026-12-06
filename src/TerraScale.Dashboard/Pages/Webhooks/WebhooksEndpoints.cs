@@ -16,12 +16,20 @@ public sealed class WebhooksTabEndpoint(DashboardTabScopes scopes, TimeProvider 
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(
+    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    {
+        var query = HttpContext.Request.Query;
+        return scopes.RespondAsync(
             HttpContext,
             WebhooksView.Key,
-            scope => ValueTask.FromResult(WebhooksView.Fragment(scope, WebhooksView.SelectedOf(HttpContext), timeProvider.GetUtcNow())),
+            scope => ValueTask.FromResult(WebhooksView.Fragment(scope, WebhooksView.SelectedOf(HttpContext), timeProvider.GetUtcNow())
+                .Then(async (writer, ct) =>
+                {
+                    await DashboardResponses.RepointStreamAsync(writer, DashboardTabs.StreamUrl(WebhooksView.Key, scope.ProjectId, query), ct);
+                    await DashboardResponses.TabLoadedAsync(writer, ct);
+                })),
             cancellationToken);
+    }
 }
 
 public sealed class WebhooksStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TimeProvider timeProvider)

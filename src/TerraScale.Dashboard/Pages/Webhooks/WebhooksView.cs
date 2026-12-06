@@ -15,6 +15,9 @@ public sealed record WebhookDeliveriesModel(
 
     public string RedeliverUrl => WebhooksView.ActionUrl("redeliver", ProjectId, Webhook?.Id);
 
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([WebhooksView.Key, ProjectId, action, .. keys]);
+
     public int Delivered => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Delivered);
 
     public int Failed => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Failed);
@@ -33,6 +36,11 @@ public sealed record WebhooksTabModel(
     private string? SelectedId => Deliveries.Webhook?.Id;
 
     public string CreateUrl => WebhooksView.ActionUrl("create", ProjectId, SelectedId);
+
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([WebhooksView.Key, ProjectId, action, .. keys]);
+
+    public string DeliveriesFragmentUrl(string webhookId) => WebhooksView.FragmentUrl(ProjectId, webhookId);
 
     public string UpdateUrl => WebhooksView.ActionUrl("update", ProjectId, SelectedId);
 

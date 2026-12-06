@@ -10,6 +10,8 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Delete("/projects/{projectId}");
         AuthenticateInHandler();
         Tags("Projects");
+        Summary("Delete project");
+        Description("Permanently deletes a project and everything in it. Requires the project owner's user session; API keys are rejected.");
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<DeletedResponse>(StatusCodes.Status200OK);

@@ -19,8 +19,11 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, WebhookService? webh
     public override void Configure()
     {
         Post("/projects/{projectId}/webhooks");
+        Alias("/webhooks");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Create webhook");
+        Description("Subscribes a URL to project events; the signing secret is returned once. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<CreateWebhookResult> HandleAsync(CreateWebhookRequest request, CancellationToken cancellationToken)

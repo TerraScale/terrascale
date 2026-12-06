@@ -1,6 +1,13 @@
 <div class="stat-card stat-@Tone" id="@Id">
     <span class="stat-label">@Label</span>
-    <strong class="stat-value">@Value</strong>
+    @if (ValueExpression is { Length: > 0 } expression)
+    {
+        <strong class="stat-value" data-text="@expression">@Value</strong>
+    }
+    else
+    {
+        <strong class="stat-value">@Value</strong>
+    }
     @if (Subtitle is { Length: > 0 })
     {
         <span class="stat-sub">@Subtitle</span>
@@ -19,6 +26,9 @@
 
     [Parameter, EditorRequired]
     public string Value { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? ValueExpression { get; set; }
 
     [Parameter]
     public string? Subtitle { get; set; }

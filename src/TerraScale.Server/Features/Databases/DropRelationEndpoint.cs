@@ -13,6 +13,8 @@ public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine
         Alias("/databases/{database}/collections/{collection}/relations/{relation}");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Drop relation");
+        Description("Removes a named relation from a collection. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
     }
 

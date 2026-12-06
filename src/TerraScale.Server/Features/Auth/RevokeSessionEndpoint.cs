@@ -10,6 +10,8 @@ public sealed class RevokeSessionEndpoint(RequestAuth auth, SystemStore systemSt
         Delete("/auth/sessions/{sessionId}");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("Revoke session");
+        Description("Revokes one of the signed-in user's sessions by id. Requires a user session.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

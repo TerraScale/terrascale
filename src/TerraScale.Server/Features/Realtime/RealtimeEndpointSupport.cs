@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Infrastructure;
@@ -8,19 +9,30 @@ public readonly union RealtimeFilterOutcome(RealtimeStreamFilter, ApiBadRequest)
 
 public readonly union RealtimeOpenFailure(ApiBadRequest, ApiServiceUnavailable);
 
+public sealed record ProjectEventsRequest(
+    [property: Description(RealtimeEndpointSupport.EventsDescription)] IReadOnlyList<string>? Events = null,
+    [property: Description(RealtimeEndpointSupport.DocumentIdDescription)] string? DocumentId = null);
+
+public sealed record ChangeStreamRequest(
+    [property: Description(RealtimeEndpointSupport.EventsDescription)] IReadOnlyList<string>? Events = null,
+    [property: Description(RealtimeEndpointSupport.DocumentIdDescription)] string? DocumentId = null,
+    [property: Description("Replay changes after this op-log sequence number. A Last-Event-ID header takes precedence.")] string? AfterSeq = null);
+
 public static class RealtimeEndpointSupport
 {
     public const string LastEventIdHeader = "Last-Event-ID";
 
-    public static RealtimeCursorOutcome ParseCursor(HttpContext context) =>
-        RealtimeCursorParser.Parse(
-            context.Request.Headers[LastEventIdHeader].ToString(),
-            context.Request.Query.TryGetValue("afterSeq", out var afterSeq) ? afterSeq.ToString() : null);
+    public const string EventsDescription = "Only stream these document events: insert, update, delete (repeat the parameter or separate with commas).";
 
-    public static RealtimeFilterOutcome ParseFilter(HttpContext context)
+    public const string DocumentIdDescription = "Only stream changes to this document id.";
+
+    public static RealtimeCursorOutcome ParseCursor(HttpContext context, string? afterSeq) =>
+        RealtimeCursorParser.Parse(context.Request.Headers[LastEventIdHeader].ToString(), afterSeq);
+
+    public static RealtimeFilterOutcome ParseFilter(IReadOnlyList<string>? requestedEvents, string? requestedDocumentId)
     {
         HashSet<string>? events = null;
-        if (context.Request.Query.TryGetValue("events", out var rawEvents) && rawEvents.ToString() is { Length: > 0 } list)
+        if (requestedEvents is { Count: > 0 } && string.Join(',', requestedEvents) is { Length: > 0 } list)
         {
             events = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -35,7 +47,7 @@ public static class RealtimeEndpointSupport
         }
 
         string? documentId = null;
-        if (context.Request.Query.TryGetValue("documentId", out var rawId) && rawId.ToString() is { Length: > 0 } id)
+        if (requestedDocumentId is { Length: > 0 } id)
         {
             if (!Identifiers.IsValidDocumentId(id))
             {

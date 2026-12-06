@@ -13,6 +13,8 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, SystemStore systemStore
         Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
+        Summary("Get object metadata");
+        Description("Returns an object's headers (size, content type, ETag) without the body. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces(StatusCodes.Status200OK);
         Produces(StatusCodes.Status304NotModified);
         Produces(StatusCodes.Status404NotFound);

@@ -14,6 +14,8 @@ public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemSto
         Alias("/buckets/{bucket}");
         AuthenticateInHandler();
         Tags("Files");
+        Summary("Delete bucket");
+        Description("Deletes a bucket and every object in it. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
     }
 

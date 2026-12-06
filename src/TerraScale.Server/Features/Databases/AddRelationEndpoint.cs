@@ -13,6 +13,8 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Alias("/databases/{database}/collections/{collection}/relations");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Add relation");
+        Description("Declares a named relation from this collection to another so queries can include related documents. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
     }
 

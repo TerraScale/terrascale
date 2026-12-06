@@ -37,13 +37,12 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
     private async ValueTask<IResult> RenderAsync(DashboardUser user, DashboardTab tab, CancellationToken cancellationToken)
     {
         var listed = await sdk.ForToken(HttpContext, user.Token).Projects.ListAsync(cancellationToken);
-        var (projects, error) = ProjectsOf(listed);
-        var active = SelectProject(projects);
-        if (active is not null && !string.Equals(active.Id, DashboardCookies.Read(HttpContext, DashboardCookies.Project), StringComparison.Ordinal))
-        {
-            DashboardCookies.SetProject(HttpContext, active.Id);
-        }
-
+        var (projects, error) = ShellProjects.Of(listed);
+        var active = ShellProjects.Select(
+            projects,
+            DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery),
+            DashboardCookies.Read(HttpContext, DashboardCookies.Project));
+        ShellProjects.Remember(HttpContext, active);
         return RazorResults.Page<AppShell>(DashboardResponses.Parameters(
             (nameof(AppShell.User), user),
             (nameof(AppShell.Options), options),
@@ -52,21 +51,6 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.ActiveProjectId), active?.Id),
             (nameof(AppShell.ProjectsError), error),
             (nameof(AppShell.StreamUrl), DashboardTabs.StreamUrl(tab.Key, active?.Id, HttpContext.Request.Query))));
-    }
-
-    private static (IReadOnlyList<ProjectInfo> Projects, DashboardError? Error) ProjectsOf(ListProjectsOutcome outcome) => outcome switch
-    {
-        IReadOnlyList<ProjectInfo> items => (items, null),
-        ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
-    };
-
-    private ProjectInfo? SelectProject(IReadOnlyList<ProjectInfo> projects)
-    {
-        var requested = DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery);
-        var remembered = DashboardCookies.Read(HttpContext, DashboardCookies.Project);
-        return projects.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))
-            ?? projects.FirstOrDefault(p => string.Equals(p.Id, remembered, StringComparison.Ordinal))
-            ?? (projects.Count > 0 ? projects[0] : null);
     }
 
     private RazorComponentResult<ShellMessagePage> SignInPrompt(DashboardTab tab) =>

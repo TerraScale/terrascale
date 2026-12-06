@@ -11,6 +11,8 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         Get("/ready");
         AllowAnonymous();
         Tags("Health");
+        Summary("Readiness check");
+        Description("Readiness probe; returns 200 when this node can serve traffic and 503 otherwise. No authentication.");
         Produces<HealthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }

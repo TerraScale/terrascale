@@ -11,9 +11,9 @@
         <div class="split-sidebar stack">
             <section class="card stack" id="files-create-bucket">
                 <h3 class="card-title">Create bucket</h3>
-                <form action="@Model.ActionUrl("buckets/create")" method="post" class="inline-form" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("buckets/create"))">
+                <form action="@Model.ActionUrl("buckets/create")" method="post" class="inline-form" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@WorkspaceExpressions.Post(Model.ActionUrl("buckets/create"))">
                     <input class="input" name="name" placeholder="avatars" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Bucket name" />
-                    <button type="submit" class="btn btn-primary btn-sm">Create</button>
+                    <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
                 </form>
             </section>
             <DataTable TItem="BucketInfo" Items="@Model.Buckets" Id="buckets-table" Caption="Buckets" EmptyTitle="No buckets yet" EmptyMessage="Create a bucket to start uploading files.">
@@ -22,15 +22,15 @@
                     <th class="sr-only">Actions</th>
                 </Header>
                 <Row Context="bucket">
-                    <tr data-bucket="@bucket.Name" class="@(bucket.Name == Model.Detail?.Name ? "active" : null)">
+                    <tr data-bucket="@bucket.Name" class="@(IsSelected(bucket) ? "selectable active" : "selectable")" aria-selected="@(IsSelected(bucket) ? "true" : "false")">
                         <td>
-                            <a href="@Model.SelectUrl(bucket.Name)"><strong class="mono">@bucket.Name</strong></a>
+                            <a class="row-link" href="@Model.SelectUrl(bucket.Name)" aria-current="@(IsSelected(bucket) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))"><strong class="mono">@bucket.Name</strong></a>
                             <div class="muted">@DashboardFormat.Date(bucket.CreatedAt)</div>
                         </td>
                         <td>
-                            <form action="@Model.ActionUrl("buckets/delete")" method="post" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("buckets/delete"), $"Delete bucket {bucket.Name} and ALL objects inside it? This cannot be undone.")">
+                            <form action="@Model.ActionUrl("buckets/delete")" method="post" data-indicator="@Model.Busy("delete", bucket.Name)" data-on:submit__prevent="@WorkspaceExpressions.ConfirmPost(Model.ActionUrl("buckets/delete"), $"Bucket '{bucket.Name}' and every object inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
                                 <input type="hidden" name="bucket" value="@bucket.Name" />
-                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                <SubmitButton Busy="@Model.Busy("delete", bucket.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete bucket {bucket.Name}")">Delete</SubmitButton>
                             </form>
                         </td>
                     </tr>
@@ -53,4 +53,6 @@
 @code {
     [Parameter, EditorRequired]
     public FilesModel Model { get; set; } = default!;
+
+    private bool IsSelected(BucketInfo bucket) => bucket.Name == Model.Detail?.Name;
 }

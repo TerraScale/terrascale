@@ -33,7 +33,8 @@ public static class ConsoleActions
 
     public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form'}})";
 
-    public static string ConfirmSubmit(string url, string question) => $"confirm({DashboardJson.JsString(question)}) && {Submit(url)}";
+    public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
+        DashboardConfirm.Guard(Submit(url), title, question, label, danger);
 
     public static string Get(string url) => $"@get({DashboardJson.JsString(url)})";
 

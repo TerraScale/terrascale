@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
@@ -15,19 +16,26 @@ public readonly union ListWebhookDeliveriesResult(
 
 public readonly union ListDeliveriesLimitOutcome(int, ApiBadRequest);
 
+public sealed record ListWebhookDeliveriesRequest(
+    [property: Description("Deliveries per page as an integer, 1-100 (default 50).")] string? Limit = null,
+    [property: Description("Delivery id from the previous page's nextCursor; returns older deliveries.")] string? Before = null);
+
 public sealed class ListWebhookDeliveriesEndpoint(RequestAuth auth, WebhookService? webhooks = null)
-    : EndpointWithoutRequest<ListWebhookDeliveriesResult>
+    : Endpoint<ListWebhookDeliveriesRequest, ListWebhookDeliveriesResult>
 {
     public const int DefaultLimit = 50;
 
     public override void Configure()
     {
         Get("/projects/{projectId}/webhooks/{webhookId}/deliveries");
+        Alias("/webhooks/{webhookId}/deliveries");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("List webhook deliveries");
+        Description("Lists a webhook's delivery attempts, newest first; page with limit and before. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
-    public override async ValueTask<ListWebhookDeliveriesResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<ListWebhookDeliveriesResult> HandleAsync(ListWebhookDeliveriesRequest request, CancellationToken cancellationToken)
     {
         if (webhooks is null)
         {
@@ -45,9 +53,9 @@ public sealed class ListWebhookDeliveriesEndpoint(RequestAuth auth, WebhookServi
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
             },
-            AuthorizedProjectAccess project => ParseLimit(HttpContext.Request.Query.TryGetValue("limit", out var raw) ? raw.ToString() : null) switch
+            AuthorizedProjectAccess project => ParseLimit(request.Limit) switch
             {
-                int limit => await ListAsync(webhooks, project.Project.Id, limit, cancellationToken),
+                int limit => await ListAsync(webhooks, project.Project.Id, limit, request.Before, cancellationToken),
                 ApiBadRequest invalid => invalid,
             },
         };
@@ -70,11 +78,15 @@ public sealed class ListWebhookDeliveriesEndpoint(RequestAuth auth, WebhookServi
             : Math.Min(parsed, WebhookStore.MaxDeliveriesListed);
     }
 
-    private async ValueTask<ListWebhookDeliveriesResult> ListAsync(WebhookService webhooks, string projectId, int limit, CancellationToken cancellationToken)
+    private async ValueTask<ListWebhookDeliveriesResult> ListAsync(
+        WebhookService webhooks,
+        string projectId,
+        int limit,
+        string? before,
+        CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
-        var before = HttpContext.Request.Query.TryGetValue("before", out var cursor) && cursor.ToString() is { Length: > 0 } raw ? raw : null;
-        var listed = await webhooks.ListDeliveriesAsync(projectId, webhookId, limit, cancellationToken, before);
+        var listed = await webhooks.ListDeliveriesAsync(projectId, webhookId, limit, cancellationToken, before is { Length: > 0 } ? before : null);
         return listed switch
         {
             WebhookDeliveryListResponse response => response,

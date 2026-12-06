@@ -15,16 +15,19 @@ public readonly union MetricsSummaryResult(
     ApiInternalError);
 
 public sealed class GetMetricsSummaryEndpoint(RequestAuth auth, AnalyticsStore? store = null)
-    : EndpointWithoutRequest<MetricsSummaryResult>
+    : Endpoint<MetricsSummaryRequest, MetricsSummaryResult>
 {
     public override void Configure()
     {
         Get("/projects/{projectId}/metrics/summary");
+        Alias("/metrics/summary");
         AuthenticateInHandler();
         Tags("Analytics");
+        Summary("Get metrics summary");
+        Description("Returns request, error, latency and bandwidth totals for a project over range 1h, 24h, 7d or 30d. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
-    public override async ValueTask<MetricsSummaryResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<MetricsSummaryResult> HandleAsync(MetricsSummaryRequest request, CancellationToken cancellationToken)
     {
         if (store is null)
         {
@@ -32,7 +35,7 @@ public sealed class GetMetricsSummaryEndpoint(RequestAuth auth, AnalyticsStore? 
         }
 
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
-        var range = AnalyticsQuery.Read(HttpContext, "range");
+        var range = AnalyticsQuery.Normalize(request.Range);
         var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {

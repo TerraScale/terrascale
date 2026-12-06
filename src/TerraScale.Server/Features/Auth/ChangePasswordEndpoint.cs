@@ -11,6 +11,8 @@ public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemS
         Post("/auth/password");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("Change password");
+        Description("Changes the signed-in user's password and revokes their OAuth refresh tokens. Requires a user session.");
         Produces<PasswordChangedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

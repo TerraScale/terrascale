@@ -12,6 +12,8 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         Alias("/databases/{database}/collections/{collection}/bulk/delete");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Bulk delete documents");
+        Description("Deletes every document that matches a where filter and returns matched and affected counts. Requires the write scope for API keys.");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);
     }
 

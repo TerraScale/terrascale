@@ -13,6 +13,8 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Alias("/databases/{database}/transactions");
         AuthenticateInHandler();
         Tags("Transactions");
+        Summary("Run transaction");
+        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. Requires the write scope for API keys.");
         Produces<TransactionResponse>(StatusCodes.Status200OK);
     }
 

@@ -12,6 +12,8 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         Alias("/databases/{database}/collections/{collection}/bulk/update");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Bulk update documents");
+        Description("Applies a partial set update to every document that matches a where filter. Requires the write scope for API keys.");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);
     }
 

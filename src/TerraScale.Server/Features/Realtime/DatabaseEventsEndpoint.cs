@@ -20,7 +20,7 @@ public sealed class DatabaseEventsEndpoint(
     RequestAuth auth,
     DocumentEngine engine,
     TimeProvider timeProvider,
-    ChangeStreamHub? hub = null) : EndpointWithoutRequest<DatabaseEventsResult>
+    ChangeStreamHub? hub = null) : Endpoint<ChangeStreamRequest, DatabaseEventsResult>
 {
     public override void Configure()
     {
@@ -28,20 +28,22 @@ public sealed class DatabaseEventsEndpoint(
         Alias("/databases/{database}/events");
         AuthenticateInHandler();
         Tags("Realtime");
+        Summary("Stream database events");
+        Description("Server-Sent Events stream of document changes across a database. Filter with events and documentId; resume with Last-Event-ID or afterSeq. Requires the read scope for API keys.");
         ProducesSse();
     }
 
-    public override async ValueTask<DatabaseEventsResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<DatabaseEventsResult> HandleAsync(ChangeStreamRequest request, CancellationToken cancellationToken)
     {
         if (hub is null)
         {
             return DatabaseAccessResults.FeatureUnavailable("Realtime");
         }
 
-        return RealtimeEndpointSupport.ParseFilter(HttpContext) switch
+        return RealtimeEndpointSupport.ParseFilter(request.Events, request.DocumentId) switch
         {
             ApiBadRequest invalid => invalid,
-            RealtimeStreamFilter filter => RealtimeEndpointSupport.ParseCursor(HttpContext) switch
+            RealtimeStreamFilter filter => RealtimeEndpointSupport.ParseCursor(HttpContext, request.AfterSeq) switch
             {
                 RealtimeInvalidCursor invalid => new ApiBadRequest(invalid.Message, "invalid_cursor"),
                 RealtimeCursor found => await AuthorizeAsync(hub, found, filter, cancellationToken),

@@ -16,6 +16,7 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
         Post("/oauth/consent");
         AllowAnonymous();
         Tags("OAuth");
+        Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

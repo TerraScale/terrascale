@@ -27,14 +27,8 @@ public sealed class ExplorerStreamEndpoint(DashboardTabScopes scopes, DashboardL
             return true;
         }
 
-        if (live.Kind is not (DashboardLiveKinds.DocumentInsert or DashboardLiveKinds.DocumentUpdate or DashboardLiveKinds.DocumentDelete))
-        {
-            return false;
-        }
-
         var state = ExplorerState.From(view);
-        return (state.Database.Length == 0 || string.Equals(live.Database, state.Database, StringComparison.Ordinal))
-            && (state.Collection.Length == 0 || string.Equals(live.Collection, state.Collection, StringComparison.Ordinal));
+        return !state.IsFirstPage && ExplorerView.Touches(live, state);
     }
 
     protected override ValueTask RenderAsync(
@@ -46,7 +40,7 @@ public sealed class ExplorerStreamEndpoint(DashboardTabScopes scopes, DashboardL
         ExplorerView.RenderAsync(writer, scope, ExplorerState.From(view), timeProvider.GetUtcNow(), trigger, null, cancellationToken);
 }
 
-public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes) : WorkspaceActionEndpoint(scopes)
+public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, TimeProvider timeProvider) : WorkspaceActionEndpoint(scopes)
 {
     protected override string TabKey => ExplorerView.Key;
 
@@ -64,7 +58,14 @@ public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes) : Workspace
         }
 
         var state = ExplorerState.From(view) with { Offset = 0 };
-        return ValueTask.FromResult(DatastarResults.Redirect(state.PageUrl(projectId)));
+        return ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
+        {
+            var model = await ExplorerView.LoadAsync(scope, state, timeProvider.GetUtcNow(), null, null, ct);
+            await ExplorerView.PatchAsync(writer, model, ct);
+            await DashboardResponses.RepointStreamAsync(writer, model.State.StreamUrl(projectId), ct);
+            await DashboardResponses.ReplaceUrlAsync(writer, model.State.PageUrl(projectId), ct);
+            await DashboardResponses.TabLoadedAsync(writer, ct);
+        }));
     }
 }
 

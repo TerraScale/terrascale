@@ -12,6 +12,8 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
         Alias("/databases");
         AuthenticateInHandler();
         Tags("Databases");
+        Summary("Create database");
+        Description("Creates a database in the project. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<DatabaseInfo>(StatusCodes.Status201Created);
     }

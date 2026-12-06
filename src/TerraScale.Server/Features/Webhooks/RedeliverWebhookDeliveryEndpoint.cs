@@ -18,8 +18,11 @@ public sealed class RedeliverWebhookDeliveryEndpoint(RequestAuth auth, WebhookSe
     public override void Configure()
     {
         Post("/projects/{projectId}/webhooks/{webhookId}/deliveries/{deliveryId}/redeliver");
+        Alias("/webhooks/{webhookId}/deliveries/{deliveryId}/redeliver");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Redeliver webhook event");
+        Description("Queues a past delivery to be sent again. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<RedeliverWebhookDeliveryResult> HandleAsync(CancellationToken cancellationToken)

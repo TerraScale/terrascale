@@ -10,6 +10,8 @@ public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billi
         Get("/billing/subscription");
         AuthenticateInHandler();
         Tags("Billing");
+        Summary("Get subscription");
+        Description("Returns the signed-in user's current plan and subscription status. Requires a user session.");
         Produces<SubscriptionInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

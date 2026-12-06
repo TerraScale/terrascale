@@ -12,6 +12,8 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         Alias("/databases/{database}/collections/{collection}/indexes/{index}");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("Drop index");
+        Description("Removes a secondary index. Requires the admin scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
     }
 

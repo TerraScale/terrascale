@@ -46,27 +46,21 @@ public static class DocumentQueryStringParser
         return request;
     }
 
-    public static DocumentSearchParseOutcome ParseSearch(IQueryCollection query)
+    public static DocumentQueryParseOutcome ParseQuery(ListDocumentsRequest query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if (query.ContainsKey("cursor"))
+        var request = new QueryRequest();
+        request = request with
         {
-            return new DocumentQueryInvalid("cursor is not supported for search; page with offset instead.");
-        }
-
-        if (query.ContainsKey("sort"))
-        {
-            return new DocumentQueryInvalid("sort is not supported for search; results are ranked by relevance.");
-        }
-
-        var request = new SearchRequest(string.Empty);
-        var invalid = Text(query, query.ContainsKey("q") ? "q" : "query", value => request = request with { Query = value })
-            ?? Int(query, "limit", value => request = request with { Limit = value })
-            ?? Int(query, "offset", value => request = request with { Offset = value })
-            ?? Bool(query, "includeTotal", value => request = request with { IncludeTotal = value })
-            ?? Include(query, value => request = request with { Include = value })
-            ?? Select(query, value => request = request with { Select = value })
-            ?? Where(query, value => request = request with { Where = value });
+            Limit = query.Limit ?? request.Limit,
+            Offset = query.Offset ?? request.Offset,
+            IncludeTotal = query.IncludeTotal ?? request.IncludeTotal,
+        };
+        var invalid = Optional(query.Cursor, raw => Applied(() => request = request with { Cursor = raw }))
+            ?? Optional(query.Sort, raw => CollectSorts(raw, value => request = request with { Sort = value }))
+            ?? Optional(query.Include, raw => CollectIncludes(raw, value => request = request with { Include = value }))
+            ?? Optional(query.Select, raw => CollectFields(raw, value => request = request with { Select = value }))
+            ?? Optional(query.Where, raw => ParseWhere(raw, value => request = request with { Where = value }));
         if (invalid is { } failed)
         {
             return failed;
@@ -75,12 +69,58 @@ public static class DocumentQueryStringParser
         return request;
     }
 
-    public static DocumentReadParseOutcome ParseRead(IQueryCollection query)
+    public static DocumentQueryParseOutcome ParseCount(CountDocumentsRequest query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var request = new QueryRequest(Limit: 1, IncludeTotal: true);
+        var invalid = Optional(query.Where, raw => ParseWhere(raw, value => request = request with { Where = value }));
+        if (invalid is { } failed)
+        {
+            return failed;
+        }
+
+        return request;
+    }
+
+    public static DocumentSearchParseOutcome ParseSearch(SearchDocumentsGetRequest query, IQueryCollection supplied)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(supplied);
+        if (supplied.ContainsKey("cursor"))
+        {
+            return new DocumentQueryInvalid("cursor is not supported for search; page with offset instead.");
+        }
+
+        if (supplied.ContainsKey("sort"))
+        {
+            return new DocumentQueryInvalid("sort is not supported for search; results are ranked by relevance.");
+        }
+
+        var request = new SearchRequest(query.Q ?? query.Query ?? string.Empty);
+        request = request with
+        {
+            Limit = query.Limit ?? request.Limit,
+            Offset = query.Offset ?? request.Offset,
+            IncludeTotal = query.IncludeTotal ?? request.IncludeTotal,
+        };
+        var invalid = Optional(query.Include, raw => CollectIncludes(raw, value => request = request with { Include = value }))
+            ?? Optional(query.Select, raw => CollectFields(raw, value => request = request with { Select = value }))
+            ?? Optional(query.Where, raw => ParseWhere(raw, value => request = request with { Where = value }));
+        if (invalid is { } failed)
+        {
+            return failed;
+        }
+
+        return request;
+    }
+
+    public static DocumentReadParseOutcome ParseRead(GetDocumentRequest query)
     {
         ArgumentNullException.ThrowIfNull(query);
         IReadOnlyList<IncludeSpec>? include = null;
         IReadOnlyList<string>? select = null;
-        var invalid = Include(query, value => include = value) ?? Select(query, value => select = value);
+        var invalid = Optional(query.Include, raw => CollectIncludes(raw, value => include = value))
+            ?? Optional(query.Select, raw => CollectFields(raw, value => select = value));
         if (invalid is { } failed)
         {
             return failed;
@@ -100,6 +140,9 @@ public static class DocumentQueryStringParser
             ? new DocumentQueryInvalid($"{name} may only be specified once.")
             : new TextValue(values.ToString());
     }
+
+    private static DocumentQueryInvalid? Optional(string? raw, Func<string, DocumentQueryInvalid?> parse) =>
+        string.IsNullOrEmpty(raw) ? null : parse(raw);
 
     private static DocumentQueryInvalid? Applied(Action apply)
     {
@@ -156,16 +199,23 @@ public static class DocumentQueryStringParser
     {
         DocumentQueryInvalid failed => failed,
         Absent => null,
-        TextValue text => Entries(text.Value) is { Length: > 0 } fields ? Applied(() => apply(fields)) : null,
+        TextValue text => CollectFields(text.Value, apply),
     };
 
     private static DocumentQueryInvalid? Where(IQueryCollection query, Action<FilterNode?> apply) => Single(query, "where") switch
     {
         DocumentQueryInvalid failed => failed,
         Absent => null,
-        TextValue text when text.Value.Length > MaxWhereLength => new DocumentQueryInvalid($"where may be at most {MaxWhereLength} characters."),
-        TextValue text => DeserializeWhere(text.Value, apply),
+        TextValue text => ParseWhere(text.Value, apply),
     };
+
+    private static DocumentQueryInvalid? CollectFields(string raw, Action<IReadOnlyList<string>> apply) =>
+        Entries(raw) is { Length: > 0 } fields ? Applied(() => apply(fields)) : null;
+
+    private static DocumentQueryInvalid? ParseWhere(string raw, Action<FilterNode?> apply) =>
+        raw.Length > MaxWhereLength
+            ? new DocumentQueryInvalid($"where may be at most {MaxWhereLength} characters.")
+            : DeserializeWhere(raw, apply);
 
     private static DocumentQueryInvalid? CollectSorts(string raw, Action<IReadOnlyList<SortSpec>> apply)
     {

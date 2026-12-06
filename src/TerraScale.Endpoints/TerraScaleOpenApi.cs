@@ -1,0 +1,152 @@
+using System.Globalization;
+using Microsoft.AspNetCore.OpenApi;
+using Microsoft.OpenApi;
+
+namespace TerraScale.Endpoints;
+
+internal static class TerraScaleOpenApi
+{
+    private const string BearerDescription =
+        "Send `Authorization: Bearer <token>`. API keys (`ts_...`) belong to one project, so the short routes such as "
+        + "`/databases/...`, `/buckets/...`, `/webhooks/...`, `/events`, `/analytics`, `/metrics/summary` and `/usage` infer the project from the key. User JWTs act for a user across all of their "
+        + "projects and call the project-scoped routes under `/projects/{projectId}/...`.";
+
+    private const string RequestIdDescription =
+        "Customer request correlation ULID; retained across authenticated first-party hops. Request logs are tenant-scoped and best effort.";
+
+    internal static void Finish(OpenApiDocument document, EndpointOptions options)
+    {
+        document.Info ??= new OpenApiInfo();
+        document.Info.Title = options.Title;
+        document.Info.Version = options.ApiVersion;
+        document.Info.Description = options.Description;
+        document.Servers =
+        [
+            new OpenApiServer
+            {
+                Url = options.ServerUrl ?? "/",
+                Description = options.ServerUrl is null ? "The TerraScale node serving this document" : options.Title,
+            },
+        ];
+
+        document.Components ??= new OpenApiComponents();
+        document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>(StringComparer.Ordinal);
+        document.Components.SecuritySchemes[OpenApiOperationConventions.BearerScheme] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "API key (ts_...) or JWT",
+            Description = BearerDescription,
+        };
+        document.Components.Headers ??= new Dictionary<string, IOpenApiHeader>(StringComparer.Ordinal);
+        document.Components.Headers[RequestIdentity.Header] = new OpenApiHeader
+        {
+            Description = RequestIdDescription,
+            Schema = new OpenApiSchema { Type = JsonSchemaType.String, MinLength = 26, MaxLength = 26 },
+        };
+
+        var requestId = new OpenApiHeaderReference(RequestIdentity.Header, document);
+        var operationIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var operation in Operations(document))
+        {
+            foreach (var response in operation.Responses?.Values.OfType<OpenApiResponse>() ?? [])
+            {
+                (response.Headers ??= new Dictionary<string, IOpenApiHeader>(StringComparer.Ordinal))[RequestIdentity.Header] = requestId;
+                foreach (var media in response.Content?.Values.OfType<OpenApiMediaType>() ?? [])
+                {
+                    media.Schema = WithoutNull(media.Schema);
+                }
+            }
+
+            if (operation.OperationId is { Length: > 0 } id)
+            {
+                var unique = id;
+                for (var suffix = 2; !operationIds.Add(unique); suffix++)
+                {
+                    unique = id + suffix.ToString(CultureInfo.InvariantCulture);
+                }
+
+                operation.OperationId = unique;
+            }
+        }
+
+        OrderTags(document, options);
+    }
+
+    internal static async Task WriteAliasAsync(HttpContext context)
+    {
+        var options = context.RequestServices.GetRequiredService<EndpointOptions>();
+        var provider = context.RequestServices.GetRequiredKeyedService<IOpenApiDocumentProvider>(options.Version.ToLowerInvariant());
+        var document = await provider.GetOpenApiDocumentAsync(context.RequestAborted).ConfigureAwait(false);
+        using var text = new StringWriter(CultureInfo.InvariantCulture);
+        document.SerializeAs(OpenApiSpecVersion.OpenApi3_1, new OpenApiJsonWriter(text));
+        context.Response.ContentType = "application/json;charset=utf-8";
+        await context.Response.WriteAsync(text.ToString(), context.RequestAborted).ConfigureAwait(false);
+    }
+
+    internal static void ConfigureScalar(ScalarOptions scalar, EndpointOptions options)
+    {
+        scalar
+            .WithTitle(options.Title.EndsWith(" API", StringComparison.OrdinalIgnoreCase) ? $"{options.Title} Reference" : $"{options.Title} API Reference")
+            .WithTheme(ScalarTheme.DeepSpace)
+            .ForceDarkMode()
+            .WithDefaultHttpClient(ScalarTarget.Shell, ScalarClient.Curl)
+            .WithDynamicBaseServerUrl()
+            .EnablePersistentAuthentication()
+            .AddPreferredSecuritySchemes(OpenApiOperationConventions.BearerScheme)
+            .DisableDefaultFonts()
+            .DisableTelemetry()
+            .DisableAgent()
+            .WithOpenApiRoutePattern(options.OpenApiRoute)
+            .AddDocument(options.Version, options.Title, options.OpenApiRoute, isDefault: true);
+        if (options.FaviconUrl is { Length: > 0 } favicon)
+        {
+            scalar.WithFavicon(favicon);
+        }
+    }
+
+    private static IEnumerable<OpenApiOperation> Operations(OpenApiDocument document) =>
+        document.Paths?.Values.SelectMany(static path => path.Operations?.Values ?? Enumerable.Empty<OpenApiOperation>()) ?? [];
+
+    private static IOpenApiSchema? WithoutNull(IOpenApiSchema? schema)
+    {
+        if (schema is OpenApiSchema { Type: null, OneOf: { Count: 2 } oneOf } && oneOf.Count(IsNullOnly) == 1)
+        {
+            return oneOf.First(static candidate => !IsNullOnly(candidate));
+        }
+
+        if (schema is OpenApiSchema { Type: { } type } concrete && (type & JsonSchemaType.Null) != 0 && type != JsonSchemaType.Null)
+        {
+            var copy = (OpenApiSchema)concrete.CreateShallowCopy();
+            copy.Type = type & ~JsonSchemaType.Null;
+            return copy;
+        }
+
+        return schema;
+    }
+
+    private static bool IsNullOnly(IOpenApiSchema schema) => schema is OpenApiSchema { Type: JsonSchemaType.Null };
+
+    private static void OrderTags(OpenApiDocument document, EndpointOptions options)
+    {
+        if (document.Tags is not { Count: > 0 } existing)
+        {
+            return;
+        }
+
+        var remaining = existing.Where(static tag => tag.Name is not null).ToDictionary(static tag => tag.Name!, StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<OpenApiTag>(remaining.Count);
+        foreach (var curated in options.Tags)
+        {
+            if (curated.Name is { } name && remaining.Remove(name, out var tag))
+            {
+                tag.Description ??= curated.Description;
+                tag.ExternalDocs ??= curated.ExternalDocs;
+                ordered.Add(tag);
+            }
+        }
+
+        ordered.AddRange(remaining.Values.OrderBy(static tag => tag.Name, StringComparer.Ordinal));
+        document.Tags = new HashSet<OpenApiTag>(ordered);
+    }
+}

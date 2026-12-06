@@ -54,9 +54,39 @@ public static class DashboardResponses
     }
 
     public static string CopyText(string sourceExpression, string label = "Copy") =>
-        $"(navigator.clipboard ? navigator.clipboard.writeText(({sourceExpression}).textContent.trim()) : Promise.reject(new Error('clipboard unavailable')))"
-        + $".then(() => {{ el.textContent = 'Copied'; setTimeout(() => el.textContent = {DashboardJson.JsString(label)}, 1800); }})"
-        + $".catch(() => {{ el.textContent = 'Copy failed'; setTimeout(() => el.textContent = {DashboardJson.JsString(label)}, 2400); }})";
+        CopyString($"({sourceExpression}).textContent.trim()", label);
+
+    public static string CopyString(string valueExpression, string label = "Copy")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(valueExpression);
+        var restore = DashboardJson.JsString(label);
+        return $"(navigator.clipboard ? navigator.clipboard.writeText({valueExpression}) : Promise.reject(new Error('clipboard unavailable')))"
+            + $".then(() => {{ el.textContent = 'Copied'; el.classList.add('is-copied'); setTimeout(() => {{ el.textContent = {restore}; el.classList.remove('is-copied'); }}, 1800); }})"
+            + $".catch(() => {{ el.textContent = 'Copy failed'; setTimeout(() => el.textContent = {restore}, 2400); }})";
+    }
+
+    public static ValueTask RepointStreamAsync(DatastarWriter writer, string? streamUrl, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return writer.PatchComponentAsync<LiveLink>(
+            Parameters(
+                (nameof(LiveLink.Id), DashboardTabs.LinkId),
+                (nameof(LiveLink.StreamUrl), streamUrl),
+                (nameof(LiveLink.LoadingSignal), DashboardTabs.LoadingSignal)),
+            DashboardTabs.LinkSelector,
+            DatastarPatchMode.Outer,
+            cancellationToken);
+    }
+
+    public static ValueTask ReplaceUrlAsync(DatastarWriter writer, string url, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        return writer.ExecuteScriptAsync($"history.replaceState(null, '', {DashboardJson.JsString(url)});", autoRemove: true, cancellationToken);
+    }
+
+    public static ValueTask TabLoadedAsync(DatastarWriter writer, CancellationToken cancellationToken = default) =>
+        DashboardLiveFeed.MarkRenderedAsync(writer, cancellationToken);
 
     public static DatastarResponse ThenReset(DatastarResponse response, string formId)
     {

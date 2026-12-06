@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
@@ -15,17 +16,27 @@ public readonly union ProjectAnalyticsResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
+public sealed record AnalyticsQueryRequest(
+    [property: Description(AnalyticsQuery.RangeDescription)] string? Range = null,
+    [property: Description("Limit analytics to one database by name.")] string? Database = null);
+
+public sealed record MetricsSummaryRequest(
+    [property: Description(AnalyticsQuery.RangeDescription)] string? Range = null);
+
 public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsStore? store = null)
-    : EndpointWithoutRequest<ProjectAnalyticsResult>
+    : Endpoint<AnalyticsQueryRequest, ProjectAnalyticsResult>
 {
     public override void Configure()
     {
         Get("/projects/{projectId}/analytics");
+        Alias("/analytics");
         AuthenticateInHandler();
         Tags("Analytics");
+        Summary("Get project analytics");
+        Description("Returns request totals, a time series and a per-endpoint breakdown for range 1h, 24h, 7d or 30d, optionally for one database. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
-    public override async ValueTask<ProjectAnalyticsResult> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<ProjectAnalyticsResult> HandleAsync(AnalyticsQueryRequest request, CancellationToken cancellationToken)
     {
         if (store is null)
         {
@@ -33,8 +44,8 @@ public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsStore
         }
 
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
-        var range = AnalyticsQuery.Read(HttpContext, "range");
-        var database = AnalyticsQuery.Read(HttpContext, "database");
+        var range = AnalyticsQuery.Normalize(request.Range);
+        var database = AnalyticsQuery.Normalize(request.Database);
         var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
@@ -73,11 +84,7 @@ public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsStore
 
 public static class AnalyticsQuery
 {
-    public static string? Read(HttpContext context, string name)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        return context.Request.Query.TryGetValue(name, out var values) && values.ToString() is { Length: > 0 } value
-            ? value.Trim()
-            : null;
-    }
+    public const string RangeDescription = "Time window: 1h (default), 24h, 7d or 30d.";
+
+    public static string? Normalize(string? value) => value is { Length: > 0 } ? value.Trim() : null;
 }

@@ -66,8 +66,8 @@ public static class WorkspaceExpressions
 {
     public static string Post(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form'}})";
 
-    public static string ConfirmPost(string url, string question) =>
-        $"confirm({DashboardJson.JsString(question)}) && {Post(url)}";
+    public static string ConfirmPost(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
+        DashboardConfirm.Guard(Post(url), title, question, label, danger);
 
     public static string Get(string url) => $"@get({DashboardJson.JsString(url)})";
 

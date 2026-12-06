@@ -13,6 +13,8 @@ public sealed class SearchDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEng
         Alias("/databases/{database}/collections/{collection}/search");
         AuthenticateInHandler();
         Tags("Documents");
+        Summary("Search documents (body)");
+        Description("Full-text search with a JSON body: query, optional where filter, include, select and limit/offset. Results are ranked by relevance. Requires the read scope for API keys.");
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 

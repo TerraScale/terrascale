@@ -6,7 +6,7 @@
             {
                 <Badge Tone="@DashboardTones.Ok" Text="@($"{Model.Delivered} delivered")" />
                 <Badge Tone="@(Model.Failed > 0 ? DashboardTones.Danger : DashboardTones.Muted)" Text="@($"{Model.Failed} failed")" />
-                <button type="button" class="btn btn-ghost btn-sm" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">Refresh</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-indicator="@Model.Busy("refresh")" data-attr:disabled="@($"${Model.Busy("refresh")}")" data-class:is-loading="@($"${Model.Busy("refresh")}")" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">Refresh</button>
             }
         </Actions>
     </SectionHeader>
@@ -40,10 +40,10 @@
                     <td>
                         @if (WebhookDeliveriesModel.CanRedeliver(delivery))
                         {
-                            <form method="post" action="@Model.RedeliverUrl" data-on:submit__prevent="@ConsoleActions.Submit(Model.RedeliverUrl)">
+                            <form method="post" action="@Model.RedeliverUrl" data-indicator="@Model.Busy("redeliver", delivery.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RedeliverUrl)">
                                 <input type="hidden" name="target" value="@delivery.WebhookId" />
                                 <input type="hidden" name="deliveryId" value="@delivery.Id" />
-                                <button type="submit" class="btn btn-ghost btn-sm">Redeliver</button>
+                                <SubmitButton Busy="@Model.Busy("redeliver", delivery.Id)" Class="btn btn-ghost btn-sm">Redeliver</SubmitButton>
                             </form>
                         }
                     </td>

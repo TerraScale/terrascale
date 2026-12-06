@@ -1,0 +1,74 @@
+<main id="@DashboardTabs.MainId" class="workspace" data-tab="@Tab.Key">
+    <header class="workspace-header" id="ts-header">
+        <div class="workspace-heading">
+            <h1 class="workspace-title">@Tab.Label</h1>
+            <p class="workspace-sub">@Tab.Description</p>
+        </div>
+        <div class="row workspace-actions">
+            @if (ActiveProject is { } active)
+            {
+                <span class="badge badge-accent mono workspace-project" title="Active project">@active.Name · @active.Id</span>
+            }
+            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener" title="Open the Scalar API reference in a new tab">API Reference <span aria-hidden="true">↗</span></a>
+            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener" title="Download the OpenAPI document">OpenAPI <span aria-hidden="true">↗</span></a>
+            @if (NeedsProject)
+            {
+                <span class="live-pill" role="status">
+                    <span class="live-dot" aria-hidden="true"></span>
+                    <span>Idle</span>
+                </span>
+            }
+            else
+            {
+                <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
+                    <span class="live-dot" aria-hidden="true"></span>
+                    <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : 'Connecting…'")">Connecting…</span>
+                </span>
+            }
+        </div>
+    </header>
+    <div class="workspace-body">
+        <div id="ts-alerts" class="workspace-alerts">
+            <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
+        </div>
+        <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" PreserveContent="true">
+            @if (NeedsProject)
+            {
+                <NoProjectState />
+            }
+            else
+            {
+                <div class="tab-loading" aria-busy="true">
+                    <div class="skeleton skeleton-title"></div>
+                    <div class="grid-3">
+                        <div class="skeleton skeleton-card"></div>
+                        <div class="skeleton skeleton-card"></div>
+                        <div class="skeleton skeleton-card"></div>
+                    </div>
+                    <div class="skeleton skeleton-table"></div>
+                </div>
+            }
+        </LiveRegion>
+    </div>
+</main>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardTab Tab { get; set; } = DashboardTabs.Default;
+
+    [Parameter]
+    public IReadOnlyList<ProjectInfo> Projects { get; set; } = [];
+
+    [Parameter]
+    public string? ActiveProjectId { get; set; }
+
+    [Parameter]
+    public DashboardError? ProjectsError { get; set; }
+
+    [Parameter]
+    public string? StreamUrl { get; set; }
+
+    private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
+
+    private bool NeedsProject => Tab.ProjectScoped && ActiveProject is null;
+}

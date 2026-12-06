@@ -25,6 +25,8 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, BackupService? b
         Alias("/databases/{database}/backups");
         AuthenticateInHandler();
         Tags("Backups");
+        Summary("Create backup");
+        Description("Starts a backup of a database and returns the backup record. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<CreateBackupResult> HandleAsync(CreateBackupRequest request, CancellationToken cancellationToken)

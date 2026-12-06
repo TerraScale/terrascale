@@ -17,6 +17,8 @@ public sealed record ExplorerModel(
     DashboardLiveEvent? LastEvent)
 {
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerView.Key, action, ProjectId);
+
+    public bool IsLive => Definition is not null && State.IsFirstPage;
 }
 
 public readonly record struct ExplorerResult(QueryResponse? Page, DashboardError? Error);
@@ -25,6 +27,13 @@ public static class ExplorerView
 {
     public const string Key = "explorer";
     public const string LiveRoute = "/app/_/explorer/live";
+    public const string LiveQueryRoute = "/app/_/explorer/live-query";
+    public const string DocumentsId = "explorer-documents";
+    public const string DocumentsSelector = "#" + DocumentsId;
+    public const string LiveTotalSignal = "_explorerLiveTotal";
+    public const string LiveStatusSignal = "_explorerLiveStatus";
+    public const string LiveActiveSignal = "_explorerLiveActive";
+    public const string FilterOpSignal = "_filterOp";
     public const string InsertFormId = "explorer-insert";
     public const string PatchMode = "patch";
     public const string ReplaceMode = "replace";
@@ -44,10 +53,40 @@ public static class ExplorerView
     {
         ArgumentNullException.ThrowIfNull(scope);
         var model = await LoadAsync(scope, state, now, trigger, actionError, cancellationToken);
-        await DashboardResponses.PatchTabAsync<ExplorerTab>(
+        await PatchAsync(writer, model, cancellationToken);
+    }
+
+    public static ValueTask PatchAsync(DatastarWriter writer, ExplorerModel model, CancellationToken cancellationToken) =>
+        DashboardResponses.PatchTabAsync<ExplorerTab>(
             writer,
             DashboardResponses.Parameters((nameof(ExplorerTab.Model), model)),
             cancellationToken);
+
+    public static string RowId(string documentId) => $"doc-{documentId}";
+
+    public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
+
+    public static string Busy(string projectId, string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([Key, projectId, action, .. keys]);
+
+    public static bool Touches(DashboardLiveEvent live, ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        ArgumentNullException.ThrowIfNull(state);
+        return live.Kind is DashboardLiveKinds.DocumentInsert or DashboardLiveKinds.DocumentUpdate or DashboardLiveKinds.DocumentDelete
+            && (state.Database.Length == 0 || string.Equals(live.Database, state.Database, StringComparison.Ordinal))
+            && (state.Collection.Length == 0 || string.Equals(live.Collection, state.Collection, StringComparison.Ordinal));
+    }
+
+    public static SearchRequest SearchOf(ExplorerState state, CollectionDefinition? definition)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return new SearchRequest(
+            state.Search,
+            state.Limit,
+            state.Offset,
+            FilterOf(state, definition),
+            state.Include.Count > 0 ? [.. state.Include.Select(static relation => new IncludeSpec(relation))] : null);
     }
 
     public static WorkspaceRender For(DashboardTabScope scope, ExplorerState state, TimeProvider timeProvider) =>
@@ -108,7 +147,7 @@ public static class ExplorerView
         ArgumentNullException.ThrowIfNull(state);
         if (state.IsSearch)
         {
-            var searched = await collection.SearchAsync(state.Search, state.Limit, state.Offset, cancellationToken);
+            var searched = await collection.SearchAsync(SearchOf(state, definition), cancellationToken);
             return searched switch
             {
                 QueryResponse page => new ExplorerResult(page, null),

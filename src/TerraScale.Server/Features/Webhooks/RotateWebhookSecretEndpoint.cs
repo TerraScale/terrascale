@@ -17,8 +17,11 @@ public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, WebhookService
     public override void Configure()
     {
         Post("/projects/{projectId}/webhooks/{webhookId}/rotate-secret");
+        Alias("/webhooks/{webhookId}/rotate-secret");
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
+        Summary("Rotate webhook secret");
+        Description("Issues a new signing secret; the previous one stays valid for a grace period. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<RotateWebhookSecretResult> HandleAsync(CancellationToken cancellationToken)

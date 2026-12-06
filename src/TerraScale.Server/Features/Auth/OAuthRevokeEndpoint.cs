@@ -14,6 +14,8 @@ public sealed class OAuthRevokeEndpoint(AuthStore authStore) : Endpoint<OAuthRev
         Post("/oauth/revoke");
         AllowAnonymous();
         Tags("OAuth");
+        Summary("Revoke OAuth token");
+        Description("RFC 7009 token revocation for OAuth clients; authenticate the client with client_id and client_secret.");
         Accepts<OAuthRevokeRequest>("application/x-www-form-urlencoded", "application/json");
         Produces<OAuthRevokeResponse>(StatusCodes.Status200OK);
         Produces<OAuthErrorResponse>(StatusCodes.Status400BadRequest);

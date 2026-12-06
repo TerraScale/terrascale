@@ -13,6 +13,8 @@ public sealed class ListCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEng
         Alias("/databases/{database}/collections");
         AuthenticateInHandler();
         Tags("Collections");
+        Summary("List collections");
+        Description("Lists the collections in a database. Requires the read scope for API keys.");
         Produces<CollectionListResponse>(StatusCodes.Status200OK);
     }
 

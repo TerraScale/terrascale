@@ -16,12 +16,16 @@ public sealed record AccountModel(
     public int OtherSessions => Sessions.Count(static session => !session.Current);
 
     public string DeleteGuard =>
-        $"$deleteConfirm.trim().toLowerCase() !== {DashboardJson.JsString(User.Email.Trim().ToLowerInvariant())}";
+        $"(${AccountView.DeleteConfirmSignal} || '').trim().toLowerCase() !== {DashboardJson.JsString(User.Email.Trim().ToLowerInvariant())}";
+
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([AccountView.Key, User.Info.Id, action, .. keys]);
 }
 
 public static class AccountView
 {
     public const string Key = "account";
+    public const string DeleteConfirmSignal = "_deleteConfirm";
     public const string PasswordFormId = "account-password-form";
     public const int MinPasswordLength = 8;
     public const int MaxPasswordLength = 256;

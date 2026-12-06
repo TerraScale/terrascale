@@ -10,6 +10,8 @@ public sealed class LogoutAllEndpoint(RequestAuth auth, SystemStore systemStore)
         Post("/auth/logout-all");
         AuthenticateInHandler();
         Tags("Auth");
+        Summary("Log out everywhere");
+        Description("Revokes every session of the signed-in user and clears the session cookie. Requires a user session.");
         Produces<SessionsRevokedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
