@@ -101,6 +101,16 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     expectStatus(await h1.get("/internal/replication/status", { headers: peerAuth }), 404, "public port rejects internal route");
     expectStatus(await i1Http.get("/internal/replication/status"), 401, "internal port requires peer secret");
     expectJson(await i1Http.get("/internal/replication/status", { headers: peerAuth }), 200, "internal status with peer secret");
+    expectStatus(await h1.get("/internal/metrics", { headers: peerAuth }), 404, "public port rejects internal metrics");
+    const metrics = expectJson(await i1Http.get("/internal/metrics", { headers: peerAuth }), 200, "internal metrics with peer secret");
+    const engine = obj(metrics["engine"], "metrics.engine");
+    ok(num(engine["openDatabases"], "engine.openDatabases") >= 1, "engine reports open databases");
+    ok(num(engine["totalDatabaseBytes"], "engine.totalDatabaseBytes") > 0, "engine reports database bytes");
+    ok(num(engine["totalWalBytes"], "engine.totalWalBytes") >= 0, "engine reports WAL bytes");
+    ok(num(obj(metrics["disk"], "metrics.disk")["availableBytes"], "disk.availableBytes") > 0, "disk reports free space");
+    ok(num(obj(metrics["mail"], "metrics.mail")["pendingQueue"], "mail.pendingQueue") >= 0, "mail reports queue depth");
+    const streams = obj(metrics["streams"], "metrics.streams");
+    ok(num(streams["realtime"], "streams.realtime") >= 0 && num(streams["live"], "streams.live") >= 0, "streams report subscribers");
   });
 
   let token = "";
@@ -153,6 +163,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     try {
       const first = await follow(stream, "initial", mirrors, () => true);
       equal(orders.ids(), ["o_fra", "o_gru", "o_offline"], "fra-1 live initial rows");
+      const liveMetrics = expectJson(await new HttpClient(str(n2.internalUrl, "fra-1 internal")).get("/internal/metrics", { headers: peerAuth }), 200, "fra-1 internal metrics");
+      ok(num(obj(liveMetrics["streams"], "metrics.streams")["live"], "streams.live") >= 1, "fra-1 counts the open live stream");
       await write(h1, { id: "o_live", from: "gru-live" });
       const remote = await follow(stream, "gru-1 write", mirrors, (f) => f.q["orders"]?.put.some((row) => row.id === "o_live") === true, 5_000);
       ok((remote.vv["gru-1"] ?? 0) > (first.vv["gru-1"] ?? 0), `w.vv[gru-1] must advance (${JSON.stringify(first.vv)} -> ${JSON.stringify(remote.vv)})`);

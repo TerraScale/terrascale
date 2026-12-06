@@ -11,7 +11,10 @@ public sealed record SaturationReport(
     AnalyticsSaturation? Analytics,
     ReplicationSaturation? Replication,
     TieringSaturation? Tiering,
-    ObjectStorageSaturation ObjectStorage);
+    ObjectStorageSaturation ObjectStorage,
+    EngineSaturation Engine,
+    MailSaturation? Mail,
+    StreamSaturation Streams);
 
 public sealed record ProcessSaturation(
     long WorkingSetBytes,
@@ -54,3 +57,9 @@ public sealed record ReplicationSaturation(
 public sealed record TieringSaturation(bool Enabled, long PendingS3Tasks);
 
 public sealed record ObjectStorageSaturation(string Status, double? LatencyMs, DateTimeOffset? CheckedAt);
+
+public sealed record EngineSaturation(int OpenDatabases, long TotalDatabaseBytes, long TotalWalBytes);
+
+public sealed record MailSaturation(bool Configured, int PendingQueue);
+
+public sealed record StreamSaturation(int Realtime, int Live);

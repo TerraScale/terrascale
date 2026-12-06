@@ -32,6 +32,7 @@ public sealed partial class SystemStore(
 
     public async ValueTask InitializeAsync(CancellationToken cancellationToken)
     {
+        await EnsureIntegrityAsync(cancellationToken);
         await EnsureCollectionAsync(new CreateCollectionRequest(
             UsersCol,
             CollectionMode.Schema,
@@ -308,6 +309,18 @@ public sealed partial class SystemStore(
             UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
             ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
             StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+        };
+    }
+
+    private async ValueTask EnsureIntegrityAsync(CancellationToken cancellationToken)
+    {
+        var outcome = await engine.CheckIntegrityAsync(SystemDb, cancellationToken);
+        _ = outcome switch
+        {
+            DatabaseIntegrityOk => 0,
+            DatabaseIntegrityMissing => 0,
+            DatabaseIntegrityCorrupt corrupt => throw new InvalidOperationException($"System storage failed its integrity check: {corrupt.Detail}"),
+            StorageFailure s => throw new InvalidOperationException($"System storage integrity check could not run: {s.Detail}"),
         };
     }
 

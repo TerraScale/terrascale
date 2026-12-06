@@ -139,6 +139,37 @@ public sealed class HotDatabaseCache
         }
     }
 
+    public DbLeaseSlot? TryEnterMaintenanceReader(string databaseKey)
+    {
+        lock (_lock)
+        {
+            if (!_slots.TryGetValue(databaseKey, out var slot) || slot.State != HotState.Hot)
+            {
+                return null;
+            }
+
+            slot.EnterReader();
+            return slot;
+        }
+    }
+
+    public IReadOnlyList<string> SnapshotPaths()
+    {
+        lock (_lock)
+        {
+            var paths = new List<string>(_slots.Count);
+            foreach (var slot in _slots.Values)
+            {
+                if (slot.State == HotState.Hot)
+                {
+                    paths.Add(slot.Path);
+                }
+            }
+
+            return paths;
+        }
+    }
+
     public DbLeaseSlot Admit(string databaseKey, string path, long diskBytes, long restoreEpoch, List<DbLeaseSlot> evicted)
     {
         lock (_lock)

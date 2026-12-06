@@ -3,12 +3,15 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
+using TerraScale.Engine;
 using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Health;
@@ -49,7 +52,10 @@ public sealed class InternalMetricsEndpoint(
             AnalyticsStats(),
             ReplicationStats(),
             await TieringStatsAsync(cancellationToken),
-            ObjectStorageStats());
+            ObjectStorageStats(),
+            EngineStats(),
+            MailStats(),
+            StreamStats());
         return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }
 
@@ -145,6 +151,22 @@ public sealed class InternalMetricsEndpoint(
         var pending = tiering.PendingTasks.IsReady ? await tiering.PendingTasks.CountAsync(cancellationToken) : 0;
         return new TieringSaturation(tiering.IsEnabled, pending);
     }
+
+    private EngineSaturation EngineStats()
+    {
+        var diagnostics = services.GetRequiredService<DocumentEngine>().GetEngineDiagnostics();
+        return new EngineSaturation(diagnostics.OpenDatabases, diagnostics.TotalDatabaseBytes, diagnostics.TotalWalBytes);
+    }
+
+    private MailSaturation? MailStats() =>
+        services.GetService<MailOutbox>() is { } outbox
+            ? new MailSaturation(outbox.IsConfigured, outbox.PendingCount)
+            : null;
+
+    private StreamSaturation StreamStats() =>
+        new(
+            services.GetService<ChangeStreamHub>()?.ActiveSubscribers ?? 0,
+            services.GetService<LiveRegistry>()?.ActiveStreams ?? 0);
 
     private ObjectStorageSaturation ObjectStorageStats()
     {

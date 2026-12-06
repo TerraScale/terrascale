@@ -71,6 +71,11 @@ builder.Services.AddSingleton(config);
 builder.Services.AddSingleton(security);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node));
+builder.Services.AddHostedService(sp => new WalCheckpointWorker(
+    sp.GetRequiredService<DocumentEngine>(),
+    WalCheckpointWorker.ReadInterval(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
 builder.Services.AddSingleton<CryptoService>();
 builder.Services.AddSingleton<SystemStore>();
 builder.Services.AddSingleton<FileBlobStore>();

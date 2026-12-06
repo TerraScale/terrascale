@@ -27,6 +27,7 @@ public sealed class LiveRegistry : IDisposable
     private readonly IDisposable _restoredListener;
     private readonly IDisposable _deletedListener;
     private int _sharedQueries;
+    private int _activeStreams;
     private int _disposed;
 
     public LiveRegistry(
@@ -68,6 +69,8 @@ public sealed class LiveRegistry : IDisposable
 
     public LiveWatermark EmptyWatermark { get; }
 
+    public int ActiveStreams => Volatile.Read(ref _activeStreams);
+
     public LiveOpenOutcome Open(LiveOpenRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -85,6 +88,7 @@ public sealed class LiveRegistry : IDisposable
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(shared);
+        Interlocked.Decrement(ref _activeStreams);
         lock (_lock)
         {
             if (database.Detach(stream, shared) > 0)
@@ -195,6 +199,7 @@ public sealed class LiveRegistry : IDisposable
     private LiveStreamSession Bind(LiveStreamSession stream, RealtimeLease lease, LiveDatabase database, LiveAttached attached, LiveOpenRequest request)
     {
         var pinned = _pins?.TryPin(request.ProjectId, request.DatabaseKey) ?? false;
+        Interlocked.Increment(ref _activeStreams);
         stream.Bind(lease, database, attached.Queries, pinned);
         stream.Signal();
         return stream;
