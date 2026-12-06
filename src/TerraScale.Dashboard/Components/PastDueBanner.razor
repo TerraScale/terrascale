@@ -1,0 +1,24 @@
+@if (Visible)
+{
+    <div class="alert alert-danger error-banner" role="alert" id="@Id">
+        <div class="stack-sm">
+            <strong>Payment failed for your @PlanName plan</strong>
+            <span>Stripe could not collect your latest payment. Update your payment method to keep your paid limits; if payment keeps failing the subscription is canceled and your projects return to the Free plan limits.</span>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="@BillingUrl">Update payment method</a>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public bool Visible { get; set; }
+
+    [Parameter]
+    public string PlanName { get; set; } = string.Empty;
+
+    [Parameter]
+    public string BillingUrl { get; set; } = "/app/billing";
+
+    [Parameter]
+    public string Id { get; set; } = "ts-past-due";
+}

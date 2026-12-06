@@ -83,7 +83,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
 
     private async ValueTask<IResult> SignInAsync(SocialUserProfile profile, string? returnUrl, CancellationToken cancellationToken)
     {
-        var outcome = await authStore.FindOrLinkSocialUserAsync(
+        var outcome = await authStore.ResolveOrLinkSocialUserAsync(
             profile.Provider,
             profile.ProviderUserId,
             profile.Email,
@@ -92,7 +92,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
             cancellationToken);
         return outcome switch
         {
-            AuthResponse auth => await EnforceMfaAsync(auth, returnUrl, cancellationToken),
+            UserInfo user => await EnforceMfaAsync(user, returnUrl, cancellationToken),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
@@ -107,21 +107,20 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
         };
     }
 
-    private async ValueTask<IResult> EnforceMfaAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> EnforceMfaAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
     {
-        var enabled = await mfaStore.IsEnabledAsync(auth.User.Id, cancellationToken);
+        var enabled = await mfaStore.IsEnabledAsync(user.Id, cancellationToken);
         return enabled switch
         {
-            bool required when required => await ChallengeAsync(auth, returnUrl, cancellationToken),
-            bool => await CompleteAsync(auth, returnUrl, cancellationToken),
-            SystemStorageError s => await RejectAsync(auth, s, cancellationToken),
+            bool required when required => await ChallengeAsync(user, returnUrl, cancellationToken),
+            bool => await IssueSessionAsync(user, returnUrl, cancellationToken),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> ChallengeAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ChallengeAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
     {
-        await systemStore.RevokeSessionAsync(auth.Token, cancellationToken);
-        var challenge = await mfaStore.CreateChallengeAsync(auth.User.Id, cancellationToken);
+        var challenge = await mfaStore.CreateChallengeAsync(user.Id, cancellationToken);
         return challenge switch
         {
             IssuedMfaChallenge issued => ChallengeRedirect(issued, returnUrl),
@@ -135,10 +134,14 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
         return Results.Redirect(DashboardUrls.WithNext(DashboardUrls.LoginMfa, SafeReturnUrl(returnUrl)));
     }
 
-    private async ValueTask<IResult> RejectAsync(AuthResponse auth, SystemStorageError failure, CancellationToken cancellationToken)
+    private async ValueTask<IResult> IssueSessionAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
     {
-        await systemStore.RevokeSessionAsync(auth.Token, cancellationToken);
-        return AccountAccess.StorageFailure(failure);
+        var issued = await systemStore.IssueSessionAsync(user, cancellationToken);
+        return issued switch
+        {
+            AuthResponse auth => await CompleteAsync(auth, returnUrl, cancellationToken),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
     }
 
     private async ValueTask<IResult> CompleteAsync(AuthResponse auth, string? returnUrl, CancellationToken cancellationToken)

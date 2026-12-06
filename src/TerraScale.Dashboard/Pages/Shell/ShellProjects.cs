@@ -10,6 +10,12 @@ public sealed record ShellTarget(DashboardTab? Tab, string Path, IQueryCollectio
 
 public static class ShellProjects
 {
+    public static AccountSummary? SummaryOf(GetAccountSummaryOutcome outcome) => outcome switch
+    {
+        AccountSummary summary => summary,
+        ApiFailure => null,
+    };
+
     public static (IReadOnlyList<ProjectInfo> Projects, DashboardError? Error) Of(ListProjectsOutcome outcome) => outcome switch
     {
         IReadOnlyList<ProjectInfo> items => (items, null),

@@ -1,0 +1,120 @@
+using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
+
+namespace TerraScale.Server.Features.Billing;
+
+public readonly record struct PlanActivatedNotice;
+
+public readonly record struct PaymentFailedNotice;
+
+public readonly record struct CancellationScheduledNotice;
+
+public readonly record struct SubscriptionEndedNotice;
+
+public readonly union BillingEmailKind(PlanActivatedNotice, PaymentFailedNotice, CancellationScheduledNotice, SubscriptionEndedNotice);
+
+public readonly record struct BillingEmailsQueued(int Count);
+
+public readonly record struct BillingEmailsSkipped(string Reason);
+
+public readonly union BillingEmailOutcome(BillingEmailsQueued, BillingEmailsSkipped, SystemStorageError);
+
+public sealed class BillingEmailService(AuthStore authStore, AuthMailContent content, MailOutbox outbox)
+{
+    private const string FreePlanSlug = "free";
+
+    public static IReadOnlyList<BillingEmailKind> Classify(BillingTransition transition)
+    {
+        ArgumentNullException.ThrowIfNull(transition);
+        var kinds = new List<BillingEmailKind>(2);
+        var planChanged = !string.Equals(transition.NewPlanSlug, transition.PreviousPlanSlug, StringComparison.Ordinal);
+        if (planChanged
+            && transition.NewPlanSlug != FreePlanSlug
+            && transition.NewStatus is "active" or "trialing")
+        {
+            kinds.Add(new PlanActivatedNotice());
+        }
+
+        if (transition.NewStatus == "past_due" && transition.PreviousStatus != "past_due")
+        {
+            kinds.Add(new PaymentFailedNotice());
+        }
+
+        if (!transition.PreviousCancelAtPeriodEnd && transition.CancelAtPeriodEnd)
+        {
+            kinds.Add(new CancellationScheduledNotice());
+        }
+
+        var canceled = transition.NewStatus == "canceled" && transition.PreviousStatus != "canceled";
+        var downgraded = planChanged && transition.NewPlanSlug == FreePlanSlug;
+        if (canceled || downgraded)
+        {
+            kinds.Add(new SubscriptionEndedNotice());
+        }
+
+        return kinds;
+    }
+
+    public async ValueTask<BillingEmailOutcome> NotifyTransitionAsync(BillingTransition transition, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transition);
+        if (!outbox.IsConfigured)
+        {
+            return new BillingEmailsSkipped("Email delivery is not configured on this node.");
+        }
+
+        var kinds = Classify(transition);
+        if (kinds.Count == 0)
+        {
+            return new BillingEmailsQueued(0);
+        }
+
+        var user = await authStore.GetUserByIdAsync(transition.UserId, cancellationToken);
+        return user switch
+        {
+            UserInfo info => await QueueAsync(info, transition, kinds, cancellationToken),
+            UserNotFound missing => new BillingEmailsSkipped($"User '{missing.UserId}' no longer exists."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<BillingEmailOutcome> QueueAsync(
+        UserInfo user,
+        BillingTransition transition,
+        IReadOnlyList<BillingEmailKind> kinds,
+        CancellationToken cancellationToken)
+    {
+        var queued = 0;
+        foreach (var kind in kinds)
+        {
+            var mail = await ComposeAsync(kind, user, transition, cancellationToken);
+            if (outbox.TryEnqueue(mail))
+            {
+                queued++;
+            }
+        }
+
+        return queued == kinds.Count
+            ? new BillingEmailsQueued(queued)
+            : new BillingEmailsSkipped("The email queue is full.");
+    }
+
+    private ValueTask<OutgoingMail> ComposeAsync(
+        BillingEmailKind kind,
+        UserInfo user,
+        BillingTransition transition,
+        CancellationToken cancellationToken) =>
+        kind switch
+        {
+            PlanActivatedNotice => content.PlanActivatedAsync(user.Email, user.Name, transition.NewPlanName, cancellationToken),
+            PaymentFailedNotice => content.PaymentFailedAsync(user.Email, user.Name, transition.NewPlanName, cancellationToken),
+            CancellationScheduledNotice => content.CancellationScheduledAsync(
+                user.Email,
+                user.Name,
+                transition.NewPlanName,
+                transition.CurrentPeriodEnd,
+                cancellationToken),
+            SubscriptionEndedNotice => content.SubscriptionEndedAsync(user.Email, user.Name, transition.PreviousPlanName, cancellationToken),
+        };
+}

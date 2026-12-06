@@ -59,6 +59,8 @@ public readonly union UserMembershipsOutcome(IReadOnlyList<ProjectMembership>, S
 
 public readonly union TeamMembersOutcome(IReadOnlyList<ProjectMemberInfo>, SystemStorageError);
 
+public readonly union SeatCountOutcome(long, SystemStorageError);
+
 public readonly union InviteListOutcome(IReadOnlyList<ProjectInviteInfo>, SystemStorageError);
 
 public readonly union InviteLookupOutcome(ProjectInviteInfo, SystemNotFound, SystemStorageError);

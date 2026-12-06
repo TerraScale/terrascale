@@ -16,6 +16,7 @@ public sealed partial class BillingStore
     public const string DatabasesResource = "databases";
     public const string BucketsResource = "buckets";
     public const string StorageResource = "storage_bytes";
+    public const string MembersResource = "members";
 
     private const int IdPageSize = 1000;
 
@@ -63,6 +64,17 @@ public sealed partial class BillingStore
                 info,
                 info.Limits.MaxBucketsPerProject,
                 await CountAsync(BucketsCol, Eq("project_id", projectId), cancellationToken)),
+            BillingNotFound nf => new BillingStorageError(nf.Message),
+            BillingStorageError s => s,
+        };
+    }
+
+    public async ValueTask<QuotaCheckOutcome> CheckMemberQuotaAsync(string ownerId, long seatsInUse, CancellationToken cancellationToken)
+    {
+        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
+        return plan switch
+        {
+            PlanInfo info => Evaluate(MembersResource, info, info.Limits.MaxMembersPerProject, seatsInUse),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };

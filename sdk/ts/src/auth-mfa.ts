@@ -1,6 +1,6 @@
-import type { RequestOptions, Transport } from './http.js';
+import { pathOf, type RequestOptions, type Transport } from './http.js';
 import type { SdkResult } from './result.js';
-import type { AuthResponse } from './types.js';
+import type { AuthResponse, UserInfo } from './types.js';
 import type { AccountUsage } from './types-account.js';
 
 export interface MfaStatus {
@@ -123,6 +123,47 @@ export interface AccountExport {
   readonly projects: readonly AccountExportProject[];
   readonly subscription?: AccountExportSubscription | null;
   readonly usage?: AccountUsage | null;
+}
+
+export interface AccountSummary {
+  readonly user: UserInfo;
+  readonly mfaEnabled: boolean;
+  readonly linkedProviders: readonly string[];
+  readonly planSlug: string;
+  readonly planName: string;
+  readonly subscriptionStatus: string;
+  readonly cancelAtPeriodEnd: boolean;
+  readonly currentPeriodEnd?: string | null;
+  readonly ownedProjects: number;
+  readonly sharedProjects: number;
+}
+
+export interface SocialIdentity {
+  readonly provider: string;
+  readonly email: string;
+  readonly createdAt: string;
+}
+
+export interface SocialIdentityList {
+  readonly items: readonly SocialIdentity[];
+  readonly availableProviders: readonly string[];
+}
+
+export interface SocialIdentityUnlinked {
+  readonly provider: string;
+  readonly unlinked: boolean;
+}
+
+export function getAccountSummary(transport: Transport, options?: RequestOptions): Promise<SdkResult<AccountSummary>> {
+  return transport.json<AccountSummary>({ method: 'GET', path: '/auth/me/summary', options });
+}
+
+export function listSocialIdentities(transport: Transport, options?: RequestOptions): Promise<SdkResult<SocialIdentityList>> {
+  return transport.json<SocialIdentityList>({ method: 'GET', path: '/auth/social', options });
+}
+
+export function unlinkSocialIdentity(transport: Transport, provider: string, options?: RequestOptions): Promise<SdkResult<SocialIdentityUnlinked>> {
+  return transport.json<SocialIdentityUnlinked>({ method: 'DELETE', path: pathOf('auth', 'social', provider), options });
 }
 
 export function getMfaStatus(transport: Transport, options?: RequestOptions): Promise<SdkResult<MfaStatus>> {

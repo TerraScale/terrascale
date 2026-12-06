@@ -141,6 +141,8 @@ export async function authSecurityPhase(ctx: Context, step: Step): Promise<void>
     equal(res.headers.get("cache-control"), "no-store", "export no-store");
     equal(obj(body["account"], "export.account")["email"], account.email, "export.account.email");
     equal(obj(body["account"], "export.account")["mfaEnabled"], true, "export.account.mfaEnabled");
+    const summary = expectJson(await http.get("/auth/me/summary", { token }), 200, "GET /auth/me/summary mfa");
+    equal([summary["mfaEnabled"], summary["planSlug"], summary["ownedProjects"]], [true, "free", 1], "summary mfa, plan and owned projects");
     const projects = arr(body["projects"], "export.projects");
     const exported = obj(projects.find((p) => isObject(p) && p["name"] === "gdpr_export"), "export project entry");
     equal(num(arr(exported["apiKeys"], "export apiKeys").length, "apiKeys length"), 1, "export api key count");

@@ -30,6 +30,32 @@ public sealed partial class ProjectTeamStore
         };
     }
 
+    public async ValueTask<SeatCountOutcome> CountSeatsAsync(string projectId, string replacingEmail, CancellationToken cancellationToken)
+    {
+        var members = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            MembersCollection,
+            new QueryRequest(Where: Eq("project_id", projectId), Limit: 1),
+            cancellationToken);
+        return members switch
+        {
+            QueryResponse r => await AddPendingSeatsAsync(projectId, replacingEmail, r.Total, cancellationToken),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<SeatCountOutcome> AddPendingSeatsAsync(string projectId, string replacingEmail, long members, CancellationToken cancellationToken)
+    {
+        var pending = await PendingInviteDocsAsync(projectId, cancellationToken);
+        return pending switch
+        {
+            StoredDocument[] docs => members + docs.Count(doc => !string.Equals(SystemDocuments.ReadString(doc, "email"), replacingEmail, StringComparison.Ordinal)),
+            SystemStorageError s => s,
+        };
+    }
+
     public async ValueTask<InviteLookupOutcome> GetPendingInviteAsync(string projectId, string inviteId, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDocumentId(inviteId))

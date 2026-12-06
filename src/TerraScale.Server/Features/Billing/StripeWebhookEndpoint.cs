@@ -6,7 +6,13 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapter stripe) : EndpointWithoutRequest<IResult>
+public sealed partial class StripeWebhookEndpoint(
+    BillingStore billingStore,
+    StripeAdapter stripe,
+    BillingEmailService billingEmails,
+    PlatformEventBus events,
+    TimeProvider timeProvider,
+    ILogger<StripeWebhookEndpoint> logger) : EndpointWithoutRequest<IResult>
 {
     public const int MaxBodyBytes = 256 * 1024;
 
@@ -102,9 +108,7 @@ public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapt
         var processed = await billingStore.ProcessWebhookEventAsync(stripeEvent, cancellationToken);
         return processed switch
         {
-            WebhookApplied applied => Results.Json(
-                new WebhookReceiptResponse(true, applied.EventId, applied.EventType, Duplicate: false),
-                ServerJson.Options),
+            WebhookApplied applied => await AppliedAsync(applied, cancellationToken),
             WebhookAlreadyProcessed duplicate => Results.Json(
                 new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true),
                 ServerJson.Options),
@@ -112,4 +116,44 @@ public sealed class StripeWebhookEndpoint(BillingStore billingStore, StripeAdapt
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
+
+    private async ValueTask<IResult> AppliedAsync(WebhookApplied applied, CancellationToken cancellationToken)
+    {
+        if (applied.Transition is { } transition)
+        {
+            events.Publish(new BillingUpdatedEvent(transition.UserId, transition.NewPlanSlug, transition.NewStatus, timeProvider.GetUtcNow()));
+            await NotifyAsync(transition, cancellationToken);
+        }
+
+        return Results.Json(new WebhookReceiptResponse(true, applied.EventId, applied.EventType, Duplicate: false), ServerJson.Options);
+    }
+
+    private async ValueTask NotifyAsync(BillingTransition transition, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var notified = await billingEmails.NotifyTransitionAsync(transition, cancellationToken);
+            switch (notified)
+            {
+                case BillingEmailsQueued:
+                    break;
+                case BillingEmailsSkipped skipped:
+                    LogEmailSkipped(logger, skipped.Reason);
+                    break;
+                case SystemStorageError failure:
+                    LogEmailSkipped(logger, failure.Message);
+                    break;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            LogEmailFailed(logger, exception);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Billing lifecycle email was not queued: {Reason}")]
+    private static partial void LogEmailSkipped(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Billing lifecycle email composition failed")]
+    private static partial void LogEmailFailed(ILogger logger, Exception exception);
 }

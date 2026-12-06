@@ -36,8 +36,12 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
 
     private async ValueTask<IResult> RenderAsync(DashboardUser user, DashboardTab tab, CancellationToken cancellationToken)
     {
-        var listed = await sdk.ForToken(HttpContext, user.Token).Projects.ListAsync(cancellationToken);
-        var (projects, error) = ShellProjects.Of(listed);
+        var client = sdk.ForToken(HttpContext, user.Token);
+        var listedTask = client.Projects.ListAsync(cancellationToken);
+        var summaryTask = client.Auth.GetSummaryAsync(cancellationToken);
+        await Task.WhenAll(listedTask, summaryTask);
+        var (projects, error) = ShellProjects.Of(await listedTask);
+        var summary = ShellProjects.SummaryOf(await summaryTask);
         var active = ShellProjects.Select(
             projects,
             DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery),
@@ -50,6 +54,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.Projects), projects),
             (nameof(AppShell.ActiveProjectId), active?.Id),
             (nameof(AppShell.ProjectsError), error),
+            (nameof(AppShell.Summary), summary),
             (nameof(AppShell.StreamUrl), DashboardTabs.StreamUrl(tab.Key, active?.Id, HttpContext.Request.Query))));
     }
 

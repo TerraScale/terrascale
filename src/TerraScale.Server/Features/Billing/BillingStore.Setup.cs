@@ -8,6 +8,7 @@ public sealed partial class BillingStore
 {
     private const string LastEventCreatedField = "last_stripe_event_created";
     private const string CompactedField = "compacted";
+    private const string MaxMembersField = "max_members_per_project";
 
     private sealed record PlanSeed(string Slug, string Name, long MonthlyPriceCents, string? StripePriceId, PlanLimits Limits);
 
@@ -27,7 +28,9 @@ public sealed partial class BillingStore
                 new FieldDefinition("max_buckets_per_project", FieldType.Whole, Required: true, Min: 1),
                 new FieldDefinition("max_storage_bytes", FieldType.Whole, Required: true, Min: 0),
                 new FieldDefinition("max_monthly_requests", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition(MaxMembersField, FieldType.Whole, Min: 0),
             ]), cancellationToken);
+        await EnsureFieldAsync(PlansCol, new FieldDefinition(MaxMembersField, FieldType.Whole, Min: 0), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             SubscriptionsCol,
@@ -95,10 +98,17 @@ public sealed partial class BillingStore
 
     private PlanSeed[] DefaultPlans() =>
     [
-        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(3, 3, 3, 1_073_741_824L, 100_000L)),
-        new PlanSeed("pro", "Pro", 2900, NullIfEmpty(config.Stripe.ProPriceId), new PlanLimits(20, 20, 20, 53_687_091_200L, 5_000_000L)),
-        new PlanSeed("scale", "Scale", 9900, NullIfEmpty(config.Stripe.ScalePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L)),
+        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(3, 3, 3, 1_073_741_824L, 100_000L, DefaultMaxMembers(FreePlanSlug))),
+        new PlanSeed("pro", "Pro", 2900, NullIfEmpty(config.Stripe.ProPriceId), new PlanLimits(20, 20, 20, 53_687_091_200L, 5_000_000L, DefaultMaxMembers("pro"))),
+        new PlanSeed("scale", "Scale", 9900, NullIfEmpty(config.Stripe.ScalePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L, DefaultMaxMembers("scale"))),
     ];
+
+    private static int DefaultMaxMembers(string slug) => slug switch
+    {
+        "pro" => 15,
+        "scale" => 100,
+        _ => 3,
+    };
 
     private async ValueTask EnsureCollectionAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
     {
@@ -172,6 +182,7 @@ public sealed partial class BillingStore
         writer.WriteNumber("max_buckets_per_project", seed.Limits.MaxBucketsPerProject);
         writer.WriteNumber("max_storage_bytes", seed.Limits.MaxStorageBytes);
         writer.WriteNumber("max_monthly_requests", seed.Limits.MaxMonthlyRequests);
+        writer.WriteNumber(MaxMembersField, seed.Limits.MaxMembersPerProject);
     }
 
     private async ValueTask<string?> InsertPlanAsync(PlanSeed seed, CancellationToken cancellationToken)

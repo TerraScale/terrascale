@@ -41,7 +41,15 @@ public readonly record struct SocialEmailUnverified(string Provider);
 
 public readonly record struct SocialEmailConflict(string Provider, string Email);
 
-public readonly union SocialLoginOutcome(AuthResponse, SocialEmailUnverified, SocialEmailConflict, SystemConflict, SystemValidation, SystemStorageError);
+public readonly union SocialResolveOutcome(UserInfo, SocialEmailUnverified, SocialEmailConflict, SystemConflict, SystemValidation, SystemStorageError);
+
+public readonly union SocialIdentityListOutcome(IReadOnlyList<SocialIdentityInfo>, SystemStorageError);
+
+public readonly record struct SocialIdentityNotLinked(string Provider);
+
+public readonly record struct SocialLastAuthMethod(string Provider);
+
+public readonly union SocialUnlinkOutcome(SocialIdentityUnlinkedResponse, SocialIdentityNotLinked, SocialLastAuthMethod, UserNotFound, SystemStorageError);
 
 public readonly record struct OidcUserClaims(UserInfo User, bool EmailVerified);
 
@@ -52,7 +60,7 @@ public sealed partial class AuthStore(
     CryptoService crypto,
     ServerConfig config,
     TimeProvider timeProvider,
-    AuthHardeningConfig hardening)
+    AuthHardeningConfig hardening) : IDisposable
 {
     private const string SystemDb = SystemStore.SystemDb;
     private const string UsersCol = "users";

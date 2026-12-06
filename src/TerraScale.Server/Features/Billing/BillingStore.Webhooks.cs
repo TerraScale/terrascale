@@ -20,7 +20,7 @@ public sealed partial class BillingStore
         ["incomplete_expired"] = CanceledStatus,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    private readonly record struct SubscriptionWrite(string DocId, JsonElement Fields);
+    private readonly record struct SubscriptionWrite(string DocId, JsonElement Fields, StoredDocument Previous);
 
     private readonly record struct NoTransition(string Reason);
 
@@ -116,7 +116,7 @@ public sealed partial class BillingStore
         var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
         return committed switch
         {
-            TransactionResponse response => await PublishCommittedAsync(response, stripeEvent, cancellationToken),
+            TransactionResponse response => await AppliedAsync(response, stripeEvent, write?.Previous, cancellationToken),
             UniqueConstraintFailure => new WebhookAlreadyProcessed(stripeEvent.Id, stripeEvent.Type),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound => new WebhookRetryLater(stripeEvent.Id, stripeEvent.Type, "The subscription changed while the event was processed."),
@@ -126,18 +126,50 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<WebhookProcessOutcome> PublishCommittedAsync(
+    private async ValueTask<WebhookProcessOutcome> AppliedAsync(
         TransactionResponse response,
         VerifiedStripeEvent stripeEvent,
+        StoredDocument? previous,
         CancellationToken cancellationToken)
     {
-        var subscription = response.Results.FirstOrDefault(static item => item.Collection == SubscriptionsCol)?.Document;
-        if (subscription is { } doc)
-        {
-            await PublishBillingUpdatedAsync(doc, cancellationToken);
-        }
+        var current = response.Results.FirstOrDefault(static item => item.Collection == SubscriptionsCol)?.Document;
+        var transition = previous is { } before && current is { } after
+            ? await BuildTransitionAsync(before, after, cancellationToken)
+            : null;
+        return new WebhookApplied(stripeEvent.Id, stripeEvent.Type, transition);
+    }
 
-        return new WebhookApplied(stripeEvent.Id, stripeEvent.Type);
+    private async ValueTask<BillingTransition> BuildTransitionAsync(
+        StoredDocument previous,
+        StoredDocument current,
+        CancellationToken cancellationToken)
+    {
+        var (previousSlug, previousName) = await PlanLabelAsync(RequiredString(previous.Data, "plan_id"), cancellationToken);
+        var (newSlug, newName) = await PlanLabelAsync(RequiredString(current.Data, "plan_id"), cancellationToken);
+        return new BillingTransition(
+            RequiredString(current.Data, "user_id"),
+            previousSlug,
+            previousName,
+            newSlug,
+            newName,
+            RequiredString(previous.Data, "status"),
+            RequiredString(current.Data, "status"),
+            RequiredBool(previous.Data, "cancel_at_period_end"),
+            RequiredBool(current.Data, "cancel_at_period_end"),
+            OptionalDate(current.Data, "current_period_end"));
+    }
+
+    private async ValueTask<(string Slug, string Name)> PlanLabelAsync(string planId, CancellationToken cancellationToken)
+    {
+        var plan = await engine.GetDocumentAsync(Db, PlansCol, planId, cancellationToken: cancellationToken);
+        return plan switch
+        {
+            StoredDocument planDoc => (RequiredString(planDoc.Data, "slug"), RequiredString(planDoc.Data, "name")),
+            DocumentNotFound => (planId, planId),
+            CollectionNotFound => (planId, planId),
+            EngineValidationFailure => (planId, planId),
+            StorageFailure => (planId, planId),
+        };
     }
 
     private async ValueTask<EventSeenOutcome> HasBillingEventAsync(string eventId, CancellationToken cancellationToken)
@@ -357,33 +389,17 @@ public sealed partial class BillingStore
     private static SubscriptionWrite Write(StoredDocument doc, VerifiedStripeEvent stripeEvent, Action<Utf8JsonWriter> writeFields)
     {
         var lastCreated = OptionalLong(doc.Data, LastEventCreatedField);
-        return new SubscriptionWrite(doc.Id, BuildObject(writer =>
-        {
-            writeFields(writer);
-            if (stripeEvent.Created is { } created)
+        return new SubscriptionWrite(
+            doc.Id,
+            BuildObject(writer =>
             {
-                writer.WriteNumber(LastEventCreatedField, Math.Max(created.ToUnixTimeSeconds(), lastCreated ?? 0));
-            }
-        }));
-    }
-
-    private async ValueTask PublishBillingUpdatedAsync(StoredDocument subscription, CancellationToken cancellationToken)
-    {
-        var planId = RequiredString(subscription.Data, "plan_id");
-        var plan = await engine.GetDocumentAsync(Db, PlansCol, planId, cancellationToken: cancellationToken);
-        var planSlug = plan switch
-        {
-            StoredDocument planDoc => RequiredString(planDoc.Data, "slug"),
-            DocumentNotFound => planId,
-            CollectionNotFound => planId,
-            EngineValidationFailure => planId,
-            StorageFailure => planId,
-        };
-        events.Publish(new BillingUpdatedEvent(
-            RequiredString(subscription.Data, "user_id"),
-            planSlug,
-            RequiredString(subscription.Data, "status"),
-            timeProvider.GetUtcNow()));
+                writeFields(writer);
+                if (stripeEvent.Created is { } created)
+                {
+                    writer.WriteNumber(LastEventCreatedField, Math.Max(created.ToUnixTimeSeconds(), lastCreated ?? 0));
+                }
+            }),
+            doc);
     }
 
     private static bool IsForeignSubscription(string? currentSubscriptionId, VerifiedStripeEvent stripeEvent) =>

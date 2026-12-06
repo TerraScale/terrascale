@@ -30,6 +30,7 @@
     <div class="workspace-body">
         <div id="ts-alerts" class="workspace-alerts">
             <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
+            <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
         </div>
         <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" PreserveContent="true">
             @if (NeedsProject)
@@ -67,6 +68,9 @@
 
     [Parameter]
     public string? StreamUrl { get; set; }
+
+    [Parameter]
+    public AccountSummary? Summary { get; set; }
 
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 

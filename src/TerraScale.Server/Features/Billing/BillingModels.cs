@@ -7,7 +7,8 @@ public sealed record PlanLimits(
     int MaxDatabasesPerProject,
     int MaxBucketsPerProject,
     long MaxStorageBytes,
-    long MaxMonthlyRequests);
+    long MaxMonthlyRequests,
+    int MaxMembersPerProject);
 
 public sealed record PlanInfo(
     string Id,
@@ -39,6 +40,18 @@ public sealed record CheckoutSessionResponse(string SessionId, string Url);
 public sealed record CreatePortalRequest(string ReturnUrl);
 
 public sealed record PortalSessionResponse(string Url);
+
+public sealed record BillingTransition(
+    string UserId,
+    string PreviousPlanSlug,
+    string PreviousPlanName,
+    string NewPlanSlug,
+    string NewPlanName,
+    string PreviousStatus,
+    string NewStatus,
+    bool PreviousCancelAtPeriodEnd,
+    bool CancelAtPeriodEnd,
+    DateTimeOffset? CurrentPeriodEnd);
 
 public sealed record WebhookReceiptResponse(bool Received, string EventId, string EventType, bool Duplicate);
 

@@ -9,6 +9,7 @@ public sealed record AccountModel(
     string? ProjectId,
     IReadOnlyList<AccountSession> Sessions,
     MfaStatus? Mfa,
+    SocialIdentityList? Social,
     DashboardError? Error,
     DateTimeOffset RenderedAt)
 {
@@ -32,7 +33,7 @@ public static class AccountView
     public const int MaxPasswordLength = 256;
     public const int MaxNameLength = 100;
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "sessions", "users", "user_mfa" };
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "sessions", "users", "user_mfa", "social_accounts" };
 
     public static bool Relevant(DashboardLiveEvent live)
     {
@@ -50,10 +51,19 @@ public static class AccountView
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        var listed = await scope.Client.Auth.ListSessionsAsync(cancellationToken);
-        var mfa = await scope.Client.Auth.GetMfaStatusAsync(cancellationToken) switch
+        var listedTask = scope.Client.Auth.ListSessionsAsync(cancellationToken);
+        var mfaTask = scope.Client.Auth.GetMfaStatusAsync(cancellationToken);
+        var socialTask = scope.Client.Auth.ListSocialIdentitiesAsync(cancellationToken);
+        await Task.WhenAll(listedTask, mfaTask, socialTask);
+        var listed = await listedTask;
+        var mfa = await mfaTask switch
         {
             MfaStatus status => status,
+            ApiFailure => null,
+        };
+        var social = await socialTask switch
+        {
+            SocialIdentityList identities => identities,
             ApiFailure => null,
         };
         var model = listed switch
@@ -63,9 +73,10 @@ public static class AccountView
                 scope.ProjectId,
                 [.. sessions.OrderByDescending(static session => session.Current).ThenByDescending(static session => session.CreatedAt)],
                 mfa,
+                social,
                 actionError,
                 now),
-            ApiFailure failure => new AccountModel(scope.User, scope.ProjectId, [], mfa, actionError ?? DashboardErrorMapper.Map(failure), now),
+            ApiFailure failure => new AccountModel(scope.User, scope.ProjectId, [], mfa, social, actionError ?? DashboardErrorMapper.Map(failure), now),
         };
         await DashboardResponses.PatchTabAsync<AccountTab>(writer, DashboardResponses.Parameters((nameof(AccountTab.Model), model)), cancellationToken);
     }

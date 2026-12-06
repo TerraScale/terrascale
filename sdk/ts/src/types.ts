@@ -400,6 +400,7 @@ export interface PlanLimits {
   readonly maxBucketsPerProject: number;
   readonly maxStorageBytes: number;
   readonly maxMonthlyRequests: number;
+  readonly maxMembersPerProject?: number;
 }
 
 export interface BillingPlan {

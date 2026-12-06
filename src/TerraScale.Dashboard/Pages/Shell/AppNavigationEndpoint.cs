@@ -35,8 +35,12 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
 
     private async ValueTask<DatastarResponse> NavigateAsync(DashboardUser user, DashboardTab tab, ShellTarget target, CancellationToken cancellationToken)
     {
-        var listed = await sdk.ForToken(HttpContext, user.Token).Projects.ListAsync(cancellationToken);
-        var (projects, error) = ShellProjects.Of(listed);
+        var client = sdk.ForToken(HttpContext, user.Token);
+        var listedTask = client.Projects.ListAsync(cancellationToken);
+        var summaryTask = client.Auth.GetSummaryAsync(cancellationToken);
+        await Task.WhenAll(listedTask, summaryTask);
+        var (projects, error) = ShellProjects.Of(await listedTask);
+        var summary = ShellProjects.SummaryOf(await summaryTask);
         var active = ShellProjects.Select(projects, target.ProjectId, DashboardCookies.Read(HttpContext, DashboardCookies.Project));
         ShellProjects.Remember(HttpContext, active);
         var needsProject = tab.ProjectScoped && active is null;
@@ -61,6 +65,7 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             (nameof(WorkspaceMain.Projects), projects),
             (nameof(WorkspaceMain.ActiveProjectId), active?.Id),
             (nameof(WorkspaceMain.ProjectsError), error),
+            (nameof(WorkspaceMain.Summary), summary),
             (nameof(WorkspaceMain.StreamUrl), streamUrl));
         var title = DashboardJson.JsString(DashboardTabs.Title(tab));
         return DatastarResults.Stream(async (writer, ct) =>

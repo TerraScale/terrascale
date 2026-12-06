@@ -61,6 +61,7 @@
                         <span class="avatar" aria-hidden="true">@User.Initials</span>
                         <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
                     </div>
+                    <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
                     <form method="post" action="@DashboardUrls.Logout">
                         <button type="submit" class="btn btn-ghost btn-sm btn-block">Sign out</button>
                     </form>
@@ -68,7 +69,7 @@
                 </div>
             </div>
         </aside>
-        <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" StreamUrl="@(StreamUrl ?? DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId))" />
+        <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@(StreamUrl ?? DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId))" />
     </div>
     <Toast />
     <ConfirmModal />
@@ -101,6 +102,9 @@
 
     [Parameter]
     public string? StreamUrl { get; set; }
+
+    [Parameter]
+    public AccountSummary? Summary { get; set; }
 
     private string Signals
     {

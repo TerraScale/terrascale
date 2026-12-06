@@ -1,0 +1,28 @@
+@if (Summary is { } summary)
+{
+    <a class="badge badge-@Tone(summary) plan-badge" href="@DashboardTabs.PageUrl("billing", ActiveProjectId)" id="ts-plan-badge" title="@Title(summary)">
+        <span>@summary.PlanName plan</span>
+        @if (summary.IsPastDue)
+        {
+            <span aria-hidden="true">· payment due</span>
+        }
+    </a>
+}
+
+@code {
+    [Parameter]
+    public AccountSummary? Summary { get; set; }
+
+    [Parameter]
+    public string? ActiveProjectId { get; set; }
+
+    private static string Tone(AccountSummary summary) =>
+        summary.IsPastDue ? DashboardTones.Warn
+        : string.Equals(summary.PlanSlug, "free", StringComparison.Ordinal) ? DashboardTones.Muted
+        : DashboardTones.Accent;
+
+    private static string Title(AccountSummary summary) =>
+        summary.IsPastDue
+            ? $"{summary.PlanName} plan: the latest payment failed. Open billing to update your payment method."
+            : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
+}

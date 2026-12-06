@@ -120,6 +120,19 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     }
   });
 
+  await step("account summary and connected social accounts", async () => {
+    const token = (await ctx.ensureSession()).token;
+    const summary = expectJson(await http.get("/auth/me/summary", { token }), 200, "GET /auth/me/summary");
+    equal(field(summary, "user.id", "summary"), userId, "summary.user.id");
+    equal([summary["mfaEnabled"], summary["planSlug"], summary["subscriptionStatus"], summary["linkedProviders"]], [false, "free", "active", []], "summary defaults");
+    ok(typeof summary["ownedProjects"] === "number" && summary["sharedProjects"] === 0, "summary project counts");
+    const social = expectJson(await http.get("/auth/social", { token }), 200, "GET /auth/social");
+    equal(social["items"], [], "no linked social accounts");
+    arr(social["availableProviders"], "availableProviders");
+    equal(expectJson(await http.delete("/auth/social/google", { token }), 404, "DELETE /auth/social/google")["code"], "social_identity_not_found", "unlink code");
+    expectStatus(await http.get("/auth/me/summary"), 401, "anonymous summary");
+  });
+
   await step("projects, API key and cross-project isolation (403)", async () => {
     const { a, b } = await ctx.ensureProjects();
     const key = await ctx.ensureApiKey();

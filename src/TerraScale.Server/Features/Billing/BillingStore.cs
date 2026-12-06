@@ -13,7 +13,7 @@ public readonly record struct BillingNotFound(string Message);
 
 public readonly record struct BillingStorageError(string Message);
 
-public readonly record struct WebhookApplied(string EventId, string EventType);
+public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition);
 
 public readonly record struct WebhookAlreadyProcessed(string EventId, string EventType);
 
@@ -29,7 +29,7 @@ public readonly union WebhookProcessOutcome(WebhookApplied, WebhookAlreadyProces
 
 public readonly union ProjectUsageOutcome(ProjectUsageResponse, BillingStorageError);
 
-public sealed partial class BillingStore(DocumentEngine engine, ServerConfig config, TimeProvider timeProvider, PlatformEventBus events)
+public sealed partial class BillingStore(DocumentEngine engine, ServerConfig config, TimeProvider timeProvider)
 {
     private const string Db = SystemStore.SystemDb;
     private const string UsersCol = "users";
@@ -260,10 +260,12 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
     private static PlanInfo PlanFromDocument(StoredDocument doc) =>
         ToPlanInfo(doc.Id, doc.Data);
 
-    private static PlanInfo ToPlanInfo(string id, IReadOnlyDictionary<string, JsonElement> data) =>
-        new(
+    private static PlanInfo ToPlanInfo(string id, IReadOnlyDictionary<string, JsonElement> data)
+    {
+        var slug = RequiredString(data, "slug");
+        return new(
             id,
-            RequiredString(data, "slug"),
+            slug,
             RequiredString(data, "name"),
             RequiredLong(data, "monthly_price_cents"),
             RequiredString(data, "currency"),
@@ -273,7 +275,9 @@ public sealed partial class BillingStore(DocumentEngine engine, ServerConfig con
                 ToInt(RequiredLong(data, "max_databases_per_project")),
                 ToInt(RequiredLong(data, "max_buckets_per_project")),
                 RequiredLong(data, "max_storage_bytes"),
-                RequiredLong(data, "max_monthly_requests")));
+                RequiredLong(data, "max_monthly_requests"),
+                OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)));
+    }
 
     private static string RequiredString(IReadOnlyDictionary<string, JsonElement> data, string field) =>
         data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.String && element.GetString() is { } value

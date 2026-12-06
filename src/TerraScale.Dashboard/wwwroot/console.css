@@ -730,3 +730,13 @@ body:has(.modal-backdrop) .toast-region {
     animation-duration: 4.5s !important;
   }
 }
+
+.plan-badge {
+  align-self: flex-start;
+  gap: 4px;
+  text-decoration: none;
+}
+
+.plan-badge:hover {
+  filter: brightness(1.15);
+}

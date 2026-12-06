@@ -5,7 +5,10 @@ public sealed record PlanLimits(
     int MaxDatabasesPerProject,
     int MaxBucketsPerProject,
     long MaxStorageBytes,
-    long MaxMonthlyRequests);
+    long MaxMonthlyRequests)
+{
+    public int? MaxMembersPerProject { get; init; }
+}
 
 public sealed record BillingPlan(
     string Id,

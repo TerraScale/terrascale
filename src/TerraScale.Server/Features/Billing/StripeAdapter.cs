@@ -23,6 +23,8 @@ public readonly record struct StripeCustomerReady(string CustomerId);
 
 public readonly union EnsureCustomerOutcome(StripeCustomerReady, StripeNotConfigured, StripeApiFailure);
 
+public readonly union UpdateCustomerOutcome(StripeCustomerReady, StripeNotConfigured, StripeApiFailure);
+
 public readonly union CreateCheckoutSessionOutcome(CheckoutSessionResponse, StripeNotConfigured, StripeApiFailure);
 
 public readonly union CreatePortalSessionOutcome(PortalSessionResponse, StripeNotConfigured, StripeApiFailure);
@@ -49,6 +51,8 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
     private readonly string _webhookSecret = config.Stripe.WebhookSecret;
 
     public bool WebhookConfigured => _webhookSecret.Length > 0;
+
+    public bool IsConfigured => _client is not null;
 
     public async ValueTask<EnsureCustomerOutcome> EnsureCustomerAsync(
         string email,
@@ -79,6 +83,42 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
                 options,
                 new RequestOptions { IdempotencyKey = $"ts-customer-{userId}" },
                 cancellationToken);
+            return new StripeCustomerReady(customer.Id);
+        }
+        catch (StripeException ex)
+        {
+            return ToApiFailure(ex);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new StripeApiFailure("Stripe request timed out.");
+        }
+    }
+
+    public async ValueTask<UpdateCustomerOutcome> UpdateCustomerAsync(
+        string customerId,
+        string? email,
+        string? name,
+        CancellationToken cancellationToken)
+    {
+        if (_client is not { } client)
+        {
+            return new StripeNotConfigured("Stripe billing is not configured.");
+        }
+
+        var options = new CustomerUpdateOptions
+        {
+            Email = email is { Length: > 0 } ? email : null,
+            Name = name is { Length: > 0 } ? name : null,
+        };
+        var service = new CustomerService(client);
+        try
+        {
+            var customer = await service.UpdateAsync(customerId, options, cancellationToken: cancellationToken);
             return new StripeCustomerReady(customer.Id);
         }
         catch (StripeException ex)

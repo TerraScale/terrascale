@@ -14,6 +14,7 @@
             <span>No charge was made. Your current plan is unchanged.</span>
         </div>
     }
+    <PastDueBanner Visible="@(Model.Subscription?.Status == "past_due")" PlanName="@(Model.Subscription?.PlanName ?? string.Empty)" BillingUrl="#billing-subscription" Id="billing-past-due" />
     <ErrorBanner Error="@Model.SubscriptionError" />
     <section class="card stack" id="billing-subscription">
         <SectionHeader Title="Subscription" Kicker="Account plan" Subtitle="Your plan applies to every project you own.">
@@ -55,6 +56,10 @@
                         <li>@BillingView.Limit(plan.Limits.MaxProjects, Count) projects</li>
                         <li>@BillingView.Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
                         <li>@BillingView.Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
+                        @if (plan.Limits.MaxMembersPerProject is { } seats)
+                        {
+                            <li>@BillingView.Limit(seats, Count) team members per project</li>
+                        }
                         <li>@BillingView.Limit(plan.Limits.MaxStorageBytes, Bytes) storage</li>
                         <li>@BillingView.Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month</li>
                     </ul>
@@ -100,6 +105,10 @@
                 <StatCard Label="API keys" Value="@DashboardFormat.Count(usage.ApiKeysCount)" Subtitle="Active project keys" Tone="@DashboardTones.Info" Id="billing-usage-keys" />
                 <StatCard Label="Storage" Value="@($"{DashboardFormat.Bytes(usage.StorageBytes)} / {BillingView.Limit(usage.Limits.MaxStorageBytes, Bytes)}")" Ratio="@Ratio(usage.StorageBytes, usage.Limits.MaxStorageBytes)" Tone="@DashboardTones.Accent" Id="billing-usage-storage" />
                 <StatCard Label="Monthly requests" Value="@Of(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Subtitle="@usage.Period" Ratio="@Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Tone="@DashboardTones.Accent" Id="billing-usage-requests" />
+                @if (usage.Limits.MaxMembersPerProject is { } seats)
+                {
+                    <StatCard Label="Team seats" Value="@($"{BillingView.Limit(seats, Count)} per project")" Subtitle="Members plus pending invites, owner not counted" Tone="@DashboardTones.Info" Id="billing-usage-members" />
+                }
             </div>
         }
         else if (Model.UsageError is null)

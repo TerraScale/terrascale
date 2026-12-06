@@ -1,9 +1,17 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billingStore, StripeAdapter stripe, ServerConfig config)
+public sealed class CreateCheckoutEndpoint(
+    RequestAuth auth,
+    AuthStore authStore,
+    BillingStore billingStore,
+    StripeAdapter stripe,
+    MailOutbox mailOutbox,
+    ServerConfig config)
     : Endpoint<CreateCheckoutRequest, IResult>
 {
     public override void Configure()
@@ -12,7 +20,7 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Create checkout session");
-        Description("Starts a Stripe Checkout session for a plan and returns its URL. Requires a user session.");
+        Description("Starts a Stripe Checkout session for a plan and returns its URL. Requires a user session. When the node delivers transactional email, the account email must be verified first so receipts and payment alerts reach the user.");
         Produces<CheckoutSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -29,9 +37,29 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await ValidateAsync(user, request, cancellationToken),
+            AuthenticatedUser user => await RequireVerifiedEmailAsync(user, request, cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+        };
+    }
+
+    private async ValueTask<IResult> RequireVerifiedEmailAsync(AuthenticatedUser user, CreateCheckoutRequest request, CancellationToken cancellationToken)
+    {
+        if (!mailOutbox.IsConfigured)
+        {
+            return await ValidateAsync(user, request, cancellationToken);
+        }
+
+        var claims = await authStore.GetUserClaimsAsync(user.UserId, cancellationToken);
+        return claims switch
+        {
+            OidcUserClaims { EmailVerified: true } => await ValidateAsync(user, request, cancellationToken),
+            OidcUserClaims => RequestAuth.ErrorResult(
+                StatusCodes.Status403Forbidden,
+                "email_unverified",
+                "Verify your email address before upgrading so billing receipts and payment alerts reach you."),
+            UserNotFound => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Session user no longer exists."),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
@@ -100,7 +128,8 @@ public sealed class CreateCheckoutEndpoint(RequestAuth auth, BillingStore billin
         SubscriptionInfo subscription,
         CancellationToken cancellationToken)
     {
-        var customer = await stripe.EnsureCustomerAsync(user.Email, user.Name, user.UserId, subscription.StripeCustomerId, cancellationToken);
+        var name = user.Name.Trim() is { Length: > 0 } trimmed ? trimmed : user.Email;
+        var customer = await stripe.EnsureCustomerAsync(user.Email, name, user.UserId, subscription.StripeCustomerId, cancellationToken);
         return customer switch
         {
             StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, priceId, ready.CustomerId, cancellationToken),

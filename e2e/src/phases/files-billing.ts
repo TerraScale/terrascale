@@ -1,17 +1,56 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { equal, ok, str } from "../assert.ts";
+import { equal, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
+import { waitForMail, type CapturedMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { serverLimits } from "../server.ts";
 
-const registerFresh = async (http: HttpClient, prefix: string): Promise<{ readonly id: string; readonly token: string }> => {
+const registerFresh = async (http: HttpClient, prefix: string): Promise<{ readonly id: string; readonly token: string; readonly email: string }> => {
   const email = `${prefix}-${randomUUID().slice(0, 8)}@example.com`;
   const body = expectJson(await http.post("/auth/register", { email, password: "correct-horse-battery-staple", name: prefix }), 201, `register ${prefix}`);
   const user = body["user"] as { readonly id?: unknown };
-  return { id: str(user.id, `${prefix}.user.id`), token: str(body["token"], `${prefix}.token`) };
+  return { id: str(user.id, `${prefix}.user.id`), token: str(body["token"], `${prefix}.token`), email };
+};
+
+const stripeEvent = (type: string, object: JsonObject): string =>
+  JSON.stringify({
+    id: `evt_${randomUUID().replaceAll("-", "")}`,
+    object: "event",
+    api_version: "2025-03-31.basil",
+    created: Math.floor(Date.now() / 1000),
+    livemode: false,
+    pending_webhooks: 1,
+    type,
+    data: { object },
+  });
+
+const subscriptionCreated = (userId: string, customer: string, subscription: string): string => {
+  const now = Math.floor(Date.now() / 1000);
+  return stripeEvent("customer.subscription.created", {
+    id: subscription,
+    object: "subscription",
+    customer,
+    status: "active",
+    cancel_at_period_end: false,
+    metadata: { userId, planSlug: "pro" },
+    items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400 }] },
+  });
+};
+
+const paymentFailed = (userId: string, customer: string, subscription: string): string =>
+  stripeEvent("invoice.payment_failed", {
+    id: `in_${randomUUID().replaceAll("-", "").slice(0, 14)}`,
+    object: "invoice",
+    customer,
+    status: "open",
+    parent: { type: "subscription_details", subscription_details: { subscription, metadata: { userId, planSlug: "pro" } } },
+  });
+
+const billingLink = (mail: CapturedMail, baseUrl: string): void => {
+  ok(mail.text.includes(`${baseUrl}/app/billing`) && mail.html.includes(`${baseUrl}/app/billing`), `${mail.subject}: links to /app/billing`);
 };
 
 const checkoutPayload = (userId: string, paymentStatus: string): string =>
@@ -37,6 +76,10 @@ const checkoutPayload = (userId: string, paymentStatus: string): string =>
       },
     },
   });
+
+const postStripe = async (http: HttpClient, payload: string, label: string): Promise<void> => {
+  expectJson(await http.send("POST", "/billing/webhook", { body: payload, contentType: "application/json", headers: { "stripe-signature": signStripe(payload) } }), 200, label);
+};
 
 const signStripe = (payload: string): string => {
   const ts = Math.floor(Date.now() / 1000);
@@ -99,5 +142,38 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectJson(await http.send("POST", "/billing/webhook", { body: paid, contentType: "application/json", headers: { "stripe-signature": signStripe(paid) } }), 200, "paid webhook");
     equal(expectJson(await http.get("/billing/subscription", { token: user.token }), 200, "sub after paid")["planSlug"], "pro", "upgrades to pro");
     expectJson(await http.post("/projects", { name: "q4" }, { token: user.token }), 201, "fourth project after pro upgrade");
+  });
+
+  await step("billing: member seat cap (402), lifecycle emails and live account summary", async () => {
+    const seen = new Set<string>();
+    const owner = await registerFresh(http, "seats");
+    const checkout = { planSlug: "pro", successUrl: `${http.baseUrl}/app/billing`, cancelUrl: `${http.baseUrl}/app/billing` };
+    equal(expectJson(await http.post("/billing/checkout", checkout, { token: owner.token }), 403, "checkout unverified")["code"], "email_unverified", "checkout guard");
+    const project = str(expectJson(await http.post("/projects", { name: "seats" }, { token: owner.token }), 201, "seats project")["id"], "seats.id");
+    const invite = (email: string) => http.post(`/projects/${project}/members/invite`, { email, role: "member" }, { token: owner.token });
+    const invited = ["a", "b", "c"].map((name) => `seat-${name}-${randomUUID().slice(0, 8)}@example.com`);
+    for (const email of invited) {
+      expectJson(await invite(email), 201, `invite ${email}`);
+    }
+    expectJson(await invite(invited[0] ?? ""), 201, "re-invite replaces its own seat");
+    const extra = `seat-d-${randomUUID().slice(0, 8)}@example.com`;
+    equal(expectJson(await invite(extra), 402, "fourth seat on free")["code"], "plan_limit_exceeded", "seat cap code");
+    const free = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary free");
+    equal([free["planSlug"], free["subscriptionStatus"], free["mfaEnabled"], free["ownedProjects"], free["sharedProjects"]], ["free", "active", false, 1, 0], "free summary");
+    const customer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+    const subscription = `sub_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+    await postStripe(http, subscriptionCreated(owner.id, customer, subscription), "subscription.created webhook");
+    billingLink(await waitForMail(ctx.mailDir, owner.email, "Pro plan is active", seen), http.baseUrl);
+    const pro = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary pro");
+    equal([pro["planSlug"], pro["planName"], pro["subscriptionStatus"], pro["cancelAtPeriodEnd"]], ["pro", "Pro", "active", false], "pro summary");
+    ok(typeof pro["currentPeriodEnd"] === "string", "pro currentPeriodEnd");
+    expectJson(await invite(extra), 201, "fourth seat after pro upgrade");
+    await postStripe(http, paymentFailed(owner.id, customer, subscription), "invoice.payment_failed webhook");
+    billingLink(await waitForMail(ctx.mailDir, owner.email, "payment failed", seen), http.baseUrl);
+    const due = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary past_due");
+    equal([due["planSlug"], due["subscriptionStatus"]], ["pro", "past_due"], "past_due summary");
+    const shell = await http.get("/app/account", { headers: { cookie: `ts_session=${owner.token}` } });
+    expectStatus(shell, 200, "GET /app/account");
+    ok(shell.text.includes('id="ts-plan-badge"') && shell.text.includes('id="ts-past-due"'), "shell renders plan badge and past_due alert");
   });
 }

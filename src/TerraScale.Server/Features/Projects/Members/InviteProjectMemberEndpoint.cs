@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
@@ -9,6 +10,7 @@ namespace TerraScale.Server.Features.Projects.Members;
 public sealed class InviteProjectMemberEndpoint(
     RequestAuth auth,
     ProjectTeamStore team,
+    BillingStore billingStore,
     AuditStore audit,
     ServerConfig config,
     AuthMailContent mailContent,
@@ -25,10 +27,11 @@ public sealed class InviteProjectMemberEndpoint(
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Invite project member");
-        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. Requires the user session of the project owner or an admin; only the owner can invite admins. Re-inviting an email replaces its pending invite.");
+        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. Requires the user session of the project owner or an admin; only the owner can invite admins. Re-inviting an email replaces its pending invite. Members plus pending invites are capped by the project owner's plan (maxMembersPerProject); a full project returns 402 plan_limit_exceeded.");
         Produces<CreatedProjectInviteResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -64,12 +67,33 @@ public sealed class InviteProjectMemberEndpoint(
             return ProjectTeamHttp.InsufficientRole("Only the project owner can invite admins.");
         }
 
-        if (AccountRules.NormalizeEmail(request.Email) is { } normalizedEmail
-            && limiter.Acquire($"invite-rcpt:{granted.Project.Id}:{normalizedEmail}", PerRecipientLimitPerMinute) is RateLimitExceeded recipientLimited)
+        if (AccountRules.NormalizeEmail(request.Email) is not { } normalizedEmail)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "A valid email address is required.");
+        }
+
+        if (limiter.Acquire($"invite-rcpt:{granted.Project.Id}:{normalizedEmail}", PerRecipientLimitPerMinute) is RateLimitExceeded recipientLimited)
         {
             return AuthHttp.Throttled(HttpContext, recipientLimited.RetryAfter);
         }
 
+        await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(granted.Project.OwnerId, cancellationToken);
+        var seats = await team.CountSeatsAsync(granted.Project.Id, normalizedEmail, cancellationToken);
+        var quota = seats switch
+        {
+            long used => await billingStore.CheckMemberQuotaAsync(granted.Project.OwnerId, used, cancellationToken),
+            SystemStorageError s => new BillingStorageError(s.Message),
+        };
+        return quota switch
+        {
+            QuotaAvailable => await CreateAsync(granted, request, role, cancellationToken),
+            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+            BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> CreateAsync(ProjectRoleGranted granted, InviteProjectMemberRequest request, ProjectRole role, CancellationToken cancellationToken)
+    {
         var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.Role, granted.User.Email, cancellationToken);
         return created switch
         {

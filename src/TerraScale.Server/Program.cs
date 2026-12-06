@@ -90,6 +90,7 @@ builder.Services.AddSingleton<OidcKeyService>();
 builder.Services.AddSingleton<SocialAuthAdapter>();
 builder.Services.AddSingleton<BillingStore>();
 builder.Services.AddSingleton<StripeAdapter>();
+builder.Services.AddSingleton<BillingEmailService>();
 builder.Services.AddSingleton(sp => new ReadinessProbe(
     sp.GetRequiredService<ServerConfig>(),
     sp.GetRequiredService<DocumentEngine>(),

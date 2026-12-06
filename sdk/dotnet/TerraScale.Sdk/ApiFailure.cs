@@ -107,6 +107,9 @@ public static class ApiErrorCodes
     public const string OwnerImmutable = "owner_immutable";
     public const string PreconditionFailed = "precondition_failed";
     public const string AuthBusy = "auth_busy";
+    public const string EmailUnverified = "email_unverified";
+    public const string LastAuthMethod = "last_auth_method";
+    public const string SocialIdentityNotFound = "social_identity_not_found";
     public const string ColdStorageUnavailable = "cold_storage_unavailable";
     public const string PayloadTooLarge = "payload_too_large";
     public const string SessionNotFound = "session_not_found";

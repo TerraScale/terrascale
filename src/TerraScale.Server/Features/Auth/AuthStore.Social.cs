@@ -50,7 +50,7 @@ public sealed partial class AuthStore
         };
     }
 
-    public async ValueTask<SocialLoginOutcome> FindOrLinkSocialUserAsync(
+    public async ValueTask<SocialResolveOutcome> ResolveOrLinkSocialUserAsync(
         string provider,
         string providerUserId,
         string email,
@@ -77,7 +77,7 @@ public sealed partial class AuthStore
         var linked = await FindOneAsync(SocialAccountsCol, filter, cancellationToken);
         return linked switch
         {
-            StoredDocument account => await SignInLinkedUserAsync(GetString(account, "user_id"), cancellationToken),
+            StoredDocument account => await LinkedUserAsync(GetString(account, "user_id"), cancellationToken),
             NoMatchingDocument => await LinkByEmailAsync(provider, providerUserId, normalizedEmail, name, cancellationToken),
             SystemStorageError s => s,
         };
@@ -116,18 +116,18 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<SocialLoginOutcome> SignInLinkedUserAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<SocialResolveOutcome> LinkedUserAsync(string userId, CancellationToken cancellationToken)
     {
         var user = await GetUserByIdAsync(userId, cancellationToken);
         return user switch
         {
-            UserInfo info => await IssueSessionAsync(info, cancellationToken),
+            UserInfo info => info,
             UserNotFound missing => new SystemStorageError($"Linked user '{missing.UserId}' no longer exists."),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<SocialLoginOutcome> LinkByEmailAsync(
+    private async ValueTask<SocialResolveOutcome> LinkByEmailAsync(
         string provider,
         string providerUserId,
         string email,
@@ -138,13 +138,13 @@ public sealed partial class AuthStore
         return existing switch
         {
             StoredDocument userDoc when !GetOptionalBool(userDoc, "email_verified") => new SocialEmailConflict(provider, email),
-            StoredDocument userDoc => await LinkAndSignInAsync(ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
+            StoredDocument userDoc => await LinkAsync(ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
             NoMatchingDocument => await CreateSocialUserAsync(provider, providerUserId, email, name, cancellationToken),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<SocialLoginOutcome> CreateSocialUserAsync(
+    private async ValueTask<SocialResolveOutcome> CreateSocialUserAsync(
         string provider,
         string providerUserId,
         string email,
@@ -162,13 +162,13 @@ public sealed partial class AuthStore
         var inserted = await InsertAsync(UsersCol, payload, cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => await LinkAndSignInAsync(ToUserInfo(doc), provider, providerUserId, cancellationToken),
+            StoredDocument doc => await LinkAsync(ToUserInfo(doc), provider, providerUserId, cancellationToken),
             UniqueConstraintFailure => new SystemConflict("An account with this email already exists."),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<SocialLoginOutcome> LinkAndSignInAsync(
+    private async ValueTask<SocialResolveOutcome> LinkAsync(
         UserInfo user,
         string provider,
         string providerUserId,
@@ -185,26 +185,8 @@ public sealed partial class AuthStore
         var inserted = await InsertAsync(SocialAccountsCol, payload, cancellationToken);
         return inserted switch
         {
-            StoredDocument => await IssueSessionAsync(user, cancellationToken),
+            StoredDocument => user,
             UniqueConstraintFailure => new SystemConflict("This social account is already linked to a user."),
-            SystemStorageError s => s,
-        };
-    }
-
-    private async ValueTask<SocialLoginOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
-    {
-        var rawToken = crypto.GenerateSecretToken("ts_sess");
-        var payload = Payload(writer =>
-        {
-            writer.WriteString("user_id", user.Id);
-            writer.WriteString("token_hash", crypto.HashToken(rawToken));
-            writer.WriteString("expires_at", FormatTimestamp(timeProvider.GetUtcNow().Add(SystemStore.SessionLifetime)));
-        });
-        var inserted = await InsertAsync(SessionsCol, payload, cancellationToken);
-        return inserted switch
-        {
-            StoredDocument => new AuthResponse(rawToken, user),
-            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             SystemStorageError s => s,
         };
     }

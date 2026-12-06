@@ -1,4 +1,10 @@
 import {
+  getAccountSummary,
+  listSocialIdentities,
+  unlinkSocialIdentity,
+  type AccountSummary,
+  type SocialIdentityList,
+  type SocialIdentityUnlinked,
   completeMfaChallenge,
   confirmMfa,
   disableMfa,
@@ -94,6 +100,18 @@ export class AuthClient {
 
   disableMfa(input: MfaDisableInput, options?: RequestOptions): Promise<SdkResult<MfaDisabled>> {
     return disableMfa(this.#transport, input, options);
+  }
+
+  getSummary(options?: RequestOptions): Promise<SdkResult<AccountSummary>> {
+    return getAccountSummary(this.#transport, options);
+  }
+
+  listSocialIdentities(options?: RequestOptions): Promise<SdkResult<SocialIdentityList>> {
+    return listSocialIdentities(this.#transport, options);
+  }
+
+  unlinkSocialIdentity(provider: string, options?: RequestOptions): Promise<SdkResult<SocialIdentityUnlinked>> {
+    return unlinkSocialIdentity(this.#transport, provider, options);
   }
 
   exportAccountData(options?: RequestOptions): Promise<SdkResult<AccountExport>> {

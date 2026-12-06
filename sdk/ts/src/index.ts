@@ -11,6 +11,7 @@ export {
   type AccountExportSession,
   type AccountExportSubscription,
   type AccountExportWebhook,
+  type AccountSummary,
   type LoginResponse,
   type MfaChallengeInput,
   type MfaChallengeResponse,
@@ -19,6 +20,9 @@ export {
   type MfaDisableInput,
   type MfaSetup,
   type MfaStatus,
+  type SocialIdentity,
+  type SocialIdentityList,
+  type SocialIdentityUnlinked,
 } from './auth-mfa.js';
 export { ProjectsClient, type CreateApiKeyOptions, type ProjectSubscribeOptions } from './projects.js';
 export type { PageOptions } from './pagination.js';
