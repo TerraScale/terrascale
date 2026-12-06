@@ -39,6 +39,7 @@ These rules are locked. Every change must satisfy all of them before it is commi
 - Use `TimeProvider` for time and `System.Threading.Lock` for locking.
 - `TreatWarningsAsErrors=true`. The build must report 0 warnings and 0 errors.
 - **Never edit any `AGENTS.md` without the user's explicit consent.**
+- **Private skills and workflows:** Save all workflows (`workflows/`) and private skills (`skills/<name>/SKILL.md`) in `TerraScale/workspace` and install/sync them across all servers using Vercel's `npx skills` CLI (`npx --yes skills add TerraScale/workspace -g --all` / `npx --yes skills update -g -y --discover`).
 - **Never write `.md` files:** Agents and AI must never create, edit, or modify any `.md` file (including `README.md`, notes, plans, summaries, or handoff docs). The only exception is the static public docs website (`sites/docs/`). Answer in chat instead.
 - **Heavily critical E2E tests only — minimal count and time:** Keep only the heavily critical end-to-end tests against real running services in `e2e/`. Never add unit, integration, contract, browser/Chromium, or exhaustive hardening test suites, mocks, or in-memory fakes. Keep test count and runtime strictly minimal (seconds, not minutes).
 
