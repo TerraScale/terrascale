@@ -11,7 +11,7 @@ public static class LandingSnippets
             new Uri("__TERRASCALE_URL__"),
             Environment.GetEnvironmentVariable("TERRASCALE_API_KEY"));
 
-        var db = client.Database("prj_7Hq2", "main");
+        var db = client.Database("main");
 
         CreateCollectionOutcome[] created =
         [
@@ -21,11 +21,10 @@ public static class LandingSnippets
                 .Text("email_address", required: true, unique: true)),
             await db.CreateCollectionAsync("orders", new CollectionSchemaBuilder()
                 .Hybrid()
-                .Whole("order_number", required: true, unique: true)
                 .Ref("customer_id", "customers", OnDeleteAction.Cascade, required: true)
+                .Text("status", required: true)
                 .Real("total_amount", required: true)
-                .Relation("customer", "customers", "customer_id")
-                .Index("by_customer", "customer_id")),
+                .Relation("customer", "customers", "customer_id")),
             await db.CreateCollectionAsync("events", new CollectionSchemaBuilder().Schemaless()),
         ];
 
@@ -39,17 +38,31 @@ public static class LandingSnippets
         }
 
         var page = await db.Collection("orders").Query()
+            .Where("status", "open")
             .Where(Filter.Gte("total_amount", 100))
             .Include("customer")
             .SortByDesc("total_amount")
             .Limit(25)
             .RunAsync();
 
-        var summary = page switch
+        Console.WriteLine(page switch
         {
-            QueryResponse result => $"{result.Total} orders over $100",
+            QueryResponse result => $"{result.Total} open orders over $100",
             ApiFailure failure => $"{failure.Code}: {failure.Message}",
-        };
+        });
+
+        await using var live = db.Live();
+        using var board = live.Query("orders", q => q.Where("status", "open").Include("customer"));
+
+        await foreach (var change in board.ChangesAsync())
+        {
+            Console.WriteLine(change switch
+            {
+                LiveReset reset => $"{reset.Result.Items.Count} open orders",
+                LiveDelta delta => $"{delta.Ops.Count} live changes",
+                LiveFailed failed => failed.Error.Message,
+            });
+        }
         """;
 
     private const string TypeScriptTemplate = """
@@ -59,7 +72,7 @@ public static class LandingSnippets
           url: "__TERRASCALE_URL__",
           apiKey: process.env.TERRASCALE_API_KEY,
         });
-        const db = client.db("prj_7Hq2", "main");
+        const db = client.db("main");
 
         const customers = defineCollection({
           name: "customers",
@@ -74,34 +87,42 @@ public static class LandingSnippets
           name: "orders",
           mode: "hybrid",
           fields: {
-            order_number: f.whole({ required: true, unique: true }),
             customer_id: f.ref("customers", { required: true, onDelete: "cascade" }),
+            status: f.text({ required: true }),
             total_amount: f.real({ required: true }),
           },
           relations: { customer: { targetCollection: "customers", localField: "customer_id" } },
-          indexes: [{ name: "by_customer", fields: ["customer_id"] }],
         });
 
-        const events = defineCollection({ name: "events", mode: "schemaless" });
-
-        for (const definition of [customers, orders, events]) {
+        for (const definition of [customers, orders]) {
           const result = await db.createCollection(definition);
           if (!result.ok) {
             throw new Error(`${definition.name}: ${result.error.code} ${result.error.message}`);
           }
         }
 
-        const created = await db.collection(orders).insert({
-          order_number: 1042,
-          customer_id: "cus_91",
-          total_amount: 249,
-        });
+        const col = db.collection(orders);
 
-        if (created.ok) {
-          console.log("stored", created.data.id);
+        await col.bulkInsert([
+          { customer_id: "cus_91", status: "open", total_amount: 249 },
+          { customer_id: "cus_42", status: "open", total_amount: 120 },
+        ]);
+
+        const page = await col.query()
+          .where({ status: "open", total_amount: { gte: 100 } })
+          .include("customer")
+          .sort("total_amount", "desc")
+          .limit(25)
+          .run();
+
+        if (page.ok) {
+          console.log(page.data.total, "open orders over $100");
         } else {
-          console.error(created.error.code, created.error.message);
+          console.error(page.error.code, page.error.message);
         }
+
+        const board = col.live({ where: { status: "open" }, include: ["customer"] });
+        board.subscribe(() => console.log(board.get().items.length, "open orders"));
         """;
 
     public static string Dotnet(Uri publicUri) => Render(DotnetTemplate, publicUri);

@@ -1,4 +1,4 @@
-import { pathOf, type RequestOptions, type Transport } from './http.js';
+import { projectArgs, scopedPath, type RequestOptions, type Transport } from './http.js';
 import type { SdkResult } from './result.js';
 import type { AnalyticsRange, MetricsSummary, ProjectAnalytics } from './types.js';
 
@@ -18,21 +18,30 @@ export class AnalyticsClient {
     this.#transport = transport;
   }
 
-  getAnalytics(projectId: string, options?: AnalyticsOptions): Promise<SdkResult<ProjectAnalytics>> {
+  getAnalytics(options?: AnalyticsOptions): Promise<SdkResult<ProjectAnalytics>>;
+  getAnalytics(projectId: string, options?: AnalyticsOptions): Promise<SdkResult<ProjectAnalytics>>;
+  getAnalytics(projectOrOptions?: string | AnalyticsOptions, options?: AnalyticsOptions): Promise<SdkResult<ProjectAnalytics>> {
+    const [projectId, resolved] = projectArgs(projectOrOptions, options);
     return this.#transport.json<ProjectAnalytics>({
       method: 'GET',
-      path: pathOf('projects', projectId, 'analytics'),
-      query: { range: options?.range, database: options?.database },
-      options,
+      path: scopedPath(projectId, 'analytics'),
+      query: { range: resolved?.range, database: resolved?.database },
+      options: resolved,
     });
   }
 
-  getMetricsSummary(projectId: string, options?: MetricsSummaryOptions): Promise<SdkResult<MetricsSummary>> {
+  getMetricsSummary(options?: MetricsSummaryOptions): Promise<SdkResult<MetricsSummary>>;
+  getMetricsSummary(projectId: string, options?: MetricsSummaryOptions): Promise<SdkResult<MetricsSummary>>;
+  getMetricsSummary(
+    projectOrOptions?: string | MetricsSummaryOptions,
+    options?: MetricsSummaryOptions,
+  ): Promise<SdkResult<MetricsSummary>> {
+    const [projectId, resolved] = projectArgs(projectOrOptions, options);
     return this.#transport.json<MetricsSummary>({
       method: 'GET',
-      path: pathOf('projects', projectId, 'metrics', 'summary'),
-      query: { range: options?.range },
-      options,
+      path: scopedPath(projectId, 'metrics', 'summary'),
+      query: { range: resolved?.range },
+      options: resolved,
     });
   }
 }

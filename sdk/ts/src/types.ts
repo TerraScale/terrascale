@@ -353,6 +353,15 @@ export interface StoredDocument<T = Record<string, unknown>> {
   readonly data: T;
 }
 
+export interface BulkInsertResponse<T = Record<string, unknown>> {
+  readonly items: readonly StoredDocument<T>[];
+  readonly count: number;
+}
+
+export interface CountDocumentsResponse {
+  readonly count: number;
+}
+
 export interface QueryResponse<T = Record<string, unknown>> {
   readonly items: readonly StoredDocument<T>[];
   readonly total: number;

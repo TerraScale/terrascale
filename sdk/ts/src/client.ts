@@ -12,8 +12,8 @@ import { WebhooksClient } from './webhooks.js';
 
 export interface ClientOptions {
   readonly url: string;
-  readonly token?: string | null;
-  readonly apiKey?: string | null;
+  readonly token?: string | null | undefined;
+  readonly apiKey?: string | null | undefined;
   readonly fetch?: FetchLike;
   readonly headers?: HeadersInit;
   readonly credentials?: RequestCredentials;
@@ -76,7 +76,7 @@ export class TerraScaleClient {
     return new FilesClient(this.#transport, projectId);
   }
 
-  webhooks(projectId: string): WebhooksClient {
+  webhooks(projectId?: string): WebhooksClient {
     return new WebhooksClient(this.#transport, projectId);
   }
 

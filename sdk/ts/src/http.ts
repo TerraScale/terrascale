@@ -313,6 +313,10 @@ export function scopedPath(projectId: string | undefined, ...rest: readonly stri
   return projectId === undefined || projectId === '' ? pathOf(...rest) : pathOf('projects', projectId, ...rest);
 }
 
+export function projectArgs<T>(first: string | T | undefined, second: T | undefined): readonly [string | undefined, T | undefined] {
+  return typeof first === 'string' ? [first, second] : [undefined, first];
+}
+
 export function keyPath(key: string): RequestPath {
   const trimmed = key.replace(/^\/+/, '');
   if (trimmed === '') {

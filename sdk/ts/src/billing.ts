@@ -1,4 +1,4 @@
-import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
+import { projectArgs, scopedPath, unwrapItems, type RequestOptions, type Transport } from './http.js';
 import type { SdkResult } from './result.js';
 import type {
   BillingPlan,
@@ -50,7 +50,10 @@ export class BillingClient {
     return this.#transport.json<AccountUsage>({ method: 'GET', path: '/billing/usage', options });
   }
 
-  usage(projectId: string, options?: RequestOptions): Promise<SdkResult<ProjectUsage>> {
-    return this.#transport.json<ProjectUsage>({ method: 'GET', path: pathOf('projects', projectId, 'usage'), options });
+  usage(options?: RequestOptions): Promise<SdkResult<ProjectUsage>>;
+  usage(projectId: string, options?: RequestOptions): Promise<SdkResult<ProjectUsage>>;
+  usage(projectOrOptions?: string | RequestOptions, options?: RequestOptions): Promise<SdkResult<ProjectUsage>> {
+    const [projectId, resolved] = projectArgs(projectOrOptions, options);
+    return this.#transport.json<ProjectUsage>({ method: 'GET', path: scopedPath(projectId, 'usage'), options: resolved });
   }
 }

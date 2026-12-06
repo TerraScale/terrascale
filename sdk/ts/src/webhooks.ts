@@ -1,4 +1,4 @@
-import { isRecord, pathOf, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { isRecord, scopedPath, type RequestOptions, type RequestPath, type Transport } from './http.js';
 import { unwrapPage } from './pagination.js';
 import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import type {
@@ -32,9 +32,13 @@ export class WebhooksClient {
   readonly projectId: string;
   readonly #transport: Transport;
 
-  constructor(transport: Transport, projectId: string) {
+  constructor(transport: Transport, projectId?: string) {
     this.#transport = transport;
-    this.projectId = projectId;
+    this.projectId = projectId ?? '';
+  }
+
+  get projectInferred(): boolean {
+    return this.projectId === '';
   }
 
   create(input: CreateWebhookRequest, options?: RequestOptions): Promise<SdkResult<CreatedWebhookResponse>> {
@@ -112,7 +116,7 @@ export class WebhooksClient {
   }
 
   #path(...rest: readonly string[]): RequestPath {
-    return pathOf('projects', this.projectId, 'webhooks', ...rest);
+    return scopedPath(this.projectId, 'webhooks', ...rest);
   }
 }
 

@@ -1,6 +1,6 @@
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
-import { scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { isRecord, scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
 import type { LiveQueryHandle } from './live/store.js';
 import {
@@ -27,7 +27,9 @@ import {
 import type {
   AggregateRequest,
   AggregateResponse,
+  BulkInsertResponse,
   CollectionDefinition,
+  CountDocumentsResponse,
   CreateCollectionRequest,
   DeletedResponse,
   QueryRequest,
@@ -232,23 +234,19 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   async count(where?: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<number>> {
-    const result = await this.#ctx.transport.json<AggregateResponse<'count'>>({
-      method: 'POST',
-      path: this.#path('aggregate'),
-      json: {
-        ...(where === undefined ? {} : { where: resolveFilter(where) }),
-        metrics: [{ as: 'count', function: 'Count' }],
-      } satisfies AggregateRequest,
+    const result = await this.#ctx.transport.json<CountDocumentsResponse>({
+      method: 'GET',
+      path: this.#path('count'),
+      query: { where: where === undefined ? undefined : JSON.stringify(resolveFilter(where)) },
       options,
     });
     if (!result.ok) {
       return result;
     }
-    const rows = Array.isArray(result.data.rows) ? result.data.rows : [];
-    const value = rows[0]?.count ?? 0;
+    const value: unknown = isRecord(result.data) ? result.data['count'] : undefined;
     return typeof value === 'number' && Number.isFinite(value)
       ? ok(value)
-      : fail(createSdkError('parse', 'parse_error', 'Expected a numeric "count" in the aggregate response.', null, result.data));
+      : fail(createSdkError('parse', 'parse_error', 'Expected a numeric "count" in the count response.', null, result.data));
   }
 
   live<TIncluded extends object = {}>(
@@ -271,6 +269,18 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       path: this.#path('documents', id),
       query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
       json: unset === undefined || unset.length === 0 ? patch : { ...(patch as object), $unset: [...unset] },
+      options,
+    });
+  }
+
+  bulkInsert(
+    documents: readonly TShape['insert'][],
+    options?: RequestOptions,
+  ): Promise<SdkResult<BulkInsertResponse<TShape['data']>>> {
+    return this.#ctx.transport.json<BulkInsertResponse<TShape['data']>>({
+      method: 'POST',
+      path: this.#path('bulk', 'insert'),
+      json: { documents: [...documents] },
       options,
     });
   }
