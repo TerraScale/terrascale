@@ -25,11 +25,18 @@ using var client = new TerraScaleClient(
     new Uri("https://terrascale.tech"),
     Environment.GetEnvironmentVariable("TS_KEY"));
 
-var projectId = Environment.GetEnvironmentVariable("TS_PROJECT")!;
-var db = client.Database(projectId, "main");
+var db = client.Database("main");
 ```
 
 The token is a project API key (`ts_key_...`) or a session token (`ts_sess_...`), sent as `Authorization: Bearer`. For a local binary use `http://127.0.0.1:8080`.
+
+With an API key, `client.Database(name)` calls the short `/databases/{name}/...` routes and the project is inferred from the key. With a user session or OAuth token, name the project: `client.Database(projectId, "main")` calls `/projects/{projectId}/databases/main/...`. Both return the same `DatabaseClient`. See [Routes and credentials](/data-model#routes-and-credentials).
+
+```csharp
+using var sessionClient = new TerraScaleClient(new Uri("https://terrascale.tech"), Environment.GetEnvironmentVariable("TS_TOKEN"));
+var projectId = Environment.GetEnvironmentVariable("TS_PROJECT")!;
+var scoped = sessionClient.Database(projectId, "main");
+```
 
 Use `TerraScaleClientOptions` for full control:
 
@@ -57,7 +64,24 @@ using var tuned = new TerraScaleClient(new TerraScaleClientOptions
 
 JSON requests buffer the whole response inside `Timeout`, so a server that stalls mid-body fails with `RequestTimedOut` instead of hanging. When the SDK creates its own handler, pooled connections are recycled every 2 minutes (`TerraScaleClient.PooledConnectionLifetime`) so DNS changes and region failovers are picked up.
 
-The client exposes `Auth`, `Projects`, `Billing`, `Analytics`, `OAuthClients` and `Discovery`, plus the factories `Database(projectId, database)`, `Files(projectId)` and `Webhooks(projectId)`.
+The client exposes `Auth`, `Projects`, `Billing`, `Analytics`, `OAuthClients`, `Discovery` and `Databases`, plus the factories `Database(database)` or `Database(projectId, database)`, `Files()` or `Files(projectId)`, and `Webhooks(projectId)`.
+
+`client.Databases` manages the API key's own project through the short `/databases` routes:
+
+```csharp
+await client.Databases.CreateAsync("analytics");
+
+Console.WriteLine(await client.Databases.ListAsync() switch
+{
+    IReadOnlyList<DatabaseInfo> databases => string.Join(", ", databases.Select(database => database.Name)),
+    ApiFailure failure => failure.Code,
+});
+
+await client.Databases.GetAsync("main");
+await client.Databases.DeleteAsync("analytics");
+```
+
+`ListAsync(PageOptions)` returns one page with a cursor, as described in [Pagination](#pagination).
 
 ### Tokens
 
@@ -422,7 +446,7 @@ Console.WriteLine(await posts.BulkUpdateAsync(Filter.Lt("views", 10), new JsonOb
 await posts.BulkDeleteAsync(Filter.And(Filter.Eq("published", false), Filter.Lt("views", 1)));
 ```
 
-Both need a `where` filter and, with an API key, the `admin` scope. They run atomically, and a filter matching more than 1000 documents fails with `400 validation_error`. `db.BulkUpdateAsync(collection, BulkUpdateRequest)` and `db.BulkDeleteAsync(collection, BulkDeleteRequest)` take the raw request. See [Bulk updates and deletes](/data-model#bulk-updates-and-deletes).
+Both need a `where` filter and, with an API key, the `write` scope. They run atomically, and a filter matching more than 1000 documents fails with `400 validation_error`. `db.BulkUpdateAsync(collection, BulkUpdateRequest)` and `db.BulkDeleteAsync(collection, BulkDeleteRequest)` take the raw request. See [Bulk updates and deletes](/data-model#bulk-updates-and-deletes).
 
 ## Schemaless documents
 
@@ -440,6 +464,34 @@ await events.CreateIndexAsync("by_source", ["meta.source"]);
 ```
 
 ## Queries
+
+### List, count and get
+
+`ListAsync` calls `GET .../documents`, so it suits simple reads and caching proxies. `CountAsync` returns the number of matches without fetching them:
+
+```csharp
+var latest = await posts.ListAsync(new ListDocumentsOptions
+{
+    Where = Filter.And(Filter.Eq("published", true), Filter.Gte("views", 10)),
+    Sort = [new SortSpec("views", SortDirection.Desc), new SortSpec("title")],
+    Include = ["author"],
+    Select = ["title", "views"],
+    Limit = 20,
+    IncludeTotal = false,
+});
+
+var count = await posts.CountAsync(Filter.Eq("published", true)) switch
+{
+    long matches => matches,
+    ApiFailure failure => throw new InvalidOperationException(failure.Message),
+};
+
+var one = await posts.GetAsync(postId, new GetDocumentOptions(Include: ["author"], Select: ["title", "views"]));
+```
+
+`ListDocumentsOptions` also takes `Offset` and `Cursor`. `ListAsync` returns `QueryTypedDocumentsOutcome<T>` (`TypedQueryPage<T>` or `ApiFailure`), `CountAsync` returns `CountDocumentsOutcome` (`long` or `ApiFailure`) and `GetAsync` returns `GetTypedDocumentOutcome<T>`. `Select` keeps only the named top-level data keys plus included relations; with a typed client, properties you did not select get their defaults. The untyped `CollectionClient` has the same methods. The .NET SDK builds filters with `Filter` rather than the JSON shorthand; both reach the server as the same [filter AST](/querying#canonical-filters).
+
+### Query builder
 
 ```csharp
 var page = await posts.Query()
@@ -474,6 +526,17 @@ var since = Filter.Gte("createdAt", TimeProvider.System.GetUtcNow().AddDays(-7))
 ```
 
 The builder also offers `And`, `Or`, `WhereRelation`, `SortBy`, `Select`, `Offset` and `ToRequest()`. `QueryAsync(QueryRequest)` sends a raw request as documented in [Querying](/querying).
+
+`FirstAsync()` runs the query with a limit of 1 and adds a not-found case to the union:
+
+```csharp
+Console.WriteLine(await posts.Query().Where(Filter.Eq("published", true)).SortByDesc("views").FirstAsync() switch
+{
+    TypedDocument<Post> top => top.Data.Title,
+    NoDocumentFound missing => $"no published posts in {missing.Collection}",
+    ApiFailure failure => failure.Code,
+});
+```
 
 ### Cursor pagination
 
@@ -554,10 +617,18 @@ if (stats is AggregateResponse aggregate)
     }
 }
 
-var hits = await posts.SearchAsync("hybrid sqlite", limit: 20);
+var hits = await posts.Search("hybrid sqlite")
+    .Where(Filter.Eq("published", true))
+    .Include("author")
+    .Select("title", "views")
+    .Limit(20)
+    .IncludeTotal(false)
+    .RunAsync();
+
+var raw = await posts.SearchAsync(new SearchRequest("hybrid sqlite", Limit: 10, Where: Filter.Gte("views", 100)));
 ```
 
-`Sum`, `Avg`, `Min` and `Max` take `(field, alias)`. `SearchAsync` runs BM25-ranked FTS5 search and returns a `TypedQueryPage<T>`.
+`Sum`, `Avg`, `Min` and `Max` take `(field, alias)`. `Search(query)` returns a `DocumentSearch<T>` builder with `Where`, `And`, `Or`, `Not`, `Include`, `Select`, `Limit` (1 to 200, default 20), `Offset`, `IncludeTotal` and `ToRequest()`. `RunAsync()` and `SearchAsync(SearchRequest)` run BM25-ranked FTS5 search through `POST .../search` and return `SearchTypedDocumentsOutcome<T>` (`TypedQueryPage<T>` or `ApiFailure`). `SearchAsync(query, limit, offset)` remains for plain text searches.
 
 ## Transactions
 
@@ -579,9 +650,129 @@ Console.WriteLine(committed switch
 
 All operations commit in one SQLite transaction or none do. Every `Create` overload takes an optional `id`, such as `.Create("posts", new Post("Welcome", adaId), id: "welcome")`; without one the server generates the id.
 
+## Live queries
+
+`db.Live()` returns a `LiveClient` that holds one [TerraScale Live](/realtime#terrascale-live) stream (`POST /databases/{database}/live`) for up to 16 queries, documents, searches and aggregates. It applies every frame, verifies digests, and reconnects with resume, so each query always holds the current result. Dispose it to close the stream.
+
+```csharp
+await using var live = db.Live();
+
+using var top = live.Query<Post>("top", "posts", q => q
+    .Where(Filter.Eq("published", true))
+    .Include("author")
+    .SortByDesc("views")
+    .Limit(20)
+    .Total());
+
+using var one = live.Document<Post>("welcome", "posts", "welcome", select: ["title", "views"]);
+using var hits = live.Search<Post>("hits", "posts", new SearchRequest("hybrid sqlite", Limit: 10));
+using var byAuthor = live.Aggregate("by_author", "posts", a => a
+    .Where(Filter.Eq("published", true))
+    .GroupBy("author_id")
+    .Count("posts")
+    .Sum("views", "views"));
+
+top.Changed += () => Console.WriteLine($"{top.Current.Status}: {top.Current.Items.Count} of {top.Current.Total}");
+```
+
+| `LiveClient` method | Returns | Live query kind |
+| --- | --- | --- |
+| `Query<T>(name?, collection, configure)` | `LiveQuery<T>` | `list`. The builder has `Where`, `And`, `Or`, `Not`, `WhereRelation`, `SortBy`, `SortByDesc`, `Include`, `Select`, `Limit` (1 to 500, default 50) and `Total` |
+| `Document<T>(name, collection, id, include, select)` | `LiveQuery<T>` | `document`, with zero or one row |
+| `Search<T>(name, collection, SearchRequest)` | `LiveQuery<T>` | `search` |
+| `Aggregate(name, collection, AggregateRequest)` or `Aggregate(name, collection, a => a...)` | `LiveAggregateQuery` | `aggregate` |
+
+Each method also has an untyped form returning `LiveQuery` over `StoredDocument` rows (`LiveResult`, `LiveChange`, `LiveOp`, `RowInserted`, `RowUpdated`). The name is the stream alias; `Query` generates one when you omit it. Disposing a query removes it from the stream, and adding or removing queries reopens the stream after `Debounce`, resuming the others from their digests. `live.Status`, `live.Watermark` and `live.QueryNames` describe the session.
+
+### Current results and changes
+
+Every query offers three views of the same state:
+
+| Member | Use |
+| --- | --- |
+| `Current` | The latest `LiveResult<T>(Items, ById, Total, Status, Watermark, Error)` snapshot, safe to read from any thread |
+| `Changed` | An event raised after every change, for UI binding |
+| `ChangesAsync(ct)` | An `IAsyncEnumerable<LiveChange<T>>` that starts with a `LiveReset<T>` and then yields one `LiveDelta<T>` per frame |
+
+`LiveChange<T>` and `LiveOp<T>` are closed unions, so a `switch` without a discard is checked for exhaustiveness by the compiler:
+
+```csharp
+await foreach (var change in top.ChangesAsync())
+{
+    switch (change)
+    {
+        case LiveReset<Post> reset:
+            Render(reset.Result.Items);
+            break;
+        case LiveDelta<Post> delta:
+            foreach (var op in delta.Ops)
+            {
+                Console.WriteLine(op switch
+                {
+                    RowInserted<Post> inserted => $"insert {inserted.Id} after {inserted.AfterId ?? "start"}: {inserted.Row.Data.Title}",
+                    RowUpdated<Post> updated => $"update {updated.Id}: {string.Join(", ", updated.Patches.Select(Describe))}",
+                    RowRemoved removed => $"remove {removed.Id}",
+                    RowMoved moved => $"move {moved.Id} after {moved.AfterId ?? "start"}",
+                });
+            }
+            Console.WriteLine($"total {delta.Total} at seq {delta.Watermark?.Seq}");
+            break;
+        case LiveFailed failed:
+            Console.WriteLine($"{failed.Error.Code}: {failed.Error.Message} (retryable: {failed.Error.Retryable})");
+            break;
+    }
+}
+
+static string Describe(LiveFieldPatch patch) => patch switch
+{
+    LiveFieldSet set => $"{string.Join('.', set.Path)} = {set.Value}",
+    LiveFieldRemoved removed => $"{string.Join('.', removed.Path)} removed",
+};
+
+static void Render(IReadOnlyList<TypedDocument<Post>> rows) => Console.WriteLine(rows.Count);
+```
+
+Ops in a delta are ordered for direct application to a list: every `RowRemoved` first, then inserts, moves and updates in the new result order. `AfterId` is the id of the row that now precedes it, or `null` for the first position, and always names a row already placed. `RowUpdated` carries the merged row plus the field patches (paths such as `["data", "views"]`). `LiveAggregateQuery.ChangesAsync` yields a full `LiveAggregateResult(Rows, Status, Watermark, Error)` per change.
+
+`LiveWatermark(Epoch, Node, Seq, Vector)` is the frame's `w` object: `SeqOf(node)` reads the version vector and `Covers(bookmark)` tells whether a write's `CausalBookmark` is visible.
+
+| `LiveSessionOptions` | Default | Purpose |
+| --- | --- | --- |
+| `Debounce` | 16 ms | Wait before reopening the stream after queries are added or removed |
+| `ReconnectDelay` | 500 ms | Base reconnect backoff, doubled per attempt |
+| `MaxReconnectDelay` | 30 s | Backoff ceiling. A server `retry:` is honoured |
+| `MaxReconnectAttempts` | `int.MaxValue` | Attempts before the session fails with `live_reconnect_exhausted` |
+| `IdleTimeout` | 60 s | Reconnect when nothing, not even a heartbeat, arrives for this long |
+| `MutationTimeout` | 15 s | How long an optimistic mutation waits for the stream to confirm it |
+
+Per-query server errors (`invalid_query`, `collection_not_found`, `limit_exceeded`, ...) arrive as `LiveFailed` on that query only. A `revoked` event fails every query with `LiveErrorCodes.Revoked` (`live_revoked`) and a `closed` event with `LiveErrorCodes.Closed` (`live_closed`), each with the server reason, such as `api_key_revoked` or `database_deleted`, as the message. A row that does not deserialize into `T` sets `Error` to `invalid_document`. `shutdown` reconnects, normally to another node. See [Lifecycle events](/realtime#lifecycle-events).
+
+### Optimistic mutations
+
+`InsertAsync`, `UpdateAsync` and `DeleteAsync` on a `LiveQuery<T>` write through the normal document routes and overlay the change on that query at once, so `Current` and `Changed` reflect it before the server answers:
+
+```csharp
+var outcome = await top.InsertAsync(new Post("Draft", adaId, Published: true));
+await top.UpdateAsync(postId, new JsonObject { ["views"] = 100, ["$unset"] = new JsonArray("rating") });
+await top.DeleteAsync("old-post");
+
+Console.WriteLine(outcome switch
+{
+    MutationSettled settled => $"{settled.Id} is in the stream",
+    MutationRejected rejected => $"{rejected.Id} rolled back: {rejected.Failure.Code}",
+    MutationTimedOut timedOut => $"{timedOut.Id} written but not yet seen, overlay removed",
+});
+```
+
+An insert gets a client ULID unless the document has an `id`, and appears at the top of the list until the server row replaces it. Each call returns a `LiveMutationOutcome` union: `MutationSettled` once a frame's watermark covers the write's `X-TerraScale-Bookmark` (`LiveWatermark.Covers`), `MutationRejected` with the `ApiFailure` when the write fails, and `MutationTimedOut` when the write succeeded but no frame covered it within `MutationTimeout`. A rejected or timed-out mutation is rolled back from the overlay, and cancelling the call rolls it back too.
+
+### Datastar and server rendering
+
+A server-rendered app can stream a live query straight into the page with Datastar. `DatastarWriter` (`TerraScale.Endpoints.Datastar`) has an `eventId` overload of `PatchComponentAsync`, `PatchElementsAsync`, `RemoveElementsAsync` and `PatchSignalsAsync`, so every patch carries the `{node}:{epoch}:{seq}` of the frame it came from. Map `LiveReset<T>` to one full list render and each `LiveOp<T>` to one patch: `RowRemoved` to `RemoveElementsAsync`, `RowInserted` and `RowMoved` to a row render placed `After` the `AfterId` row (or `Prepend` when it is `null`), and `RowUpdated` to an `Outer` patch of that row. The full example is in [Server-rendered live lists](/realtime#server-rendered-live-lists).
+
 ## Realtime
 
-`SubscribeAsync` opens a Server-Sent Events stream and returns a `CollectionSubscription<T>`. `ReadAllAsync` yields typed change events and reconnects with `Last-Event-ID`.
+For an audit feed of every insert, update and delete, rather than query results, `SubscribeAsync` opens a raw change stream ([Raw change streams](/realtime#raw-change-streams)) and returns a `CollectionSubscription<T>`. `ReadAllAsync` yields typed change events and reconnects with `Last-Event-ID`.
 
 ```csharp
 var subscribed = await posts.SubscribeAsync(new SubscribeOptions { AfterSeq = 0 });
@@ -648,7 +839,7 @@ The project stream is live only, so `AfterSeq` and `LastEventId` do not apply. S
 ## Files
 
 ```csharp
-var files = client.Files(projectId);
+var files = client.Files();
 await files.CreateBucketAsync("avatars");
 
 await using (var upload = File.OpenRead("ada.png"))

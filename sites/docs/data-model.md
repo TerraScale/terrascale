@@ -12,19 +12,45 @@ project
 All collection routes live under:
 
 ```
-/projects/{projectId}/databases/{database}/collections
+/databases/{database}/collections                          API key, project inferred
+/projects/{projectId}/databases/{database}/collections     any credential
 ```
+
+## Routes and credentials
+
+Every data route comes in two forms with the same request and response contract:
+
+| Form | Example | Credential | Project |
+| --- | --- | --- | --- |
+| Short | `/databases/main/collections/posts/documents` | Project API key (`ts_key_...`) | Inferred from the key |
+| Project-scoped | `/projects/{projectId}/databases/main/collections/posts/documents` | API key, user session or OAuth access token | Named in the path |
+
+An API key belongs to exactly one project, so the short form is all a backend needs. A user session or OAuth access token acts for a user across all of their projects, so it must name the project: calling a short route with one returns `403 api_key_required`. An API key on a `/projects/{projectId}/...` route works only for its own project; any other `projectId` returns `403 forbidden`.
+
+The short form covers these roots, each with its project-scoped twin:
+
+| Short root | Covers |
+| --- | --- |
+| `/databases` | Databases, collections, schema, documents, queries, search, bulk writes, transactions, [Live](/realtime), change streams, backups and storage tiering |
+| `/buckets` | [Files](/files): buckets and objects |
+| `/webhooks` | [Webhooks](/webhooks), deliveries, tests and secret rotation |
+| `/events` | The project-wide [change stream](/realtime#raw-change-streams) |
+| `/analytics`, `/metrics/summary`, `/usage` | Project analytics, metrics and plan usage |
+
+Project management (`/projects`, `/projects/{projectId}/keys` and `/projects/{projectId}/oauth/clients`) has no short form; see [Auth & Billing](/auth-and-billing) for who may call it.
+
+Both forms are listed in the interactive Scalar reference at [`/api/docs`](https://terrascale.tech/api/docs), generated from the OpenAPI 3.1 document at `/openapi/terrascale.json` (also served as `/openapi.json`).
 
 ## Databases
 
 | Method | Route | Body | Result |
 | --- | --- | --- | --- |
-| `POST` | `/projects/{projectId}/databases` | `{ "name": "main" }` | `201` `DatabaseInfo` |
-| `GET` | `/projects/{projectId}/databases?limit=&cursor=` | | `{ "items": DatabaseInfo[], "nextCursor": "..." }` |
-| `GET` | `/projects/{projectId}/databases/{database}` | | `DatabaseDetails` with `collectionCount`, `tier`, `localBytes`, `lastSeq`, `maxHlc` and `restoreEpoch` |
-| `DELETE` | `/projects/{projectId}/databases/{database}` | | `{ "id": "...", "deleted": true }`, or `409 database_busy` while it is in use |
+| `POST` | `/databases` | `{ "name": "main" }` | `201` `DatabaseInfo` |
+| `GET` | `/databases?limit=&cursor=` | | `{ "items": DatabaseInfo[], "nextCursor": "..." }` |
+| `GET` | `/databases/{database}` | | `DatabaseDetails` with `collectionCount`, `tier`, `localBytes`, `lastSeq`, `maxHlc` and `restoreEpoch` |
+| `DELETE` | `/databases/{database}` | | `{ "id": "...", "deleted": true }`, or `409 database_busy` while it is in use |
 
-Lists use [cursor pagination](/auth-and-billing#cursor-pagination). Schema changes (databases, collections, fields, indexes, relations) need an API key with the `admin` scope; document writes need `write`.
+Each route also exists under `/projects/{projectId}`, such as `POST /projects/{projectId}/databases`. Lists use [cursor pagination](/auth-and-billing#cursor-pagination). Schema changes (databases, collections, fields, indexes, relations) need an API key with the `admin` scope; document writes, bulk writes and transactions need `write`; reads, queries, search, aggregates, change streams and Live queries need `read`.
 
 ## Collection modes
 
@@ -101,7 +127,7 @@ Declaring `min`/`max` on a non-numeric field, or `minLength`/`maxLength`/`allowe
 
 ## Create a collection
 
-`POST /projects/{projectId}/databases/{database}/collections` returns `201` with the full `CollectionDefinition`.
+`POST /databases/{database}/collections` returns `201` with the full `CollectionDefinition`.
 
 ```json
 {
@@ -259,12 +285,17 @@ The drop is refused with `400 validation_error` while anything still depends on 
 | Method | Route | Body | Result |
 | --- | --- | --- | --- |
 | `POST` | `.../collections/{collection}/documents` | JSON object, optional `id` | `201` `StoredDocument` |
-| `GET` | `.../collections/{collection}/documents/{id}?include=author,comments` | | `StoredDocument` |
+| `GET` | `.../collections/{collection}/documents?where=&sort=&limit=&include=&select=` | | [`QueryResponse`](/querying#list-documents) |
+| `GET` | `.../collections/{collection}/documents/{id}?include=author,comments&select=title` | | `StoredDocument` |
+| `GET` | `.../collections/{collection}/count?where=` | | `{ "count": n }` |
 | `PATCH` | `.../collections/{collection}/documents/{id}` | Partial JSON object, optional `$unset` | Merged `StoredDocument` |
 | `PUT` | `.../collections/{collection}/documents/{id}` | Full JSON object | Created or replaced `StoredDocument` |
 | `DELETE` | `.../collections/{collection}/documents/{id}` | | `{ "id": "...", "deleted": true }` |
+| `POST` | `.../collections/{collection}/bulk/insert` | `{ "documents": [...] }`, 1 to 250 | `201` `{ "items": StoredDocument[], "count": n }` |
 | `POST` | `.../collections/{collection}/bulk/update` | `{ "where", "set" }` | `BulkWriteResponse` |
 | `POST` | `.../collections/{collection}/bulk/delete` | `{ "where" }` | `BulkWriteResponse` |
+
+`where` takes the compact [shorthand](/querying#shorthand-filters) (`{"status":"open"}`) or the canonical filter AST. `include` embeds [related documents](/querying#include) and `select` [projects](/querying#field-projection) the returned `data` to the listed fields.
 
 `StoredDocument`:
 
@@ -297,7 +328,7 @@ A `PATCH` merges the keys you send. To remove keys, list them in `$unset`:
 `PATCH` and `DELETE` accept the `updatedAt` you last read, either as an `If-Match` header or an `expectedUpdatedAt` query parameter. The write happens only if the document is unchanged; otherwise it returns `412 precondition_failed` with the current `updatedAt` in the message, and you can re-read and retry.
 
 ```sh
-curl -s -X PATCH "$TS_URL/projects/$TS_PROJECT/databases/main/collections/posts/documents/01JFPOST..." \
+curl -s -X PATCH "$TS_URL/databases/main/collections/posts/documents/01JFPOST..." \
   -H "Authorization: Bearer $TS_KEY" \
   -H 'Content-Type: application/json' \
   -H 'If-Match: "2026-12-03T10:00:10+00:00"' \
@@ -308,11 +339,11 @@ The value must be the ISO 8601 `updatedAt` exactly as returned; surrounding quot
 
 ### Bulk updates and deletes
 
-Bulk routes apply one change to every document matching a [`FilterNode`](/querying#filters), in a single transaction:
+Bulk routes apply one change to every document matching a [`FilterNode`](/querying#canonical-filters) or its [shorthand](/querying#shorthand-filters), in a single transaction:
 
 ```json
 {
-  "where": { "op": "Eq", "field": "status", "value": "draft" },
+  "where": { "status": "draft" },
   "set": { "status": "archived", "$unset": ["draft_notes"] }
 }
 ```
@@ -321,13 +352,13 @@ Bulk routes apply one change to every document matching a [`FilterNode`](/queryi
 { "matched": 12, "affected": 12, "ids": ["01JF...", "01JF..."] }
 ```
 
-- `where` is required, so an empty body can never rewrite or delete a whole collection.
+- `where` is required, so an empty body can never rewrite or delete a whole collection. It accepts the shorthand or the canonical filter.
 - `set` is merged like a `PATCH`, including `$unset`, and every constraint and foreign key is checked.
 - A filter matching more than 1000 documents is refused with `400 validation_error`; narrow it and repeat.
 - Deletes follow each `Ref` field's `onDelete` rule. Any failure rolls back the whole batch.
-- Bulk routes need an API key with the `admin` scope.
+- Bulk routes need an API key with the `write` scope.
 
-Every changed document produces the usual realtime events and `document.updated` or `document.deleted` webhooks.
+`POST .../bulk/insert` creates 1 to 250 documents atomically; see [Bulk insert](/querying#bulk-insert). Every changed document produces the usual realtime events, Live diffs and `document.created`, `document.updated` or `document.deleted` webhooks.
 
 ## Errors
 
@@ -342,7 +373,7 @@ Every error uses the same envelope:
 | `400` | `validation_error` |
 | `401` | `unauthorized` |
 | `402` | `plan_limit_exceeded` |
-| `403` | `forbidden`, `insufficient_scope` |
+| `403` | `forbidden`, `insufficient_scope`, `api_key_required` |
 | `404` | `project_not_found`, `database_not_found`, `collection_not_found`, `document_not_found` |
 | `409` | `collection_exists`, `unique_violation`, `foreign_key_violation`, `database_busy` |
 | `412` | `precondition_failed` |

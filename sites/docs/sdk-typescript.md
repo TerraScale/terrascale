@@ -22,7 +22,15 @@ bun add @terrascale/sdk
 
 :::
 
-The package is ESM only and needs Node.js 20 or newer (`engines.node >= 20`). Its single entry point is `exports["."]`, which resolves to `dist/index.js` with types in `dist/index.d.ts`, so deep imports such as `@terrascale/sdk/dist/http.js` are not supported.
+The package is ESM only and needs Node.js 20 or newer (`engines.node >= 20`). It has three entry points, each with its own types:
+
+| Import | Contents |
+| --- | --- |
+| `@terrascale/sdk` | The client, collections, queries, [Live queries](#live-queries), files, webhooks and every type |
+| `@terrascale/sdk/signals` | A tiny reactive signals library that turns Live handles into signals |
+| `@terrascale/sdk/react` | `useLive` and `useSignal` hooks. `react` is only needed if you import this entry |
+
+Deep imports such as `@terrascale/sdk/dist/http.js` are not supported.
 
 To build or pack the SDK from this repository, use the `sdk/ts` scripts. `npm pack` and `npm publish` run `prepack`, which compiles `src/` into `dist/` first:
 
@@ -44,8 +52,15 @@ const ts = createClient({
   apiKey: process.env.TS_KEY ?? null
 })
 
+const db = ts.db('main')
+```
+
+With an API key, `ts.db(name)` calls the short `/databases/{name}/...` routes and the project is inferred from the key (`db.projectInferred` is `true`). With a user session or OAuth token, name the project: `ts.db(projectId, 'main')` calls `/projects/{projectId}/databases/main/...`. Both return the same `DatabaseClient`. See [Routes and credentials](/data-model#routes-and-credentials).
+
+```ts
+const sessionClient = createClient({ url: 'https://terrascale.tech', token: process.env.TS_TOKEN ?? null })
 const projectId = process.env.TS_PROJECT ?? ''
-const db = ts.db(projectId, 'main')
+const scoped = sessionClient.db(projectId, 'main')
 ```
 
 | Option | Default | Purpose |
@@ -62,7 +77,18 @@ const db = ts.db(projectId, 'main')
 
 A timed-out request fails with `kind: 'timeout'`. For JSON calls the timeout covers the whole request, including reading the response body. For file downloads, backup downloads and event streams it covers only the wait for response headers, so a long download or an open `subscribe()` is not cut off.
 
-The client exposes `ts.auth`, `ts.projects`, `ts.billing`, `ts.analytics`, `ts.oauthClients` and `ts.discovery`, plus the factories `ts.db(projectId, database)`, `ts.files(projectId)` and `ts.webhooks(projectId)`. `ts.withToken(token)` returns a new client that shares the transport settings but carries its own token, and `ts.setToken(token)` changes the token in place.
+The client exposes `ts.auth`, `ts.projects`, `ts.billing`, `ts.analytics`, `ts.oauthClients`, `ts.discovery` and `ts.databases`, plus the factories `ts.db(database)` or `ts.db(projectId, database)`, `ts.files()` or `ts.files(projectId)`, and `ts.webhooks()` or `ts.webhooks(projectId)`. `ts.withToken(token)` returns a new client that shares the transport settings but carries its own token, and `ts.setToken(token)` changes the token in place.
+
+`ts.databases` manages the API key's own project through the short `/databases` routes (`unwrap` is defined in [Results, not exceptions](#results-not-exceptions)):
+
+```ts
+const created = unwrap(await ts.databases.create('analytics'))
+const all = unwrap(await ts.databases.list())
+const details = unwrap(await ts.databases.get('main'))
+const page = unwrap(await ts.databases.listPage({ limit: 50 }))
+unwrap(await ts.databases.delete('analytics'))
+const main = ts.databases.db('main')
+```
 
 ### Browsers and CORS
 
@@ -316,13 +342,13 @@ const post = unwrap(
 unwrap(await postsCol.update(post.id, { views: 42 }))
 unwrap(await postsCol.upsert('welcome', { title: 'Welcome', author_id: ada.id }))
 
-const loaded = unwrap(await postsCol.get(post.id, { include: ['author'] }))
+const loaded = unwrap(await postsCol.get(post.id, { include: ['author'], select: ['title', 'views'] }))
 console.log(loaded.data.title, loaded.createdAt, loaded.updatedAt)
 
 unwrap(await postsCol.delete('welcome'))
 ```
 
-`posts` is a `hybrid` collection, so `tags` is stored as JSON next to the typed columns. Every read returns `StoredDocument<T>`: `{ id, createdAt, updatedAt, data }`.
+`posts` is a `hybrid` collection, so `tags` is stored as JSON next to the typed columns. Every read returns `StoredDocument<T>`: `{ id, createdAt, updatedAt, data }`. `get(id, { include, select })` sends `?include=` and `?select=`, so `data` holds only the selected fields plus the included relations.
 
 ### Conditional writes and `$unset`
 
@@ -345,16 +371,22 @@ unwrap(await postsCol.delete(post.id, { expectedUpdatedAt: current.updatedAt }))
 
 `expectedUpdatedAt` takes the ISO string or a `Date`. A mismatch fails with `412 precondition_failed` (category `conflict`). See [Optimistic concurrency](/data-model#optimistic-concurrency).
 
-### Bulk updates and deletes
+### Bulk inserts, updates and deletes
 
 ```ts
+const batch = unwrap(await postsCol.bulkInsert([
+  { title: 'First post', authorId: author.id, published: true, views: 0 },
+  { title: 'Second post', authorId: author.id, published: false, views: 0 }
+]))
+console.log(batch.count, batch.items.map((p) => p.id))
+
 const archived = unwrap(await postsCol.bulkUpdate((f) => f.lt('views', 10), { published: false }))
 console.log(archived.matched, archived.affected, archived.ids)
 
 unwrap(await postsCol.bulkDelete((f) => f.and(f.eq('published', false), f.lt('views', 1))))
 ```
 
-Both need a `where` filter and, with an API key, the `admin` scope. They run atomically, and a filter matching more than 1000 documents fails with `400 validation_error`. See [Bulk updates and deletes](/data-model#bulk-updates-and-deletes).
+All three run atomically and require the `write` scope on API keys. `bulkInsert` accepts 1–250 documents in one transaction. `bulkUpdate` and `bulkDelete` take a callback, a [shorthand object](#shorthand-filters) such as `{ published: false }`, or a canonical `FilterNode` and fail with `400 validation_error` if more than 1000 documents match. See [Bulk updates and deletes](/data-model#bulk-updates-and-deletes).
 
 ## Schemaless documents
 
@@ -368,6 +400,60 @@ unwrap(await events.createIndex('by_source', ['meta.source']))
 An untyped handle's `create()` makes a `Schemaless` collection. JSON paths such as `meta.source` work in filters, sorts and indexes.
 
 ## Queries
+
+### List, count and get
+
+`list()` calls `GET .../documents` with everything in the query string:
+
+```ts
+const top = unwrap(
+  await postsCol.list({
+    where: { published: true, views: { gte: 10 } },
+    sort: ['-views', 'title'],
+    include: ['author'],
+    select: ['title', 'views'],
+    limit: 20
+  })
+)
+console.log(top.total, top.items.map((item) => item.data.title))
+
+const openCount = unwrap(await postsCol.count({ published: true }))
+const allCount = unwrap(await postsCol.count())
+```
+
+| `list` option | Notes |
+| --- | --- |
+| `where` | Shorthand object, canonical `FilterNode` or `(f) => ...` callback |
+| `sort` | `'-views'`, `['-views', 'title']` or `{ field, direction }` objects |
+| `include`, `select` | Relation and field names |
+| `limit`, `offset`, `cursor`, `includeTotal` | As in [Querying](/querying#list-documents) |
+
+`count(where?)` resolves to a plain `number`. It runs a `Count` aggregate, so it works with every filter the aggregate route accepts.
+
+### Shorthand filters
+
+Every `where` in the SDK, including `list`, `count`, `search`, bulk writes, the query builder and Live queries, accepts the same shorthand as the [API](/querying#shorthand-filters):
+
+```ts
+const urgent = unwrap(
+  await db.collection('tickets').list({
+    where: {
+      status: 'open',
+      score: { gte: 10 },
+      $or: [{ priority: 'high' }, { tags: { arrayContains: 'urgent' } }],
+      $not: { title: { contains: 'test' } }
+    }
+  })
+)
+
+const withPosts = unwrap(
+  await db.collection('authors').list({ where: { posts: { relation: { views: { gt: 1000 } } } } })
+)
+```
+
+Operator keys are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `notIn`, `contains`, `iContains`, `startsWith`, `endsWith`, `arrayContains`, `isNull`, `exists` and `relation`; logical keys are `$and`, `$or`, `$not` and `$relation`. For typed collections, field keys and operator values are checked against the definition. The `$`-prefixed operator spelling of the HTTP API, such as `{ $gte: 10 }`, also works on untyped handles. Dates become ISO strings. `compileShorthand(where)` returns the canonical `FilterNode` the SDK sends.
+
+### Query builder
 
 `query()` returns an immutable builder. Field names, operators and values are checked against the collection definition.
 
@@ -477,10 +563,18 @@ for (const row of stats.rows) {
   console.log(row.author_id, row.posts, row.total_views, row.avg_rating)
 }
 
-const hits = unwrap(await postsCol.search('hybrid sqlite', { limit: 20 }))
+const hits = unwrap(
+  await postsCol.search('hybrid sqlite', {
+    where: { published: true },
+    include: ['author'],
+    select: ['title', 'views'],
+    includeTotal: false,
+    limit: 20
+  })
+)
 ```
 
-Rows are typed with the `groupBy` fields and metric aliases. `search` runs BM25-ranked FTS5 search.
+Rows are typed with the `groupBy` fields and metric aliases. `search(query, options)` runs BM25-ranked FTS5 search through `POST .../search`; `where`, `include`, `select`, `includeTotal`, `limit` (1 to 200, default 20) and `offset` are optional.
 
 ## Transactions
 
@@ -498,9 +592,163 @@ console.log(tx.results.length)
 
 All operations commit in one SQLite transaction or none do. A failure returns `ok: false` with the failing operation's error, such as `foreign_key_violation`.
 
+## Live queries
+
+`db.live()` opens one [TerraScale Live](/realtime#terrascale-live) stream (`POST /databases/{database}/live`) and keeps the results of up to 16 queries, documents, searches and aggregates current in memory. The SDK applies every `put`, `chg`, `rm` and `mv` for you, verifies each query digest and reconnects with resume, so a reconnect transfers only what changed.
+
+```ts
+const live = db.live()
+
+const top = live.query(postsCol, (q) =>
+  q.where('published', 'eq', true).include('author').sort('views', 'desc').limit(20).includeTotal()
+)
+const drafts = live.query('posts', { where: { published: false }, sort: ['-updatedAt'], limit: 50, total: true })
+const one = live.doc(postsCol, 'live-queries', { select: ['title', 'views'] })
+const hits = live.search(postsCol, 'hybrid sqlite', { where: { published: true }, limit: 10 })
+const byAuthor = live.aggregate(postsCol, {
+  where: { published: true },
+  groupBy: ['author_id'],
+  metrics: [
+    { as: 'posts', function: 'count' },
+    { as: 'views', function: 'sum', field: 'views' }
+  ]
+})
+
+const stop = top.subscribe(() => {
+  const snap = top.get()
+  console.log(snap.status, snap.total, snap.items.map((row) => row.data.title))
+})
+
+stop()
+top.close()
+live.close()
+```
+
+| Method | Live query kind | Options |
+| --- | --- | --- |
+| `query(collection, options \| builder, { name })` | `list` | `where`, `sort`, `include`, `select`, `limit` (1 to 500, default 50), `total`, `name`. Or a `(q) => q...` builder callback; `offset` and cursors are rejected |
+| `doc(collection, id, options)` | `document` | `include`, `select`, `name` |
+| `search(collection, text, options)` | `search` | `where`, `limit`, `include`, `select`, `name` |
+| `aggregate(collection, options)` | `aggregate` | `where`, `groupBy`, `metrics`, `name` |
+
+`collection` is a name, a `defineCollection` definition or a collection handle; definitions and typed handles type the rows. `where` takes the same canonical, shorthand or callback filters as [queries](#shorthand-filters). `name` sets the stream alias; it defaults to a generated one.
+
+Adding or closing a handle reconnects the session after `debounceMs`, resuming every other query from its last digest. For a single query, `col.live(query?, options?)` opens a session that the handle owns: closing the handle closes the session.
+
+```ts
+const feed = postsCol.live({ where: { published: true }, sort: ['-views'], limit: 10 })
+feed.subscribe(() => console.log(feed.get().items.length))
+feed.close()
+```
+
+### Handles and snapshots
+
+Every method returns a `LiveQueryHandle`:
+
+| Member | Purpose |
+| --- | --- |
+| `subscribe(listener)` | Call `listener` after every change. Returns an unsubscribe function |
+| `get()` | The current immutable `LiveSnapshot`. A new object after every change, so `===` detects changes |
+| `name`, `collection`, `kind`, `session`, `closed` | The alias, collection, `query`, `doc`, `aggregate` or `search`, owning session, and whether it is closed |
+| `close()` | Remove the query from the stream |
+
+| `LiveSnapshot` field | Meaning |
+| --- | --- |
+| `items` | Rows in server order, as `{ id, createdAt, updatedAt, data, pending? }`. A document query has zero or one row |
+| `byId` | The same rows in a `Map` keyed by id |
+| `total` | Total matches when `total` was requested, else `null` |
+| `aggregateRows` | Aggregate rows, typed with the `groupBy` fields and metric aliases. `null` for other kinds |
+| `status` | `connecting`, `live`, `reconnecting`, `error` or `closed` |
+| `error` | The `SdkError` for this query or the session, such as `limit_exceeded` or `collection_not_found` |
+| `at` | The watermark `{ e, n, s, vv }` of the frame the snapshot reflects |
+| `pending` | `true` while an optimistic mutation is overlaid on the rows |
+
+The session itself exposes `status`, `error`, `watermark`, `closed`, `size` (the number of open queries), `reconnect()` and `close()`.
+
+| `db.live(options)` | Default | Purpose |
+| --- | --- | --- |
+| `debounceMs` | `16` | Wait before reconnecting after queries are added or closed |
+| `reconnectDelayMs` | `1000` | Base reconnect backoff, doubled per attempt |
+| `maxReconnectDelayMs` | `30000` | Backoff ceiling. A server `retry:` or `Retry-After` is honoured |
+| `maxReconnectAttempts` | unlimited | Attempts before the session moves to `error` |
+| `idleTimeoutMs` | `60000` | Reconnect when nothing, not even a heartbeat, arrives for this long. `null` or `0` disables it |
+| `verifyDigests` | `true` | Recompute each query digest and resynchronize on a mismatch |
+| `settleTimeoutMs` | `30000` | Mark an optimistic mutation `stale` when the stream has not confirmed it by then |
+| `signal`, `headers` | | Abort to close the session; extra headers on the stream request |
+
+A revoked key or session (`revoked`) moves the session to `error`, and a deleted database or project or an exceeded quota (`closed`) moves it to `closed`; either way `error.code` is the server reason, such as `api_key_revoked` or `database_deleted`. `shutdown` reconnects, normally to another node. An `error` event for one query moves only that handle to `error`. A stream-level `error` reconnects when it is retryable and ends the session otherwise. See [Lifecycle events](/realtime#lifecycle-events).
+
+### Optimistic mutations
+
+`live.mutate` writes through the normal document routes and overlays the change on every live query of that collection until the stream confirms it:
+
+```ts
+const created = live.mutate.insert('posts', { title: 'Draft', views: 0, published: true }, { into: [top], at: 'start' })
+const bumped = live.mutate.update('posts', 'live-queries', { views: 100 }, { unset: ['rating'] })
+const removed = live.mutate.delete('posts', 'old-post')
+
+const written = await created.written
+const settled = await created.settled
+if (!settled.ok) {
+  console.error(settled.error.code)
+}
+```
+
+| Call | Request | Overlay |
+| --- | --- | --- |
+| `insert(collection, data, { id, into, at })` | `POST .../documents` with a client ULID unless `id` is given | Added to the handles in `into` at `at` (`'start'`, `'end'` or a function returning an index), marked `pending: true` |
+| `update(collection, id, patch, { unset })` | `PATCH .../documents/{id}` with `$unset` | Patch merged into the row wherever it appears |
+| `delete(collection, id)` | `DELETE .../documents/{id}` | Row hidden |
+
+Each call returns a `LiveMutation` with `id`, `kind`, `collection`, `status`, `bookmark` and two promises: `written` resolves with the HTTP result, `settled` once the stream has caught up. The status moves `pending`, then `written`, then `settled` when a frame's `vv` covers the write's `X-TerraScale-Bookmark`, so the overlay is dropped in the same render the server rows arrive. A failed write becomes `failed` and its overlay is rolled back. A write the stream has not confirmed after `settleTimeoutMs` becomes `stale` and stays overlaid until a later frame covers it or the session closes. Writes to collections no live query watches settle as soon as they are written. Aggregates are never overlaid.
+
+### Signals and React
+
+`@terrascale/sdk/signals` is a small dependency-free signals library. `toSignal(handle)` turns any handle into a read-only signal of its snapshot:
+
+```ts
+import { computed, effect, toSignal } from '@terrascale/sdk/signals'
+
+const topSignal = toSignal(top)
+const titles = computed(() => topSignal.value.items.map((row) => row.data.title))
+
+const dispose = effect(() => {
+  console.log(titles.value)
+})
+
+dispose()
+topSignal.dispose()
+```
+
+It also exports `signal`, `batch`, `untrack` and `isSignal`. Signals expose `value`, `get()`, `peek()` and `subscribe()`; writable signals add `set()` and `update()`.
+
+`@terrascale/sdk/react` binds handles and signals to React with `useSyncExternalStore`, so components re-render only when the snapshot changes:
+
+```tsx
+import { useLive, useSignal } from '@terrascale/sdk/react'
+
+function TopPosts() {
+  const snap = useLive(top)
+  const names = useSignal(titles)
+  if (snap.status === 'connecting') {
+    return <p>Loading</p>
+  }
+  return (
+    <ul>
+      {snap.items.map((row) => (
+        <li key={row.id} style={{ opacity: row.pending ? 0.5 : 1 }}>
+          {row.data.title} ({row.data.views})
+        </li>
+      ))}
+      <li>{names.length} posts</li>
+    </ul>
+  )
+}
+```
+
 ## Realtime
 
-`subscribe()` opens a Server-Sent Events stream and yields typed change events. It is available at three levels:
+For an audit feed of every insert, update and delete, rather than query results, `subscribe()` opens a raw change stream ([Raw change streams](/realtime#raw-change-streams)) and yields typed change events. It is available at three levels:
 
 | Call | Stream | Resume |
 | --- | --- | --- |
@@ -562,7 +810,7 @@ Frames without a `data:` line, such as comments and heartbeats, are skipped. See
 ## Files
 
 ```ts
-const files = ts.files(projectId)
+const files = ts.files()
 unwrap(await files.createBucket('avatars'))
 
 const avatars = files.bucket('avatars')
@@ -686,12 +934,17 @@ const summary = unwrap(await ts.analytics.getMetricsSummary(projectId, { range: 
 console.log(summary.errorRate, summary.p99Ms)
 ```
 
-`range` is `'1h'` (default), `'24h'`, `'7d'` or `'30d'`.
+`range` is `'1h'` (default), `'24h'`, `'7d'` or `'30d'`. With an API key, omit `projectId` to use the short `/analytics`, `/metrics/summary` and `/usage` routes (`ts.analytics.getAnalytics({ range: '24h' })`, `ts.analytics.getMetricsSummary()`, `ts.billing.usage()`).
 
 ## Webhooks
 
 ```ts
-const hooks = ts.webhooks(projectId)
+const hooks = ts.webhooks()
+```
+
+Pass `ts.webhooks(projectId)` when authenticating with a user JWT. With an API key, `ts.webhooks()` infers the project via `/webhooks`:
+
+```ts
 
 const hook = unwrap(
   await hooks.create({

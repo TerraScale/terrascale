@@ -4,6 +4,8 @@ Webhooks push signed JSON events to your HTTPS endpoint when documents, collecti
 
 ## Routes
 
+Every route below also has a short form for API keys: drop the `/projects/{projectId}` prefix, as in `POST /webhooks` or `GET /webhooks/{webhookId}/deliveries`, and the project is inferred from the key. A user session must keep the prefix; on a short route it gets `403 api_key_required`. The same short form works for the other project-level routes: `GET /events` (the project [change stream](/realtime#raw-change-streams)), `GET /analytics`, `GET /metrics/summary` and `GET /usage`. See [Routes and credentials](/data-model#routes-and-credentials).
+
 | Method | Route | Body | Response |
 | --- | --- | --- | --- |
 | `POST` | `/projects/{projectId}/webhooks` | `CreateWebhookRequest` | `201` with the one-time `secret` |
@@ -17,7 +19,7 @@ Webhooks push signed JSON events to your HTTPS endpoint when documents, collecti
 | `POST` | `/projects/{projectId}/webhooks/{webhookId}/deliveries/{deliveryId}/redeliver` | | The new `WebhookDeliveryInfo` |
 
 ```sh
-curl -s -X POST $TS_URL/projects/$TS_PROJECT/webhooks \
+curl -s -X POST $TS_URL/webhooks \
   -H "Authorization: Bearer $TS_KEY" \
   -H 'Content-Type: application/json' \
   -d '{
@@ -197,6 +199,7 @@ Each webhook has a per-node circuit breaker. Five consecutive unhealthy attempts
 | `400` | `validation_error` | Bad URL, blocked target, unknown event or description too long |
 | `400` | `invalid_limit` | `limit` is not a positive integer |
 | `403` | `insufficient_scope` | API key without the `admin` scope |
+| `403` | `api_key_required` | A user session called a short `/webhooks/...` route; use `/projects/{projectId}/webhooks/...` |
 | `404` | `webhook_not_found` | Unknown webhook or delivery id |
 | `409` | `webhook_limit_exceeded` | The project already has `TS_WEBHOOKS_MAX_PER_PROJECT` webhooks |
 | `409` | `delivery_in_progress` | Redelivering a delivery that has not finished |
@@ -207,3 +210,5 @@ Each webhook has a per-node circuit breaker. Five consecutive unhealthy attempts
 
 - TypeScript: [`ts.webhooks(projectId)`](/sdk-typescript#webhooks) and `verifyWebhookSignature()`
 - .NET: [`client.Webhooks(projectId)`](/sdk-dotnet#webhooks) and `WebhookSignature.Verify()`
+
+Both SDK webhook clients take the project id and call the `/projects/{projectId}/webhooks/...` routes, which accept an `admin` API key for that project as well as the owner's session.

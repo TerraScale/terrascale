@@ -2,13 +2,26 @@
 
 Files store binary objects in project-scoped buckets on the same `terrascale` node as your databases. Every object is hashed with SHA-256 on upload, and keys are validated so they can never escape their bucket.
 
+## Routes
+
+With a project API key, use the short `/buckets/...` routes: the project is inferred from the key. User sessions and OAuth access tokens use the project-scoped twins under `/projects/{projectId}/buckets/...`, which take the same requests and return the same responses. A session on a short route gets `403 api_key_required`; see [Routes and credentials](/data-model#routes-and-credentials).
+
+| Short route (API key) | Project-scoped twin |
+| --- | --- |
+| `/buckets` | `/projects/{projectId}/buckets` |
+| `/buckets/{bucket}` | `/projects/{projectId}/buckets/{bucket}` |
+| `/buckets/{bucket}/objects` | `/projects/{projectId}/buckets/{bucket}/objects` |
+| `/buckets/{bucket}/objects/{key}` | `/projects/{projectId}/buckets/{bucket}/objects/{key}` |
+
+The tables and examples below use the short form.
+
 ## Buckets
 
 | Method | Route | Body | Response |
 | --- | --- | --- | --- |
-| `POST` | `/projects/{projectId}/buckets` | `{ "name": "avatars" }` | `201` `BucketInfo` |
-| `GET` | `/projects/{projectId}/buckets?limit=&cursor=` | | `{ "items": BucketInfo[], "nextCursor": "..." }` |
-| `DELETE` | `/projects/{projectId}/buckets/{bucket}` | | `{ "id": "...", "deleted": true }` |
+| `POST` | `/buckets` | `{ "name": "avatars" }` | `201` `BucketInfo` |
+| `GET` | `/buckets?limit=&cursor=` | | `{ "items": BucketInfo[], "nextCursor": "..." }` |
+| `DELETE` | `/buckets/{bucket}` | | `{ "id": "...", "deleted": true }` |
 
 ```json
 { "id": "01JFBKT...", "projectId": "01JFPROJ...", "name": "avatars", "createdAt": "2026-12-03T10:05:00+00:00" }
@@ -20,11 +33,11 @@ Bucket names match `^[a-z][a-z0-9_]{0,62}$`. A duplicate name returns `409 confl
 
 | Method | Route | Response |
 | --- | --- | --- |
-| `PUT` | `/projects/{projectId}/buckets/{bucket}/objects/{key}` | `ObjectInfo` |
-| `GET` | `/projects/{projectId}/buckets/{bucket}/objects/{key}` | Raw bytes with the stored `Content-Type`, `200`, `206` or `304` |
-| `HEAD` | `/projects/{projectId}/buckets/{bucket}/objects/{key}` | Headers only, `200` or `304` |
-| `GET` | `/projects/{projectId}/buckets/{bucket}/objects?prefix=users/&limit=&cursor=` | `{ "items": ObjectInfo[], "nextCursor": "..." }` |
-| `DELETE` | `/projects/{projectId}/buckets/{bucket}/objects/{key}` | `{ "id": "...", "deleted": true }` |
+| `PUT` | `/buckets/{bucket}/objects/{key}` | `ObjectInfo` |
+| `GET` | `/buckets/{bucket}/objects/{key}` | Raw bytes with the stored `Content-Type`, `200`, `206` or `304` |
+| `HEAD` | `/buckets/{bucket}/objects/{key}` | Headers only, `200` or `304` |
+| `GET` | `/buckets/{bucket}/objects?prefix=users/&limit=&cursor=` | `{ "items": ObjectInfo[], "nextCursor": "..." }` |
+| `DELETE` | `/buckets/{bucket}/objects/{key}` | `{ "id": "...", "deleted": true }` |
 
 `{key}` may contain slashes, so `users/ada/avatar.png` is one key.
 
@@ -35,7 +48,7 @@ The request body is the raw file. `Content-Type` is stored with the object and d
 Send `If-None-Match: *` to create the object only if the key is free. When the key already exists the upload is refused with `412 precondition_failed` and the stored object is untouched, even if two uploads race.
 
 ```sh
-curl -s -X PUT "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.png" \
+curl -s -X PUT "$TS_URL/buckets/avatars/objects/users/ada.png" \
   -H "Authorization: Bearer $TS_KEY" \
   -H 'Content-Type: image/png' \
   -H 'If-None-Match: *' \
@@ -43,7 +56,7 @@ curl -s -X PUT "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.p
 ```
 
 ```sh
-curl -s -X PUT "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.png" \
+curl -s -X PUT "$TS_URL/buckets/avatars/objects/users/ada.png" \
   -H "Authorization: Bearer $TS_KEY" \
   -H 'Content-Type: image/png' \
   --data-binary @ada.png
@@ -64,7 +77,7 @@ curl -s -X PUT "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.p
 ### Download
 
 ```sh
-curl -s "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.png" \
+curl -s "$TS_URL/buckets/avatars/objects/users/ada.png" \
   -H "Authorization: Bearer $TS_KEY" \
   -o ada.png
 ```
@@ -93,7 +106,7 @@ Send the `ETag` back in `If-None-Match` to revalidate a cached copy. When it sti
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' \
-  "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.png" \
+  "$TS_URL/buckets/avatars/objects/users/ada.png" \
   -H "Authorization: Bearer $TS_KEY" \
   -H 'If-None-Match: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"'
 ```
@@ -103,7 +116,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 `GET` honours a single `Range` header for resumable downloads and media seeking, and answers `206 Partial Content` with `Content-Range`. An unsatisfiable range returns `416`. `If-Range` with the `ETag` or `Last-Modified` falls back to the full object when it no longer matches.
 
 ```sh
-curl -s "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/videos/intro.mp4" \
+curl -s "$TS_URL/buckets/avatars/objects/videos/intro.mp4" \
   -H "Authorization: Bearer $TS_KEY" \
   -H 'Range: bytes=0-1048575' \
   -o intro.part
@@ -116,7 +129,7 @@ curl -s "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/videos/intro.mp4" 
 ### List
 
 ```sh
-curl -s "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects?prefix=users/&limit=100" \
+curl -s "$TS_URL/buckets/avatars/objects?prefix=users/&limit=100" \
   -H "Authorization: Bearer $TS_KEY"
 ```
 
@@ -125,7 +138,7 @@ Bucket and object lists use cursor pagination. `limit` is 1 to 1000 (default 100
 ### Delete
 
 ```sh
-curl -s -X DELETE "$TS_URL/projects/$TS_PROJECT/buckets/avatars/objects/users/ada.png" \
+curl -s -X DELETE "$TS_URL/buckets/avatars/objects/users/ada.png" \
   -H "Authorization: Bearer $TS_KEY"
 ```
 
@@ -148,8 +161,8 @@ With blob tiering on (`TS_TIERED_BLOB_ENABLED=true`), deleting an object or buck
 
 ## SDKs
 
-- TypeScript: [`ts.files(projectId)`](/sdk-typescript#files)
-- .NET: [`client.Files(projectId)`](/sdk-dotnet#files)
+- TypeScript: [`ts.files()`](/sdk-typescript#files) with an API key, or `ts.files(projectId)` with a session
+- .NET: [`client.Files()`](/sdk-dotnet#files) with an API key, or `client.Files(projectId)` with a session
 
 ## Key rules
 
@@ -170,7 +183,7 @@ A leading `/` is ignored. Path traversal is impossible by construction: every ke
 | `400` | `invalid_key`, `validation_error` |
 | `401` | `unauthorized` |
 | `402` | `plan_limit_exceeded` |
-| `403` | `forbidden`, `insufficient_scope` |
+| `403` | `forbidden`, `insufficient_scope`, `api_key_required` |
 | `404` | `project_not_found`, `bucket_not_found`, `object_not_found` |
 | `409` | `conflict` |
 | `412` | `precondition_failed` |
