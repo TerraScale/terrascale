@@ -43,6 +43,7 @@ public static class EndpointServiceCollectionExtensions
                 Validate(options);
                 catalog = new EndpointCatalog();
                 services.AddSingleton(options);
+                services.AddSingleton<OpenApiDocumentCache>();
                 services.AddSingleton(catalog);
                 services.PostConfigure<Microsoft.AspNetCore.Http.Json.JsonOptions>(static json => EndpointJson.EnsureResolvers(json.SerializerOptions));
                 AddRazor(services);
@@ -96,7 +97,7 @@ public static class EndpointServiceCollectionExtensions
                 return docs;
             }
 
-            docs.MapOpenApi(options.OpenApiRoute);
+            docs.MapGet(options.OpenApiRoute, TerraScaleOpenApi.WriteDocumentAsync).ExcludeFromDescription();
             if (options.OpenApiAliasRoute is { } alias)
             {
                 docs.MapGet(alias, TerraScaleOpenApi.WriteAliasAsync).ExcludeFromDescription();

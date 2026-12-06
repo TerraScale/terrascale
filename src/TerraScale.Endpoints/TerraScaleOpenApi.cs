@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -75,15 +76,27 @@ internal static class TerraScaleOpenApi
         OrderTags(document, options);
     }
 
-    internal static async Task WriteAliasAsync(HttpContext context)
+    internal static Task WriteDocumentAsync(HttpContext context)
     {
         var options = context.RequestServices.GetRequiredService<EndpointOptions>();
-        var provider = context.RequestServices.GetRequiredKeyedService<IOpenApiDocumentProvider>(options.Version.ToLowerInvariant());
-        var document = await provider.GetOpenApiDocumentAsync(context.RequestAborted).ConfigureAwait(false);
-        using var text = new StringWriter(CultureInfo.InvariantCulture);
-        document.SerializeAs(OpenApiSpecVersion.OpenApi3_1, new OpenApiJsonWriter(text));
+        if (context.Request.RouteValues.TryGetValue("documentName", out var raw)
+            && raw is string name
+            && !string.Equals(name, options.Version, StringComparison.OrdinalIgnoreCase))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        }
+
+        return WriteAliasAsync(context);
+    }
+
+    internal static async Task WriteAliasAsync(HttpContext context)
+    {
+        var cache = context.RequestServices.GetRequiredService<OpenApiDocumentCache>();
+        var payload = await cache.GetBytesAsync(context.RequestServices, context.RequestAborted).ConfigureAwait(false);
         context.Response.ContentType = "application/json;charset=utf-8";
-        await context.Response.WriteAsync(text.ToString(), context.RequestAborted).ConfigureAwait(false);
+        context.Response.ContentLength = payload.Length;
+        await context.Response.Body.WriteAsync(payload, context.RequestAborted).ConfigureAwait(false);
     }
 
     internal static void ConfigureScalar(ScalarOptions scalar, EndpointOptions options)
@@ -150,5 +163,46 @@ internal static class TerraScaleOpenApi
 
         ordered.AddRange(remaining.Values.OrderBy(static tag => tag.Name, StringComparer.Ordinal));
         document.Tags = new HashSet<OpenApiTag>(ordered);
+    }
+}
+
+internal sealed class OpenApiDocumentCache(EndpointOptions options)
+{
+    private readonly Lock gate = new();
+    private Task<byte[]>? cached;
+
+    public async ValueTask<byte[]> GetBytesAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        Task<byte[]> pending;
+        lock (gate)
+        {
+            pending = cached ??= BuildAsync(services);
+        }
+
+        try
+        {
+            return await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch when (!cancellationToken.IsCancellationRequested)
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(cached, pending))
+                {
+                    cached = null;
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<byte[]> BuildAsync(IServiceProvider services)
+    {
+        var provider = services.GetRequiredKeyedService<IOpenApiDocumentProvider>(options.Version.ToLowerInvariant());
+        var document = await provider.GetOpenApiDocumentAsync(CancellationToken.None).ConfigureAwait(false);
+        using var text = new StringWriter(CultureInfo.InvariantCulture);
+        document.SerializeAs(OpenApiSpecVersion.OpenApi3_1, new OpenApiJsonWriter(text));
+        return Encoding.UTF8.GetBytes(text.ToString());
     }
 }
