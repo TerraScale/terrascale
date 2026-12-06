@@ -1,0 +1,106 @@
+import { randomUUID } from "node:crypto";
+import { arr, equal, field, obj, ok, str, type JsonObject } from "../assert.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus, type HttpClient } from "../http.ts";
+import type { Step } from "../runner.ts";
+import { createTenant, type Tenant } from "../tenant.ts";
+
+type Person = {
+  readonly email: string;
+  readonly token: string;
+  readonly userId: string;
+};
+
+async function register(http: HttpClient, prefix: string): Promise<Person> {
+  const email = `${prefix}-${randomUUID().slice(0, 8)}@example.com`;
+  const body = expectJson(await http.post("/auth/register", { email, password: "correct-horse-battery-staple", name: prefix }), 201, `register ${prefix}`);
+  return { email, token: str(body["token"], `${prefix}.token`), userId: str(field(body, "user.id", prefix), `${prefix}.id`) };
+}
+
+const actions = (body: JsonObject, label: string): string[] =>
+  arr(body["items"], `${label}.items`).map((item, i) => str(obj(item, `${label}[${i}]`)["action"], `${label}[${i}].action`));
+
+const errorCode = (body: JsonObject): unknown => body["code"];
+
+export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
+  const { http } = ctx;
+  let owner: Tenant | undefined;
+  let viewer: Person | undefined;
+  let base = "";
+
+  await step("invite viewer, reject wrong account, accept and list shared project", async () => {
+    owner = await createTenant(http, "team_owner", "teamdb");
+    viewer = await register(http, "team-viewer");
+    const intruder = await register(http, "team-intruder");
+    base = `/projects/${owner.projectId}`;
+    const invite = expectJson(await http.post(`${base}/members/invite`, { email: viewer.email.toUpperCase(), role: "viewer" }, { token: owner.userToken }), 201, "invite viewer");
+    equal(field(invite, "invite.email", "invite"), viewer.email, "invite email normalized");
+    equal(field(invite, "invite.role", "invite"), "viewer", "invite role");
+    const token = str(invite["token"], "invite.token");
+    ok(str(invite["acceptUrl"], "invite.acceptUrl").includes(`/invites/accept?token=${encodeURIComponent(token)}`), "acceptUrl carries token");
+    const anonymous = await http.get(`/invites/accept?token=${encodeURIComponent(token)}`, { redirect: "manual" });
+    expectStatus(anonymous, 302, "anonymous accept page");
+    ok((anonymous.headers.get("location") ?? "").startsWith("/login?next="), "accept page redirects to login");
+    const page = await http.get(`/invites/accept?token=${encodeURIComponent(token)}`, { headers: { cookie: `ts_session=${viewer.token}` } });
+    expectStatus(page, 200, "accept page");
+    equal(page.headers.get("x-frame-options"), "DENY", "accept page frame protection");
+    ok(page.text.includes('action="/invites/accept"'), "accept page posts back");
+    const hijack = expectJson(await http.post("/projects/invites/accept", { token }, { token: intruder.token }), 403, "wrong account accept");
+    equal(errorCode(hijack), "invite_email_mismatch", "hijack code");
+    const joined = expectJson(await http.post("/projects/invites/accept", { token }, { token: viewer.token }), 200, "viewer accepts");
+    equal(joined, { projectId: owner.projectId, role: "viewer" }, "accept response");
+    expectJson(await http.post("/projects/invites/accept", { token }, { token: viewer.token }), 404, "invite is single use");
+    const listed = arr(expectJson(await http.get("/projects", { token: viewer.token }), 200, "viewer GET /projects")["items"], "viewer projects");
+    const shared = listed.map((item, i) => obj(item, `projects[${i}]`)).find((item) => item["id"] === owner?.projectId);
+    equal(shared?.["role"], "viewer", "shared project role");
+  });
+
+  await step("viewer reads but cannot write or delete; owner promotes to admin", async () => {
+    if (owner === undefined || viewer === undefined) {
+      throw new Error("team setup missing");
+    }
+    arr(expectJson(await http.get(`${base}/databases`, { token: viewer.token }), 200, "viewer lists databases")["items"], "viewer dbs");
+    expectJson(await http.get(`${base}/databases/teamdb`, { token: viewer.token }), 200, "viewer reads database");
+    equal(errorCode(expectJson(await http.post(`${base}/databases`, { name: "viewer_db" }, { token: viewer.token }), 403, "viewer write")), "insufficient_role", "viewer write code");
+    expectJson(await http.delete(base, { token: viewer.token }), 403, "viewer delete project");
+    expectJson(await http.post(`${base}/keys`, { name: "viewer-key" }, { token: viewer.token }), 403, "viewer create key");
+    const members = expectJson(await http.get(`${base}/members`, { token: viewer.token }), 200, "viewer lists members");
+    const roles = arr(members["members"], "members").map((m, i) => obj(m, `members[${i}]`)["role"]);
+    equal(roles, ["owner", "viewer"], "member roles");
+    equal(members["invites"], [], "viewer sees no invites");
+    const promoted = expectJson(
+      await http.send("PATCH", `${base}/members/${viewer.userId}`, { token: owner.userToken, json: { role: "admin" } }),
+      200,
+      "owner promotes viewer",
+    );
+    equal(promoted["role"], "admin", "promoted role");
+  });
+
+  await step("admin manages keys; audit log via session and API key; removal revokes access", async () => {
+    if (owner === undefined || viewer === undefined) {
+      throw new Error("team setup missing");
+    }
+    const created = expectJson(await http.post(`${base}/keys`, { name: "admin-key", scopes: ["read"] }, { token: viewer.token }), 201, "admin creates key");
+    const keyId = str(field(created, "key.id", "admin key"), "admin key id");
+    expectJson(await http.delete(`${base}/keys/${keyId}`, { token: viewer.token }), 200, "admin revokes key");
+    const expected = ["member.invited", "member.joined", "member.role_updated", "api_key.created", "api_key.revoked"];
+    const viaSession = expectJson(await http.get(`${base}/audit`, { token: owner.userToken }), 200, "owner GET audit");
+    const sessionActions = actions(viaSession, "audit");
+    for (const action of expected) {
+      ok(sessionActions.includes(action), `session audit contains ${action}: ${sessionActions.join(", ")}`);
+    }
+    const keyCreated = arr(viaSession["items"], "audit").map((item, i) => obj(item, `audit[${i}]`)).find((item) => item["action"] === "api_key.created");
+    equal(keyCreated?.["actorLabel"], viewer.email, "api_key.created actor");
+    const viaKey = expectJson(await http.get("/audit?limit=200", { token: owner.key }), 200, "API key GET /audit");
+    const keyActions = actions(viaKey, "inferred audit");
+    for (const action of expected) {
+      ok(keyActions.includes(action), `API key audit contains ${action}`);
+    }
+    equal(actions(expectJson(await http.get(`/audit?action=member.joined`, { token: owner.key }), 200, "filtered audit"), "filtered"), ["member.joined"], "action filter");
+    const tab = await http.get(`/app/_/tabs/team?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${owner.userToken}` } });
+    expectStatus(tab, 200, "team tab");
+    ok(tab.text.includes("team-members-table") && tab.text.includes("api_key.created"), "team tab renders members and audit log");
+    expectJson(await http.delete(`${base}/members/${viewer.userId}`, { token: owner.userToken }), 200, "owner removes member");
+    expectJson(await http.get(`${base}/databases`, { token: viewer.token }), 403, "removed member denied");
+  });
+}

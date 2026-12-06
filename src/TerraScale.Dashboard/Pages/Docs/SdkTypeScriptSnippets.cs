@@ -129,6 +129,25 @@ internal static class SdkTypeScriptSnippets
         const details = unwrap(await ts.projects.getDatabase(project.id, 'main'))
         """;
 
+    public const string Team = """
+        const invite = unwrap(await ts.projects.inviteMember(project.id, 'grace@example.com', 'viewer'))
+        console.log(invite.acceptUrl)
+
+        const joined = unwrap(await graceClient.projects.acceptInvite(invite.token))
+        console.log(joined.role)
+
+        const { members, invites } = unwrap(await ts.projects.listMembers(project.id))
+        const viewer = members.find((m) => m.role === 'viewer')
+        if (viewer) {
+          unwrap(await ts.projects.updateMemberRole(project.id, viewer.userId, 'admin'))
+        }
+
+        const audit = unwrap(await ts.projects.listAuditLogs(project.id, { action: 'member.joined', limit: 50 }))
+        for (const entry of audit.items) {
+          console.log(entry.createdAt, entry.actorLabel, entry.action, entry.targetId)
+        }
+        """;
+
     public const string S10 = """
         let cursor: string | null = null
         do {

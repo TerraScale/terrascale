@@ -22,6 +22,9 @@ public sealed partial class ServerDashboardLiveSource(
         "plans",
         "webhooks",
         "webhook_deliveries",
+        "project_members",
+        "project_invites",
+        "audit_logs",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     public IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent)

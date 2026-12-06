@@ -149,6 +149,7 @@ export interface ProjectInfo {
   readonly name: string;
   readonly ownerId: string;
   readonly createdAt: string;
+  readonly role?: 'owner' | 'admin' | 'member' | 'viewer';
 }
 
 export interface ApiKeyInfo {

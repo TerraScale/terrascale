@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
@@ -11,7 +12,7 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
         AuthenticateInHandler();
         Tags("Projects");
         Summary("List API keys");
-        Description("Lists a project's API keys (never their secrets) with limit/cursor paging. Requires the project owner's user session; API keys are rejected.");
+        Description("Lists a project's API keys (never their secrets) with limit/cursor paging. Requires the user session of the project owner or an admin member; API keys are rejected.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -21,7 +22,7 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
     public override async ValueTask<IResult> HandleAsync(PageQuery request, CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),

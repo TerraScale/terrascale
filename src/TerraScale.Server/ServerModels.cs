@@ -40,7 +40,7 @@ public sealed record LogoutResponse(bool SignedOut);
 
 public sealed record CreateProjectRequest(string Name);
 
-public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt);
+public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt, string? Role = null);
 
 public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items, string? NextCursor = null);
 
@@ -101,7 +101,7 @@ public enum ApiKeyScopes
     All = Read | Write | Admin,
 }
 
-public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name, ApiKeyScopes Scopes);
+public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name, ApiKeyScopes Scopes, string? Prefix = null);
 
 public readonly record struct UnauthorizedCaller(string Reason);
 

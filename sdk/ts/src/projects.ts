@@ -2,6 +2,22 @@ import { DatabaseClient } from './database.js';
 import { FilesClient } from './files.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
 import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
+import {
+  acceptInvite,
+  inviteMember,
+  listAuditLogs,
+  listMembers,
+  removeMember,
+  revokeInvite,
+  updateMemberRole,
+  type AcceptedProjectInviteResponse,
+  type AssignableProjectRole,
+  type AuditLogEntry,
+  type CreatedProjectInviteResponse,
+  type ListAuditLogsOptions,
+  type ProjectMemberRoleResponse,
+  type ProjectMembersResponse,
+} from './projects-team.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { WebhooksClient } from './webhooks.js';
 import type { SdkResult } from './result.js';
@@ -141,6 +157,34 @@ export class ProjectsClient {
       path: pathOf('projects', projectId, 'databases', database),
       options,
     });
+  }
+
+  listMembers(projectId: string, options?: RequestOptions): Promise<SdkResult<ProjectMembersResponse>> {
+    return listMembers(this.#transport, projectId, options);
+  }
+
+  inviteMember(projectId: string, email: string, role: AssignableProjectRole, options?: RequestOptions): Promise<SdkResult<CreatedProjectInviteResponse>> {
+    return inviteMember(this.#transport, projectId, email, role, options);
+  }
+
+  acceptInvite(token: string, options?: RequestOptions): Promise<SdkResult<AcceptedProjectInviteResponse>> {
+    return acceptInvite(this.#transport, token, options);
+  }
+
+  updateMemberRole(projectId: string, userId: string, role: AssignableProjectRole, options?: RequestOptions): Promise<SdkResult<ProjectMemberRoleResponse>> {
+    return updateMemberRole(this.#transport, projectId, userId, role, options);
+  }
+
+  removeMember(projectId: string, userId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
+    return removeMember(this.#transport, projectId, userId, options);
+  }
+
+  revokeInvite(projectId: string, inviteId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
+    return revokeInvite(this.#transport, projectId, inviteId, options);
+  }
+
+  listAuditLogs(projectId: string, options?: ListAuditLogsOptions): Promise<SdkResult<Page<AuditLogEntry>>> {
+    return listAuditLogs(this.#transport, projectId, options);
   }
 
   db(projectId: string, database: string): DatabaseClient {

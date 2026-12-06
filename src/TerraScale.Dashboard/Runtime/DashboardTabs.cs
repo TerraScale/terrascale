@@ -5,6 +5,7 @@ public sealed record DashboardTab(string Key, string Label, string Section, stri
 public static class DashboardTabs
 {
     public const string DefaultKey = "projects";
+    public const string Team = "team";
     public const string TargetId = "ts-tab";
     public const string TargetSelector = "#ts-tab";
     public const string ToastId = "ts-toast";
@@ -34,6 +35,7 @@ public static class DashboardTabs
         new("explorer", "Document Explorer", WorkspaceSection, "⌕", "Query, insert, edit and delete documents through the SDK.", true),
         new("files", "Files", WorkspaceSection, "⧉", "Buckets and objects stored in TerraScale object storage.", true),
         new("keys", "API Keys & OAuth", WorkspaceSection, "⚿", "Project API keys and OAuth applications.", true),
+        new(Team, "Team & Audit", WorkspaceSection, "☷", "Project members, roles, invites and the audit log.", true),
         new("billing", "Billing & Usage", PlatformSection, "◈", "Plans, subscription status and project usage against limits.", true),
         new("analytics", "Analytics", PlatformSection, "◔", "Request volume, latency and error rates per project.", true),
         new("webhooks", "Webhooks", PlatformSection, "⇄", "Signed event deliveries to your endpoints.", true),
@@ -76,7 +78,7 @@ public static class DashboardTabs
     public static string StreamUrl(string tab, string? projectId) => WithProject($"/app/_/stream/{Uri.EscapeDataString(tab)}", projectId);
 
     public static IReadOnlyList<string> PageQueryKeys { get; } =
-        ["db", "col", "bucket", "prefix", "q", "include", "sort", "limit", "offset", "field", "op", "value", "range", "webhookId", "checkout"];
+        ["db", "col", "bucket", "prefix", "q", "include", "sort", "limit", "offset", "field", "op", "value", "range", "webhookId", "checkout", "action"];
 
     public const int MaxPageQueryValueLength = 512;
 

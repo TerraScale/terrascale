@@ -18,7 +18,7 @@ public static class ApiKeyScopePolicy
 
     private static readonly string[] BulkWriteActions = ["insert", "update", "delete"];
 
-    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage"];
+    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit"];
 
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
     {

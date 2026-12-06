@@ -1,9 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<CreateApiKeyRequest, IResult>
+public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit) : Endpoint<CreateApiKeyRequest, IResult>
 {
     public override void Configure()
     {
@@ -11,7 +13,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         AuthenticateInHandler();
         Tags("Projects");
         Summary("Create API key");
-        Description("Creates a project API key with read, write and/or admin scopes and an optional expiry; the secret is returned once. Requires the project owner's user session; API keys are rejected.");
+        Description("Creates a project API key with read, write and/or admin scopes and an optional expiry; the secret is returned once. Requires the user session of the project owner or an admin member; API keys are rejected.");
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<CreatedApiKeyResponse>(StatusCodes.Status201Created);
@@ -21,7 +23,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     public override async ValueTask<IResult> HandleAsync(CreateApiKeyRequest request, CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
@@ -34,7 +36,14 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.CreateApiKeyAsync(projectId, request, cancellationToken);
         return res switch
         {
-            CreatedApiKeyResponse created => Results.Json(created, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            CreatedApiKeyResponse created => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(created, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+                projectId,
+                AuditActions.ApiKeyCreated,
+                AuditTargets.ApiKey,
+                created.Key.Id,
+                AuditStore.Details(("name", created.Key.Name), ("prefix", created.Key.Prefix), ("scopes", string.Join(',', created.Key.Scopes ?? [])))),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };

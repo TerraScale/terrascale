@@ -241,7 +241,7 @@ public sealed partial class SystemStore
         }
 
         TrackKeyUsage(doc.Id, OptionalInstant(doc, ApiKeyLastUsedAtField), now);
-        return new AuthenticatedApiKey(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), scopes);
+        return new AuthenticatedApiKey(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), scopes, GetOptionalString(doc, "prefix"));
     }
 
     private void TrackKeyUsage(string keyId, DateTimeOffset? storedLastUsed, DateTimeOffset now)

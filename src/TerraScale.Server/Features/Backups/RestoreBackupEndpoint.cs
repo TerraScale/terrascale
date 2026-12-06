@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -15,7 +16,7 @@ public readonly union RestoreBackupResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class RestoreBackupEndpoint(DatabaseAccess access, BackupService? backups = null)
+public sealed class RestoreBackupEndpoint(DatabaseAccess access, AuditStore audit, BackupService? backups = null)
     : EndpointWithoutRequest<RestoreBackupResult>
 {
     public override void Configure()
@@ -58,7 +59,14 @@ public sealed class RestoreBackupEndpoint(DatabaseAccess access, BackupService? 
         var restored = await backups.RestoreBackupAsync(database.Project.Id, database.Database.Name, backupId, cancellationToken);
         return restored switch
         {
-            RestoreBackupResponse response => response,
+            RestoreBackupResponse response => await audit.RecordedAsync(
+                HttpContext,
+                response,
+                database.Project.Id,
+                AuditActions.BackupRestored,
+                AuditTargets.Backup,
+                backupId,
+                AuditStore.Details(("database", database.Database.Name))),
             BackupNotFound missing => new ApiNotFound(missing.Message, "backup_not_found"),
             BackupConflict conflict => new ApiConflict(conflict.Message, "backup_conflict"),
             BackupCorrupt corrupt => new ApiInternalError(corrupt.Message, "backup_corrupt"),

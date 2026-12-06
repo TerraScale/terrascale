@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace TerraScale.Sdk;
 
-public sealed class ProjectsClient
+public sealed partial class ProjectsClient
 {
     private readonly SdkTransport _transport;
 

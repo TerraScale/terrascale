@@ -1,0 +1,83 @@
+namespace TerraScale.Sdk;
+
+public static class ProjectRoles
+{
+    public const string Owner = "owner";
+    public const string Admin = "admin";
+    public const string Member = "member";
+    public const string Viewer = "viewer";
+}
+
+public sealed record ProjectMemberInfo(string UserId, string Email, string Name, string Role, DateTimeOffset JoinedAt)
+{
+    public string? InvitedBy { get; init; }
+}
+
+public sealed record ProjectInviteInfo(
+    string Id,
+    string ProjectId,
+    string Email,
+    string Role,
+    string InvitedBy,
+    DateTimeOffset ExpiresAt,
+    DateTimeOffset CreatedAt);
+
+public sealed record ProjectMembersResponse(IReadOnlyList<ProjectMemberInfo> Members, IReadOnlyList<ProjectInviteInfo> Invites);
+
+public sealed record InviteProjectMemberRequest(string Email, string Role);
+
+public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, string Token, string AcceptUrl);
+
+public sealed record AcceptProjectInviteRequest(string Token);
+
+public sealed record AcceptedProjectInviteResponse(string ProjectId, string Role);
+
+public sealed record UpdateProjectMemberRequest(string Role);
+
+public sealed record ProjectMemberRoleResponse(string ProjectId, string UserId, string Role);
+
+public sealed record AuditLogEntry(
+    string Id,
+    string ProjectId,
+    string ActorType,
+    string ActorId,
+    string ActorLabel,
+    string Action,
+    string TargetType,
+    string TargetId,
+    DateTimeOffset CreatedAt)
+{
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
+    public string? IpAddress { get; init; }
+}
+
+public readonly union ListMembersOutcome(ProjectMembersResponse, ApiFailure) : ISdkOutcome<ListMembersOutcome>
+{
+    static ListMembersOutcome ISdkOutcome<ListMembersOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union InviteMemberOutcome(CreatedProjectInviteResponse, ApiFailure) : ISdkOutcome<InviteMemberOutcome>
+{
+    static InviteMemberOutcome ISdkOutcome<InviteMemberOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union AcceptInviteOutcome(AcceptedProjectInviteResponse, ApiFailure) : ISdkOutcome<AcceptInviteOutcome>
+{
+    static AcceptInviteOutcome ISdkOutcome<AcceptInviteOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union UpdateMemberRoleOutcome(ProjectMemberRoleResponse, ApiFailure) : ISdkOutcome<UpdateMemberRoleOutcome>
+{
+    static UpdateMemberRoleOutcome ISdkOutcome<UpdateMemberRoleOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union RemoveMemberOutcome(DeletedResponse, ApiFailure) : ISdkOutcome<RemoveMemberOutcome>
+{
+    static RemoveMemberOutcome ISdkOutcome<RemoveMemberOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union RevokeInviteOutcome(DeletedResponse, ApiFailure) : ISdkOutcome<RevokeInviteOutcome>
+{
+    static RevokeInviteOutcome ISdkOutcome<RevokeInviteOutcome>.FromFailure(ApiFailure failure) => failure;
+}

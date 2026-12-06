@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -11,7 +12,7 @@ public readonly union DeleteWebhookResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class DeleteWebhookEndpoint(RequestAuth auth, WebhookService? webhooks = null)
+public sealed class DeleteWebhookEndpoint(RequestAuth auth, AuditStore audit, WebhookService? webhooks = null)
     : EndpointWithoutRequest<DeleteWebhookResult>
 {
     public override void Configure()
@@ -52,7 +53,7 @@ public sealed class DeleteWebhookEndpoint(RequestAuth auth, WebhookService? webh
         var deleted = await webhooks.DeleteAsync(projectId, webhookId, cancellationToken);
         return deleted switch
         {
-            DeletedResponse response => response,
+            DeletedResponse response => await audit.RecordedAsync(HttpContext, response, projectId, AuditActions.WebhookDeleted, AuditTargets.Webhook, webhookId),
             WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };

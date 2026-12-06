@@ -8,6 +8,7 @@ import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { livePhase } from "./src/phases/live.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
+import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess } from "./src/server.ts";
@@ -19,6 +20,7 @@ const phases = {
   api_surface: apiSurfacePhase,
   live: livePhase,
   files_billing: filesBillingPhase,
+  team_audit: teamAuditPhase,
   tiering_backups: tieringBackupsPhase,
   replication: replicationPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;

@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore) : EndpointWithoutRequest<IResult>
+public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -12,7 +13,7 @@ public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, SystemStor
         AuthenticateInHandler();
         Tags("OAuth");
         Summary("Rotate OAuth client secret");
-        Description("Issues a new client secret for a project's OAuth client and returns it once. Requires the project owner's user session; API keys are rejected.");
+        Description("Issues a new client secret for a project's OAuth client and returns it once. Requires the user session of the project owner or an admin member; API keys are rejected.");
         Produces<CreatedOAuthClientResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -25,7 +26,7 @@ public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, SystemStor
         AuthHttp.NoStore(HttpContext);
         var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
         var clientId = AuthHttp.RouteValue(HttpContext, "clientId");
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),

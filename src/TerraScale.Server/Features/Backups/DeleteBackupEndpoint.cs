@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -13,7 +14,7 @@ public readonly union DeleteBackupResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class DeleteBackupEndpoint(DatabaseAccess access, BackupService? backups = null)
+public sealed class DeleteBackupEndpoint(DatabaseAccess access, AuditStore audit, BackupService? backups = null)
     : EndpointWithoutRequest<DeleteBackupResult>
 {
     public override void Configure()
@@ -56,7 +57,14 @@ public sealed class DeleteBackupEndpoint(DatabaseAccess access, BackupService? b
         var deleted = await backups.DeleteBackupAsync(database.Project.Id, database.Database.Name, backupId, cancellationToken);
         return deleted switch
         {
-            BackupDeletedResponse response => response,
+            BackupDeletedResponse response => await audit.RecordedAsync(
+                HttpContext,
+                response,
+                database.Project.Id,
+                AuditActions.BackupDeleted,
+                AuditTargets.Backup,
+                backupId,
+                AuditStore.Details(("database", database.Database.Name))),
             BackupNotFound missing => new ApiNotFound(missing.Message, "backup_not_found"),
             BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
         };

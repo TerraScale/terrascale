@@ -1,10 +1,10 @@
-using System.Diagnostics;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
+public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemStore, ProjectTeamStore team) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
@@ -12,7 +12,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         AuthenticateInHandler();
         Tags("Projects");
         Summary("List projects");
-        Description("Lists the signed-in user's projects with limit/cursor paging; an API key sees only its own project.");
+        Description("Lists the projects the signed-in user owns or is a member of, each with the caller's role (owner, admin, member or viewer), with limit/cursor paging; an API key sees only its own project.");
         Produces<ProjectListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -24,7 +24,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await ListForOwnerAsync(user.UserId, CursorPagination.Parse(request), cancellationToken),
+            AuthenticatedUser user => await ListForUserAsync(user.UserId, CursorPagination.Parse(request), cancellationToken),
             AuthenticatedApiKey key when !key.Scopes.HasFlag(ApiKeyScopes.Read) => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "insufficient_scope",
@@ -34,16 +34,40 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         };
     }
 
-    private async ValueTask<IResult> ListForOwnerAsync(string ownerId, PageRequestOutcome paging, CancellationToken cancellationToken) =>
+    private async ValueTask<IResult> ListForUserAsync(string userId, PageRequestOutcome paging, CancellationToken cancellationToken) =>
         paging switch
         {
-            PageRequest page => await ListPageAsync(ownerId, page, cancellationToken),
+            PageRequest page => await ListMembershipsAsync(userId, page, cancellationToken),
             PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
         };
 
-    private async ValueTask<IResult> ListPageAsync(string ownerId, PageRequest page, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListMembershipsAsync(string userId, PageRequest page, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListProjectsAsync(ownerId, page, cancellationToken);
+        var memberships = await team.ListMembershipsForUserAsync(userId, cancellationToken);
+        return memberships switch
+        {
+            IReadOnlyList<ProjectMembership> items => await ListPageAsync(userId, RolesByProject(items), page, cancellationToken),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+        };
+    }
+
+    private static Dictionary<string, string> RolesByProject(IReadOnlyList<ProjectMembership> memberships)
+    {
+        var roles = new Dictionary<string, string>(memberships.Count, StringComparer.Ordinal);
+        foreach (var membership in memberships)
+        {
+            if (membership.Role != ProjectRole.None)
+            {
+                roles[membership.ProjectId] = ProjectRoles.Name(membership.Role);
+            }
+        }
+
+        return roles;
+    }
+
+    private async ValueTask<IResult> ListPageAsync(string userId, Dictionary<string, string> roles, PageRequest page, CancellationToken cancellationToken)
+    {
+        var res = await systemStore.ListAccessibleProjectsAsync(userId, roles, page, cancellationToken);
         return res switch
         {
             ItemPage<ProjectInfo> items => Results.Json(new ProjectListResponse(items.Items, items.NextCursor), ServerJson.Options),

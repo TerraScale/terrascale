@@ -1,0 +1,293 @@
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Projects.Members;
+
+public sealed partial class ProjectTeamStore
+{
+    public const string InviteTokenPrefix = "ts_inv_";
+    public const int MaxPendingInvites = 200;
+    public const int MaxInviteTokenLength = 128;
+
+    public static readonly TimeSpan InviteLifetime = TimeSpan.FromDays(7);
+
+    private const string InvalidInviteMessage = "This invite is invalid, was already used, or has expired. Ask a project admin for a new invite.";
+
+    private readonly union PendingInvitesOutcome(StoredDocument[], SystemStorageError);
+
+    private readonly union UserByEmailOutcome(StoredDocument, SystemNotFound, SystemStorageError);
+
+    public async ValueTask<InviteListOutcome> ListPendingInvitesAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var pending = await PendingInviteDocsAsync(projectId, cancellationToken);
+        return pending switch
+        {
+            StoredDocument[] docs => (IReadOnlyList<ProjectInviteInfo>)[.. docs.Select(ToInvite)],
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<InviteLookupOutcome> GetPendingInviteAsync(string projectId, string inviteId, CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDocumentId(inviteId))
+        {
+            return new SystemNotFound($"Invite '{inviteId}' not found.");
+        }
+
+        var res = await engine.GetDocumentAsync(SystemStore.SystemDb, InvitesCollection, inviteId, cancellationToken: cancellationToken);
+        return res switch
+        {
+            StoredDocument doc when IsPendingFor(doc, projectId) => ToInvite(doc),
+            StoredDocument => new SystemNotFound($"Invite '{inviteId}' not found."),
+            DocumentNotFound => new SystemNotFound($"Invite '{inviteId}' not found."),
+            EngineValidationFailure => new SystemNotFound($"Invite '{inviteId}' not found."),
+            CollectionNotFound nf => Missing(nf),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    public async ValueTask<DeleteRecordOutcome> RevokeInviteAsync(ProjectInviteInfo invite, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(invite);
+        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, InvitesCollection, invite.Id, cancellationToken);
+        return deleted switch
+        {
+            DocumentDeleted => true,
+            DocumentNotFound => new SystemNotFound($"Invite '{invite.Id}' not found."),
+            CollectionNotFound nf => Missing(nf),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    public async ValueTask<InviteCreateOutcome> CreateInviteAsync(
+        ProjectInfo project,
+        string? rawEmail,
+        ProjectRole role,
+        string invitedBy,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        if (AccountRules.NormalizeEmail(rawEmail) is not { } email)
+        {
+            return new SystemValidation("A valid email address is required.");
+        }
+
+        if (role is not (ProjectRole.Admin or ProjectRole.Member or ProjectRole.Viewer))
+        {
+            return new SystemValidation($"role must be one of {ProjectRoles.AssignableDescription}.");
+        }
+
+        var existing = await FindUserByEmailAsync(email, cancellationToken);
+        var conflict = existing switch
+        {
+            StoredDocument user when user.Id == project.OwnerId => (InviteCreateOutcome?)new SystemConflict($"{email} already owns this project."),
+            StoredDocument user => await MemberConflictAsync(project.Id, user.Id, email, cancellationToken),
+            SystemNotFound => null,
+            SystemStorageError s => s,
+        };
+        if (conflict is { } blocked)
+        {
+            return blocked;
+        }
+
+        var pending = await PendingInviteDocsAsync(project.Id, cancellationToken);
+        return pending switch
+        {
+            StoredDocument[] docs => await ReplaceAndInsertAsync(project.Id, email, role, invitedBy, docs, cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<InviteAcceptOutcome> AcceptInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken)
+    {
+        if (token is not { Length: > 0 and <= MaxInviteTokenLength } raw || !raw.StartsWith(InviteTokenPrefix, StringComparison.Ordinal))
+        {
+            return new SystemNotFound(InvalidInviteMessage);
+        }
+
+        var res = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            InvitesCollection,
+            new QueryRequest(Where: Eq("token_hash", crypto.HashToken(raw)), Limit: 1, IncludeTotal: false),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r when r.Items.Count == 1 && IsUsable(r.Items[0]) => await AcceptAsync(user, r.Items[0], cancellationToken),
+            QueryResponse => new SystemNotFound(InvalidInviteMessage),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome> AcceptAsync(AuthenticatedUser user, StoredDocument inviteDoc, CancellationToken cancellationToken)
+    {
+        var invite = ToInvite(inviteDoc);
+        if (!string.Equals(AccountRules.NormalizeEmail(user.Email), invite.Email, StringComparison.Ordinal))
+        {
+            return new InviteEmailMismatch("This invite was sent to a different email address. Sign in with the invited account to accept it.");
+        }
+
+        var project = await engine.GetDocumentAsync(SystemStore.SystemDb, ProjectsCollection, invite.ProjectId, cancellationToken: cancellationToken);
+        return project switch
+        {
+            StoredDocument doc when SystemDocuments.ReadString(doc, "owner_id") == user.UserId =>
+                new SystemConflict("You already own this project."),
+            StoredDocument => await JoinAsync(user, invite, cancellationToken),
+            DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
+            EngineValidationFailure => new SystemNotFound(InvalidInviteMessage),
+            CollectionNotFound nf => Missing(nf),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome> JoinAsync(AuthenticatedUser user, ProjectInviteInfo invite, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        var member = SystemDocuments.BuildJson(new Dictionary<string, object?>
+        {
+            ["project_id"] = invite.ProjectId,
+            ["user_id"] = user.UserId,
+            ["role"] = invite.Role,
+            ["invited_by"] = invite.InvitedBy,
+            ["created_at"] = SystemDocuments.Timestamp(now),
+        });
+        var accepted = SystemDocuments.BuildJson(new Dictionary<string, object?> { ["accepted_at"] = SystemDocuments.Timestamp(now) });
+        var tx = await engine.ExecuteTransactionAsync(
+            SystemStore.SystemDb,
+            new TransactionRequest(
+            [
+                new TransactionOperation(TransactionOpKind.Create, MembersCollection, Data: member),
+                new TransactionOperation(TransactionOpKind.Update, InvitesCollection, invite.Id, accepted),
+            ]),
+            cancellationToken);
+        return tx switch
+        {
+            TransactionResponse => new AcceptedProjectInviteResponse(invite.ProjectId, invite.Role),
+            UniqueConstraintFailure => new SystemConflict("You are already a member of this project."),
+            ForeignKeyFailure => new SystemNotFound(InvalidInviteMessage),
+            DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteCreateOutcome> ReplaceAndInsertAsync(
+        string projectId,
+        string email,
+        ProjectRole role,
+        string invitedBy,
+        StoredDocument[] pending,
+        CancellationToken cancellationToken)
+    {
+        var sameEmail = pending.Where(doc => SystemDocuments.ReadString(doc, "email") == email).ToArray();
+        if (pending.Length - sameEmail.Length >= MaxPendingInvites)
+        {
+            return new SystemConflict($"A project can have at most {MaxPendingInvites} pending invites. Revoke unused invites first.");
+        }
+
+        foreach (var doc in sameEmail)
+        {
+            var removed = await engine.DeleteDocumentAsync(SystemStore.SystemDb, InvitesCollection, doc.Id, cancellationToken);
+            if (removed is StorageFailure failure)
+            {
+                return new SystemStorageError(failure.Detail);
+            }
+        }
+
+        var token = InviteTokenPrefix + crypto.GenerateUrlSafeToken(32);
+        var now = timeProvider.GetUtcNow();
+        var payload = SystemDocuments.BuildJson(new Dictionary<string, object?>
+        {
+            ["project_id"] = projectId,
+            ["email"] = email,
+            ["role"] = ProjectRoles.Name(role),
+            ["token_hash"] = crypto.HashToken(token),
+            ["invited_by"] = invitedBy,
+            ["expires_at"] = SystemDocuments.Timestamp(now.Add(InviteLifetime)),
+            ["created_at"] = SystemDocuments.Timestamp(now),
+        });
+        var inserted = await engine.InsertDocumentAsync(SystemStore.SystemDb, InvitesCollection, payload, cancellationToken: cancellationToken);
+        return inserted switch
+        {
+            StoredDocument doc => new CreatedProjectInvite(ToInvite(doc), token),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
+            ForeignKeyFailure => new SystemValidation($"Project '{projectId}' no longer exists."),
+            EngineValidationFailure v => new SystemValidation(v.Message),
+            CollectionNotFound nf => Missing(nf),
+            DocumentNotFound dnf => new SystemStorageError(dnf.Id),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteCreateOutcome?> MemberConflictAsync(string projectId, string userId, string email, CancellationToken cancellationToken)
+    {
+        var membership = await GetMembershipAsync(projectId, userId, cancellationToken);
+        return membership switch
+        {
+            ProjectMembership => new SystemConflict($"{email} is already a member of this project."),
+            ProjectNonMember => null,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<UserByEmailOutcome> FindUserByEmailAsync(string email, CancellationToken cancellationToken)
+    {
+        var res = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            UsersCollection,
+            new QueryRequest(Where: Eq("email", email), Limit: 1, IncludeTotal: false),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r when r.Items.Count == 1 => r.Items[0],
+            QueryResponse => new SystemNotFound(email),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PendingInvitesOutcome> PendingInviteDocsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var res = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            InvitesCollection,
+            new QueryRequest(
+                Where: And(Eq("project_id", projectId), new FilterNode(FilterOperator.IsNull, "accepted_at")),
+                Sort: [new SortSpec("created_at", SortDirection.Desc), new SortSpec("id")],
+                Limit: MaxPendingInvites * 2,
+                IncludeTotal: false),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => r.Items.Where(IsUsable).ToArray(),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private bool IsPendingFor(StoredDocument doc, string projectId) =>
+        string.Equals(SystemDocuments.ReadString(doc, "project_id"), projectId, StringComparison.Ordinal) && IsUsable(doc);
+
+    private bool IsUsable(StoredDocument doc) =>
+        SystemDocuments.ReadString(doc, "accepted_at") is null
+        && SystemDocuments.ReadTimestamp(doc, "expires_at") is { } expires
+        && expires > timeProvider.GetUtcNow();
+
+    private static ProjectInviteInfo ToInvite(StoredDocument doc) =>
+        new(
+            doc.Id,
+            SystemDocuments.ReadRequiredString(doc, "project_id"),
+            SystemDocuments.ReadRequiredString(doc, "email"),
+            ProjectRoles.Name(ProjectRoles.ParseAssignable(SystemDocuments.ReadString(doc, "role"))),
+            SystemDocuments.ReadRequiredString(doc, "invited_by"),
+            SystemDocuments.ReadTimestamp(doc, "expires_at") ?? doc.CreatedAt,
+            SystemDocuments.ReadTimestamp(doc, "created_at") ?? doc.CreatedAt);
+}

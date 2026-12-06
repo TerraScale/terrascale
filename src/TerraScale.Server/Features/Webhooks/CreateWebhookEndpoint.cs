@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -13,7 +14,7 @@ public readonly union CreateWebhookResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class CreateWebhookEndpoint(RequestAuth auth, WebhookService? webhooks = null)
+public sealed class CreateWebhookEndpoint(RequestAuth auth, AuditStore audit, WebhookService? webhooks = null)
     : Endpoint<CreateWebhookRequest, CreateWebhookResult>
 {
     public override void Configure()
@@ -48,7 +49,7 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, WebhookService? webh
         };
     }
 
-    private static async ValueTask<CreateWebhookResult> CreateAsync(
+    private async ValueTask<CreateWebhookResult> CreateAsync(
         WebhookService webhooks,
         string projectId,
         CreateWebhookRequest request,
@@ -57,9 +58,13 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, WebhookService? webh
         var created = await webhooks.CreateAsync(projectId, request, cancellationToken);
         return created switch
         {
-            CreatedWebhookResponse response => new ApiCreated<CreatedWebhookResponse>(
-                $"/projects/{response.ProjectId}/webhooks/{response.Id}",
-                response),
+            CreatedWebhookResponse response => await audit.RecordedAsync(
+                HttpContext,
+                new ApiCreated<CreatedWebhookResponse>($"/projects/{response.ProjectId}/webhooks/{response.Id}", response),
+                response.ProjectId,
+                AuditActions.WebhookCreated,
+                AuditTargets.Webhook,
+                response.Id),
             WebhookInvalid invalid => WebhookEndpointSupport.Invalid(invalid),
             WebhookLimitExceeded limit => new ApiConflict(limit.Message, "webhook_limit_exceeded"),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),

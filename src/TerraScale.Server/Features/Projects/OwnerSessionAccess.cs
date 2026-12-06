@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
@@ -24,6 +25,22 @@ public static class OwnerSessionAccess
                 StatusCodes.Status403Forbidden,
                 new ApiError("owner_session_required", "This operation requires the project owner's user session; project API keys are not accepted.")),
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
+        };
+    }
+
+    public static async ValueTask<OwnerSessionOutcome> AuthorizeAsync(
+        RequestAuth auth,
+        HttpContext context,
+        string projectId,
+        ProjectRole minimumRole,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(auth);
+        var outcome = await auth.AuthorizeUserRoleAsync(context, projectId, minimumRole, cancellationToken);
+        return outcome switch
+        {
+            ProjectRoleGranted granted => new OwnerSessionGranted(granted.User, granted.Project),
+            AccessDenied denied => denied,
         };
     }
 

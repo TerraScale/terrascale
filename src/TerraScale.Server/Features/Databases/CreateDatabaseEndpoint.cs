@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateDatabaseRequest, IResult>
+public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore, AuditStore audit) : Endpoint<CreateDatabaseRequest, IResult>
 {
     public override void Configure()
     {
@@ -51,7 +52,14 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
         var res = await systemStore.CreateDatabaseAsync(projectId, name, cancellationToken);
         return res switch
         {
-            DatabaseInfo db => Results.Json(db, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            DatabaseInfo db => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(db, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+                projectId,
+                AuditActions.DatabaseCreated,
+                AuditTargets.Database,
+                db.Name,
+                AuditStore.Details(("id", db.Id))),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),

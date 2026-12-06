@@ -1,0 +1,71 @@
+using System.ComponentModel;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Projects.Audit;
+
+public sealed record AuditLogEntry(
+    string Id,
+    string ProjectId,
+    string ActorType,
+    string ActorId,
+    string ActorLabel,
+    string Action,
+    string TargetType,
+    string TargetId,
+    DateTimeOffset CreatedAt,
+    IReadOnlyDictionary<string, string>? Metadata = null,
+    string? IpAddress = null);
+
+public sealed record AuditLogListResponse(IReadOnlyList<AuditLogEntry> Items, string? NextCursor = null);
+
+public sealed record AuditLogQuery(
+    [property: Description("Only return entries with this action, for example api_key.created.")] string? Action = null,
+    [property: Description("Page size, 1-200 (default 50).")] int? Limit = null,
+    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null);
+
+public readonly record struct AuditStoreReady(string Collection);
+
+public readonly record struct AuditQueryInvalid(string Message);
+
+public readonly union AuditStoreInitOutcome(AuditStoreReady, SystemStorageError);
+
+public readonly union AuditPageOutcome(ItemPage<AuditLogEntry>, AuditQueryInvalid, SystemStorageError);
+
+public static class AuditActors
+{
+    public const string User = "user";
+    public const string ApiKey = "api_key";
+    public const string System = "system";
+}
+
+public static class AuditActions
+{
+    public const string ApiKeyCreated = "api_key.created";
+    public const string ApiKeyRotated = "api_key.rotated";
+    public const string ApiKeyRevoked = "api_key.revoked";
+    public const string MemberInvited = "member.invited";
+    public const string MemberJoined = "member.joined";
+    public const string MemberRoleUpdated = "member.role_updated";
+    public const string MemberRemoved = "member.removed";
+    public const string InviteRevoked = "invite.revoked";
+    public const string ProjectUpdated = "project.updated";
+    public const string DatabaseCreated = "database.created";
+    public const string DatabaseDeleted = "database.deleted";
+    public const string BackupCreated = "backup.created";
+    public const string BackupRestored = "backup.restored";
+    public const string BackupDeleted = "backup.deleted";
+    public const string WebhookCreated = "webhook.created";
+    public const string WebhookDeleted = "webhook.deleted";
+    public const string WebhookSecretRotated = "webhook.secret_rotated";
+}
+
+public static class AuditTargets
+{
+    public const string ApiKey = "api_key";
+    public const string Member = "member";
+    public const string Invite = "invite";
+    public const string Project = "project";
+    public const string Database = "database";
+    public const string Backup = "backup";
+    public const string Webhook = "webhook";
+}

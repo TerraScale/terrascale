@@ -198,4 +198,5 @@ export {
 } from './http.js';
 export type * from './types.js';
 export type * from './types-account.js';
+export type * from './projects-team.js';
 export type * from './types-data.js';

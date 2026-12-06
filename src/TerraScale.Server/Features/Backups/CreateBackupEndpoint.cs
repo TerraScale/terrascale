@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -16,7 +17,7 @@ public readonly union CreateBackupResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class CreateBackupEndpoint(DatabaseAccess access, BackupService? backups = null)
+public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit, BackupService? backups = null)
     : Endpoint<CreateBackupRequest, CreateBackupResult>
 {
     public override void Configure()
@@ -50,7 +51,7 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, BackupService? b
         };
     }
 
-    private static async ValueTask<CreateBackupResult> CreateAsync(
+    private async ValueTask<CreateBackupResult> CreateAsync(
         BackupService backups,
         AuthorizedDatabase database,
         string? label,
@@ -59,9 +60,14 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, BackupService? b
         var created = await backups.CreateBackupAsync(database.Project.Id, database.Database.Name, label, cancellationToken);
         return created switch
         {
-            BackupInfo info => new ApiCreated<BackupInfo>(
-                $"/projects/{info.ProjectId}/databases/{info.DatabaseName}/backups/{info.Id}",
-                info),
+            BackupInfo info => await audit.RecordedAsync(
+                HttpContext,
+                new ApiCreated<BackupInfo>($"/projects/{info.ProjectId}/databases/{info.DatabaseName}/backups/{info.Id}", info),
+                info.ProjectId,
+                AuditActions.BackupCreated,
+                AuditTargets.Backup,
+                info.Id,
+                AuditStore.Details(("database", info.DatabaseName))),
             BackupInvalid invalid => new ApiBadRequest(invalid.Message, "validation_error"),
             BackupConflict conflict => new ApiConflict(conflict.Message, "backup_conflict"),
             BackupTooLarge tooLarge => new ApiPayloadTooLarge(tooLarge.Message, "backup_too_large"),

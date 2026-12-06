@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ListOAuthClientsEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore) : Endpoint<PageQuery, IResult>
+public sealed class ListOAuthClientsEndpoint(RequestAuth auth, AuthStore authStore) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
@@ -12,7 +13,7 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, SystemStore syste
         AuthenticateInHandler();
         Tags("OAuth");
         Summary("List OAuth clients");
-        Description("Lists a project's OAuth clients with limit/cursor paging. Requires the project owner's user session; API keys are rejected.");
+        Description("Lists a project's OAuth clients with limit/cursor paging. Requires the user session of the project owner or an admin member; API keys are rejected.");
         Produces<OAuthClientListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -22,7 +23,7 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, SystemStore syste
     public override async ValueTask<IResult> HandleAsync(PageQuery request, CancellationToken cancellationToken)
     {
         var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),

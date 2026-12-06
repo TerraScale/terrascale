@@ -88,7 +88,10 @@ public sealed record LogoutResponse(bool SignedOut);
 
 public sealed record CreateProjectRequest(string Name);
 
-public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt);
+public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt)
+{
+    public string? Role { get; init; }
+}
 
 public sealed record CreateApiKeyRequest(string Name)
 {

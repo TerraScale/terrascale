@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class UpdateProjectEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<UpdateProjectRequest, IResult>
+public sealed class UpdateProjectEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit) : Endpoint<UpdateProjectRequest, IResult>
 {
     public override void Configure()
     {
@@ -41,7 +42,14 @@ public sealed class UpdateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         var res = await systemStore.RenameProjectAsync(projectId, name, cancellationToken);
         return res switch
         {
-            ProjectInfo project => Results.Json(project, ServerJson.Options),
+            ProjectInfo project => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(project, ServerJson.Options),
+                project.Id,
+                AuditActions.ProjectUpdated,
+                AuditTargets.Project,
+                project.Id,
+                AuditStore.Details(("name", project.Name))),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),

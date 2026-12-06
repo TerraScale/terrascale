@@ -16,6 +16,8 @@ using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Health;
+using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
@@ -72,6 +74,8 @@ builder.Services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.
 builder.Services.AddSingleton<CryptoService>();
 builder.Services.AddSingleton<SystemStore>();
 builder.Services.AddSingleton<FileBlobStore>();
+builder.Services.AddSingleton<ProjectTeamStore>();
+builder.Services.AddSingleton<AuditStore>();
 builder.Services.AddSingleton<RequestAuth>();
 builder.Services.AddSingleton<DatabaseAccess>();
 builder.Services.AddSingleton<AuthStore>();
@@ -132,6 +136,16 @@ foreach (var warning in ProductionConfigWarnings(productionConfig))
 
 var systemStore = app.Services.GetRequiredService<SystemStore>();
 await systemStore.InitializeAsync(app.Lifetime.ApplicationStopping);
+
+if (TeamStoreFailure(await app.Services.GetRequiredService<ProjectTeamStore>().InitializeAsync(app.Lifetime.ApplicationStopping)) is { } teamStoreFailure)
+{
+    throw new InvalidOperationException(teamStoreFailure);
+}
+
+if (AuditStoreFailure(await app.Services.GetRequiredService<AuditStore>().InitializeAsync(app.Lifetime.ApplicationStopping)) is { } auditStoreFailure)
+{
+    throw new InvalidOperationException(auditStoreFailure);
+}
 
 var authStoreOutcome = await app.Services.GetRequiredService<AuthStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 if (InitializeFailure(authStoreOutcome) is { } authStoreFailure)
@@ -202,4 +216,16 @@ static string? InitializeFailure(AuthInitializeOutcome outcome) => outcome switc
 {
     AuthReady => null,
     AuthInitializeFailed failed => $"{failed.Component} failed to initialize: {failed.Reason}",
+};
+
+static string? TeamStoreFailure(TeamStoreInitOutcome outcome) => outcome switch
+{
+    TeamStoreReady => null,
+    SystemStorageError failure => $"Project team store failed to initialize: {failure.Message}",
+};
+
+static string? AuditStoreFailure(AuditStoreInitOutcome outcome) => outcome switch
+{
+    AuditStoreReady => null,
+    SystemStorageError failure => $"Audit store failed to initialize: {failure.Message}",
 };

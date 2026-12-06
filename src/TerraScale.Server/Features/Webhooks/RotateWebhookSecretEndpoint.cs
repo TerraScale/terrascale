@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -11,7 +12,7 @@ public readonly union RotateWebhookSecretResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, WebhookService? webhooks = null)
+public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore audit, WebhookService? webhooks = null)
     : EndpointWithoutRequest<RotateWebhookSecretResult>
 {
     public override void Configure()
@@ -52,7 +53,7 @@ public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, WebhookService
         var rotated = await webhooks.RotateSecretAsync(projectId, webhookId, cancellationToken);
         return rotated switch
         {
-            RotatedWebhookSecretResponse response => response,
+            RotatedWebhookSecretResponse response => await audit.RecordedAsync(HttpContext, response, projectId, AuditActions.WebhookSecretRotated, AuditTargets.Webhook, webhookId),
             WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };

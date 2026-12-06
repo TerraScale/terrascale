@@ -1,9 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -11,7 +13,7 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         AuthenticateInHandler();
         Tags("Projects");
         Summary("Rotate API key");
-        Description("Replaces an API key's secret, keeping its scopes, and returns the new secret once. Requires the project owner's user session; API keys are rejected.");
+        Description("Replaces an API key's secret, keeping its scopes, and returns the new secret once. Requires the user session of the project owner or an admin member; API keys are rejected.");
         Produces<CreatedApiKeyResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -22,7 +24,7 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
         var keyId = HttpContext.Request.RouteValues["keyId"]?.ToString() ?? string.Empty;
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, systemStore, HttpContext, projectId, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
@@ -35,7 +37,14 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.RotateApiKeyAsync(projectId, keyId, cancellationToken);
         return res switch
         {
-            CreatedApiKeyResponse rotated => Results.Json(rotated, ServerJson.Options),
+            CreatedApiKeyResponse rotated => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(rotated, ServerJson.Options),
+                projectId,
+                AuditActions.ApiKeyRotated,
+                AuditTargets.ApiKey,
+                rotated.Key.Id,
+                AuditStore.Details(("name", rotated.Key.Name), ("prefix", rotated.Key.Prefix))),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "key_not_found", nf.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };

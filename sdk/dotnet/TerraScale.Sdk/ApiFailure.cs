@@ -100,6 +100,11 @@ public static class ApiErrorCodes
     public const string InternalError = "internal_error";
     public const string DatabaseBusy = "database_busy";
     public const string InsufficientScope = "insufficient_scope";
+    public const string InsufficientRole = "insufficient_role";
+    public const string InviteNotFound = "invite_not_found";
+    public const string InviteEmailMismatch = "invite_email_mismatch";
+    public const string MemberNotFound = "member_not_found";
+    public const string OwnerImmutable = "owner_immutable";
     public const string PreconditionFailed = "precondition_failed";
     public const string AuthBusy = "auth_busy";
     public const string ColdStorageUnavailable = "cold_storage_unavailable";

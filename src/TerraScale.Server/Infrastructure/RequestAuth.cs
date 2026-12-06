@@ -1,4 +1,5 @@
 using TerraScale.Engine;
+using TerraScale.Server.Features.Projects.Members;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -8,7 +9,11 @@ public readonly record struct AccessDenied(int StatusCode, ApiError Error);
 
 public readonly union ProjectAccessOutcome(AuthorizedProjectAccess, AccessDenied);
 
-public sealed class RequestAuth(SystemStore systemStore)
+public readonly record struct ProjectRoleGranted(AuthenticatedUser User, ProjectInfo Project, ProjectRole Role);
+
+public readonly union ProjectRoleOutcome(ProjectRoleGranted, AccessDenied);
+
+public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team)
 {
     public const string SessionCookieName = "ts_session";
 
@@ -61,8 +66,8 @@ public sealed class RequestAuth(SystemStore systemStore)
                 new AccessDenied(
                     StatusCodes.Status403Forbidden,
                     new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
-            AuthenticatedApiKey => await LookupProjectForAccessAsync(projectId, ownerId: null, cancellationToken),
-            AuthenticatedUser user => await LookupProjectForAccessAsync(projectId, user.UserId, cancellationToken),
+            AuthenticatedApiKey => await LookupProjectForKeyAsync(projectId, cancellationToken),
+            AuthenticatedUser user => await LookupProjectForUserAsync(projectId, user.UserId, ProjectRoles.RequiredFor(context.Request), cancellationToken),
         };
         return access switch
         {
@@ -88,7 +93,7 @@ public sealed class RequestAuth(SystemStore systemStore)
                 new AccessDenied(
                     StatusCodes.Status403Forbidden,
                     new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
-            AuthenticatedApiKey key => await LookupProjectForAccessAsync(key.ProjectId, ownerId: null, cancellationToken),
+            AuthenticatedApiKey key => await LookupProjectForKeyAsync(key.ProjectId, cancellationToken),
         };
         return access switch
         {
@@ -169,16 +174,14 @@ public sealed class RequestAuth(SystemStore systemStore)
 
     private sealed record CachedCaller(CallerIdentity Identity);
 
-    private async ValueTask<ProjectAccessOutcome> LookupProjectForAccessAsync(
+    private async ValueTask<ProjectAccessOutcome> LookupProjectForKeyAsync(
         string projectId,
-        string? ownerId,
         CancellationToken cancellationToken)
     {
         var lookup = await systemStore.GetProjectAsync(projectId, cancellationToken);
         return lookup switch
         {
-            ProjectInfo project when ownerId is null || project.OwnerId == ownerId => new AuthorizedProjectAccess(project),
-            ProjectInfo => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "You do not own this project.")),
+            ProjectInfo project => new AuthorizedProjectAccess(project),
             SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message)),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
         };

@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -7,7 +8,8 @@ public sealed class DeleteDatabaseEndpoint(
     RequestAuth auth,
     SystemStore systemStore,
     PlatformEventBus eventBus,
-    TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
+    TimeProvider timeProvider,
+    AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -39,16 +41,17 @@ public sealed class DeleteDatabaseEndpoint(
         var res = await systemStore.DeleteDatabaseCheckedAsync(projectId, database, cancellationToken);
         return res switch
         {
-            bool => CompleteDelete(projectId, database),
+            bool => await CompleteDeleteAsync(projectId, database),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", nf.Message),
             SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
-    private IResult CompleteDelete(string projectId, string database)
+    private async ValueTask<IResult> CompleteDeleteAsync(string projectId, string database)
     {
         eventBus.Publish(new DatabaseDeletedEvent(projectId, database, timeProvider.GetUtcNow()));
+        await audit.RecordAsync(HttpContext, projectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database);
         return Results.Json(new DeletedResponse(database), ServerJson.Options);
     }
 }

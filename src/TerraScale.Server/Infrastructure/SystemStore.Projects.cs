@@ -65,6 +65,43 @@ public sealed partial class SystemStore
         };
     }
 
+    public async ValueTask<ProjectPageOutcome> ListAccessibleProjectsAsync(
+        string userId,
+        IReadOnlyDictionary<string, string> memberRoles,
+        PageRequest page,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(memberRoles);
+        var owned = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId));
+        var where = memberRoles.Count == 0
+            ? owned
+            : new FilterNode(
+                FilterOperator.Or,
+                Children: [owned, new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(memberRoles.Keys.ToArray(), ServerJson.Options))]);
+        var res = await engine.QueryAsync(
+            SystemDb,
+            ProjectsCol,
+            new QueryRequest(Where: where, Sort: [new SortSpec("name"), new SortSpec("id")], Limit: page.Limit, Offset: page.Offset),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => new ItemPage<ProjectInfo>(
+                r.Items.Select(doc => WithRole(ToProjectInfo(doc), userId, memberRoles)).ToArray(),
+                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private static ProjectInfo WithRole(ProjectInfo project, string userId, IReadOnlyDictionary<string, string> memberRoles) =>
+        project with
+        {
+            Role = string.Equals(project.OwnerId, userId, StringComparison.Ordinal)
+                ? "owner"
+                : memberRoles.GetValueOrDefault(project.Id),
+        };
+
     public async ValueTask<ProjectUpdateOutcome> RenameProjectAsync(string projectId, string name, CancellationToken cancellationToken)
     {
         var trimmed = name.Trim();
