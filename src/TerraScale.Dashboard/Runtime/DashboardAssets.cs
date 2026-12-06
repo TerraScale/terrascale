@@ -1,22 +1,16 @@
 using System.Collections.Frozen;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using Microsoft.AspNetCore.StaticAssets;
 
 namespace TerraScale.Dashboard.Runtime;
 
 public sealed class DashboardAssets(IServiceProvider services)
 {
-    public const string DatastarScript = "datastar.js";
+    public const string DatastarCdnOrigin = "https://cdn.jsdelivr.net";
+    public const string DatastarCdnUrl = "https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js";
+    public const string DatastarCdnIntegrity = "sha384-I5ZBss7tGk4woQRId7UUph5fK/sRNd610VQSd68g7pwCBr4VnUB9GwSvBez2roGF";
 
     private const string LabelProperty = "label";
     private const string FingerprintProperty = "fingerprint";
-
-    private static readonly JsonSerializerOptions ImportMapJson = new(JsonSerializerDefaults.Web)
-    {
-        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
-        Encoder = JavaScriptEncoder.Default,
-    };
 
     private readonly Lock gate = new();
     private FrozenDictionary<string, string>? routes;
@@ -31,22 +25,6 @@ public sealed class DashboardAssets(IServiceProvider services)
     }
 
     public bool IsFingerprinted(string label) => Routes().ContainsKey(label.TrimStart('/'));
-
-    public string ImportMap(params ReadOnlySpan<string> labels)
-    {
-        var imports = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var label in labels)
-        {
-            var key = "/" + label.TrimStart('/');
-            var url = Url(label);
-            if (!string.Equals(key, url, StringComparison.Ordinal))
-            {
-                imports[key] = url;
-            }
-        }
-
-        return JsonSerializer.Serialize(new Dictionary<string, object>(StringComparer.Ordinal) { ["imports"] = imports }, ImportMapJson);
-    }
 
     private FrozenDictionary<string, string> Routes()
     {

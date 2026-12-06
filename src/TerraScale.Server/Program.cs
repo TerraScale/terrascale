@@ -1,6 +1,8 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using System.Text.Json.Serialization.Metadata;
 using TerraScale.Dashboard;
@@ -50,6 +52,15 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
     options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
 });
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(["text/event-stream", "image/svg+xml"]);
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
 
 builder.Services.AddSingleton(config);
 builder.Services.AddSingleton(security);
@@ -133,6 +144,7 @@ app.UseTerraScaleSecurity();
 app.UseTerraScaleRequestQuota();
 app.UseTerraScaleReplication();
 app.UseTerraScaleRealtime();
+app.UseResponseCompression();
 app.MapStaticAssets();
 app.MapTerraScaleEndpoints();
 app.MapTerraScaleOpenApi();

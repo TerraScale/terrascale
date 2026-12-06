@@ -79,6 +79,11 @@
         "resolved": "0.9.1",
         "contentHash": "aPp8RlT857yr/2KcUs1VxeSGnsdyJVoUwxcQWl1EWlt540GJ7C8ufR+nRwUX/4M5DQScwL3FkcJxw0cE7UKrAg=="
       },
+      "FSharp.Core": {
+        "type": "Transitive",
+        "resolved": "6.0.0",
+        "contentHash": "fbv1UwJ2LXVcFCt+GGDPu0sIYA5C6gdDvAupDj3iLQF3clRkua/6J33f+FiGQa8P1tEa+zmz3wrjoTnXZ1UiYg=="
+      },
       "Microsoft.Bcl.Cryptography": {
         "type": "Transitive",
         "resolved": "10.0.2",
@@ -163,6 +168,14 @@
           "SQLitePCLRaw.core": "3.0.5"
         }
       },
+      "StarFederation.Datastar.FSharp": {
+        "type": "Transitive",
+        "resolved": "1.4.0",
+        "contentHash": "YmRdq7dTL1oSG6irWjIndj9+79bWHH4pPSi4fyVuN1VNdCwIgtnPY9SENYnUr655B7IeMqTC/K/ii/BMz0M5kA==",
+        "dependencies": {
+          "FSharp.Core": "6.0.0"
+        }
+      },
       "System.Configuration.ConfigurationManager": {
         "type": "Transitive",
         "resolved": "10.0.0",
@@ -180,14 +193,15 @@
         "type": "Project",
         "dependencies": {
           "TerraScale.Endpoints": "[1.0.0, )",
-          "TerraScale.Sdk": "[1.0.0, )"
+          "TerraScale.Sdk": "[0.1.0, )"
         }
       },
       "terrascale.endpoints": {
         "type": "Project",
         "dependencies": {
           "Microsoft.AspNetCore.OpenApi": "[11.0.0, )",
-          "Scalar.AspNetCore": "[2.18.0, )"
+          "Scalar.AspNetCore": "[2.18.0, )",
+          "StarFederation.Datastar": "[1.4.0, )"
         }
       },
       "terrascale.engine": {
@@ -225,6 +239,15 @@
         "requested": "[2.18.0, )",
         "resolved": "2.18.0",
         "contentHash": "wwI3khcYNM7oL6axr4a41G29fJYOS3ckusgYZ4NiIccL8Amh2LOeu4HSK1SrQWiMJNrgoFqyWfDkOkunQCiRDw=="
+      },
+      "StarFederation.Datastar": {
+        "type": "CentralTransitive",
+        "requested": "[1.4.0, )",
+        "resolved": "1.4.0",
+        "contentHash": "C8OehnmRVdWhjVyhjJPlshYy0c6wCIvNx+JyoQyIdSo/7B5xBInOO9xr6J2U3XK9vgXbysNrdU9e499tVuTNPQ==",
+        "dependencies": {
+          "StarFederation.Datastar.FSharp": "1.4.0"
+        }
       }
     }
   }

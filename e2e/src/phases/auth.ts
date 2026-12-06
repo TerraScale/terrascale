@@ -16,11 +16,22 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     equal(hb["region"], serverIdentity.region, "health.region");
     str(health.headers.get("x-request-id"), "X-Request-ID");
     equal(expectJson(await http.get("/ready"), 200, "GET /ready")["status"], "ready", "ready.status");
-    for (const route of ["/", "/login", "/app.css", "/datastar.js"]) {
+    for (const route of ["/", "/login", "/app.css"]) {
       const res = await http.get(route);
       expectStatus(res, 200, `GET ${route}`);
       ok(res.text.length > 0, `${route} body`);
+      if (route === "/") {
+        ok(res.text.includes("https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js"), "landing datastar cdn");
+        ok(res.text.includes('integrity="sha384-'), "landing datastar sri");
+      }
     }
+    const ds = await http.get("/_/landing/health", { headers: { "accept-encoding": "br" } });
+    expectStatus(ds, 200, "GET /_/landing/health");
+    ok((ds.headers.get("content-type") ?? "").startsWith("text/event-stream"), "datastar sse content-type");
+    equal(ds.headers.get("content-encoding"), "br", "datastar sse brotli");
+    equal(ds.headers.get("x-accel-buffering"), "no", "datastar sse no proxy buffering");
+    ok(ds.text.includes("event: datastar-patch-elements"), "datastar patch elements event");
+    ok(ds.text.includes("data: selector #landing-health"), "datastar patch selector");
   });
 
   await step("register, duplicate 409, logout revoke and login", async () => {

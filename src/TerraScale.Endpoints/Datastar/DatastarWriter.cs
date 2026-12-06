@@ -1,7 +1,15 @@
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Primitives;
+using StarFederation.Datastar;
 using TerraScale.Endpoints.Razor;
+using SdkExecuteScriptOptions = StarFederation.Datastar.DependencyInjection.ExecuteScriptOptions;
+using SdkPatchElementsOptions = StarFederation.Datastar.DependencyInjection.PatchElementsOptions;
+using SdkPatchSignalsOptions = StarFederation.Datastar.DependencyInjection.PatchSignalsOptions;
+using SdkRemoveElementOptions = StarFederation.Datastar.DependencyInjection.RemoveElementOptions;
+using SdkSse = StarFederation.Datastar.FSharp.ServerSentEventGenerator;
 
 namespace TerraScale.Endpoints.Datastar;
 
@@ -17,27 +25,31 @@ public enum DatastarPatchMode
     Remove,
 }
 
-public sealed class DatastarWriter
+public sealed class DatastarWriter : IDisposable
 {
     public const string PatchElementsEvent = "datastar-patch-elements";
     public const string PatchSignalsEvent = "datastar-patch-signals";
 
-    private static readonly string[] ModeNames = ["outer", "inner", "replace", "prepend", "append", "before", "after", "remove"];
+    internal static readonly KeyValuePair<string, StringValues>[] StreamHeaders =
+    [
+        new("X-Accel-Buffering", "no"),
+    ];
 
+    private readonly HttpResponse response;
     private readonly RazorFragmentRenderer renderer;
     private readonly JsonSerializerOptions json;
+    private readonly SemaphoreSlim gate = new(1, 1);
+    private bool closed;
 
-    public DatastarWriter(SseClient sse, RazorFragmentRenderer renderer, JsonSerializerOptions json)
+    public DatastarWriter(HttpResponse response, RazorFragmentRenderer renderer, JsonSerializerOptions json)
     {
-        ArgumentNullException.ThrowIfNull(sse);
+        ArgumentNullException.ThrowIfNull(response);
         ArgumentNullException.ThrowIfNull(renderer);
         ArgumentNullException.ThrowIfNull(json);
-        Sse = sse;
+        this.response = response;
         this.renderer = renderer;
         this.json = json;
     }
-
-    public SseClient Sse { get; }
 
     public ValueTask PatchComponentAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TComponent>(
         IReadOnlyDictionary<string, object?>? parameters = null,
@@ -66,7 +78,7 @@ public sealed class DatastarWriter
         CancellationToken cancellationToken = default) =>
         PatchElementsAsync(html, selector, mode, eventId: null, cancellationToken);
 
-    public ValueTask PatchElementsAsync(
+    public async ValueTask PatchElementsAsync(
         string html,
         string? selector,
         DatastarPatchMode mode,
@@ -74,46 +86,51 @@ public sealed class DatastarWriter
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(html);
-        List<string> lines = [];
-        AddTarget(lines, selector, mode);
-        foreach (var line in html.ReplaceLineEndings("\n").Split('\n'))
+        ValidateTarget(selector, mode, eventId);
+        var options = new SdkPatchElementsOptions
         {
-            lines.Add("elements " + line);
-        }
-
-        return new(Sse.SendEventAsync(PatchElementsEvent, lines, eventId, cancellationToken: cancellationToken));
+            Selector = selector is { Length: > 0 } ? selector : null,
+            PatchMode = ToSdkMode(mode),
+            EventId = eventId is { Length: > 0 } ? eventId : null,
+        };
+        await WriteAsync(
+            token => SdkSse.PatchElementsAsync(response, html, options, token),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask RemoveElementsAsync(string selector, CancellationToken cancellationToken = default) =>
         RemoveElementsAsync(selector, eventId: null, cancellationToken);
 
-    public ValueTask RemoveElementsAsync(string selector, string? eventId, CancellationToken cancellationToken = default)
+    public async ValueTask RemoveElementsAsync(string selector, string? eventId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(selector);
-        List<string> lines = [];
-        AddTarget(lines, selector, DatastarPatchMode.Remove);
-        return new(Sse.SendEventAsync(PatchElementsEvent, lines, eventId, cancellationToken: cancellationToken));
+        ValidateSingleLine(selector, nameof(selector));
+        ValidateSingleLine(eventId, nameof(eventId));
+        var options = new SdkRemoveElementOptions
+        {
+            EventId = eventId is { Length: > 0 } ? eventId : null,
+        };
+        await WriteAsync(
+            token => SdkSse.RemoveElementAsync(response, selector, options, token),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask PatchSignalsAsync(object signals, bool onlyIfMissing = false, CancellationToken cancellationToken = default) =>
         PatchSignalsAsync(signals, onlyIfMissing, eventId: null, cancellationToken);
 
-    public ValueTask PatchSignalsAsync(object signals, bool onlyIfMissing, string? eventId, CancellationToken cancellationToken = default)
+    public async ValueTask PatchSignalsAsync(object signals, bool onlyIfMissing, string? eventId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(signals);
+        ValidateSingleLine(eventId, nameof(eventId));
         var payload = signals as string ?? JsonSerializer.Serialize(signals, EndpointJson.GetTypeInfo(json, signals.GetType()));
-        List<string> lines = [];
-        if (onlyIfMissing)
+        var options = new SdkPatchSignalsOptions
         {
-            lines.Add("onlyIfMissing true");
-        }
-
-        foreach (var line in payload.ReplaceLineEndings("\n").Split('\n'))
-        {
-            lines.Add("signals " + line);
-        }
-
-        return new(Sse.SendEventAsync(PatchSignalsEvent, lines, eventId, cancellationToken: cancellationToken));
+            OnlyIfMissing = onlyIfMissing,
+            EventId = eventId is { Length: > 0 } ? eventId : null,
+        };
+        await WriteAsync(
+            token => SdkSse.PatchSignalsAsync(response, payload, options, token),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public static bool IsSafeRedirect(string? url)
@@ -144,7 +161,7 @@ public sealed class DatastarWriter
         return ExecuteScriptAsync($"window.location.assign(\"{JsonEncodedText.Encode(url)}\");", autoRemove: true, cancellationToken);
     }
 
-    public ValueTask ExecuteScriptAsync(string script, bool autoRemove = true, CancellationToken cancellationToken = default)
+    public async ValueTask ExecuteScriptAsync(string script, bool autoRemove = true, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
         if (script.Contains("</script", StringComparison.OrdinalIgnoreCase))
@@ -152,19 +169,75 @@ public sealed class DatastarWriter
             throw new ArgumentException("The Datastar script must not contain a closing </script tag.", nameof(script));
         }
 
-        var open = autoRemove ? "<script data-effect=\"el.remove()\">" : "<script>";
-        return PatchElementsAsync(open + script + "</script>", "body", DatastarPatchMode.Append, cancellationToken);
+        var options = new SdkExecuteScriptOptions
+        {
+            AutoRemove = autoRemove,
+        };
+        await WriteAsync(
+            token => SdkSse.ExecuteScriptAsync(response, script, options, token),
+            cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask HeartbeatAsync(CancellationToken cancellationToken = default) =>
-        new(Sse.CommentAsync("heartbeat", cancellationToken));
+    public async ValueTask HeartbeatAsync(CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (closed)
+            {
+                return;
+            }
 
-    public static string ModeName(DatastarPatchMode mode) =>
-        (uint)mode < (uint)ModeNames.Length
-            ? ModeNames[(int)mode]
-            : throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown Datastar patch mode.");
+            var writer = response.BodyWriter;
+            writer.Write(": heartbeat\n\n"u8);
+            var flushed = await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            if (flushed.IsCompleted || flushed.IsCanceled)
+            {
+                closed = true;
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
 
-    private static void AddTarget(List<string> lines, string? selector, DatastarPatchMode mode)
+    public void Dispose() => gate.Dispose();
+
+    public static string ModeName(DatastarPatchMode mode) => Consts.EnumToString(ToSdkMode(mode));
+
+    private async ValueTask WriteAsync(Func<CancellationToken, Task> write, CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (closed)
+            {
+                return;
+            }
+
+            await write(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static ElementPatchMode ToSdkMode(DatastarPatchMode mode) => mode switch
+    {
+        DatastarPatchMode.Outer => ElementPatchMode.Outer,
+        DatastarPatchMode.Inner => ElementPatchMode.Inner,
+        DatastarPatchMode.Replace => ElementPatchMode.Replace,
+        DatastarPatchMode.Prepend => ElementPatchMode.Prepend,
+        DatastarPatchMode.Append => ElementPatchMode.Append,
+        DatastarPatchMode.Before => ElementPatchMode.Before,
+        DatastarPatchMode.After => ElementPatchMode.After,
+        DatastarPatchMode.Remove => ElementPatchMode.Remove,
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown Datastar patch mode."),
+    };
+
+    private static void ValidateTarget(string? selector, DatastarPatchMode mode, string? eventId)
     {
         var name = ModeName(mode);
         if (string.IsNullOrWhiteSpace(selector) && mode is not (DatastarPatchMode.Outer or DatastarPatchMode.Replace))
@@ -172,21 +245,15 @@ public sealed class DatastarWriter
             throw new ArgumentException($"A non-empty selector is required for Datastar patch mode '{name}'.", nameof(selector));
         }
 
-        if (ContainsLineBreak(selector))
-        {
-            throw new ArgumentException("The Datastar selector must be a single line.", nameof(selector));
-        }
-
-        if (selector is { Length: > 0 })
-        {
-            lines.Add("selector " + selector);
-        }
-
-        if (mode != DatastarPatchMode.Outer)
-        {
-            lines.Add("mode " + name);
-        }
+        ValidateSingleLine(selector, nameof(selector));
+        ValidateSingleLine(eventId, nameof(eventId));
     }
 
-    private static bool ContainsLineBreak(string? value) => value is not null && value.AsSpan().IndexOfAny('\r', '\n') >= 0;
+    private static void ValidateSingleLine(string? value, string paramName)
+    {
+        if (value is not null && value.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            throw new ArgumentException($"The Datastar {paramName} must be a single line.", paramName);
+        }
+    }
 }

@@ -12,9 +12,9 @@
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
     }
-    <script type="importmap">@((MarkupString)StaticAssets.ImportMap(DashboardAssets.DatastarScript))</script>
-    <link rel="modulepreload" href="@StaticAssets[DashboardAssets.DatastarScript]" />
-    <script type="module">import "/datastar.js";</script>
+    <link rel="preconnect" href="@DashboardAssets.DatastarCdnOrigin" crossorigin="anonymous" />
+    <link rel="modulepreload" href="@DashboardAssets.DatastarCdnUrl" integrity="@DashboardAssets.DatastarCdnIntegrity" crossorigin="anonymous" />
+    <script type="module" src="@DashboardAssets.DatastarCdnUrl" integrity="@DashboardAssets.DatastarCdnIntegrity" crossorigin="anonymous"></script>
     @HeadContent
 </head>
 <body class="@BodyClass">

@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Hosting;
+using StarFederation.Datastar.FSharp;
 using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Endpoints.Datastar;
@@ -130,10 +132,14 @@ public sealed class DatastarResponse : IEndpointResponse<DatastarResponse>
         }
 
         var services = httpContext.RequestServices;
-        var handler = await prepare(httpContext, httpContext.RequestAborted).ConfigureAwait(false);
+        var stopping = services.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(httpContext.RequestAborted, stopping);
+        var cancellationToken = linked.Token;
+        var handler = await prepare(httpContext, cancellationToken).ConfigureAwait(false);
         var renderer = services.GetRequiredService<RazorFragmentRenderer>();
         var json = EndpointJson.GetSerializerOptions(services);
-        await new SseResult((client, cancellationToken) =>
-            handler(new DatastarWriter(client, renderer, json), cancellationToken).AsTask()).ExecuteAsync(httpContext).ConfigureAwait(false);
+        await ServerSentEventGenerator.StartServerEventStreamAsync(httpContext.Response, DatastarWriter.StreamHeaders, cancellationToken).ConfigureAwait(false);
+        using var writer = new DatastarWriter(httpContext.Response, renderer, json);
+        await handler(writer, cancellationToken).ConfigureAwait(false);
     }
 }

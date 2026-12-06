@@ -11,6 +11,7 @@
   <ItemGroup Label="Hosting and API">
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
     <PackageVersion Include="Scalar.AspNetCore" Version="2.18.0" />
+    <PackageVersion Include="StarFederation.Datastar" Version="1.4.0" />
   </ItemGroup>
   <ItemGroup Label="Logging">
     <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.0" />
