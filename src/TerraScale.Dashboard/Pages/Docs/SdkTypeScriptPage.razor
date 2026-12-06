@@ -103,6 +103,9 @@
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
 <CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S26" Id="sdk-typescript-code-26" />
 <p>Rows are typed with the <code>groupBy</code> fields and metric aliases. <code>search(query, options)</code> runs BM25-ranked FTS5 search through <code>POST .../search</code>; <code>where</code>, <code>include</code>, <code>select</code>, <code>includeTotal</code>, <code>limit</code> (1 to 200, default 20) and <code>offset</code> are optional.</p>
+<DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
+<p><code>collection.export(options)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and resolves to <code>SdkResult&lt;string&gt;</code> with the whole download as text. <code>format</code> is <code>'ndjson'</code> (default) or <code>'json'</code>; <code>where</code>, <code>sort</code>, <code>select</code> and <code>limit</code> (1 to 50,000, default 10,000) match <code>list()</code>. Pair it with <code>bulkInsert()</code> (1 to 250 documents, atomic) to copy data between collections or environments.</p>
+<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.Export" Id="sdk-typescript-code-export" />
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
 <CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S27" Id="sdk-typescript-code-27" />
 <p>All operations commit in one SQLite transaction or none do. A failure returns <code>ok: false</code> with the failing operation's error, such as <code>foreign_key_violation</code>.</p>

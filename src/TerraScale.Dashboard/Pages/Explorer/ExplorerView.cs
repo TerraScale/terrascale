@@ -35,6 +35,8 @@ public static class ExplorerView
     public const string LiveActiveSignal = "_explorerLiveActive";
     public const string FilterOpSignal = "_filterOp";
     public const string InsertFormId = "explorer-insert";
+    public const string ImportFormId = "explorer-import";
+    public const string ExportRoute = "/app/_/explorer/export";
     public const string PatchMode = "patch";
     public const string ReplaceMode = "replace";
 
@@ -88,6 +90,9 @@ public static class ExplorerView
             FilterOf(state, definition),
             state.Include.Count > 0 ? [.. state.Include.Select(static relation => new IncludeSpec(relation))] : null);
     }
+
+    public static CollectionExportFormat ExportFormatOf(string raw) =>
+        string.Equals(raw, "json", StringComparison.OrdinalIgnoreCase) ? CollectionExportFormat.Json : CollectionExportFormat.Ndjson;
 
     public static WorkspaceRender For(DashboardTabScope scope, ExplorerState state, TimeProvider timeProvider) =>
         (writer, error, cancellationToken) => RenderAsync(writer, scope, state, timeProvider.GetUtcNow(), null, error, cancellationToken);

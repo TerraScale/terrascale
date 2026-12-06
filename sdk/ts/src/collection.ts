@@ -66,6 +66,18 @@ export interface ListDocumentsOptions<TField extends string = string, TRelation 
   readonly where?: FilterInput<TField, TRelation>;
 }
 
+export type ExportFormat = 'ndjson' | 'json';
+
+export const EXPORT_MAX_LIMIT = 50_000;
+
+export interface ExportOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
+  readonly format?: ExportFormat;
+  readonly where?: FilterInput<TField, TRelation>;
+  readonly sort?: SortInput | readonly SortInput[];
+  readonly select?: readonly TField[];
+  readonly limit?: number;
+}
+
 export interface CreateIndexOptions extends RequestOptions {
   readonly unique?: boolean;
 }
@@ -228,6 +240,30 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
         include: joined(options?.include),
         select: joined(options?.select),
         where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
+      },
+      options,
+    });
+  }
+
+  export(options?: ExportOptions<TShape['field'], TShape['relation']>): Promise<SdkResult<string>> {
+    const format = options?.format ?? 'ndjson';
+    const limit = options?.limit;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > EXPORT_MAX_LIMIT)) {
+      return Promise.resolve(
+        fail(createSdkError('invalid', 'validation_error', `limit must be an integer between 1 and ${EXPORT_MAX_LIMIT}.`, null)),
+      );
+    }
+    const sort = toSortSpecs(options?.sort);
+    return this.#ctx.transport.text({
+      method: 'GET',
+      path: this.#path('export'),
+      accept: format === 'json' ? 'application/json' : 'application/x-ndjson',
+      query: {
+        format,
+        where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
+        sort: sort === undefined ? undefined : joined(sort.map(toSortShorthand)),
+        select: joined(options?.select),
+        limit: limit === undefined ? undefined : String(limit),
       },
       options,
     });

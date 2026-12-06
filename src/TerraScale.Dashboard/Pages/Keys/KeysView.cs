@@ -117,7 +117,10 @@ public static class KeysView
                 new SecretDetail("Prefix", created.Key.Prefix),
                 new SecretDetail("Scopes", ScopesText(created.Key)),
                 new SecretDetail("Expires", created.Key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never"),
-            ]);
+            ])
+        {
+            QuickConnectProjectId = created.Key.ProjectId,
+        };
     }
 
     public static SecretReveal OAuthReveal(string title, OAuthClientInfo client, string secret)

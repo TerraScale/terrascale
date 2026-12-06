@@ -51,6 +51,8 @@ export {
   type AggregateMetricInput,
   type CollectionContext,
   type CreateIndexOptions,
+  type ExportFormat,
+  type ExportOptions,
   type GetDocumentOptions,
   type ListDocumentsOptions,
   type SearchOptions,

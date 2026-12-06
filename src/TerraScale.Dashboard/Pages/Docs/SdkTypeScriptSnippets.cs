@@ -1,6 +1,6 @@
 namespace TerraScale.Dashboard.Pages.Docs;
 
-internal static class SdkTypeScriptSnippets
+internal static partial class SdkTypeScriptSnippets
 {
     public const string S01 = """
         npm --prefix sdk/ts ci

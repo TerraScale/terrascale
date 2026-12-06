@@ -7,6 +7,8 @@ public sealed record SecretDetail(string Label, string Value);
 
 public sealed record SecretReveal(string Title, string Message, string SecretLabel, string Secret, IReadOnlyList<SecretDetail> Details)
 {
+    public string? QuickConnectProjectId { get; init; }
+
     public const string ElementId = "ts-secret-reveal";
 
     public ValueTask PatchAsync(DatastarWriter writer, CancellationToken cancellationToken)

@@ -134,5 +134,17 @@ public sealed record ExplorerState(
             ("db", Database),
             ("col", Collection));
 
+    public string ExportUrl(string projectId, string format) =>
+        WorkspaceExpressions.WithQuery(
+            ExplorerView.ExportRoute,
+            (DashboardTabScopes.ProjectQuery, projectId),
+            ("db", Database),
+            ("col", Collection),
+            ("sort", Sort),
+            ("field", FilterField),
+            ("op", FilterField.Length > 0 ? FilterOp : null),
+            ("value", FilterField.Length > 0 ? FilterValue : null),
+            (ExplorerExportEndpoint.FormatQuery, format));
+
     public string PageAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).PageUrl(projectId);
 }

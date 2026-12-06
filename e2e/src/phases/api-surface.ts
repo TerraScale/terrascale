@@ -87,6 +87,13 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     }
     obj(obj(paths["/databases/{database}/collections/{collection}/count"], "count path")["get"], "GET count");
     obj(obj(paths["/databases/{database}/collections/{collection}/bulk/insert"], "bulk insert path")["post"], "POST bulk/insert");
+    const exportGet = obj(obj(paths["/databases/{database}/collections/{collection}/export"], "export path")["get"], "GET export");
+    const exportParams = paramNames(exportGet, "GET export");
+    for (const name of ["format", "where", "sort", "select", "limit"]) {
+      ok(exportParams.includes(name), `GET export must document ?${name} (got ${exportParams.join(",")})`);
+    }
+    const exportMedia = Object.keys(obj(obj(obj(exportGet["responses"], "GET export responses")["200"], "GET export 200")["content"], "GET export 200 content"));
+    ok(exportMedia.includes("application/x-ndjson") && exportMedia.includes("application/json"), `GET export 200 must document NDJSON and JSON (got ${exportMedia.join(",")})`);
     const live = obj(paths["/databases/{database}/live"], "live path");
     obj(obj(live["post"], "POST live")["requestBody"], "POST live requestBody");
     const liveParams = paramNames(live["get"], "GET live");
@@ -179,6 +186,33 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     });
   });
 
+  await step("streaming export: NDJSON and JSON attachments honor where, sort and format validation", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const exportPath = `/databases/${db}/collections/${col}/export`;
+    const where = encodeURIComponent(JSON.stringify({ status: "open" }));
+    const [ndjson, json, invalid] = await Promise.all([
+      http.get(`${exportPath}?format=ndjson&sort=id`, { token }),
+      http.get(`${exportPath}?format=json&sort=-id&where=${where}&select=sku`, { token }),
+      http.get(`${exportPath}?format=csv`, { token }),
+    ]);
+    expectStatus(ndjson, 200, "GET export ndjson");
+    ok((ndjson.headers.get("content-type") ?? "").startsWith("application/x-ndjson"), `ndjson content-type (got ${ndjson.headers.get("content-type")})`);
+    ok(/^attachment; filename="?items\.ndjson"?/.test(ndjson.headers.get("content-disposition") ?? ""), `ndjson disposition (got ${ndjson.headers.get("content-disposition")})`);
+    equal(ndjson.headers.get("cache-control"), "no-store", "export cache-control");
+    equal(ndjson.headers.get("x-content-type-options"), "nosniff", "export nosniff");
+    const rows = ndjson.text.split("\n").filter((line) => line.length > 0).map((line, i) => obj(JSON.parse(line), `ndjson[${i}]`));
+    equal(rows.map((row) => row["id"]), ["i1", "i2", "i3"], "ndjson ids in sort order");
+    ok(ndjson.text.endsWith("\n"), "ndjson must end every document with a newline");
+    expectStatus(json, 200, "GET export json");
+    ok((json.headers.get("content-type") ?? "").startsWith("application/json"), "json content-type");
+    ok(/^attachment; filename="?items\.json"?/.test(json.headers.get("content-disposition") ?? ""), `json disposition (got ${json.headers.get("content-disposition")})`);
+    const items = arr(json.body, "json export").map((item, i) => obj(item, `json[${i}]`));
+    equal(items.map((item) => item["id"]), ["i2", "i1"], "json export honors where status=open and -id sort");
+    equal(Object.keys(obj(at(items, 0, "json[0]")["data"], "json[0].data")), ["sku"], "json export honors select");
+    equal(expectJson(invalid, 400, "GET export format=csv")["code"], "validation_error", "invalid format code");
+  });
+
   await step("optimistic concurrency: stale expectedUpdatedAt / If-Match is 412, matching version writes", async () => {
     ok(tenant !== undefined, "tenant from previous step");
     const token = tenant.key;
@@ -245,6 +279,16 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     } finally {
       live.close();
     }
+    const [download, keysTab] = await Promise.all([
+      http.get(`/app/_/explorer/export?${query}&field=status&op=eq&value=open&format=ndjson`, { headers: { cookie } }),
+      http.get(`/app/_/tabs/keys?projectId=${projectId}`, { headers: { cookie } }),
+    ]);
+    expectStatus(download, 200, "GET /app/_/explorer/export");
+    ok((download.headers.get("content-disposition") ?? "").startsWith("attachment"), `explorer export must be an attachment (got ${download.headers.get("content-disposition")})`);
+    equal(download.text.split("\n").filter((line) => line.length > 0).length, 2, "explorer export honors the explorer filter");
+    expectStatus(keysTab, 200, "GET /app/_/tabs/keys");
+    ok(keysTab.text.includes(`data-quick-connect="${projectId}"`), "keys tab must render Quick Connect for the active project");
+    ok(keysTab.text.includes(`/projects/${projectId}/databases`) && keysTab.text.includes("YOUR_API_KEY"), "Quick Connect snippets must be prefilled with the project id and key placeholder");
     const update = `/app/_/explorer/update?projectId=${projectId}`;
     const fields = { db, col, id: "i1", mode: "patch" };
     const headers = { cookie, origin: http.baseUrl };
@@ -257,5 +301,12 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(saved, 200, "explorer matching save");
     ok(saved.text.includes("Document updated"), "explorer matching save must succeed");
     equal(obj(expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1 after save")["data"], "i1.data")["status"], "saved", "explorer save applied once");
+    const imported = await http.form(`/app/_/explorer/import?projectId=${projectId}`, { db, col, documents: '{"id":"n1","sku":"N1","status":"open"}\n{"id":"n2","sku":"N2","status":"open"}' }, { headers });
+    expectStatus(imported, 200, "explorer NDJSON import");
+    ok(imported.text.includes("Documents imported") && imported.text.includes("selector #ts-tab"), "explorer import must toast and re-render the tab");
+    const rejected = await http.form(`/app/_/explorer/import?projectId=${projectId}`, { db, col, documents: '[{"id":"n3","sku":"N3"},{"id":"n4","sku":"A"}]' }, { headers });
+    ok(rejected.text.includes("Already exists") && /unique/i.test(rejected.text) && !rejected.text.includes("Documents imported"), "explorer import must surface the exact atomic failure");
+    expectStatus(await http.get(`${docs}/n3`, { token: key }), 404, "failed import rolled back atomically");
+    equal(expectJson(await http.get(`/databases/${db}/collections/${col}/count`, { token: key }), 200, "count after import")["count"], 5, "explorer import inserted two documents");
   });
 }

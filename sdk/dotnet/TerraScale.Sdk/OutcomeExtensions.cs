@@ -354,6 +354,41 @@ public static class OutcomeExtensions
         }
     }
 
+    extension(BulkInsertOutcome outcome)
+    {
+        public bool IsSuccess => outcome.Failure is null;
+
+        public ApiFailure? Failure => outcome switch
+        {
+            BulkInsertResponse => null,
+            ApiFailure failure => failure,
+        };
+
+        public bool TryGet([NotNullWhen(true)] out BulkInsertResponse? value, out ApiFailure failure)
+        {
+            if (outcome is BulkInsertResponse success)
+            {
+                value = success;
+                failure = default;
+                return true;
+            }
+            value = default;
+            failure = outcome.Failure.GetValueOrDefault();
+            return false;
+        }
+
+        public TResult Match<TResult>(Func<BulkInsertResponse, TResult> onSuccess, Func<ApiFailure, TResult> onFailure)
+        {
+            ArgumentNullException.ThrowIfNull(onSuccess);
+            ArgumentNullException.ThrowIfNull(onFailure);
+            return outcome switch
+            {
+                BulkInsertResponse success => onSuccess(success),
+                ApiFailure failure => onFailure(failure),
+            };
+        }
+    }
+
     extension(CountDocumentsOutcome outcome)
     {
         public bool IsSuccess => outcome.Failure is null;

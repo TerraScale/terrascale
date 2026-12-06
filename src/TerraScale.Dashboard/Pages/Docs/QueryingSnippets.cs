@@ -312,4 +312,26 @@ internal static class QueryingSnippets
           ]
         }
         """;
+
+    public const string S31 = """
+        curl -s -G "$TS_URL/databases/main/collections/posts/export" \
+          -H "Authorization: Bearer $TS_KEY" \
+          --data-urlencode 'format=ndjson' \
+          --data-urlencode 'where={"published":true}' \
+          --data-urlencode 'sort=-createdAt' \
+          --data-urlencode 'select=title,views' \
+          --data-urlencode 'limit=20000' \
+          -o posts.ndjson
+        """;
+
+    public const string S32 = """
+        HTTP/1.1 200 OK
+        Content-Type: application/x-ndjson; charset=utf-8
+        Content-Disposition: attachment; filename=posts.ndjson
+        Cache-Control: no-store
+        X-Content-Type-Options: nosniff
+
+        {"id":"01JFA...","createdAt":"...","updatedAt":"...","data":{"title":"First","views":12}}
+        {"id":"01JFB...","createdAt":"...","updatedAt":"...","data":{"title":"Second","views":7}}
+        """;
 }

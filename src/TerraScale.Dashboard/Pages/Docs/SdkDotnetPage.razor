@@ -143,6 +143,11 @@
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
 <CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S36" Id="sdk-dotnet-code-36" />
 <p><code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code> take <code>(field, alias)</code>. <code>SearchAsync</code> runs BM25-ranked FTS5 search and returns a <code>TypedQueryPage&lt;T&gt;</code>.</p>
+<DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
+<p><code>ExportStreamAsync(CollectionExportOptions?)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns <code>ExportCollectionOutcome</code>: a <code>DownloadedExport</code> or an <code>ApiFailure</code>. The download is a live response stream, like <code>DownloadedObject</code>, so dispose it when you are done. <code>ReadDocumentsAsync()</code> yields <code>StoredDocument</code> values one at a time from NDJSON lines or a JSON array through the source-generated wire context, with no reflection, so it is safe under Native AOT and trimming. <code>ReadAllTextAsync()</code> and <code>Content</code> give you the raw bytes to save to disk.</p>
+<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.Export" Id="sdk-dotnet-code-export" />
+<p><code>BulkInsertAsync</code> takes 1 to 250 <code>JsonObject</code> or <code>JsonElement</code> documents and inserts them in one transaction through <code>POST .../bulk/insert</code>, returning <code>BulkInsertOutcome</code>.</p>
+<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.Import" Id="sdk-dotnet-code-import" />
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
 <CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S37" Id="sdk-dotnet-code-37" />
 <p>All operations commit in one SQLite transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>, such as <code>.Create("posts", new Post("Welcome", adaId), id: "welcome")</code>; without one the server generates the id.</p>

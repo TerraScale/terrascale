@@ -1,3 +1,4 @@
+@using TerraScale.Dashboard.Pages.Keys
 <div class="stack-lg" data-tab="projects" id="projects-tab">
     <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Every project owns its databases, files, keys and billing. Switch context or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
     <ErrorBanner Error="@Model.Error" Id="projects-error" />
@@ -40,6 +41,15 @@
             }
         </section>
     </div>
+    @if (Model.Active is { } connect)
+    {
+        <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
+            <div class="row">
+                <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
+                <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
+            </div>
+        </QuickConnectPanel>
+    }
     @if (Filterable)
     {
         <TableFilter Signal="_projectsFilter" TableId="projects-table" Placeholder="Filter projects by name or id…" Label="Filter projects" />

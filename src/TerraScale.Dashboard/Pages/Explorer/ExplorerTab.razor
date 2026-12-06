@@ -101,6 +101,7 @@
                 <div><SubmitButton Busy="@InsertBusy" Class="btn btn-primary btn-sm">Insert</SubmitButton></div>
             </form>
         </div>
+        <ExplorerTransferPanel Model="@Model" />
         @if (Model.IsLive)
         {
             <div class="row-between explorer-live-bar" id="explorer-live-query" data-signals="@LiveSignals" data-signals:_explorer-live-status__ifmissing="'Connecting to LiveQuery…'" data-indicator="@ExplorerView.LiveActiveSignal" data-init="@LiveInit">

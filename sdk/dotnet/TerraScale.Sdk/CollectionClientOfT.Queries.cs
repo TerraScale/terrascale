@@ -17,6 +17,11 @@ public sealed partial class CollectionClient<T>
             static page => page,
             cancellationToken);
 
+    public Task<ExportCollectionOutcome> ExportStreamAsync(
+        CollectionExportOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        Untyped.ExportStreamAsync(options, cancellationToken);
+
     public Task<CountDocumentsOutcome> CountAsync(FilterNode? where = null, CancellationToken cancellationToken = default) =>
         Untyped.CountAsync(where, cancellationToken);
 

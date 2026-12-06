@@ -162,6 +162,8 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(BulkUpdateRequest))]
 [JsonSerializable(typeof(BulkDeleteRequest))]
 [JsonSerializable(typeof(BulkWriteResponse))]
+[JsonSerializable(typeof(BulkInsertRequest))]
+[JsonSerializable(typeof(BulkInsertResponse))]
 [JsonSerializable(typeof(HydrateDatabaseResponse))]
 [JsonSerializable(typeof(CollectionMode))]
 [JsonSerializable(typeof(FieldType))]

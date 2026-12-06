@@ -76,6 +76,8 @@
         </DataTable>
     </section>
 
+    <QuickConnectPanel ProjectId="@Model.ProjectId" />
+
     <section class="card stack" id="keys-oauth">
         <SectionHeader Title="OAuth applications" Kicker="Sign in with TerraScale" Subtitle="Clients live in the TerraScale auth store and work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
         <form class="stack" id="@KeysView.OAuthFormId" method="post" action="@Model.CreateOAuthUrl" data-indicator="@Model.Busy("create-oauth")" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateOAuthUrl)">

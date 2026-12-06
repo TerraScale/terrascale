@@ -176,6 +176,20 @@ export class Transport {
     return parseJson<T>(text.data, response.status);
   }
 
+  async text(spec: CallSpec): Promise<SdkResult<string>> {
+    const opened = await this.#open(spec, spec.accept ?? ANY_MEDIA_TYPE);
+    if (!opened.ok) {
+      return opened;
+    }
+    const { response, classify, release } = opened.data;
+    const text = await readText(response, classify);
+    release();
+    if (!text.ok) {
+      return text;
+    }
+    return response.ok ? text : fail(httpError(response, text.data));
+  }
+
   async stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> {
     const opened = await this.#open(spec, spec.accept ?? ANY_MEDIA_TYPE);
     if (!opened.ok) {

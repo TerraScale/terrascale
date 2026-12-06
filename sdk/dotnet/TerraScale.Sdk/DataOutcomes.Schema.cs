@@ -29,3 +29,13 @@ public readonly union SubscribeChangesOutcome(ChangeSubscription, ApiFailure) : 
 {
     static SubscribeChangesOutcome ISdkOutcome<SubscribeChangesOutcome>.FromFailure(ApiFailure failure) => failure;
 }
+
+public readonly union BulkInsertOutcome(BulkInsertResponse, ApiFailure) : ISdkOutcome<BulkInsertOutcome>
+{
+    static BulkInsertOutcome ISdkOutcome<BulkInsertOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union ExportCollectionOutcome(DownloadedExport, ApiFailure) : ISdkOutcome<ExportCollectionOutcome>
+{
+    static ExportCollectionOutcome ISdkOutcome<ExportCollectionOutcome>.FromFailure(ApiFailure failure) => failure;
+}
