@@ -42,6 +42,12 @@ These rules are locked. Every change must satisfy all of them before it is commi
 - **Never write `.md` files:** Agents and AI must never create, edit, or modify any `.md` file (including `README.md`, notes, plans, summaries, or handoff docs). The only exception is the static public docs website (`sites/docs/`). Answer in chat instead.
 - **Heavily critical E2E tests only — minimal count and time:** Keep only the heavily critical end-to-end tests against real running services in `e2e/`. Never add unit, integration, contract, browser/Chromium, or exhaustive hardening test suites, mocks, or in-memory fakes. Keep test count and runtime strictly minimal (seconds, not minutes).
 
+## Shipping directly to `main` (no PRs)
+
+- **Never use pull requests.** Commit and push directly to `main` (fast-forward only; never force-push or delete `main`). Zero AI attribution in commits or code.
+- **Production-ready before every push:** Every push to `main` builds and deploys directly to production. Never push half-finished, speculative, or unverified work — all builds (`Release -warnaserror`), policy checks, and critical E2E checks (`bash scripts/verify.sh --e2e`) must pass locally before pushing, with root-cause fixes only (no workarounds, no broken edges, no dead code).
+- **Immediate recovery:** If a push breaks CD or production, fix forward or push a clean `git revert` directly to `main` immediately.
+
 ## Verification
 
 1. `dotnet build TerraScale.slnx -c Release -warnaserror`

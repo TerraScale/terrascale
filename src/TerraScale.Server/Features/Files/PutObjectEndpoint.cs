@@ -26,6 +26,7 @@ public sealed class PutObjectEndpoint(
     public override void Configure()
     {
         Put("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
+        Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Produces<ObjectInfo>(StatusCodes.Status200OK);

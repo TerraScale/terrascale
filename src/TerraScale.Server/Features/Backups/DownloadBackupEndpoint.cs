@@ -20,6 +20,7 @@ public sealed class DownloadBackupEndpoint(DatabaseAccess access, BackupService?
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/backups/{backupId}/download");
+        Alias("/databases/{database}/backups/{backupId}/download");
         AuthenticateInHandler();
         Tags("Backups");
     }

@@ -10,6 +10,7 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/relations");
+        Alias("/databases/{database}/collections/{collection}/relations");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);

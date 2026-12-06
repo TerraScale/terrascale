@@ -10,6 +10,7 @@ public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine eng
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/fields");
+        Alias("/databases/{database}/collections/{collection}/fields");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);

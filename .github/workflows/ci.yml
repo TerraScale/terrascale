@@ -1,13 +1,12 @@
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
 
 concurrency:
-  group: terrascale-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: terrascale-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

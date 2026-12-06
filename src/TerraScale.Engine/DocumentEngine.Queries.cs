@@ -16,6 +16,7 @@ public sealed partial class DocumentEngine
         string collectionName,
         string id,
         IReadOnlyList<IncludeSpec>? include = null,
+        IReadOnlyList<string>? select = null,
         CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDocumentId(id))
@@ -25,6 +26,10 @@ public sealed partial class DocumentEngine
         if (string.IsNullOrWhiteSpace(collectionName))
         {
             return new EngineValidationFailure("Collection name is required.");
+        }
+        if (ValidateSelect(select) is { } selectError)
+        {
+            return new EngineValidationFailure(selectError);
         }
         if (ValidateIncludes(include) is { } includeError)
         {
@@ -36,7 +41,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<GetDocumentOutcome>(
                 conn,
-                scope => LoadAndGetDocumentAsync(scope, collectionName, id, include, cancellationToken),
+                scope => LoadAndGetDocumentAsync(scope, collectionName, id, include, select, cancellationToken),
                 static detail => new StorageFailure(detail),
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new DocumentNotFound(collectionName, id),
@@ -121,6 +126,14 @@ public sealed partial class DocumentEngine
         {
             return new EngineValidationFailure("Collection name is required.");
         }
+        if (ValidateSelect(request.Select) is { } selectError)
+        {
+            return new EngineValidationFailure(selectError);
+        }
+        if (ValidateIncludes(request.Include) is { } includeError)
+        {
+            return new EngineValidationFailure(includeError);
+        }
 
         var ftsQuery = BuildSafeFtsQuery(request.Query);
         if (ftsQuery.Tokens > QueryLimits.MaxSearchTokens)
@@ -136,7 +149,7 @@ public sealed partial class DocumentEngine
                 scope => LoadAndSearchAsync(scope, collectionName, request, ftsQuery.Expression, cancellationToken),
                 static detail => new StorageFailure(detail),
                 cancellationToken).ConfigureAwait(false),
-            DatabaseAbsent => new QueryResponse([], 0, request.Limit, request.Offset),
+            DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -164,22 +177,28 @@ public sealed partial class DocumentEngine
         {
             return "Cursor and offset cannot be combined.";
         }
-        if (request.Select is { } select)
+        return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
+    }
+
+    private static string? ValidateSelect(IReadOnlyList<string>? select)
+    {
+        if (select is null)
         {
-            if (select.Count > MaxSelectFields)
+            return null;
+        }
+        if (select.Count > MaxSelectFields)
+        {
+            return $"Select accepts at most {MaxSelectFields} fields.";
+        }
+        for (var i = 0; i < select.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(select[i]))
             {
-                return $"Select accepts at most {MaxSelectFields} fields.";
-            }
-            for (var i = 0; i < select.Count; i++)
-            {
-                if (string.IsNullOrWhiteSpace(select[i]))
-                {
-                    return $"Select entry {i} must name a field.";
-                }
+                return $"Select entry {i} must name a field.";
             }
         }
 
-        return ValidateIncludes(request.Include);
+        return null;
     }
 
     private static async ValueTask<GetDocumentOutcome> LoadAndGetDocumentAsync(
@@ -187,15 +206,31 @@ public sealed partial class DocumentEngine
         string collectionName,
         string id,
         IReadOnlyList<IncludeSpec>? include,
+        IReadOnlyList<string>? select,
         CancellationToken cancellationToken)
     {
         var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
-            Dictionary<string, CollectionDefinition> schemas => await ExecuteGetDocumentAsync(scope, collectionName, id, include, schemas, cancellationToken).ConfigureAwait(false),
+            Dictionary<string, CollectionDefinition> schemas => ProjectSingle(
+                await ExecuteGetDocumentAsync(scope, collectionName, id, include, schemas, cancellationToken).ConfigureAwait(false),
+                select,
+                include),
         };
     }
+
+    private static GetDocumentOutcome ProjectSingle(
+        GetDocumentOutcome outcome,
+        IReadOnlyList<string>? select,
+        IReadOnlyList<IncludeSpec>? include) => outcome switch
+    {
+        StoredDocument doc => ProjectSelect([doc], select, include)[0],
+        CollectionNotFound nf => nf,
+        DocumentNotFound dnf => dnf,
+        EngineValidationFailure v => v,
+        StorageFailure f => f,
+    };
 
     private static async ValueTask<GetDocumentOutcome> ExecuteGetDocumentAsync(
         ReadScope scope,

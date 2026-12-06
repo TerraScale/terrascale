@@ -22,6 +22,7 @@ public sealed class GetDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}");
+        Alias("/databases/{database}");
         AuthenticateInHandler();
         Tags("Databases");
         Produces<DatabaseDetailsResponse>(StatusCodes.Status200OK);

@@ -9,6 +9,7 @@ namespace TerraScale.Endpoints;
 public sealed class EndpointDefinition
 {
     private readonly List<string> methods = [];
+    private readonly List<string> aliases = [];
     private readonly List<string> tags = [];
     private readonly List<object> metadata = [];
     private readonly List<(Type? Type, int StatusCode, string? ContentType)> responses = [];
@@ -19,6 +20,8 @@ public sealed class EndpointDefinition
     public string Route { get; private set; } = "/";
 
     public IReadOnlyList<string> Methods => methods;
+
+    public IReadOnlyList<string> AliasRoutes => aliases;
 
     public string? Name { get; private set; }
 
@@ -69,6 +72,34 @@ public sealed class EndpointDefinition
 
         Route = route;
         routeConfigured = true;
+        return this;
+    }
+
+    public EndpointDefinition Alias(string route)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(route);
+        if (!route.StartsWith('/'))
+        {
+            throw new ArgumentException("An endpoint alias route must start with '/'.", nameof(route));
+        }
+
+        if ((routeConfigured && SameRoute(route, Route)) || aliases.Exists(existing => SameRoute(existing, route)))
+        {
+            throw new ArgumentException($"The endpoint alias route '{route}' duplicates the primary route or another alias.", nameof(route));
+        }
+
+        aliases.Add(route);
+        return this;
+    }
+
+    public EndpointDefinition Aliases(params string[] routes)
+    {
+        ArgumentNullException.ThrowIfNull(routes);
+        foreach (var route in routes)
+        {
+            Alias(route);
+        }
+
         return this;
     }
 
@@ -218,7 +249,15 @@ public sealed class EndpointDefinition
             throw new InvalidOperationException(
                 $"Endpoint {string.Join(',', methods)} {Route} must declare AllowAnonymous(), RequireAuthorization(...) or AuthenticateInHandler().");
         }
+
+        if (aliases.Exists(alias => SameRoute(alias, Route)))
+        {
+            throw new InvalidOperationException($"Endpoint {string.Join(',', methods)} {Route} declares an alias identical to its primary route.");
+        }
     }
+
+    private static bool SameRoute(string left, string right) =>
+        string.Equals(left.TrimEnd('/'), right.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
     internal RouteHandlerBuilder Map(
         IEndpointRouteBuilder routes,
@@ -233,12 +272,20 @@ public sealed class EndpointDefinition
         EnsureMappable();
 
         var pattern = RoutePatternFactory.Parse(Route);
-        var builder = new RouteHandlerBuilder([routes.MapMethods(Route, methods, handler)]);
-        builder.WithMetadata(signature);
+        var primary = routes.MapMethods(Route, methods, handler);
         if (Name is not null)
         {
-            builder.WithName(Name);
+            primary.WithName(Name);
         }
+
+        var mapped = new List<IEndpointConventionBuilder>(1 + aliases.Count) { primary };
+        foreach (var alias in aliases)
+        {
+            mapped.Add(routes.MapMethods(alias, methods, handler));
+        }
+
+        var builder = new RouteHandlerBuilder(mapped);
+        builder.WithMetadata(signature);
 
         if (Summary is not null)
         {

@@ -10,6 +10,7 @@ public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}/collections/{collection}/relations/{relation}");
+        Alias("/databases/{database}/collections/{collection}/relations/{relation}");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);

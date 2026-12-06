@@ -12,6 +12,7 @@ public sealed class DeleteDatabaseEndpoint(
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}");
+        Alias("/databases/{database}");
         AuthenticateInHandler();
         Tags("Databases");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
@@ -26,7 +27,7 @@ public sealed class DeleteDatabaseEndpoint(
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await DeleteAsync(projectId, database, cancellationToken),
+            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project.Id, database, cancellationToken),
         };
     }
 

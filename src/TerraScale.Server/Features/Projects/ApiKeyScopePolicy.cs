@@ -88,10 +88,8 @@ public static class ApiKeyScopePolicy
     {
         ArgumentNullException.ThrowIfNull(request);
         var method = request.Method;
-        var segments = (request.Path.Value ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var section = segments.Length > 2 && string.Equals(segments[0], "projects", StringComparison.OrdinalIgnoreCase)
-            ? segments[2].ToLowerInvariant()
-            : string.Empty;
+        var segments = ResourceSegments(request.Path.Value);
+        var section = segments.Length > 0 ? segments[0].ToLowerInvariant() : string.Empty;
 
         if (section is "webhooks" or "keys" or "oauth" || IsBackupRoute(segments))
         {
@@ -111,38 +109,56 @@ public static class ApiKeyScopePolicy
         };
     }
 
+    public static string[] ResourceSegments(string? path)
+    {
+        var segments = (path ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length > 0 && Is(segments[0], "projects"))
+        {
+            return segments.Length > 2 ? segments[2..] : [];
+        }
+
+        return segments.Length > 0 && (Is(segments[0], "databases") || Is(segments[0], "buckets")) ? segments : [];
+    }
+
     private static ApiKeyScopes DatabaseWriteScope(string[] segments)
     {
-        if (segments.Length == 5 && string.Equals(segments[4], "transactions", StringComparison.OrdinalIgnoreCase))
+        if (segments.Length == 3 && Is(segments[2], "transactions"))
         {
             return ApiKeyScopes.Write;
         }
 
-        if (segments.Length < 7 || !string.Equals(segments[4], "collections", StringComparison.OrdinalIgnoreCase))
+        if (segments.Length < 5 || !Is(segments[2], "collections"))
         {
             return ApiKeyScopes.Admin;
         }
 
-        var action = segments[6];
-        if (segments.Length == 7 && ReadOnlyCollectionActions.Contains(action, StringComparer.OrdinalIgnoreCase))
+        var action = segments[4];
+        if (segments.Length == 5 && ReadOnlyCollectionActions.Contains(action, StringComparer.OrdinalIgnoreCase))
         {
             return ApiKeyScopes.Read;
         }
 
-        return string.Equals(action, "documents", StringComparison.OrdinalIgnoreCase) && segments.Length <= 8
+        if (segments.Length == 6 && Is(action, "bulk") && (Is(segments[5], "update") || Is(segments[5], "delete")))
+        {
+            return ApiKeyScopes.Write;
+        }
+
+        return Is(action, "documents") && segments.Length <= 6
             ? ApiKeyScopes.Write
             : ApiKeyScopes.Admin;
     }
 
     private static ApiKeyScopes BucketWriteScope(string[] segments) =>
-        segments.Length >= 6 && string.Equals(segments[4], "objects", StringComparison.OrdinalIgnoreCase)
+        segments.Length >= 4 && Is(segments[2], "objects")
             ? ApiKeyScopes.Write
             : ApiKeyScopes.Admin;
 
     private static bool IsBackupRoute(string[] segments) =>
-        segments.Length >= 5
-        && string.Equals(segments[2], "databases", StringComparison.OrdinalIgnoreCase)
-        && string.Equals(segments[4], "backups", StringComparison.OrdinalIgnoreCase);
+        segments.Length >= 3
+        && Is(segments[0], "databases")
+        && Is(segments[2], "backups");
+
+    private static bool Is(string segment, string expected) => string.Equals(segment, expected, StringComparison.OrdinalIgnoreCase);
 
     private static ApiKeyScopes FromName(string? name) => name?.Trim().ToLowerInvariant() switch
     {

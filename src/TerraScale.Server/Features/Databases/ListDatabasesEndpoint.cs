@@ -8,6 +8,7 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
     public override void Configure()
     {
         Get("/projects/{projectId}/databases");
+        Alias("/databases");
         AuthenticateInHandler();
         Tags("Databases");
         Produces<DatabaseListResponse>(StatusCodes.Status200OK);
@@ -20,7 +21,7 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ListAsync(projectId, cancellationToken),
+            AuthorizedProjectAccess granted => await ListAsync(granted.Project.Id, cancellationToken),
         };
     }
 

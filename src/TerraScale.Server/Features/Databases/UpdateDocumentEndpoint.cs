@@ -11,6 +11,7 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override void Configure()
     {
         Patch("/projects/{projectId}/databases/{database}/collections/{collection}/documents/{id}");
+        Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<StoredDocument>(StatusCodes.Status200OK);

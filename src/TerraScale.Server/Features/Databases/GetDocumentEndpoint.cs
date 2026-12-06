@@ -10,6 +10,7 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/collections/{collection}/documents/{id}");
+        Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<StoredDocument>(StatusCodes.Status200OK);
@@ -19,19 +20,15 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
         var id = DatabaseAccess.RouteValue(HttpContext, "id");
-        var includeParam = HttpContext.Request.Query["include"].ToString();
-        IReadOnlyList<IncludeSpec>? includes = null;
-        if (includeParam.Length > 0)
-        {
-            var names = includeParam.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            includes = names.Select(static n => new IncludeSpec(n)).ToArray();
-        }
-
         var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await GetAsync(db.EngineKey, collection, id, includes, cancellationToken),
+            AuthorizedDatabase db => DocumentQueryStringParser.ParseRead(HttpContext.Request.Query) switch
+            {
+                DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+                DocumentReadOptions options => await GetAsync(db.EngineKey, collection, id, options, cancellationToken),
+            },
         };
     }
 
@@ -39,10 +36,10 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         string dbKey,
         string collection,
         string id,
-        IReadOnlyList<IncludeSpec>? includes,
+        DocumentReadOptions options,
         CancellationToken cancellationToken)
     {
-        var res = await engine.GetDocumentAsync(dbKey, collection, id, includes, cancellationToken);
+        var res = await engine.GetDocumentAsync(dbKey, collection, id, options.Include, options.Select, cancellationToken);
         return res switch
         {
             StoredDocument doc => Results.Json(doc, ServerJson.Options),

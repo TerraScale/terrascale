@@ -11,6 +11,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override void Configure()
     {
         Put("/projects/{projectId}/databases/{database}/collections/{collection}/documents/{id}");
+        Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<StoredDocument>(StatusCodes.Status200OK);

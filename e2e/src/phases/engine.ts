@@ -115,6 +115,29 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(toItems(search, "posts search").map((d) => d.id), ["p1"], "FTS5 search hit");
   });
 
+  await step("shorthand query, GET /documents, filtered search and project-inferred short routes", async () => {
+    const dbName = base.split("/").at(-1) ?? "";
+    const short = `/databases/${dbName}`;
+    const shortList = expectJson(
+      await http.get(`${short}/collections/posts/documents?where=${encodeURIComponent(JSON.stringify({ views: { gte: 100 } }))}&sort=-views&include=author&select=title,views`, { token }),
+      200,
+      "GET short /documents",
+    );
+    const shortItems = toItems(shortList, "short list");
+    equal(shortItems.map((d) => d.id), ["p1"], "short GET /documents filter+sort");
+    equal(field(shortItems[0]?.data, "author.email", "short include"), "alice@example.com", "short GET include");
+    equal(Object.keys(shortItems[0]?.data ?? {}).sort(), ["author", "title", "views"], "short GET select");
+    const shortSearch = expectJson(
+      await http.get(`${short}/collections/posts/search?q=Scaling&where=${encodeURIComponent(JSON.stringify({ views: { gte: 100 } }))}&include=author&includeTotal=false`, { token }),
+      200,
+      "GET short /search",
+    );
+    equal(toItems(shortSearch, "short search").map((d) => d.id), ["p1"], "GET filtered search hit");
+    equal(shortSearch["total"], -1, "search includeTotal=false");
+    const nullCheck = expectJson(await post("/collections/notes/query", { where: { op: "Eq", field: "missing_field", value: null } }), 200, "canonical Eq null");
+    equal(toItems(nullCheck, "canonical Eq null").length, 2, "canonical Eq null matches IS NULL");
+  });
+
   await step("ACID transaction commits atomically and rolls back on FK failure", async () => {
     expectJson(
       await post("/transactions", {

@@ -9,6 +9,7 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/bulk/update");
+        Alias("/databases/{database}/collections/{collection}/bulk/update");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);

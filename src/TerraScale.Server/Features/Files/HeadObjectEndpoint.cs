@@ -10,6 +10,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, SystemStore systemStore
     {
         Verbs(HttpMethods.Head);
         Route("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
+        Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Produces(StatusCodes.Status200OK);
@@ -26,9 +27,9 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, SystemStore systemStore
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ObjectLookup.ResolveAsync(
+            AuthorizedProjectAccess granted => await ObjectLookup.ResolveAsync(
                 systemStore,
-                projectId,
+                granted.Project.Id,
                 bucketName,
                 key,
                 (_, meta) => ValueTask.FromResult(Describe(meta)),

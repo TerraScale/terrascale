@@ -85,8 +85,19 @@ public static class RequestBodyLimits
     private static bool IsObjectPath(string path)
     {
         var segments = path.Split('/', 6, StringSplitOptions.None);
+        if (segments.Length < 4 || segments[0].Length != 0)
+        {
+            return false;
+        }
+
+        if (string.Equals(segments[1], "buckets", StringComparison.OrdinalIgnoreCase))
+        {
+            var shortSegments = path.Split('/', 4, StringSplitOptions.None);
+            return shortSegments[2].Length > 0
+                && shortSegments[3].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
+        }
+
         return segments.Length == 6
-            && segments[0].Length == 0
             && string.Equals(segments[1], "projects", StringComparison.OrdinalIgnoreCase)
             && segments[2].Length > 0
             && string.Equals(segments[3], "buckets", StringComparison.OrdinalIgnoreCase)

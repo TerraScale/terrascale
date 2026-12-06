@@ -41,6 +41,7 @@ public sealed class CollectionEventsEndpoint(
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/collections/{collection}/events");
+        Alias("/databases/{database}/collections/{collection}/events");
         AuthenticateInHandler();
         Tags("Realtime");
         ProducesSse();
@@ -132,6 +133,7 @@ public sealed class CollectionEventsEndpoint(
 
     private async ValueTask<bool> ReauthorizeAsync(HttpContext context, CancellationToken cancellationToken)
     {
+        RequestAuth.InvalidateCallerCache(context);
         var access = await dbAccess.AuthorizeAsync(context, cancellationToken);
         return access switch
         {

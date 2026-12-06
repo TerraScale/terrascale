@@ -10,6 +10,7 @@ public static class BillingRegistration
         {
             var guard = new RequestQuotaGuard(
                 app.Services.GetRequiredService<BillingStore>(),
+                app.Services.GetRequiredService<RequestAuth>(),
                 app.Services.GetRequiredService<ILoggerFactory>().CreateLogger<RequestQuotaGuard>());
             app.Use((context, next) => guard.InvokeAsync(context, next));
             return app;
@@ -17,7 +18,7 @@ public static class BillingRegistration
     }
 }
 
-public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<RequestQuotaGuard> logger)
+public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth auth, ILogger<RequestQuotaGuard> logger)
 {
     private const string ProjectsPrefix = "/projects/";
     private const int MaxProjectIdLength = 64;
@@ -26,7 +27,9 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
-        if (MeteredProjectId(context.Request) is not { } projectId)
+        var projectId = MeteredProjectId(context.Request)
+            ?? (IsProjectInferredRoute(context.Request) ? await InferredProjectIdAsync(context) : null);
+        if (projectId is null)
         {
             await next(context);
             return;
@@ -115,6 +118,33 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
         return projectId.ToString();
     }
 
+    public static bool IsProjectInferredRoute(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (HttpMethods.IsDelete(request.Method) || HttpMethods.IsOptions(request.Method) || !HasCredentials(request))
+        {
+            return false;
+        }
+
+        var path = request.Path.Value;
+        return path is not null && (IsResourceRoot(path, "/databases") || IsResourceRoot(path, "/buckets"));
+    }
+
+    private static bool IsResourceRoot(string path, string root) =>
+        path.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+        && (path.Length == root.Length || path[root.Length] == '/');
+
+    private async ValueTask<string?> InferredProjectIdAsync(HttpContext context)
+    {
+        var caller = await auth.ResolveCallerAsync(context, context.RequestAborted);
+        return caller switch
+        {
+            AuthenticatedApiKey key => key.ProjectId,
+            AuthenticatedUser => null,
+            UnauthorizedCaller => null,
+        };
+    }
+
     private static bool IsNonBillableSegment(ReadOnlySpan<char> resource, string segment) =>
         resource.StartsWith(segment, StringComparison.OrdinalIgnoreCase)
         && (resource.Length == segment.Length || resource[segment.Length] == '/');
@@ -127,7 +157,8 @@ public sealed partial class RequestQuotaGuard(BillingStore store, ILogger<Reques
         }
 
         var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
-        if (!path.Contains("/databases/", StringComparison.OrdinalIgnoreCase))
+        var segments = ApiKeyScopePolicy.ResourceSegments(path);
+        if (segments.Length < 2 || !string.Equals(segments[0], "databases", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

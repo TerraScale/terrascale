@@ -9,6 +9,7 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}/collections/{collection}/indexes/{index}");
+        Alias("/databases/{database}/collections/{collection}/indexes/{index}");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<DeletedResponse>(StatusCodes.Status200OK);

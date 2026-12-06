@@ -13,6 +13,7 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
     public override void Configure()
     {
         Get("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
+        Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Produces(StatusCodes.Status200OK);
@@ -30,12 +31,12 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ObjectLookup.ResolveAsync(
+            AuthorizedProjectAccess granted => await ObjectLookup.ResolveAsync(
                 systemStore,
-                projectId,
+                granted.Project.Id,
                 bucketName,
                 key,
-                (bucket, meta) => ReadAsync(projectId, bucket, meta, cancellationToken),
+                (bucket, meta) => ReadAsync(granted.Project.Id, bucket, meta, cancellationToken),
                 cancellationToken),
         };
     }

@@ -10,6 +10,7 @@ public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections");
+        Alias("/databases/{database}/collections");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status201Created);

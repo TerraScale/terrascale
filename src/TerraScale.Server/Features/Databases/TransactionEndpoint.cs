@@ -10,6 +10,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/transactions");
+        Alias("/databases/{database}/transactions");
         AuthenticateInHandler();
         Tags("Transactions");
         Produces<TransactionResponse>(StatusCodes.Status200OK);

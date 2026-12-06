@@ -44,6 +44,7 @@ public enum AggregateFunction
     Max,
 }
 
+[JsonConverter(typeof(FilterNodeJsonConverter))]
 public sealed record FilterNode(
     FilterOperator Op,
     string? Field = null,
@@ -52,10 +53,12 @@ public sealed record FilterNode(
     string? RelationName = null,
     FilterNode? RelationFilter = null);
 
+[JsonConverter(typeof(SortSpecJsonConverter))]
 public sealed record SortSpec(
     string Field,
     SortDirection Direction = SortDirection.Asc);
 
+[JsonConverter(typeof(IncludeSpecJsonConverter))]
 public sealed record IncludeSpec(
     string Relation,
     string? As = null,
@@ -87,7 +90,11 @@ public sealed record AggregateRequest(
 public sealed record SearchRequest(
     string Query,
     int Limit = 20,
-    int Offset = 0);
+    int Offset = 0,
+    FilterNode? Where = null,
+    IReadOnlyList<IncludeSpec>? Include = null,
+    IReadOnlyList<string>? Select = null,
+    bool IncludeTotal = true);
 
 [JsonConverter(typeof(StrictEnumConverter<TransactionOpKind>))]
 public enum TransactionOpKind

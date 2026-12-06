@@ -19,6 +19,7 @@ public sealed class DeleteBackupEndpoint(DatabaseAccess access, BackupService? b
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}/backups/{backupId}");
+        Alias("/databases/{database}/backups/{backupId}");
         AuthenticateInHandler();
         Tags("Backups");
     }

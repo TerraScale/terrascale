@@ -9,6 +9,7 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
     public override void Configure()
     {
         Post("/projects/{projectId}/databases");
+        Alias("/databases");
         AuthenticateInHandler();
         Tags("Databases");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

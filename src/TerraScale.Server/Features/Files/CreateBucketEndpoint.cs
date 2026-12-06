@@ -10,6 +10,7 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemSto
     public override void Configure()
     {
         Post("/projects/{projectId}/buckets");
+        Alias("/buckets");
         AuthenticateInHandler();
         Tags("Files");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

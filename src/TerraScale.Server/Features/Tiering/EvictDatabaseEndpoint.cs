@@ -20,6 +20,7 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, TieredStorageSe
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/evict");
+        Alias("/databases/{database}/evict");
         AuthenticateInHandler();
         Tags("Storage");
     }

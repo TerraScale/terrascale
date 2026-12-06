@@ -27,6 +27,7 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorage
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/hydrate");
+        Alias("/databases/{database}/hydrate");
         AuthenticateInHandler();
         Tags("Storage");
     }

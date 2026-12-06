@@ -87,6 +87,7 @@ public sealed class ProjectEventsEndpoint(
 
     private async ValueTask<bool> ReauthorizeAsync(HttpContext context, string projectId, CancellationToken cancellationToken)
     {
+        RequestAuth.InvalidateCallerCache(context);
         var access = await auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
         return access switch
         {

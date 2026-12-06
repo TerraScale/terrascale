@@ -18,6 +18,7 @@ public sealed class GetDatabaseStorageEndpoint(DatabaseAccess access, TieredStor
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/storage");
+        Alias("/databases/{database}/storage");
         AuthenticateInHandler();
         Tags("Storage");
     }

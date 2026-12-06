@@ -10,6 +10,7 @@ public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, Document
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/aggregate");
+        Alias("/databases/{database}/collections/{collection}/aggregate");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<AggregateResponse>(StatusCodes.Status200OK);

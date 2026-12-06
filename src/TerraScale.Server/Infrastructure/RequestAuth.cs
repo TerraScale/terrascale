@@ -16,14 +16,28 @@ public sealed class RequestAuth(SystemStore systemStore)
 
     public const string AnalyticsDatabaseItem = "ts.analytics.database";
 
+    private const string CallerItem = "ts.auth.caller";
+
     public async ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        var token = ExtractToken(context);
-        if (token is null)
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Items.TryGetValue(CallerItem, out var cached) && cached is CachedCaller hit)
         {
-            return new UnauthorizedCaller("Missing authentication credentials.");
+            return hit.Identity;
         }
-        return await systemStore.AuthenticateBearerAsync(token, cancellationToken);
+
+        var token = ExtractToken(context);
+        CallerIdentity caller = token is null
+            ? new UnauthorizedCaller("Missing authentication credentials.")
+            : await systemStore.AuthenticateBearerAsync(token, cancellationToken);
+        context.Items[CallerItem] = new CachedCaller(caller);
+        return caller;
+    }
+
+    public static void InvalidateCallerCache(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.Items.Remove(CallerItem);
     }
 
     public async ValueTask<ProjectAccessOutcome> AuthorizeProjectAsync(
@@ -33,6 +47,11 @@ public sealed class RequestAuth(SystemStore systemStore)
     {
         ArgumentNullException.ThrowIfNull(context);
         var caller = await ResolveCallerAsync(context, cancellationToken);
+        if (string.IsNullOrEmpty(projectId))
+        {
+            return await AuthorizeInferredProjectAsync(context, caller, cancellationToken);
+        }
+
         ProjectAccessOutcome access = caller switch
         {
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
@@ -44,6 +63,32 @@ public sealed class RequestAuth(SystemStore systemStore)
                     new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
             AuthenticatedApiKey => await LookupProjectForAccessAsync(projectId, ownerId: null, cancellationToken),
             AuthenticatedUser user => await LookupProjectForAccessAsync(projectId, user.UserId, cancellationToken),
+        };
+        return access switch
+        {
+            AuthorizedProjectAccess granted => Stamp(context, granted),
+            AccessDenied denied => denied,
+        };
+    }
+
+    private async ValueTask<ProjectAccessOutcome> AuthorizeInferredProjectAsync(
+        HttpContext context,
+        CallerIdentity caller,
+        CancellationToken cancellationToken)
+    {
+        ProjectAccessOutcome access = caller switch
+        {
+            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
+            AuthenticatedUser => new AccessDenied(
+                StatusCodes.Status403Forbidden,
+                new ApiError(
+                    "api_key_required",
+                    "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session.")),
+            AuthenticatedApiKey key when MissingScope(context, key) is { } missing =>
+                new AccessDenied(
+                    StatusCodes.Status403Forbidden,
+                    new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
+            AuthenticatedApiKey key => await LookupProjectForAccessAsync(key.ProjectId, ownerId: null, cancellationToken),
         };
         return access switch
         {
@@ -121,6 +166,8 @@ public sealed class RequestAuth(SystemStore systemStore)
 
     public static IResult MapEngineError(StorageFailure s) =>
         StorageErrorResult(s.Detail);
+
+    private sealed record CachedCaller(CallerIdentity Identity);
 
     private async ValueTask<ProjectAccessOutcome> LookupProjectForAccessAsync(
         string projectId,

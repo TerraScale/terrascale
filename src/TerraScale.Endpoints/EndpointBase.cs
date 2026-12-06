@@ -33,6 +33,8 @@ public abstract class EndpointBase : IEndpoint
     protected EndpointDefinition Delete(string route) => Definition.Delete(route);
     protected EndpointDefinition Verbs(params string[] methods) => Definition.Verbs(methods);
     protected EndpointDefinition Route(string route) => Definition.WithRoute(route);
+    protected EndpointDefinition Alias(string route) => Definition.Alias(route);
+    protected EndpointDefinition Aliases(params string[] routes) => Definition.Aliases(routes);
     protected EndpointDefinition Name(string name) => Definition.WithName(name);
     protected EndpointDefinition Summary(string summary) => Definition.WithSummary(summary);
     protected EndpointDefinition Description(string description) => Definition.WithDescription(description);

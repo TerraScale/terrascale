@@ -21,6 +21,7 @@ public sealed class RestoreBackupEndpoint(DatabaseAccess access, BackupService? 
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/backups/{backupId}/restore");
+        Alias("/databases/{database}/backups/{backupId}/restore");
         AuthenticateInHandler();
         Tags("Backups");
     }

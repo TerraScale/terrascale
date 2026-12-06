@@ -10,6 +10,7 @@ public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/indexes");
+        Alias("/databases/{database}/collections/{collection}/indexes");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status201Created);

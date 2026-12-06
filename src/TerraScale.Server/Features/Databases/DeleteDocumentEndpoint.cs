@@ -9,6 +9,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}/collections/{collection}/documents/{id}");
+        Alias("/databases/{database}/collections/{collection}/documents/{id}");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<DeletedResponse>(StatusCodes.Status200OK);

@@ -34,32 +34,30 @@ public sealed class ReplicationBookmarkMiddleware(
             return;
         }
 
-        var targetDatabase = ResolveTargetDatabase(context.Request.Path);
+        var shortDatabase = ResolveShortRouteDatabase(context.Request.Path);
+        var targetDatabase = shortDatabase is null
+            ? ResolveTargetDatabase(context.Request.Path)
+            : await ResolveShortTargetAsync(context, shortDatabase, context.RequestAborted);
         if (context.Request.Headers[BookmarkHeader].ToString() is { Length: > 0 } raw
             && CausalBookmark.TryParse(raw, out var bookmark)
-            && CarriesCredentials(context.Request)
-            && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
+            && CarriesCredentials(context.Request))
         {
-            var admission = await AdmitWaitAsync(context, targetDatabase, bookmark, context.RequestAborted);
-            using (admission.Slot)
+            if (targetDatabase is not null && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
             {
-                if (admission.Admitted)
-                {
-                    var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, context.RequestAborted);
-                    context.Response.Headers[BookmarkStatusHeader] = waited switch
-                    {
-                        BookmarkReached => "reached",
-                        BookmarkTimedOut => "timeout",
-                        StorageFailure => "error",
-                    };
-                }
+                await WaitAdmittedAsync(context, targetDatabase, bookmark, context.RequestAborted);
+            }
+            else if (targetDatabase is null && shortDatabase is not null)
+            {
+                targetDatabase = await CatchUpShortRouteAsync(context, shortDatabase, bookmark, context.RequestAborted);
             }
         }
 
         var slot = coordinator.BeginCommitScope();
+        var resolvedTarget = targetDatabase;
         context.Response.OnStarting(() =>
         {
-            if (slot.ResolveForResponse(targetDatabase, context.Response.StatusCode) is { } written)
+            var responseTarget = resolvedTarget ?? StampedShortTarget(context, shortDatabase) ?? SystemStore.SystemDb;
+            if (slot.ResolveForResponse(responseTarget, context.Response.StatusCode) is { } written)
             {
                 context.Response.Headers[BookmarkHeader] = written.Format();
             }
@@ -69,6 +67,101 @@ public sealed class ReplicationBookmarkMiddleware(
 
         await next(context);
     }
+
+    private async ValueTask WaitAdmittedAsync(HttpContext context, string targetDatabase, CausalBookmark bookmark, CancellationToken cancellationToken)
+    {
+        var admission = await AdmitWaitAsync(context, targetDatabase, bookmark, cancellationToken);
+        using (admission.Slot)
+        {
+            if (admission.Admitted)
+            {
+                await WaitAndReportAsync(context, targetDatabase, bookmark, cancellationToken);
+            }
+        }
+    }
+
+    private async ValueTask WaitAndReportAsync(HttpContext context, string targetDatabase, CausalBookmark bookmark, CancellationToken cancellationToken)
+    {
+        var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, cancellationToken);
+        RequestAuth.InvalidateCallerCache(context);
+        context.Response.Headers[BookmarkStatusHeader] = waited switch
+        {
+            BookmarkReached => "reached",
+            BookmarkTimedOut => "timeout",
+            StorageFailure => "error",
+        };
+    }
+
+    private async ValueTask<string?> ResolveShortTargetAsync(HttpContext context, string database, CancellationToken cancellationToken)
+    {
+        if (!CarriesCredentials(context.Request))
+        {
+            return null;
+        }
+
+        var caller = await auth.ResolveCallerAsync(context, cancellationToken);
+        return caller switch
+        {
+            AuthenticatedApiKey key => SystemStore.ProjectDbKey(key.ProjectId, database),
+            AuthenticatedUser => null,
+            UnauthorizedCaller => null,
+        };
+    }
+
+    private async ValueTask<string?> CatchUpShortRouteAsync(
+        HttpContext context,
+        string database,
+        CausalBookmark bookmark,
+        CancellationToken cancellationToken)
+    {
+        if (!IsWellFormedToken(RequestAuth.ExtractToken(context))
+            || await auth.ResolveCallerAsync(context, cancellationToken) is not UnauthorizedCaller
+            || !coordinator.AdmitsUnreplicatedCaller(bookmark))
+        {
+            return null;
+        }
+
+        using var slot = limiter.TryEnter(context.Connection.RemoteIpAddress);
+        if (slot is null)
+        {
+            context.Response.Headers[BookmarkStatusHeader] = "throttled";
+            return null;
+        }
+
+        var systemCaughtUp = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken) switch
+        {
+            BookmarkReached => true,
+            BookmarkTimedOut => false,
+            StorageFailure => false,
+        };
+        if (!systemCaughtUp)
+        {
+            return null;
+        }
+
+        RequestAuth.InvalidateCallerCache(context);
+        if (await ResolveShortTargetAsync(context, database, cancellationToken) is not { } target)
+        {
+            return null;
+        }
+
+        if (coordinator.ShouldWaitForBookmark(target, bookmark))
+        {
+            await WaitAndReportAsync(context, target, bookmark, cancellationToken);
+        }
+
+        return target;
+    }
+
+    private static string? StampedShortTarget(HttpContext context, string? shortDatabase) =>
+        shortDatabase is not null
+        && context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var project)
+        && project is string projectId
+        && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
+        && stamped is string database
+        && string.Equals(database, shortDatabase, StringComparison.Ordinal)
+            ? SystemStore.ProjectDbKey(projectId, database)
+            : null;
 
     private readonly record struct WaitAdmission(bool Admitted, IDisposable? Slot)
     {
@@ -116,6 +209,7 @@ public sealed class ReplicationBookmarkMiddleware(
                 BookmarkTimedOut => false,
                 StorageFailure => false,
             };
+            RequestAuth.InvalidateCallerCache(context);
             if (systemCaughtUp && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
             {
                 return new WaitAdmission(true, slot);
@@ -190,6 +284,22 @@ public sealed class ReplicationBookmarkMiddleware(
         ArgumentNullException.ThrowIfNull(request);
         return request.Headers.Authorization.ToString().Length > 0
             || request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session) && !string.IsNullOrEmpty(session);
+    }
+
+    public static string? ResolveShortRouteDatabase(PathString path)
+    {
+        var value = path.Value;
+        if (value is null)
+        {
+            return null;
+        }
+
+        var segments = value.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length > 2
+            && string.Equals(segments[0], "databases", StringComparison.OrdinalIgnoreCase)
+            && IsKeySegment(segments[1])
+            ? segments[1]
+            : null;
     }
 
     public static string ResolveTargetDatabase(PathString path)

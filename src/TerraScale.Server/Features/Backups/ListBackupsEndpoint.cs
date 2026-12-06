@@ -19,6 +19,7 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/backups");
+        Alias("/databases/{database}/backups");
         AuthenticateInHandler();
         Tags("Backups");
     }

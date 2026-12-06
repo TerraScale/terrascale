@@ -9,6 +9,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStor
     public override void Configure()
     {
         Get("/projects/{projectId}/buckets/{bucket}/objects");
+        Alias("/buckets/{bucket}/objects");
         AuthenticateInHandler();
         Tags("Files");
         Produces<ObjectListResponse>(StatusCodes.Status200OK);
@@ -23,7 +24,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStor
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ValidateAsync(projectId, bucketName, cancellationToken),
+            AuthorizedProjectAccess granted => await ValidateAsync(granted.Project.Id, bucketName, cancellationToken),
         };
     }
 

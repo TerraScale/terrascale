@@ -11,6 +11,7 @@ public sealed class ListIndexesEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/collections/{collection}/indexes");
+        Alias("/databases/{database}/collections/{collection}/indexes");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<IndexListResponse>(StatusCodes.Status200OK);

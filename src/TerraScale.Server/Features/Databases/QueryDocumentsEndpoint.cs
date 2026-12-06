@@ -10,6 +10,7 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/query");
+        Alias("/databases/{database}/collections/{collection}/query");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<QueryResponse>(StatusCodes.Status200OK);

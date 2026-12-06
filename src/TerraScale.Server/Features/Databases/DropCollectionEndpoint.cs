@@ -9,6 +9,7 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}/collections/{collection}");
+        Alias("/databases/{database}/collections/{collection}");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<DeletedResponse>(StatusCodes.Status200OK);

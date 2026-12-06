@@ -9,6 +9,7 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/bulk/delete");
+        Alias("/databases/{database}/collections/{collection}/bulk/delete");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);

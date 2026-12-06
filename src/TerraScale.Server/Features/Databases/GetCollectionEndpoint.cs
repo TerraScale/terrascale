@@ -10,6 +10,7 @@ public sealed class GetCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngin
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/collections/{collection}");
+        Alias("/databases/{database}/collections/{collection}");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);

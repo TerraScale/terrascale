@@ -10,6 +10,7 @@ public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine en
     public override void Configure()
     {
         Delete("/projects/{projectId}/databases/{database}/collections/{collection}/fields/{field}");
+        Alias("/databases/{database}/collections/{collection}/fields/{field}");
         AuthenticateInHandler();
         Tags("Collections");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);

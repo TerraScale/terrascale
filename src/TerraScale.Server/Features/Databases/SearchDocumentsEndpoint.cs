@@ -10,6 +10,7 @@ public sealed class SearchDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEng
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/search");
+        Alias("/databases/{database}/collections/{collection}/search");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<QueryResponse>(StatusCodes.Status200OK);

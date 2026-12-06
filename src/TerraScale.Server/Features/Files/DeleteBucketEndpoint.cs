@@ -11,6 +11,7 @@ public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemSto
     public override void Configure()
     {
         Delete("/projects/{projectId}/buckets/{bucket}");
+        Alias("/buckets/{bucket}");
         AuthenticateInHandler();
         Tags("Files");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
@@ -24,7 +25,7 @@ public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await DeleteAsync(projectId, bucket, cancellationToken),
+            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project.Id, bucket, cancellationToken),
         };
     }
 

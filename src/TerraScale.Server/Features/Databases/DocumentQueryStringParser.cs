@@ -1,0 +1,226 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Extensions.Primitives;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public readonly record struct DocumentQueryInvalid(string Message);
+
+public readonly union DocumentQueryParseOutcome(QueryRequest, DocumentQueryInvalid);
+
+public readonly union DocumentSearchParseOutcome(SearchRequest, DocumentQueryInvalid);
+
+public sealed record DocumentReadOptions(IReadOnlyList<IncludeSpec>? Include, IReadOnlyList<string>? Select);
+
+public readonly union DocumentReadParseOutcome(DocumentReadOptions, DocumentQueryInvalid);
+
+public static class DocumentQueryStringParser
+{
+    public const int MaxWhereLength = 16_384;
+
+    private readonly record struct Absent;
+
+    private readonly record struct TextValue(string Value);
+
+    private readonly union TextParse(TextValue, Absent, DocumentQueryInvalid);
+
+    public static DocumentQueryParseOutcome ParseQuery(IQueryCollection query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var request = new QueryRequest();
+        var invalid = Int(query, "limit", value => request = request with { Limit = value })
+            ?? Int(query, "offset", value => request = request with { Offset = value })
+            ?? Text(query, "cursor", value => request = request with { Cursor = value })
+            ?? Bool(query, "includeTotal", value => request = request with { IncludeTotal = value })
+            ?? Sort(query, value => request = request with { Sort = value })
+            ?? Include(query, value => request = request with { Include = value })
+            ?? Select(query, value => request = request with { Select = value })
+            ?? Where(query, value => request = request with { Where = value });
+        if (invalid is { } failed)
+        {
+            return failed;
+        }
+
+        return request;
+    }
+
+    public static DocumentSearchParseOutcome ParseSearch(IQueryCollection query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (query.ContainsKey("cursor"))
+        {
+            return new DocumentQueryInvalid("cursor is not supported for search; page with offset instead.");
+        }
+
+        if (query.ContainsKey("sort"))
+        {
+            return new DocumentQueryInvalid("sort is not supported for search; results are ranked by relevance.");
+        }
+
+        var request = new SearchRequest(string.Empty);
+        var invalid = Text(query, query.ContainsKey("q") ? "q" : "query", value => request = request with { Query = value })
+            ?? Int(query, "limit", value => request = request with { Limit = value })
+            ?? Int(query, "offset", value => request = request with { Offset = value })
+            ?? Bool(query, "includeTotal", value => request = request with { IncludeTotal = value })
+            ?? Include(query, value => request = request with { Include = value })
+            ?? Select(query, value => request = request with { Select = value })
+            ?? Where(query, value => request = request with { Where = value });
+        if (invalid is { } failed)
+        {
+            return failed;
+        }
+
+        return request;
+    }
+
+    public static DocumentReadParseOutcome ParseRead(IQueryCollection query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        IReadOnlyList<IncludeSpec>? include = null;
+        IReadOnlyList<string>? select = null;
+        var invalid = Include(query, value => include = value) ?? Select(query, value => select = value);
+        if (invalid is { } failed)
+        {
+            return failed;
+        }
+
+        return new DocumentReadOptions(include, select);
+    }
+
+    private static TextParse Single(IQueryCollection query, string name)
+    {
+        if (!query.TryGetValue(name, out var values) || StringValues.IsNullOrEmpty(values))
+        {
+            return new Absent();
+        }
+
+        return values.Count > 1
+            ? new DocumentQueryInvalid($"{name} may only be specified once.")
+            : new TextValue(values.ToString());
+    }
+
+    private static DocumentQueryInvalid? Applied(Action apply)
+    {
+        apply();
+        return null;
+    }
+
+    private static DocumentQueryInvalid? Added<T>(List<T> items, T item)
+    {
+        items.Add(item);
+        return null;
+    }
+
+    private static DocumentQueryInvalid? Text(IQueryCollection query, string name, Action<string> apply) => Single(query, name) switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text => Applied(() => apply(text.Value)),
+    };
+
+    private static DocumentQueryInvalid? Int(IQueryCollection query, string name, Action<int> apply) => Single(query, name) switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text => int.TryParse(text.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            ? Applied(() => apply(value))
+            : new DocumentQueryInvalid($"{name} must be an integer."),
+    };
+
+    private static DocumentQueryInvalid? Bool(IQueryCollection query, string name, Action<bool> apply) => Single(query, name) switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text => bool.TryParse(text.Value, out var value)
+            ? Applied(() => apply(value))
+            : new DocumentQueryInvalid($"{name} must be true or false."),
+    };
+
+    private static DocumentQueryInvalid? Sort(IQueryCollection query, Action<IReadOnlyList<SortSpec>> apply) => Single(query, "sort") switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text => CollectSorts(text.Value, apply),
+    };
+
+    private static DocumentQueryInvalid? Include(IQueryCollection query, Action<IReadOnlyList<IncludeSpec>> apply) => Single(query, "include") switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text => CollectIncludes(text.Value, apply),
+    };
+
+    private static DocumentQueryInvalid? Select(IQueryCollection query, Action<IReadOnlyList<string>> apply) => Single(query, "select") switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text => Entries(text.Value) is { Length: > 0 } fields ? Applied(() => apply(fields)) : null,
+    };
+
+    private static DocumentQueryInvalid? Where(IQueryCollection query, Action<FilterNode?> apply) => Single(query, "where") switch
+    {
+        DocumentQueryInvalid failed => failed,
+        Absent => null,
+        TextValue text when text.Value.Length > MaxWhereLength => new DocumentQueryInvalid($"where may be at most {MaxWhereLength} characters."),
+        TextValue text => DeserializeWhere(text.Value, apply),
+    };
+
+    private static DocumentQueryInvalid? CollectSorts(string raw, Action<IReadOnlyList<SortSpec>> apply)
+    {
+        var sorts = new List<SortSpec>();
+        foreach (var entry in Entries(raw))
+        {
+            var failure = QueryShorthand.ParseSort(entry) switch
+            {
+                SortSpec spec => Added(sorts, spec),
+                QueryShorthandInvalid invalid => new DocumentQueryInvalid(invalid.Message),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
+            }
+        }
+
+        return sorts.Count > 0 ? Applied(() => apply(sorts)) : null;
+    }
+
+    private static DocumentQueryInvalid? CollectIncludes(string raw, Action<IReadOnlyList<IncludeSpec>> apply)
+    {
+        var includes = new List<IncludeSpec>();
+        foreach (var entry in Entries(raw))
+        {
+            var failure = QueryShorthand.ParseInclude(entry) switch
+            {
+                IncludeSpec spec => Added(includes, spec),
+                QueryShorthandInvalid invalid => new DocumentQueryInvalid(invalid.Message),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
+            }
+        }
+
+        return includes.Count > 0 ? Applied(() => apply(includes)) : null;
+    }
+
+    private static DocumentQueryInvalid? DeserializeWhere(string raw, Action<FilterNode?> apply)
+    {
+        FilterNode? filter;
+        try
+        {
+            filter = JsonSerializer.Deserialize<FilterNode>(raw, ServerJson.Options);
+        }
+        catch (JsonException exception)
+        {
+            return new DocumentQueryInvalid($"where is not a valid filter: {exception.Message}");
+        }
+
+        apply(filter);
+        return null;
+    }
+
+    private static string[] Entries(string raw) =>
+        raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+}

@@ -17,6 +17,7 @@ public sealed class DeleteObjectEndpoint(
     public override void Configure()
     {
         Delete("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
+        Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
@@ -31,7 +32,7 @@ public sealed class DeleteObjectEndpoint(
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => await ResolveAndDeleteAsync(projectId, bucketName, key, cancellationToken),
+            AuthorizedProjectAccess granted => await ResolveAndDeleteAsync(granted.Project.Id, bucketName, key, cancellationToken),
         };
     }
 

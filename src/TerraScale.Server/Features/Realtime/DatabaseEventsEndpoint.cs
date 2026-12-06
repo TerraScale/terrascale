@@ -25,6 +25,7 @@ public sealed class DatabaseEventsEndpoint(
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/events");
+        Alias("/databases/{database}/events");
         AuthenticateInHandler();
         Tags("Realtime");
         ProducesSse();
@@ -94,6 +95,7 @@ public sealed class DatabaseEventsEndpoint(
 
     private async ValueTask<bool> ReauthorizeAsync(HttpContext context, CancellationToken cancellationToken)
     {
+        RequestAuth.InvalidateCallerCache(context);
         var access = await dbAccess.AuthorizeAsync(context, cancellationToken);
         return access switch
         {

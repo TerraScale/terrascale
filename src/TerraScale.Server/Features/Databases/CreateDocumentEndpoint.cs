@@ -11,6 +11,7 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/collections/{collection}/documents");
+        Alias("/databases/{database}/collections/{collection}/documents");
         AuthenticateInHandler();
         Tags("Documents");
         Produces<StoredDocument>(StatusCodes.Status201Created);

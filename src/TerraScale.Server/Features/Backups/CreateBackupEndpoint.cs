@@ -22,6 +22,7 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, BackupService? b
     public override void Configure()
     {
         Post("/projects/{projectId}/databases/{database}/backups");
+        Alias("/databases/{database}/backups");
         AuthenticateInHandler();
         Tags("Backups");
     }

@@ -160,11 +160,12 @@ public sealed class RequestMetricsMiddleware(
     public static string? AuthorizedProject(HttpContext context, MetricsRoute route)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped)
-            && stamped is string projectId
-            && string.Equals(projectId, route.ProjectId, StringComparison.Ordinal)
-                ? projectId
-                : null;
+        if (!context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped) || stamped is not string projectId)
+        {
+            return null;
+        }
+
+        return route.ProjectId is null || string.Equals(projectId, route.ProjectId, StringComparison.Ordinal) ? projectId : null;
     }
 
     public static string? AuthorizedDatabase(HttpContext context, MetricsRoute route)
@@ -198,7 +199,7 @@ public sealed class CountingResponseBodyFeature(Stream counter, IHttpResponseBod
     }
 }
 
-public readonly record struct MetricsRoute(string ProjectId, string? Database, string EndpointGroup)
+public readonly record struct MetricsRoute(string? ProjectId, string? Database, string EndpointGroup)
 {
     private const int MaxSegments = 8;
 
@@ -206,7 +207,7 @@ public readonly record struct MetricsRoute(string ProjectId, string? Database, s
     {
         route = default;
         var value = path.Value;
-        if (value is null || !value.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase))
+        if (value is null || value.Length < 2 || value[0] != '/')
         {
             return false;
         }
@@ -214,27 +215,49 @@ public readonly record struct MetricsRoute(string ProjectId, string? Database, s
         var span = value.AsSpan(1);
         Span<Range> ranges = stackalloc Range[MaxSegments];
         var count = span.Split(ranges, '/', StringSplitOptions.RemoveEmptyEntries);
-        if (count < 2)
+        if (count < 1)
         {
             return false;
         }
 
-        var projectId = span[ranges[1]].ToString();
-        if (!Identifiers.IsValidDocumentId(projectId))
+        var first = span[ranges[0]];
+        if (first.Equals("projects", StringComparison.OrdinalIgnoreCase))
+        {
+            if (count < 2)
+            {
+                return false;
+            }
+
+            var projectId = span[ranges[1]].ToString();
+            if (!Identifiers.IsValidDocumentId(projectId))
+            {
+                return false;
+            }
+
+            var resource = ranges[2..count];
+            route = new MetricsRoute(projectId, DatabaseName(span, resource), EndpointGroups.ClassifySection(span, resource));
+            return true;
+        }
+
+        if (!first.Equals("databases", StringComparison.OrdinalIgnoreCase) && !first.Equals("buckets", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        var group = EndpointGroups.Classify(span, ranges[..count]);
-        string? database = null;
-        if (count >= 4 && span[ranges[2]].Equals("databases", StringComparison.OrdinalIgnoreCase))
-        {
-            var name = span[ranges[3]].ToString();
-            database = Identifiers.IsValidName(name) ? name : null;
-        }
-
-        route = new MetricsRoute(projectId, database, group);
+        var segments = ranges[..count];
+        route = new MetricsRoute(null, DatabaseName(span, segments), EndpointGroups.ClassifySection(span, segments));
         return true;
+    }
+
+    private static string? DatabaseName(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource)
+    {
+        if (resource.Length < 2 || !path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var name = path[resource[1]].ToString();
+        return Identifiers.IsValidName(name) ? name : null;
     }
 }
 
@@ -266,14 +289,17 @@ public static class EndpointGroups
     public static bool IsBillable(string group) =>
         !string.Equals(group, Analytics, StringComparison.Ordinal) && !string.Equals(group, Billing, StringComparison.Ordinal);
 
-    public static string Classify(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
+    public static string Classify(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments) =>
+        segments.Length < 3 ? Other : ClassifySection(path, segments[2..]);
+
+    public static string ClassifySection(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {
-        if (segments.Length < 3)
+        if (segments.Length < 1)
         {
             return Other;
         }
 
-        var section = path[segments[2]];
+        var section = path[segments[0]];
         if (section.Equals("databases", StringComparison.OrdinalIgnoreCase))
         {
             return ClassifyDatabase(path, segments);
@@ -294,15 +320,15 @@ public static class EndpointGroups
 
     private static string ClassifyDatabase(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {
-        if (segments.Length < 5)
+        if (segments.Length < 3)
         {
             return Databases;
         }
 
-        var sub = path[segments[4]];
+        var sub = path[segments[2]];
         if (sub.Equals("collections", StringComparison.OrdinalIgnoreCase))
         {
-            return segments.Length < 7 ? Collections : ClassifyCollection(path[segments[6]]);
+            return segments.Length < 5 ? Collections : ClassifyCollection(path[segments[4]]);
         }
 
         return Match(sub, "transactions", "transactions", Transactions)

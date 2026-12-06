@@ -9,6 +9,7 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStor
     public override void Configure()
     {
         Get("/projects/{projectId}/buckets");
+        Alias("/buckets");
         AuthenticateInHandler();
         Tags("Files");
         Produces<BucketListResponse>(StatusCodes.Status200OK);
@@ -22,9 +23,9 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStor
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess => CursorPagination.Parse(HttpContext.Request) switch
+            AuthorizedProjectAccess granted => CursorPagination.Parse(HttpContext.Request) switch
             {
-                PageRequest page => await ListAsync(projectId, page, cancellationToken),
+                PageRequest page => await ListAsync(granted.Project.Id, page, cancellationToken),
                 PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
             },
         };
