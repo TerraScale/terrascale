@@ -8,6 +8,7 @@ COPY src/TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj 
 COPY src/TerraScale.Engine/TerraScale.Engine.csproj src/TerraScale.Engine/packages.lock.json src/TerraScale.Engine/
 COPY src/TerraScale.Dashboard/TerraScale.Dashboard.csproj src/TerraScale.Dashboard/packages.lock.json src/TerraScale.Dashboard/
 COPY sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj sdk/dotnet/TerraScale.Sdk/packages.lock.json sdk/dotnet/TerraScale.Sdk/
+COPY sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj sdk/dotnet/TerraScale.Sdk.Generators/packages.lock.json sdk/dotnet/TerraScale.Sdk.Generators/
 RUN case "${TARGETARCH:-amd64}" in \
       amd64) rid=linux-x64 ;; \
       arm64) rid=linux-arm64 ;; \
