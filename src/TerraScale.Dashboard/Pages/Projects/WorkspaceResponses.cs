@@ -64,7 +64,7 @@ public static class WorkspaceResponses
 
 public static class WorkspaceExpressions
 {
-    public static string Post(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form'}})";
+    public static string Post(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled'}})";
 
     public static string ConfirmPost(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
         DashboardConfirm.Guard(Post(url), title, question, label, danger);

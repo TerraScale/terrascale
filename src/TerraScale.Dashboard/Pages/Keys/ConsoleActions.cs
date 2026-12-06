@@ -31,14 +31,14 @@ public static class ConsoleActions
         return builder.ToString();
     }
 
-    public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form'}})";
+    public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled'}})";
 
     public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
         DashboardConfirm.Guard(Submit(url), title, question, label, danger);
 
     public static string Get(string url) => $"@get({DashboardJson.JsString(url)})";
 
-    public static string Post(string url) => $"@post({DashboardJson.JsString(url)})";
+    public static string Post(string url) => $"@post({DashboardJson.JsString(url)}, {{requestCancellation: 'disabled'}})";
 
     public static IReadOnlyList<string> FormValues(HttpContext context, string name)
     {

@@ -101,12 +101,22 @@ public static class LandingSnippets
           }
         }
 
-        const col = db.collection(orders);
+        const people = await db.collection(customers).bulkInsert([
+          { id: "cus_91", full_name: "Ada Lovelace", email_address: "ada@example.com" },
+          { id: "cus_42", full_name: "Grace Hopper", email_address: "grace@example.com" },
+        ]);
+        if (!people.ok) {
+          throw new Error(`${people.error.code}: ${people.error.message}`);
+        }
 
-        await col.bulkInsert([
+        const col = db.collection(orders);
+        const seeded = await col.bulkInsert([
           { customer_id: "cus_91", status: "open", total_amount: 249 },
           { customer_id: "cus_42", status: "open", total_amount: 120 },
         ]);
+        if (!seeded.ok) {
+          throw new Error(`${seeded.error.code}: ${seeded.error.message}`);
+        }
 
         const page = await col.query()
           .where({ status: "open", total_amount: { gte: 100 } })

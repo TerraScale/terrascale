@@ -26,9 +26,9 @@
             <pre class="code-block"><code>@json</code></pre>
         </div>
     }
-    <details id="@($"doc-edit-{Document.Id}")" data-preserve-attr="open">
+    <details id="@($"docedit-{Document.Id}")" data-preserve-attr="open">
         <summary class="muted">Edit document</summary>
-        <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"doc-edit-form-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(ActionUrl("update"))">
+        <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@WorkspaceExpressions.Post(ActionUrl("update"))">
             <ExplorerStateFields State="@State" />
             <input type="hidden" name="id" value="@Document.Id" />
             <div class="row" role="radiogroup" aria-label="Write mode">

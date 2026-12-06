@@ -1,7 +1,7 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
     <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState">
-        <aside class="sidebar" id="ts-sidebar">
+        <aside class="sidebar" id="ts-sidebar" data-attr:inert="@($"${DashboardConfirm.OpenSignal}")">
             <div class="sidebar-top">
                 <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
                 <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">

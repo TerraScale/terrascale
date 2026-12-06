@@ -437,15 +437,13 @@ export class LiveSession {
         continue;
       }
       resyncs = 0;
-      if (outcome.retryMs !== undefined) {
-        baseDelay = outcome.retryMs;
-      }
+      const shutdownDelay = outcome.retryMs ?? baseDelay;
       if (attempts >= maxAttempts) {
         this.#broadcast('error', outcome.error);
         return;
       }
       this.#broadcast('reconnecting', outcome.error);
-      await sleep(outcome.shutdown ? baseDelay : this.#backoff(null, attempts++, baseDelay), signal);
+      await sleep(outcome.shutdown ? shutdownDelay : this.#backoff(null, attempts++, baseDelay), signal);
     }
   }
 

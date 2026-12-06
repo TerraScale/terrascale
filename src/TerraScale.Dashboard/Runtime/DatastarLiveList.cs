@@ -105,7 +105,7 @@ public sealed class DatastarLiveList<
             {
                 await (op switch
                 {
-                    RowInserted inserted => PlaceRowAsync(inserted.Id, inserted.AfterId, touched, emitted, eventId, cancellationToken),
+                    RowInserted inserted => MoveRowAsync(inserted.Id, inserted.AfterId, touched, emitted, eventId, cancellationToken),
                     RowUpdated updated => emitted.Contains(updated.Id) ? ValueTask.CompletedTask : RowAsync(updated.Id, touched, eventId, cancellationToken),
                     RowRemoved removed => writer.RemoveElementsAsync(view.RowSelector(removed.Id), Id(eventId), cancellationToken),
                     RowMoved moved => MoveRowAsync(moved.Id, moved.AfterId, touched, emitted, eventId, cancellationToken),
@@ -298,7 +298,16 @@ public static class DatastarHeartbeat
                 return await next;
             }
 
-            await writer.HeartbeatAsync(cancellationToken);
+            try
+            {
+                await writer.HeartbeatAsync(cancellationToken);
+            }
+            catch
+            {
+                await beat.CancelAsync();
+                await ((Task)next).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                throw;
+            }
         }
     }
 }

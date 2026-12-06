@@ -52,8 +52,8 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         {
             DashboardTabScope scope => await onScope(scope),
             DashboardAnonymous => DashboardResponses.SignInRedirect(DashboardTabs.PageUrl(tabKey, ProjectIdOf(context))),
-            DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable),
-            DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view"),
+            DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable).Then(DashboardResponses.TabLoadedAsync),
+            DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view").Then(DashboardResponses.TabLoadedAsync),
         };
     }
 

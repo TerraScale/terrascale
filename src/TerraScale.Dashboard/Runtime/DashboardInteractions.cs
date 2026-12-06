@@ -22,14 +22,14 @@ public static class DashboardNav
     public static string InTab(string fragmentUrl)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentUrl);
-        return $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.LoadingSignal} = true, history.pushState(null, '', el.href), @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}}}))";
+        return $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.LoadingSignal} = true, history.pushState(null, '', el.href), @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}, retryMaxCount: 2}}))";
     }
 
     public static string InTabForm(string fragmentRoute)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentRoute);
         return $"${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', el.action + '?' + new URLSearchParams(new FormData(el))); "
-            + $"@get({DashboardJson.JsString(fragmentRoute)}, {{contentType: 'form', requestCancellation: {Controller}}})";
+            + $"@get({DashboardJson.JsString(fragmentRoute)}, {{contentType: 'form', requestCancellation: {Controller}, retryMaxCount: 2}})";
     }
 
     public static string NavHref(string tabKey) =>
@@ -38,7 +38,7 @@ public static class DashboardNav
     public static string IsTab(string tabKey) => $"${DashboardTabs.TabSignal} === {DashboardJson.JsString(tabKey)}";
 
     private static string NavigateTo(string targetExpression) =>
-        $"@get({DashboardJson.JsString($"{DashboardTabs.NavigateRoute}?{DashboardTabs.NavigateQuery}=")} + encodeURIComponent({targetExpression}), {{requestCancellation: {Controller}}})";
+        $"@get({DashboardJson.JsString($"{DashboardTabs.NavigateRoute}?{DashboardTabs.NavigateQuery}=")} + encodeURIComponent({targetExpression}), {{requestCancellation: {Controller}, retryMaxCount: 2}})";
 }
 
 public static class DashboardConfirm

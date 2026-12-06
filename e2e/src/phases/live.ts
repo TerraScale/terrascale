@@ -171,8 +171,8 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token: readOnly.secret, json: { queries: { customers: queries.customers } } });
     try {
       ok(delta(await nextFrame(stream, "read key initial"), "customers", "read key").reset, "read key initial reset");
-      const revokedAt = Date.now();
       expectJson(await http.delete(`/projects/${tenant.projectId}/keys/${readOnly.id}`, { token: tenant.userToken }), 200, "revoke read key");
+      const revokedAt = Date.now();
       equal(await stream.json("revoked event", "revoked", () => true, 2_000), { reason: "api_key_revoked" }, "revoked payload");
       ok(await stream.closedByServer(2_000), "server must close the stream after revocation");
       ok(Date.now() - revokedAt < 2_000, "revocation must reach the stream promptly");

@@ -161,13 +161,13 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(login, 303, "POST /login");
     const cookie = sessionCookie(login.headers.getSetCookie());
     const query = `projectId=${projectId}&db=${db}&col=${col}`;
-    const [explorer, nav, live] = await Promise.all([
-      http.get(`/app/explorer?${query}`, { headers: { cookie } }),
-      http.get(`/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}`, { headers: { cookie } }),
-      SseStream.open(http.baseUrl, `/app/_/explorer/live-query?${query}`, { headers: { cookie } }),
-    ]);
+    const live = await SseStream.open(http.baseUrl, `/app/_/explorer/live-query?${query}`, { headers: { cookie } });
     const docs = `/databases/${db}/collections/${col}/documents`;
     try {
+      const [explorer, nav] = await Promise.all([
+        http.get(`/app/explorer?${query}`, { headers: { cookie } }),
+        http.get(`/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}`, { headers: { cookie } }),
+      ]);
       expectStatus(explorer, 200, "GET /app/explorer");
       ok(explorer.text.includes('id="ts-confirm"'), "explorer must render the ts-confirm dialog");
       ok(explorer.text.includes("/api/docs"), "explorer must link the API reference");
