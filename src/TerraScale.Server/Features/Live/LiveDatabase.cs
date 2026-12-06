@@ -40,6 +40,7 @@ public sealed partial class LiveDatabase : IDisposable
     private TaskCompletionSource? _seqWaiter;
     private long _seqTarget;
     private long _notifiedSeq;
+    private long _restoreGen;
     private int _dirty;
     private bool _dependenciesStale;
     private bool _deleted;
@@ -216,7 +217,7 @@ public sealed partial class LiveDatabase : IDisposable
                 {
                     for (var j = 0; j < affected.Count; j++)
                     {
-                        MarkDirty(affected[j]);
+                        MarkDirty(affected[j], entry.Seq);
                     }
                 }
             }
@@ -224,7 +225,7 @@ public sealed partial class LiveDatabase : IDisposable
             if (schemaChanged)
             {
                 _dependenciesStale = true;
-                MarkAllDirty();
+                MarkAllDirty(maxSeq, force: true);
             }
 
             _notifiedSeq = maxSeq;
@@ -243,9 +244,10 @@ public sealed partial class LiveDatabase : IDisposable
                 return;
             }
 
+            _restoreGen++;
             _notifiedSeq = restored.LastSeq;
             _dependenciesStale = true;
-            MarkAllDirty();
+            MarkAllDirty(0, force: true);
             ReleaseSeqWaiter();
         }
 
@@ -302,8 +304,18 @@ public sealed partial class LiveDatabase : IDisposable
 
     private void Wake() => _wake.Writer.TryWrite(true);
 
-    private void MarkDirty(LiveSharedQuery query)
+    private void MarkDirty(LiveSharedQuery query, long seq = 0, bool force = false)
     {
+        if (!force && query.StickyFailure)
+        {
+            return;
+        }
+
+        if (seq > query.DirtySeq)
+        {
+            query.DirtySeq = seq;
+        }
+
         if (!query.Dirty)
         {
             query.Dirty = true;
@@ -316,15 +328,16 @@ public sealed partial class LiveDatabase : IDisposable
         if (query.Dirty)
         {
             query.Dirty = false;
+            query.DirtySeq = 0;
             _dirty--;
         }
     }
 
-    private void MarkAllDirty()
+    private void MarkAllDirty(long seq = 0, bool force = false)
     {
         foreach (var query in _queries.Values)
         {
-            MarkDirty(query);
+            MarkDirty(query, seq, force);
         }
     }
 

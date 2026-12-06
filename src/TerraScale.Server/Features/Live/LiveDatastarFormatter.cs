@@ -82,9 +82,13 @@ public sealed class LiveDatastarFormatter
 
         foreach (var name in names)
         {
+            var errorName = name + ErrorSuffix;
             foreach (var other in names)
             {
-                if (!ReferenceEquals(name, other) && other.StartsWith(name + ".", StringComparison.Ordinal))
+                if (!ReferenceEquals(name, other)
+                    && (other.StartsWith(name + ".", StringComparison.Ordinal)
+                        || string.Equals(other, errorName, StringComparison.Ordinal)
+                        || other.StartsWith(errorName + ".", StringComparison.Ordinal)))
                 {
                     return Invalid($"Signals '{name}' and '{other}' overlap.");
                 }
@@ -227,10 +231,26 @@ public sealed class LiveDatastarFormatter
         foreach (var op in LiveFieldDiffer.DiffRow(before, next))
         {
             var (path, value) = PatchOf(op);
-            Set(patch, path, value);
+            if (!HasUnsafeSegment(path))
+            {
+                Set(patch, path, value);
+            }
         }
 
         return patch;
+    }
+
+    private static bool HasUnsafeSegment(IReadOnlyList<string> path)
+    {
+        for (var i = 0; i < path.Count; i++)
+        {
+            if (IsUnsafeKey(path[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static (IReadOnlyList<string> Path, JsonNode? Value) PatchOf(LiveFieldOp op) => op switch
@@ -252,14 +272,52 @@ public sealed class LiveDatastarFormatter
         var node = new JsonObject();
         foreach (var (key, value) in fields)
         {
+            if (IsUnsafeKey(key))
+            {
+                continue;
+            }
+
             node[key] = ValueNode(value);
         }
 
         return node;
     }
 
+    private static bool IsUnsafeKey(string key) =>
+        string.Equals(key, "__proto__", StringComparison.Ordinal)
+        || string.Equals(key, "constructor", StringComparison.Ordinal)
+        || string.Equals(key, "prototype", StringComparison.Ordinal);
+
     private static JsonNode? ValueNode(JsonElement value) =>
-        value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null : JsonNode.Parse(value.GetRawText());
+        value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null
+        : value.ValueKind == JsonValueKind.Object ? SanitizeObject(value)
+        : value.ValueKind == JsonValueKind.Array ? SanitizeArray(value)
+        : JsonNode.Parse(value.GetRawText());
+
+    private static JsonObject SanitizeObject(JsonElement element)
+    {
+        var obj = new JsonObject();
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!IsUnsafeKey(property.Name))
+            {
+                obj[property.Name] = ValueNode(property.Value);
+            }
+        }
+
+        return obj;
+    }
+
+    private static JsonArray SanitizeArray(JsonElement element)
+    {
+        var array = new JsonArray();
+        foreach (var item in element.EnumerateArray())
+        {
+            array.Add(ValueNode(item));
+        }
+
+        return array;
+    }
 
     private static ApiBadRequest Invalid(string message) => new(message, LiveRequestParser.ValidationCode);
 }

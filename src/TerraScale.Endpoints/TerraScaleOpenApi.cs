@@ -173,10 +173,11 @@ internal sealed class OpenApiDocumentCache(EndpointOptions options)
 
     public async ValueTask<byte[]> GetBytesAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
+        var provider = services.GetRequiredKeyedService<IOpenApiDocumentProvider>(options.Version.ToLowerInvariant());
         Task<byte[]> pending;
         lock (gate)
         {
-            pending = cached ??= BuildAsync(services);
+            pending = cached ??= Task.Run(() => BuildAsync(provider), CancellationToken.None);
         }
 
         try
@@ -197,9 +198,8 @@ internal sealed class OpenApiDocumentCache(EndpointOptions options)
         }
     }
 
-    private async Task<byte[]> BuildAsync(IServiceProvider services)
+    private static async Task<byte[]> BuildAsync(IOpenApiDocumentProvider provider)
     {
-        var provider = services.GetRequiredKeyedService<IOpenApiDocumentProvider>(options.Version.ToLowerInvariant());
         var document = await provider.GetOpenApiDocumentAsync(CancellationToken.None).ConfigureAwait(false);
         using var text = new StringWriter(CultureInfo.InvariantCulture);
         document.SerializeAs(OpenApiSpecVersion.OpenApi3_1, new OpenApiJsonWriter(text));

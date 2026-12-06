@@ -35,6 +35,10 @@ public sealed class LiveSharedQuery
 
     public bool Dirty { get; set; }
 
+    public long DirtySeq { get; set; }
+
+    public bool StickyFailure => Latest is { Outcome: LiveQueryError { Retryable: false } };
+
     public int Subscribers { get; set; }
 
     public long Version { get; private set; }

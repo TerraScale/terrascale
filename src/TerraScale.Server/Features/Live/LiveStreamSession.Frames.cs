@@ -183,6 +183,10 @@ public sealed partial class LiveStreamSession
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
+        catch (Exception)
+        {
+            Terminate(LiveEvents.Revoked, _request.Options.RevokeReason);
+        }
     }
 
     private async ValueTask<bool> CheckAccessAsync(CancellationToken cancellationToken)

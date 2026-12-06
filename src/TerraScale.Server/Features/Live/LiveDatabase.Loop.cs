@@ -21,6 +21,8 @@ public sealed partial class LiveDatabase
         public List<LiveSharedQuery> Unresolved { get; } = [];
 
         public bool All { get; set; }
+
+        public long RestoreGen { get; set; }
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -115,7 +117,7 @@ public sealed partial class LiveDatabase
                 cancellationToken);
             var failure = outcome switch
             {
-                LiveBatchResult result => Apply(result.Watermark, result.Results),
+                LiveBatchResult result => Apply(current, result.Watermark, result.Results),
                 DatabaseAbsent => ApplyAbsent(current),
                 StorageFailure storage => ApplyFailure(current, storage.Detail),
             };
@@ -149,6 +151,7 @@ public sealed partial class LiveDatabase
         var tick = new LiveTick();
         lock (_lock)
         {
+            tick.RestoreGen = _restoreGen;
             var stale = _dependenciesStale;
             _dependenciesStale = false;
             foreach (var query in _queries.Values)
@@ -209,10 +212,15 @@ public sealed partial class LiveDatabase
         TaskCompletionSource waiter;
         lock (_lock)
         {
+            if (_restoreGen != tick.RestoreGen)
+            {
+                return;
+            }
+
             if (tick.All || _notifiedSeq >= cutSeq)
             {
                 _notifiedSeq = Math.Max(_notifiedSeq, cutSeq);
-                TopUp(tick);
+                TopUp(tick, cutSeq);
                 return;
             }
 
@@ -229,18 +237,23 @@ public sealed partial class LiveDatabase
                 _seqWaiter = null;
             }
 
+            if (_restoreGen != tick.RestoreGen)
+            {
+                return;
+            }
+
             if (_notifiedSeq >= cutSeq)
             {
-                TopUp(tick);
+                TopUp(tick, cutSeq);
                 return;
             }
 
             _notifiedSeq = cutSeq;
-            MarkAllDirty();
+            MarkAllDirty(cutSeq, force: true);
         }
     }
 
-    private void TopUp(LiveTick tick)
+    private void TopUp(LiveTick tick, long cutSeq)
     {
         if (_dirty == 0)
         {
@@ -254,17 +267,26 @@ public sealed partial class LiveDatabase
                 continue;
             }
 
-            ClearDirty(query);
+            if (query.DirtySeq <= cutSeq)
+            {
+                ClearDirty(query);
+            }
+
             tick.Batch[query.Key] = query.Spec;
             tick.Members.Add(query);
         }
     }
 
-    private string? Apply(LiveWatermark watermark, IReadOnlyDictionary<string, LiveQueryItemOutcome> results)
+    private string? Apply(LiveTick tick, LiveWatermark watermark, IReadOnlyDictionary<string, LiveQueryItemOutcome> results)
     {
         HashSet<LiveStreamSession>? notify = null;
         lock (_lock)
         {
+            if (_restoreGen != tick.RestoreGen)
+            {
+                return null;
+            }
+
             _watermark = watermark;
             foreach (var (key, outcome) in results)
             {

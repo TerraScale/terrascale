@@ -9,7 +9,21 @@ internal static class OpenApiInclusion
     private const string DashboardTag = "Dashboard";
     private const string DashboardNamespace = "TerraScale.Dashboard";
 
-    private static readonly string[] ReservedPrefixes = ["app", "login", "register", "logout", "internal", "openapi", "openapi.json", "api/docs"];
+    private static readonly string[] ReservedPrefixes =
+    [
+        "app",
+        "login",
+        "register",
+        "logout",
+        "internal",
+        "openapi",
+        "openapi.json",
+        "api/docs",
+        "billing/webhook",
+        "oauth/authorize",
+        "oauth/consent",
+        "auth/social",
+    ];
 
     internal static bool Allows(ApiDescription description, EndpointOptions options)
     {

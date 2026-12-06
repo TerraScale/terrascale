@@ -25,6 +25,10 @@ public static class LiveRequestParser
 
     public const int MaxAliasLength = 64;
 
+    public const int MaxSpecBytes = 16_384;
+
+    public const int MaxPlannedMaterializedRows = 50_000;
+
     public const int MaxEncodedRequestLength = 65_536;
 
     private static readonly AggregateMetric[] DefaultMetrics = [new("count", AggregateFunction.Count)];
@@ -383,9 +387,57 @@ public static class LiveRequestParser
     private static ApiBadRequest? AddSpec(List<LivePlannedQuery> planned, string alias, LiveQueryBody? query, LiveConfig config) =>
         BuildSpec(alias, query, config) switch
         {
-            LiveQuerySpec spec => Added(planned, new LivePlannedQuery(alias, spec, null)),
+            LiveQuerySpec spec => ValidateBudget(alias, spec, config) ?? Added(planned, new LivePlannedQuery(alias, spec, null)),
             ApiBadRequest invalid => invalid,
         };
+
+    private static ApiBadRequest? ValidateBudget(string alias, LiveQuerySpec spec, LiveConfig config)
+    {
+        if (JsonSerializer.SerializeToUtf8Bytes(spec, ServerJson.Options).Length > MaxSpecBytes)
+        {
+            return Invalid($"Query '{alias}' exceeds the {MaxSpecBytes}-byte specification limit.");
+        }
+
+        var includes = spec.Query?.Include ?? spec.Search?.Include ?? spec.Include;
+        if (includes is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        long baseRows = spec.DocumentId is not null ? 1 : (spec.Query?.Limit ?? spec.Search?.Limit ?? 1);
+        var estimated = EstimateMaterializedRows(baseRows, includes, config.Limits, 0);
+        return estimated > MaxPlannedMaterializedRows
+            ? Invalid($"Query '{alias}' include fan-out exceeds the {MaxPlannedMaterializedRows}-row materialization limit; reduce limit or include depth.")
+            : null;
+    }
+
+    private static long EstimateMaterializedRows(long parentRows, IReadOnlyList<IncludeSpec> includes, LiveLimits limits, int depth)
+    {
+        if (depth >= limits.MaxIncludeDepth || includes.Count == 0)
+        {
+            return parentRows;
+        }
+
+        var total = parentRows;
+        for (var i = 0; i < includes.Count; i++)
+        {
+            var include = includes[i];
+            long perParent = include.Limit is { } cap && cap > 0 ? Math.Min(cap, limits.MaxIncludePerParent) : limits.MaxIncludePerParent;
+            var children = parentRows > MaxPlannedMaterializedRows / Math.Max(1, perParent)
+                ? MaxPlannedMaterializedRows + 1L
+                : parentRows * perParent;
+            var nested = include.Include is { Count: > 0 } sub
+                ? EstimateMaterializedRows(children, sub, limits, depth + 1)
+                : children;
+            total = total > MaxPlannedMaterializedRows - nested ? MaxPlannedMaterializedRows + 1L : total + nested;
+            if (total > MaxPlannedMaterializedRows)
+            {
+                return total;
+            }
+        }
+
+        return total;
+    }
 
     private static ApiBadRequest? Added(List<LivePlannedQuery> planned, LivePlannedQuery query)
     {

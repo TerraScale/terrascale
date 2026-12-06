@@ -342,7 +342,7 @@ public static class EndpointGroups
     }
 
     private static string ClassifyCollection(ReadOnlySpan<char> action) =>
-        Match(action, "documents", "documents", Documents)
+        Match(action, "documents", "bulk", Documents)
             ?? Match(action, "query", "count", Queries)
             ?? Match(action, "search", "search", Search)
             ?? Match(action, "aggregate", "aggregate", Aggregate)

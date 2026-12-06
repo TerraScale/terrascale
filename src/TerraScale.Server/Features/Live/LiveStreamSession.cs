@@ -95,10 +95,21 @@ public sealed partial class LiveStreamSession : IDisposable
         finally
         {
             await background.CancelAsync();
-            await heartbeat;
-            await maintenance;
+            await IgnoreAsync(heartbeat);
+            await IgnoreAsync(maintenance);
             _request.Options.Usage.Flush();
             Dispose();
+        }
+    }
+
+    private static async Task IgnoreAsync(Task task)
+    {
+        try
+        {
+            await task;
+        }
+        catch (Exception)
+        {
         }
     }
 
