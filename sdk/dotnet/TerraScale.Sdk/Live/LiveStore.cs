@@ -107,7 +107,7 @@ internal sealed class LiveStore
 
     public void Invalidate() => _resumable = false;
 
-    public LiveResume? CaptureResume() => _resumable && HasData ? new LiveResume(Digest, [.. Pairs()]) : null;
+    public LiveResume? CaptureResume() => _resumable && HasData ? new LiveResume(Digest, Pairs()) : null;
 
     public List<LiveRow<StoredDocument>> Rows()
     {
@@ -120,12 +120,14 @@ internal sealed class LiveStore
         return rows;
     }
 
-    private IEnumerable<KeyValuePair<string, string>> Pairs()
+    private List<KeyValuePair<string, string>> Pairs()
     {
+        var pairs = new List<KeyValuePair<string, string>>(_order.Count);
         foreach (var id in _order)
         {
-            yield return new KeyValuePair<string, string>(id, _rows[id].Hash);
+            pairs.Add(new KeyValuePair<string, string>(id, _rows[id].Hash));
         }
+        return pairs;
     }
 
     private LiveIntegrityFailed Fail(string message)

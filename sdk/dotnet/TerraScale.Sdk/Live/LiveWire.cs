@@ -1,8 +1,9 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
-using System.Text.Encodings.Web;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -53,9 +54,15 @@ internal static class LiveWire
 
     public const int DigestBytes = 8;
 
-    public static readonly JsonElement NullElement = JsonElement.Parse("null");
+    private const byte DigestTag = (byte)'q';
 
-    private static readonly JsonWriterOptions DigestWriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private const byte AbsentTag = 0;
+
+    private const byte PresentTag = 1;
+
+    private const int StackTextBytes = 512;
+
+    public static readonly JsonElement NullElement = JsonElement.Parse("null");
 
     public static LiveFrameParse ParseFrame(string data)
     {
@@ -151,34 +158,67 @@ internal static class LiveWire
         return content;
     }
 
-    public static string Digest(long? total, IEnumerable<KeyValuePair<string, string>> rows)
+    public static string Digest(long? total, IReadOnlyList<KeyValuePair<string, string>> rows)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer, DigestWriterOptions))
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendByte(hash, DigestTag);
+        if (total is { } count)
         {
-            writer.WriteStartArray();
-            if (total is { } count)
-            {
-                writer.WriteNumberValue(count);
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-            writer.WriteStartArray();
-            foreach (var (id, hash) in rows)
-            {
-                writer.WriteStartArray();
-                writer.WriteStringValue(id);
-                writer.WriteStringValue(hash);
-                writer.WriteEndArray();
-            }
-            writer.WriteEndArray();
-            writer.WriteEndArray();
+            AppendByte(hash, PresentTag);
+            AppendInt64(hash, count);
+        }
+        else
+        {
+            AppendByte(hash, AbsentTag);
+        }
+        AppendInt64(hash, rows.Count);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            AppendText(hash, rows[i].Key);
+            AppendText(hash, rows[i].Value);
         }
         Span<byte> sha = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(buffer.WrittenSpan, sha);
+        hash.GetHashAndReset(sha);
         return Base64Url.EncodeToString(sha[..DigestBytes]);
+    }
+
+    private static void AppendByte(IncrementalHash hash, byte value)
+    {
+        Span<byte> buffer = stackalloc byte[1];
+        buffer[0] = value;
+        hash.AppendData(buffer);
+    }
+
+    private static void AppendInt64(IncrementalHash hash, long value)
+    {
+        Span<byte> buffer = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
+        hash.AppendData(buffer);
+    }
+
+    private static void AppendText(IncrementalHash hash, string value)
+    {
+        AppendByte(hash, PresentTag);
+        var max = Encoding.UTF8.GetMaxByteCount(value.Length);
+        if (max <= StackTextBytes)
+        {
+            Span<byte> buffer = stackalloc byte[StackTextBytes];
+            var written = Encoding.UTF8.GetBytes(value, buffer);
+            AppendInt64(hash, written);
+            hash.AppendData(buffer[..written]);
+            return;
+        }
+        var rented = ArrayPool<byte>.Shared.Rent(max);
+        try
+        {
+            var written = Encoding.UTF8.GetBytes(value, rented);
+            AppendInt64(hash, written);
+            hash.AppendData(rented.AsSpan(0, written));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static JsonDocument? ParseDocument(string data)
