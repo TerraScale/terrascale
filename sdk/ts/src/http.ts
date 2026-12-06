@@ -314,7 +314,10 @@ export function scopedPath(projectId: string | undefined, ...rest: readonly stri
 }
 
 export function projectArgs<T>(first: string | T | undefined, second: T | undefined): readonly [string | undefined, T | undefined] {
-  return typeof first === 'string' || (first === undefined && second !== undefined) ? [first, second] : [undefined, first];
+  if (typeof first === 'string') {
+    return [first, second];
+  }
+  return first === undefined ? [undefined, second] : [undefined, first];
 }
 
 export function keyPath(key: string): RequestPath {
