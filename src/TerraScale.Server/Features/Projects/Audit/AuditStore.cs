@@ -171,6 +171,32 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         };
     }
 
+    public async ValueTask<int> PruneOldEntriesAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(FilterOperator.Lt, "created_at", SystemDocuments.ToElement(SystemDocuments.Timestamp(cutoff)));
+        var res = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            Collection,
+            new QueryRequest(Where: filter, Sort: [new SortSpec("created_at")], Limit: 500, IncludeTotal: false),
+            cancellationToken);
+        if (res is not QueryResponse page)
+        {
+            return 0;
+        }
+
+        var removed = 0;
+        for (var i = 0; i < page.Items.Count; i++)
+        {
+            var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, page.Items[i].Id, cancellationToken);
+            if (deleted is DocumentDeleted)
+            {
+                removed++;
+            }
+        }
+
+        return removed;
+    }
+
     private static AuditLogEntry ToEntry(StoredDocument doc, bool includeIp) =>
         new(
             doc.Id,

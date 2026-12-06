@@ -1,10 +1,15 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@DocumentTitle" Description="@DocumentDescription" BodyClass="docs-page">
     <HeadContent>
+        <meta name="theme-color" content="#2158e8" />
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="TerraScale Docs" />
+        <meta property="og:title" content="@DocumentTitle" />
+        <meta property="og:url" content="@CanonicalUrl" />
         <link rel="stylesheet" href="@StaticAssets["docs.css"]" />
     </HeadContent>
     <ChildContent>
-        <div class="docs-page" data-signals="@Signals" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
+        <div class="docs-page" data-signals="@Signals" data-on:datastar-fetch__window="@DocsNav.FetchError" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
             <header class="site-header">
                 <div class="container site-nav">
                     <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
@@ -39,6 +44,11 @@
                         </nav>
                     </details>
                     <div class="site-actions">
+                        <button type="button" class="btn btn-ghost btn-sm docs-header-search" aria-label="Search documentation" data-on:click="@DocsNav.OpenSearch">
+                            <span aria-hidden="true">⌕</span>
+                            <span>Search</span>
+                            <kbd class="docs-search-kbd docs-header-kbd" aria-hidden="true">/</kbd>
+                        </button>
                         @if (SignedIn)
                         {
                             <a class="btn btn-primary btn-sm" href="@DashboardUrls.AppHome">Open console</a>
@@ -62,11 +72,15 @@
 
             <div class="@(IsHome ? "docs-shell docs-shell-home" : "docs-shell")" data-class:docs-shell-home="@($"${DocsNav.SlugSignal} === ''")">
                 <aside id="docs-sidebar" class="docs-sidebar" data-class:docs-sidebar-open="@($"${DocsNav.NavSignal}")" aria-label="Documentation">
+                    <div class="docs-sidebar-head">
+                        <span class="docs-sidebar-head-title">Documentation</span>
+                        <button type="button" class="btn btn-ghost btn-sm" aria-label="Close documentation sidebar" data-on:click="@($"${DocsNav.NavSignal} = false")">✕ Close</button>
+                    </div>
                     <div class="docs-search" role="search">
                         <label class="docs-search-field">
                             <span class="sr-only">Search documentation</span>
                             <span class="docs-search-icon" aria-hidden="true">⌕</span>
-                            <input id="@DocsNav.SearchInputId" class="input input-sm docs-search-input" type="search" placeholder="Search docs…" autocomplete="off" spellcheck="false" data-bind="@DocsNav.QuerySignal" data-on:input__debounce.120ms="@DocsNav.Search" data-on:keydown="@DocsNav.ClearSearch" data-ignore-morph />
+                            <input id="@DocsNav.SearchInputId" class="input input-sm docs-search-input" type="search" placeholder="Search docs…" autocomplete="off" spellcheck="false" data-bind="@DocsNav.QuerySignal" data-effect="@DocsNav.FocusSearchEffect" data-on:input__debounce.120ms="@DocsNav.Search" data-on:keydown="@DocsNav.ClearSearch" data-ignore-morph />
                             <kbd class="docs-search-kbd" aria-hidden="true">/</kbd>
                         </label>
                         <DocsSearchResults />
@@ -157,6 +171,8 @@
 
     private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: hybrid document and SQL database with realtime, webhooks, auth, files and billing.";
 
+    private string CanonicalUrl => $"{Options.PublicUri.GetLeftPart(UriPartial.Authority)}{(Page?.Href ?? DashboardUrls.Docs)}";
+
     private string Signals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
     {
         [DocsNav.SlugSignal] = Page?.Slug ?? "__missing__",
@@ -164,5 +180,6 @@
         [DocsNav.LoadingSignal] = false,
         [DocsNav.QuerySignal] = string.Empty,
         [DocsNav.TitleSignal] = CurrentTitle,
+        [DocsNav.FocusSignal] = 0,
     });
 }

@@ -32,6 +32,23 @@ public sealed class AuthMailContent(ServerConfig config, IServiceProvider servic
             "This link expires in 1 hour and can be used once. Resetting your password signs out every session. If you did not ask for a reset, you can ignore this email.",
             cancellationToken);
 
+    public ValueTask<OutgoingMail> ProjectInviteAsync(
+        string to,
+        string projectName,
+        string inviterEmail,
+        string role,
+        string acceptUrl,
+        CancellationToken cancellationToken) =>
+        ComposeAsync(
+            to,
+            $"You were invited to {projectName} on TerraScale",
+            to,
+            $"{inviterEmail} invited you to join project '{projectName}' as {role}. Sign in with this email address and accept the invitation below.",
+            "Accept project invitation",
+            acceptUrl,
+            "This invitation expires in 7 days and can only be accepted by the invited email address. If you were not expecting this invitation, you can ignore this email.",
+            cancellationToken);
+
     private string Link(string path, string token) => $"{config.PublicUrl}{path}?token={Uri.EscapeDataString(token)}";
 
     private async ValueTask<OutgoingMail> ComposeAsync(

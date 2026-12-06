@@ -5,11 +5,11 @@ public sealed class WebhooksClient
     private readonly SdkTransport _transport;
     private readonly string _path;
 
-    internal WebhooksClient(SdkTransport transport, string projectId)
+    internal WebhooksClient(SdkTransport transport, string? projectId)
     {
         _transport = transport;
-        ProjectId = projectId;
-        _path = $"{ProjectsClient.ProjectPath(projectId)}/webhooks";
+        ProjectId = projectId ?? string.Empty;
+        _path = projectId is { Length: > 0 } scoped ? $"{ProjectsClient.ProjectPath(scoped)}/webhooks" : "webhooks";
     }
 
     public string ProjectId { get; }

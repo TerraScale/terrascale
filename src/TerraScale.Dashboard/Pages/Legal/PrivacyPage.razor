@@ -11,7 +11,7 @@
     </ul>
 
     <h2 class="docs-heading docs-heading-2" id="cookies">2. Cookies</h2>
-    <p>We use one essential cookie, <code>ts_session</code>, to keep you signed in to the console. It is <code>HttpOnly</code>, <code>Secure</code> on HTTPS and <code>SameSite</code>-restricted, lasts up to 30 days, and is deleted when you sign out. During social sign-in we set a short-lived state cookie to protect against cross-site request forgery. We do not use advertising or third-party tracking cookies, so no cookie banner is needed.</p>
+    <p>We use one essential cookie, <code>ts_session</code>, to keep you signed in to the console. It is <code>HttpOnly</code>, <code>Secure</code> on HTTPS and <code>SameSite</code>-restricted, lasts up to 30 days, and is deleted when you sign out. During social sign-in or two-factor authentication we set short-lived <code>HttpOnly</code> state or challenge cookies to protect against cross-site request forgery. We do not use advertising or third-party tracking cookies, so no cookie banner is needed.</p>
 
     <h2 class="docs-heading docs-heading-2" id="legal-bases">3. Why we use your data</h2>
     <ul>
@@ -34,7 +34,7 @@
     <h2 class="docs-heading docs-heading-2" id="retention">5. Retention</h2>
     <ul>
         <li>Account data is kept while your account is active and deleted when you delete your account.</li>
-        <li>Per-minute request analytics are kept for 48 hours and hourly aggregates for 90 days. Billing event logs are compacted after 90 days.</li>
+        <li>Per-minute request analytics are kept for 48 hours and hourly aggregates for 90 days. Project audit logs and billing event payloads are pruned or compacted after 90 days.</li>
         <li>Invoices and tax records are kept by Stripe and by us for as long as tax law requires.</li>
         <li>Backups you create are kept until you delete them or the retention policy for your database removes them.</li>
     </ul>
@@ -44,7 +44,7 @@
     <ul>
         <li><strong>Correction:</strong> update your name and email from the Account page.</li>
         <li><strong>Deletion:</strong> delete your account from the Account page. This permanently removes your account, projects, databases, files, keys and webhooks.</li>
-        <li><strong>Export and portability:</strong> export your data as JSON at any time through the API and SDKs, where every query returns JSON, and download database backups and files from the console. For a JSON copy of your account data, email us.</li>
+        <li><strong>Export and portability:</strong> download a JSON export of your account, sessions, projects, keys metadata, webhooks, subscription and usage directly from the Account page or via <code>GET /auth/me/export</code>, and export project documents, backups and files at any time through the API, SDKs or console.</li>
     </ul>
     <p>For any other request, email <a href="mailto:@LegalPages.PrivacyEmail">@LegalPages.PrivacyEmail</a>. We answer within 30 days, or within 15 days for LGPD requests where required. You also have the right to lodge a complaint with your data protection authority, such as your EU supervisory authority or Brazil's Autoridade Nacional de Proteção de Dados (ANPD).</p>
 

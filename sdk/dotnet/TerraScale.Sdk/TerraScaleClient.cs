@@ -123,6 +123,12 @@ public sealed class TerraScaleClient : IDisposable
         return new FilesClient(_transport, projectId);
     }
 
+    public WebhooksClient Webhooks()
+    {
+        ThrowIfDisposed();
+        return new WebhooksClient(_transport, null);
+    }
+
     public WebhooksClient Webhooks(string projectId)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);

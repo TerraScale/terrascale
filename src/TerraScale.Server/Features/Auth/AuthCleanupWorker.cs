@@ -1,5 +1,7 @@
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -8,12 +10,16 @@ public sealed partial class AuthCleanupWorker(
     AuthStore authStore,
     MfaStore mfaStore,
     BillingStore billingStore,
+    ProjectTeamStore teamStore,
+    AuditStore auditStore,
     TimeProvider timeProvider,
     ILogger<AuthCleanupWorker> logger) : BackgroundService
 {
     private static readonly TimeSpan InitialDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan BillingEventRetention = TimeSpan.FromDays(90);
+    private static readonly TimeSpan InviteRetention = TimeSpan.FromDays(7);
+    private static readonly TimeSpan AuditLogRetention = TimeSpan.FromDays(90);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -58,8 +64,16 @@ public sealed partial class AuthCleanupWorker(
                     break;
             }
 
-            var compacted = await billingStore.CompactBillingEventsAsync(timeProvider.GetUtcNow() - BillingEventRetention, cancellationToken);
+            var now = timeProvider.GetUtcNow();
+            var compacted = await billingStore.CompactBillingEventsAsync(now - BillingEventRetention, cancellationToken);
             LogCompacted(logger, compacted);
+
+            var prunedInvites = await teamStore.PruneExpiredInvitesAsync(now - InviteRetention, cancellationToken);
+            var prunedAudit = await auditStore.PruneOldEntriesAsync(now - AuditLogRetention, cancellationToken);
+            if (prunedInvites > 0 || prunedAudit > 0)
+            {
+                LogProjectRetentionPruned(logger, prunedInvites, prunedAudit);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -74,6 +88,9 @@ public sealed partial class AuthCleanupWorker(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Challenges} expired MFA challenges")]
     private static partial void LogChallengesPruned(ILogger logger, int challenges);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Invites} expired invites and {AuditEntries} aged audit log entries")]
+    private static partial void LogProjectRetentionPruned(ILogger logger, int invites, int auditEntries);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Auth cleanup failed: {Reason}")]
     private static partial void LogPruneFailed(ILogger logger, string reason);

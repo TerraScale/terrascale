@@ -1,10 +1,17 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
 
 namespace TerraScale.Server.Features.Projects.Members;
 
-public sealed class InviteProjectMemberEndpoint(RequestAuth auth, ProjectTeamStore team, AuditStore audit, ServerConfig config)
+public sealed class InviteProjectMemberEndpoint(
+    RequestAuth auth,
+    ProjectTeamStore team,
+    AuditStore audit,
+    ServerConfig config,
+    AuthMailContent mailContent,
+    MailOutbox mailOutbox)
     : Endpoint<InviteProjectMemberRequest, IResult>
 {
     public override void Configure()
@@ -49,23 +56,35 @@ public sealed class InviteProjectMemberEndpoint(RequestAuth auth, ProjectTeamSto
         var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.User.Email, cancellationToken);
         return created switch
         {
-            CreatedProjectInvite invite => await CompleteAsync(granted.Project.Id, invite),
+            CreatedProjectInvite invite => await CompleteAsync(granted, invite, cancellationToken),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
-    private async ValueTask<IResult> CompleteAsync(string projectId, CreatedProjectInvite created)
+    private async ValueTask<IResult> CompleteAsync(ProjectRoleGranted granted, CreatedProjectInvite created, CancellationToken cancellationToken)
     {
         await audit.RecordAsync(
             HttpContext,
-            projectId,
+            granted.Project.Id,
             AuditActions.MemberInvited,
             AuditTargets.Invite,
             created.Invite.Id,
             AuditStore.Details(("email", created.Invite.Email), ("role", created.Invite.Role)));
         var acceptUrl = $"{config.PublicUrl.TrimEnd('/')}/invites/accept?token={Uri.EscapeDataString(created.Token)}";
+        if (mailOutbox.IsConfigured)
+        {
+            var mail = await mailContent.ProjectInviteAsync(
+                created.Invite.Email,
+                granted.Project.Name,
+                granted.User.Email,
+                created.Invite.Role,
+                acceptUrl,
+                cancellationToken);
+            _ = mailOutbox.TryEnqueue(mail);
+        }
+
         return ProjectTeamHttp.Json(new CreatedProjectInviteResponse(created.Invite, created.Token, acceptUrl), StatusCodes.Status201Created);
     }
 }

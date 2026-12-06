@@ -18,6 +18,11 @@ public sealed class DocsSearchEndpoint : EndpointWithoutRequest<DatastarResponse
     {
         HttpContext.Response.Headers.CacheControl = "no-cache";
         var query = DashboardUrls.Query(HttpContext, DocsNav.SearchQuery).Trim();
+        if (query.Length > 128)
+        {
+            query = query[..128];
+        }
+
         var hits = DocsCatalog.Search(query);
         var parameters = DashboardResponses.Parameters(
             (nameof(DocsSearchResults.Query), query),

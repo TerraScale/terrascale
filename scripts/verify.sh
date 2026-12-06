@@ -35,8 +35,7 @@ files=()
 if ((${#roots[@]} > 0)); then
   mapfile -d '' files < <(
     find "${roots[@]}" \
-      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name .svelte-kit -o -name .wrangler -o -name .terrascale-data \
-         -o -path '*/.vitepress/dist' -o -path '*/.vitepress/cache' \) -prune \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name .terrascale-data \) -prune \
       -o -type f -print0
   )
 fi
@@ -66,7 +65,7 @@ for file in "${files[@]}"; do
     *.ts|*.tsx|*.js|*.mjs)
       hits="$(awk -v delim='`' "$code_comment_awk" "$file")"
       ;;
-    *.yml|*.yaml|Makefile|wrangler.toml|Dockerfile|.dockerignore)
+    *.yml|*.yaml|Makefile|Dockerfile|.dockerignore)
       hits="$(grep -nE '^[[:space:]]*#' "$file" || true)"
       ;;
     *.css)

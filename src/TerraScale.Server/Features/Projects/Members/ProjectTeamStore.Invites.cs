@@ -281,6 +281,39 @@ public sealed partial class ProjectTeamStore
         && SystemDocuments.ReadTimestamp(doc, "expires_at") is { } expires
         && expires > timeProvider.GetUtcNow();
 
+    public async ValueTask<int> PruneExpiredInvitesAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    {
+        var cutoffValue = SystemDocuments.ToElement(SystemDocuments.Timestamp(cutoff));
+        var filter = new FilterNode(
+            FilterOperator.Or,
+            Children:
+            [
+                new FilterNode(FilterOperator.Lt, "expires_at", cutoffValue),
+                new FilterNode(FilterOperator.Lt, "accepted_at", cutoffValue),
+            ]);
+        var res = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            InvitesCollection,
+            new QueryRequest(Where: filter, Limit: 500, IncludeTotal: false),
+            cancellationToken);
+        if (res is not QueryResponse page)
+        {
+            return 0;
+        }
+
+        var removed = 0;
+        for (var i = 0; i < page.Items.Count; i++)
+        {
+            var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, InvitesCollection, page.Items[i].Id, cancellationToken);
+            if (deleted is DocumentDeleted)
+            {
+                removed++;
+            }
+        }
+
+        return removed;
+    }
+
     private static ProjectInviteInfo ToInvite(StoredDocument doc) =>
         new(
             doc.Id,

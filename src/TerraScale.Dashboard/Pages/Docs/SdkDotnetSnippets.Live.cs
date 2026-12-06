@@ -30,6 +30,35 @@ internal static partial class SdkDotnetSnippets
             err => $"error ({err.Code})");
         """;
 
+    public const string ListCountGet = """
+        var listed = await posts.ListAsync(new ListDocumentsOptions
+        {
+            Where = Filter.And(Filter.Eq("published", true), Filter.Gte("views", 10)),
+            Sort = ["-views", "title"],
+            Select = ["title", "views"],
+            Limit = 20,
+        });
+
+        var total = await posts.CountAsync(Filter.Eq("published", true));
+
+        var single = await posts.GetAsync("welcome", new GetDocumentOptions
+        {
+            Include = ["author"],
+            Select = ["title", "views"],
+        });
+
+        var first = await posts.Query()
+            .Where("published", true)
+            .SortByDesc("views")
+            .FirstAsync();
+
+        var found = await posts.Search("hybrid sqlite")
+            .Where("published", true)
+            .Include("author")
+            .Limit(20)
+            .RunAsync();
+        """;
+
     public const string LiveQueries = """
         await using var live = db.Live(new LiveSessionOptions
         {

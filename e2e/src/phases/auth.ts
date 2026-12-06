@@ -33,14 +33,17 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       }
     }
     expectStatus(await http.get("/docs/does-not-exist"), 404, "GET /docs/does-not-exist");
+    const canon = await http.get("/docs/QuickStart", { redirect: "manual" });
+    expectStatus(canon, 301, "GET /docs/QuickStart canonical redirect");
+    equal(canon.headers.get("location"), "/docs/quickstart", "canonical docs redirect location");
     const docsNav = await http.get("/_/docs/navigate?to=/docs/querying");
     expectStatus(docsNav, 200, "GET /_/docs/navigate");
     ok(docsNav.text.includes("data: selector #docs-article"), "docs nav patches article");
     ok(docsNav.text.includes("data: selector #docs-toc"), "docs nav patches toc");
-    const docsSearch = await http.get("/_/docs/search?q=fts5");
+    const docsSearch = await http.get("/_/docs/search?q=PatchSignalsAsync");
     expectStatus(docsSearch, 200, "GET /_/docs/search");
     ok(docsSearch.text.includes("data: selector #docs-search-results"), "docs search patches results");
-    ok(docsSearch.text.includes("/docs/querying"), "docs search matches querying");
+    ok(docsSearch.text.includes("/docs/realtime"), "docs search indexes code snippets");
     const ds = await http.get("/_/landing/health", { headers: { "accept-encoding": "br" } });
     expectStatus(ds, 200, "GET /_/landing/health");
     ok((ds.headers.get("content-type") ?? "").startsWith("text/event-stream"), "datastar sse content-type");

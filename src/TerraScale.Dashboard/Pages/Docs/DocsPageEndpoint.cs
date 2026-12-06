@@ -28,6 +28,7 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
         HttpContext.Response.Headers.CacheControl = "no-cache";
         return DocsCatalog.Find(slug) switch
         {
+            DocsPageFound found when !string.Equals(found.Page.Slug, slug, StringComparison.Ordinal) => Results.Redirect(found.Page.Href, permanent: true),
             DocsPageFound found => RenderFound(found.Page, signedIn),
             DocsPageMissing missing => RazorResults.Page<DocsShell>(
                 DashboardResponses.Parameters(

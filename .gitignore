@@ -4,10 +4,6 @@ node_modules/
 dist/
 build/
 .terrascale-data/
-.vitepress/cache/
-.vitepress/dist/
-.svelte-kit/
-.wrangler/
 *.user
 *.suo
 .DS_Store

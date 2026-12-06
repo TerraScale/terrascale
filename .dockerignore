@@ -7,6 +7,5 @@
 **/dist
 **/.terrascale-data
 .terrascale-data
-sites/
 e2e/
 sdk/ts/

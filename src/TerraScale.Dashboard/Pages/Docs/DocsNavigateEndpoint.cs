@@ -43,7 +43,7 @@ public sealed class DocsNavigateEndpoint : EndpointWithoutRequest<DatastarRespon
         var tocParams = DashboardResponses.Parameters((nameof(DocsToc.Headings), page.Headings));
         var title = DashboardJson.JsString(page.DocumentTitle);
         var scroll = hash.Length > 0
-            ? $"document.getElementById({DashboardJson.JsString(hash)})?.scrollIntoView();"
+            ? $"const target = document.getElementById({DashboardJson.JsString(hash)}); if (target) {{ target.scrollIntoView(); }} else {{ window.scrollTo({{ top: 0, behavior: 'instant' }}); }}"
             : "window.scrollTo({ top: 0, behavior: 'instant' });";
         return DatastarResults.Stream(async (writer, ct) =>
         {

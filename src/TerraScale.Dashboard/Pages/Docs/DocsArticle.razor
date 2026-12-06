@@ -12,9 +12,18 @@
             </nav>
         }
 
-        <article class="docs-prose">
-            <DynamicComponent Type="@active.ComponentType" />
-        </article>
+        @if (active.Slug.Length == 0)
+        {
+            <div class="docs-home-wrap">
+                <DynamicComponent Type="@active.ComponentType" />
+            </div>
+        }
+        else
+        {
+            <article class="docs-prose">
+                <DynamicComponent Type="@active.ComponentType" />
+            </article>
+        }
 
         @if (Previous is not null || Next is not null)
         {
