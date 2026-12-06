@@ -241,6 +241,7 @@ public sealed partial class DocumentEngine
     private SnapshotImported CompleteImport(string databaseKey, OpLogStats stats)
     {
         Clock.SeedFrom(stats.MaxHlc);
+        RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, GetCachedRestoreEpoch(databaseKey), stats.LastSeq));
         return new SnapshotImported(databaseKey, stats.LastSeq, stats.MaxHlc);
     }
 

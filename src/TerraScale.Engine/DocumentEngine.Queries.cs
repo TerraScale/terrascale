@@ -11,6 +11,10 @@ public sealed partial class DocumentEngine
 
     private const int MaxSelectFields = 256;
 
+    private const int MaxSearchLimit = 200;
+
+    private static readonly string SearchTokensExceededMessage = $"Search query may contain at most {QueryLimits.MaxSearchTokens} terms.";
+
     public async ValueTask<GetDocumentOutcome> GetDocumentAsync(
         string databaseKey,
         string collectionName,
@@ -106,39 +110,19 @@ public sealed partial class DocumentEngine
         SearchRequest request,
         CancellationToken cancellationToken = default)
     {
-        if (request is null || string.IsNullOrWhiteSpace(request.Query))
+        if (request is null)
         {
             return new EngineValidationFailure("Search query cannot be empty.");
         }
-        if (request.Query.Length > QueryLimits.MaxSearchQueryLength)
+        if (ValidateSearchRequest(collectionName, request) is { } invalid)
         {
-            return new EngineValidationFailure($"Search query may be at most {QueryLimits.MaxSearchQueryLength} characters.");
-        }
-        if (request.Limit is < 1 or > 200)
-        {
-            return new EngineValidationFailure("Search limit must be between 1 and 200.");
-        }
-        if (request.Offset < 0)
-        {
-            return new EngineValidationFailure("Search offset must be non-negative.");
-        }
-        if (string.IsNullOrWhiteSpace(collectionName))
-        {
-            return new EngineValidationFailure("Collection name is required.");
-        }
-        if (ValidateSelect(request.Select) is { } selectError)
-        {
-            return new EngineValidationFailure(selectError);
-        }
-        if (ValidateIncludes(request.Include) is { } includeError)
-        {
-            return new EngineValidationFailure(includeError);
+            return new EngineValidationFailure(invalid);
         }
 
         var ftsQuery = BuildSafeFtsQuery(request.Query);
         if (ftsQuery.Tokens > QueryLimits.MaxSearchTokens)
         {
-            return new EngineValidationFailure($"Search query may contain at most {QueryLimits.MaxSearchTokens} terms.");
+            return new EngineValidationFailure(SearchTokensExceededMessage);
         }
 
         var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
@@ -153,6 +137,31 @@ public sealed partial class DocumentEngine
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private static string? ValidateSearchRequest(string collectionName, SearchRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Query))
+        {
+            return "Search query cannot be empty.";
+        }
+        if (request.Query.Length > QueryLimits.MaxSearchQueryLength)
+        {
+            return $"Search query may be at most {QueryLimits.MaxSearchQueryLength} characters.";
+        }
+        if (request.Limit is < 1 or > MaxSearchLimit)
+        {
+            return $"Search limit must be between 1 and {MaxSearchLimit}.";
+        }
+        if (request.Offset < 0)
+        {
+            return "Search offset must be non-negative.";
+        }
+        if (string.IsNullOrWhiteSpace(collectionName))
+        {
+            return "Collection name is required.";
+        }
+        return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
     }
 
     private static string? ValidateQueryRequest(string collectionName, QueryRequest? request)

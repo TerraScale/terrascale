@@ -9,6 +9,8 @@ public sealed record DatabaseOpenedEvent(string DatabaseKey, bool Hydrated);
 
 public sealed record DatabaseDeletedEvent(string DatabaseKey, long Hlc, bool Remote);
 
+public sealed record DatabaseRestoredEvent(string DatabaseKey, long RestoreEpoch, long LastSeq);
+
 public sealed partial class DocumentEngine
 {
     private const string RestoreEpochMetaKey = "restore_epoch";
@@ -18,6 +20,10 @@ public sealed partial class DocumentEngine
     private Action<CommittedOpBatch>[] _remoteApplyListeners = [];
     private Action<DatabaseOpenedEvent>[] _openedListeners = [];
     private Action<DatabaseDeletedEvent>[] _deletedListeners = [];
+    private Action<DatabaseRestoredEvent>[] _restoredListeners = [];
+    private long _listenerFaults;
+
+    public long ListenerFaults => Interlocked.Read(ref _listenerFaults);
 
     public IDisposable AddLocalCommitListener(Action<CommittedOpBatch> listener) =>
         Subscribe(ref _localCommitListeners, listener);
@@ -30,6 +36,9 @@ public sealed partial class DocumentEngine
 
     public IDisposable AddDatabaseDeletedListener(Action<DatabaseDeletedEvent> listener) =>
         Subscribe(ref _deletedListeners, listener);
+
+    public IDisposable AddDatabaseRestoredListener(Action<DatabaseRestoredEvent> listener) =>
+        Subscribe(ref _restoredListeners, listener);
 
     public async ValueTask<ReadOpLogOutcome> ReadOpLogForCollectionSinceAsync(
         string databaseKey,
@@ -124,11 +133,21 @@ public sealed partial class DocumentEngine
     private void RaiseDatabaseDeleted(DatabaseDeletedEvent deleted) =>
         Raise(Volatile.Read(ref _deletedListeners), deleted);
 
-    private static void Raise<T>(Action<T>[] listeners, T value)
+    private void RaiseDatabaseRestored(DatabaseRestoredEvent restored) =>
+        Raise(Volatile.Read(ref _restoredListeners), restored);
+
+    private void Raise<T>(Action<T>[] listeners, T value)
     {
         for (var i = 0; i < listeners.Length; i++)
         {
-            listeners[i](value);
+            try
+            {
+                listeners[i](value);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Interlocked.Increment(ref _listenerFaults);
+            }
         }
     }
 
@@ -151,6 +170,7 @@ public sealed partial class DocumentEngine
             _remoteApplyListeners = Without(_remoteApplyListeners, listener);
             _openedListeners = Without(_openedListeners, listener);
             _deletedListeners = Without(_deletedListeners, listener);
+            _restoredListeners = Without(_restoredListeners, listener);
         }
     }
 

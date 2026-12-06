@@ -281,6 +281,7 @@ public sealed partial class DocumentEngine
     {
         _hot.Peek(databaseKey)?.SetRestoreEpoch(restoreEpoch);
         Clock.SeedFrom(stats.MaxHlc);
+        RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, restoreEpoch, stats.LastSeq));
         return new DatabaseRestored(databaseKey, restoreEpoch, stats.LastSeq, stats.MaxHlc);
     }
 

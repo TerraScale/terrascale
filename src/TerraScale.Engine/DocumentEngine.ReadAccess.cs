@@ -3,7 +3,7 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-internal readonly record struct DatabaseAbsent(string DatabaseKey);
+public readonly record struct DatabaseAbsent(string DatabaseKey);
 
 internal readonly union OpenExistingOutcome(SqliteConnection, DatabaseAbsent, SqliteBusy, SqliteStorageFailure);
 
