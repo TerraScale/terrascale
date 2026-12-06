@@ -48,8 +48,9 @@ public sealed partial class BackupService
                 case BackupInfo:
                     created++;
                     break;
-                case BackupConflict:
+                case BackupConflict conflict:
                     skipped++;
+                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, conflict.Message);
                     break;
                 case BackupInvalid invalid:
                     failed++;
@@ -141,7 +142,10 @@ public sealed partial class BackupService
     private async ValueTask<int> ApplyRetentionAsync(IReadOnlyList<BackupInfo> items, bool reserveSlot, CancellationToken cancellationToken)
     {
         var cutoff = _config.RetentionDays > 0 ? _timeProvider.GetUtcNow() - TimeSpan.FromDays(_config.RetentionDays) : DateTimeOffset.MinValue;
-        var keep = Math.Max(1, Math.Min(_config.RetentionCount, _config.MaxPerDatabase) - (reserveSlot ? 1 : 0));
+        var manualCompleted = items.Count(static b => b.Status == BackupStatus.Completed && !string.Equals(b.Label, "scheduled", StringComparison.Ordinal));
+        var slotAllowance = Math.Max(0, _config.MaxPerDatabase - manualCompleted - (reserveSlot ? 1 : 0));
+        var retentionAllowance = Math.Max(0, _config.RetentionCount - (reserveSlot ? 1 : 0));
+        var keep = Math.Min(retentionAllowance, slotAllowance);
         var scheduled = items
             .Where(static b => string.Equals(b.Label, "scheduled", StringComparison.Ordinal) || b.Status == BackupStatus.Failed)
             .OrderByDescending(static b => b.CreatedAt)

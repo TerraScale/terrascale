@@ -67,6 +67,7 @@ public sealed partial class ProjectTeamStore
         ProjectInfo project,
         string? rawEmail,
         ProjectRole role,
+        ProjectRole callerRole,
         string invitedBy,
         CancellationToken cancellationToken)
     {
@@ -97,7 +98,7 @@ public sealed partial class ProjectTeamStore
         var pending = await PendingInviteDocsAsync(project.Id, cancellationToken);
         return pending switch
         {
-            StoredDocument[] docs => await ReplaceAndInsertAsync(project.Id, email, role, invitedBy, docs, cancellationToken),
+            StoredDocument[] docs => await ReplaceAndInsertAsync(project.Id, email, role, callerRole, invitedBy, docs, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -181,11 +182,18 @@ public sealed partial class ProjectTeamStore
         string projectId,
         string email,
         ProjectRole role,
+        ProjectRole callerRole,
         string invitedBy,
         StoredDocument[] pending,
         CancellationToken cancellationToken)
     {
         var sameEmail = pending.Where(doc => SystemDocuments.ReadString(doc, "email") == email).ToArray();
+        if (callerRole != ProjectRole.Owner
+            && sameEmail.Any(doc => ProjectRoles.ParseAssignable(SystemDocuments.ReadString(doc, "role")) == ProjectRole.Admin))
+        {
+            return new InviteRoleForbidden("Only the project owner can replace a pending admin invite.");
+        }
+
         if (pending.Length - sameEmail.Length >= MaxPendingInvites)
         {
             return new SystemConflict($"A project can have at most {MaxPendingInvites} pending invites. Revoke unused invites first.");

@@ -5,6 +5,7 @@ namespace TerraScale.Server.Infrastructure.Mail;
 public sealed partial class MailOutbox(IMailer mailer, ILogger<MailOutbox> logger) : BackgroundService
 {
     public const int Capacity = 1024;
+    public const int BulkLimit = 768;
 
     private readonly Channel<OutgoingMail> _queue = Channel.CreateBounded<OutgoingMail>(new BoundedChannelOptions(Capacity)
     {
@@ -25,6 +26,18 @@ public sealed partial class MailOutbox(IMailer mailer, ILogger<MailOutbox> logge
 
         LogQueueFull(logger, Capacity);
         return false;
+    }
+
+    public bool TryEnqueueBulk(OutgoingMail mail)
+    {
+        ArgumentNullException.ThrowIfNull(mail);
+        if (_queue.Reader.Count >= BulkLimit)
+        {
+            LogQueueFull(logger, BulkLimit);
+            return false;
+        }
+
+        return TryEnqueue(mail);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

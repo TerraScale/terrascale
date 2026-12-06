@@ -14,8 +14,16 @@ public sealed partial class MfaStore
     private const string EngineTimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffffffZ";
     private const int MaxChallengeTokenLength = 128;
 
+    private const int MaxReserveRetries = 4;
+
     public async ValueTask<MfaChallengeCreateOutcome> CreateChallengeAsync(string userId, CancellationToken cancellationToken)
     {
+        var purged = await PurgeAsync(ChallengesCol, Eq("user_id", userId), cancellationToken);
+        if (purged is SystemStorageError purgeFailure)
+        {
+            return purgeFailure;
+        }
+
         var token = crypto.GenerateSecretToken("ts_mfa");
         var now = timeProvider.GetUtcNow();
         var expiresAt = now.Add(ChallengeLifetime);
@@ -35,20 +43,47 @@ public sealed partial class MfaStore
         };
     }
 
-    public async ValueTask<MfaChallengeLookupOutcome> FindChallengeAsync(string? token, CancellationToken cancellationToken)
+    public async ValueTask<MfaChallengeLookupOutcome> ReserveChallengeAttemptAsync(string? token, CancellationToken cancellationToken)
     {
         if (token?.Trim() is not { Length: > 0 and <= MaxChallengeTokenLength } trimmed)
         {
             return new MfaChallengeInvalid("challengeToken is required.");
         }
 
-        var found = await FindOneAsync(ChallengesCol, Eq("token_hash", TotpCodec.HashChallengeToken(trimmed)), cancellationToken);
-        return found switch
+        var hash = TotpCodec.HashChallengeToken(trimmed);
+        for (var attempt = 0; attempt < MaxReserveRetries; attempt++)
         {
-            StoredDocument doc => ValidateChallenge(doc),
-            NoMatch => new MfaChallengeInvalid("The sign-in challenge is invalid. Sign in again."),
-            SystemStorageError s => s,
-        };
+            var found = await FindOneAsync(ChallengesCol, Eq("token_hash", hash), cancellationToken);
+            switch (found)
+            {
+                case NoMatch:
+                    return new MfaChallengeInvalid("The sign-in challenge is invalid. Sign in again.");
+                case SystemStorageError s:
+                    return s;
+                case StoredDocument doc:
+                    var validated = ValidateChallenge(doc);
+                    if (validated is not MfaChallengeGrant grant)
+                    {
+                        return validated;
+                    }
+
+                    var reserved = await CompareAndSetAsync(ChallengesCol, grant.ChallengeId, grant.UpdatedAt, Payload(writer =>
+                        writer.WriteNumber("failed_attempts", grant.FailedAttempts + 1)), cancellationToken);
+                    switch (reserved)
+                    {
+                        case StoredDocument updated:
+                            return new MfaChallengeGrant(updated.Id, grant.UserId, updated.UpdatedAt, grant.FailedAttempts + 1);
+                        case CasLost:
+                            continue;
+                        case SystemStorageError s:
+                            return s;
+                    }
+
+                    break;
+            }
+        }
+
+        return new MfaChallengeInvalid("The sign-in challenge changed concurrently. Retry once.");
     }
 
     public async ValueTask<MfaChallengeConsumeOutcome> ConsumeChallengeAsync(MfaChallengeGrant grant, CancellationToken cancellationToken)
@@ -63,9 +98,8 @@ public sealed partial class MfaStore
         };
     }
 
-    public async ValueTask RecordChallengeFailureAsync(MfaChallengeGrant grant, CancellationToken cancellationToken) =>
-        _ = await CompareAndSetAsync(ChallengesCol, grant.ChallengeId, grant.UpdatedAt, Payload(writer =>
-            writer.WriteNumber("failed_attempts", grant.FailedAttempts + 1)), cancellationToken);
+    public ValueTask<MfaPruneOutcome> RevokeChallengesForUserAsync(string userId, CancellationToken cancellationToken) =>
+        PurgeAsync(ChallengesCol, Eq("user_id", userId), cancellationToken);
 
     public async ValueTask<MfaPruneOutcome> PruneExpiredChallengesAsync(CancellationToken cancellationToken)
     {

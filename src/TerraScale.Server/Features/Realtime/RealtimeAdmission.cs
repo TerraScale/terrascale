@@ -119,7 +119,10 @@ public sealed partial class RealtimeAdmission : IDisposable
 
         foreach (var entry in batch.Entries)
         {
-            if (!string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal) || entry.DocId is not { Length: > 0 } docId)
+            var isDelete = string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
+            var isMemberUpdate = string.Equals(entry.Collection, "project_members", StringComparison.Ordinal)
+                && string.Equals(entry.Kind, OpLogKinds.DocumentUpdate, StringComparison.Ordinal);
+            if ((!isDelete && !isMemberUpdate) || entry.DocId is not { Length: > 0 } docId)
             {
                 continue;
             }
@@ -130,6 +133,7 @@ public sealed partial class RealtimeAdmission : IDisposable
                 "projects" => (RealtimeEventTypes.Closed, "project_deleted"),
                 "databases" => (RealtimeEventTypes.Closed, "database_deleted"),
                 "sessions" => (string.Empty, string.Empty),
+                "project_members" => (string.Empty, string.Empty),
                 _ => (null, null),
             };
             if (action.EventType is not { } eventType || action.Reason is not { } reason)

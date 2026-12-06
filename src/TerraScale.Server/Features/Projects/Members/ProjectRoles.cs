@@ -50,14 +50,24 @@ public static class ProjectRoles
             return ProjectRole.Admin;
         }
 
-        if (section is "webhooks")
-        {
-            return ProjectRole.Member;
-        }
-
         if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
         {
             return ProjectRole.Viewer;
+        }
+
+        if (section is "webhooks")
+        {
+            return ProjectRole.Admin;
+        }
+
+        if (section is "databases" && segments.Length == 2 && HttpMethods.IsDelete(request.Method))
+        {
+            return ProjectRole.Admin;
+        }
+
+        if (section is "databases" && segments.Length >= 3 && string.Equals(segments[2], "backups", StringComparison.OrdinalIgnoreCase))
+        {
+            return ProjectRole.Admin;
         }
 
         return ApiKeyScopePolicy.Required(request) == ApiKeyScopes.Read ? ProjectRole.Viewer : ProjectRole.Member;

@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore)
+public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemStore, AuthStore authStore, MfaStore mfaStore)
     : Endpoint<ChangePasswordRequest, IResult>
 {
     public override void Configure()
@@ -41,10 +42,16 @@ public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemS
     private async ValueTask<IResult> RevokeRefreshTokensAsync(string userId, PasswordChangedResponse response, CancellationToken cancellationToken)
     {
         var revoked = await authStore.RevokeUserRefreshTokensAsync(userId, cancellationToken);
-        return revoked switch
+        if (revoked is SystemStorageError s)
         {
-            RefreshTokenRevoked => Results.Json(response, ServerJson.Options),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
+            return AccountAccess.StorageFailure(s);
+        }
+
+        var challenges = await mfaStore.RevokeChallengesForUserAsync(userId, cancellationToken);
+        return challenges switch
+        {
+            int => Results.Json(response, ServerJson.Options),
+            SystemStorageError challengeFailure => AccountAccess.StorageFailure(challengeFailure),
         };
     }
 }

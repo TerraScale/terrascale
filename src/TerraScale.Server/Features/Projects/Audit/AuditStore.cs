@@ -208,8 +208,19 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             SystemDocuments.ReadRequiredString(doc, "target_type"),
             SystemDocuments.ReadRequiredString(doc, "target_id"),
             SystemDocuments.ReadTimestamp(doc, "created_at") ?? doc.CreatedAt,
-            ReadMetadata(SystemDocuments.ReadString(doc, "metadata_json")),
+            RedactMetadata(ReadMetadata(SystemDocuments.ReadString(doc, "metadata_json")), includeIp),
             includeIp ? SystemDocuments.ReadString(doc, "ip_address") : null);
+
+    private static Dictionary<string, string>? RedactMetadata(Dictionary<string, string>? metadata, bool includeSensitive)
+    {
+        if (metadata is null || includeSensitive)
+        {
+            return metadata;
+        }
+
+        metadata.Remove("email");
+        return metadata.Count == 0 ? null : metadata;
+    }
 
     private static Dictionary<string, string>? ReadMetadata(string? json)
     {

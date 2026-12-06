@@ -312,10 +312,15 @@ public sealed partial class DocumentEngine
         var current = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
         return current switch
         {
-            StoredDocument doc when expected is DateTimeOffset want && doc.UpdatedAt != want => new PreconditionFailed(schema.Name, id, doc.UpdatedAt),
+            StoredDocument doc when expected is DateTimeOffset want && !MatchesUpdatedAt(doc.UpdatedAt, want) => new PreconditionFailed(schema.Name, id, doc.UpdatedAt),
             StoredDocument doc => doc,
             DocumentNotFound dnf => dnf,
             StorageFailure f => f,
         };
     }
+
+    private static bool MatchesUpdatedAt(DateTimeOffset current, DateTimeOffset expected) =>
+        expected.Ticks % TimeSpan.TicksPerMillisecond == 0
+            ? current.ToUnixTimeMilliseconds() == expected.ToUnixTimeMilliseconds()
+            : current == expected;
 }

@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
@@ -11,9 +12,13 @@ public sealed class InviteProjectMemberEndpoint(
     AuditStore audit,
     ServerConfig config,
     AuthMailContent mailContent,
-    MailOutbox mailOutbox)
+    MailOutbox mailOutbox,
+    LocalRateLimiter limiter)
     : Endpoint<InviteProjectMemberRequest, IResult>
 {
+    private const int PerInviterLimitPerMinute = 15;
+    private const int PerRecipientLimitPerMinute = 3;
+
     public override void Configure()
     {
         Post("/projects/{projectId}/members/invite");
@@ -27,6 +32,7 @@ public sealed class InviteProjectMemberEndpoint(
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
         Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
     }
 
     public override async ValueTask<IResult> HandleAsync(InviteProjectMemberRequest request, CancellationToken cancellationToken)
@@ -42,6 +48,11 @@ public sealed class InviteProjectMemberEndpoint(
 
     private async ValueTask<IResult> InviteAsync(ProjectRoleGranted granted, InviteProjectMemberRequest request, CancellationToken cancellationToken)
     {
+        if (limiter.Acquire($"invite-user:{granted.User.UserId}", PerInviterLimitPerMinute) is RateLimitExceeded inviterLimited)
+        {
+            return AuthHttp.Throttled(HttpContext, inviterLimited.RetryAfter);
+        }
+
         var role = ProjectRoles.ParseAssignable(request.Role);
         if (role == ProjectRole.None)
         {
@@ -53,10 +64,17 @@ public sealed class InviteProjectMemberEndpoint(
             return ProjectTeamHttp.InsufficientRole("Only the project owner can invite admins.");
         }
 
-        var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.User.Email, cancellationToken);
+        if (AccountRules.NormalizeEmail(request.Email) is { } normalizedEmail
+            && limiter.Acquire($"invite-rcpt:{granted.Project.Id}:{normalizedEmail}", PerRecipientLimitPerMinute) is RateLimitExceeded recipientLimited)
+        {
+            return AuthHttp.Throttled(HttpContext, recipientLimited.RetryAfter);
+        }
+
+        var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.Role, granted.User.Email, cancellationToken);
         return created switch
         {
             CreatedProjectInvite invite => await CompleteAsync(granted, invite, cancellationToken),
+            InviteRoleForbidden forbidden => ProjectTeamHttp.InsufficientRole(forbidden.Message),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
@@ -82,7 +100,7 @@ public sealed class InviteProjectMemberEndpoint(
                 created.Invite.Role,
                 acceptUrl,
                 cancellationToken);
-            _ = mailOutbox.TryEnqueue(mail);
+            _ = mailOutbox.TryEnqueueBulk(mail);
         }
 
         return ProjectTeamHttp.Json(new CreatedProjectInviteResponse(created.Invite, created.Token, acceptUrl), StatusCodes.Status201Created);

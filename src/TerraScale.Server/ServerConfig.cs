@@ -421,6 +421,28 @@ public static class ProductionConfigValidator
         return warnings;
     }
 
+    public static IReadOnlyList<string> PublicOptionalIntegrationWarnings(ServerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        List<string> warnings = [];
+        if (config.Stripe.IsPartial)
+        {
+            warnings.Add("Stripe billing is disabled because it is partially configured.");
+        }
+
+        if (config.Google.IsPartial)
+        {
+            warnings.Add("Google OAuth is disabled because it is partially configured.");
+        }
+
+        if (config.GitHub.IsPartial)
+        {
+            warnings.Add("GitHub OAuth is disabled because it is partially configured.");
+        }
+
+        return warnings;
+    }
+
     private static string SocialProviderWarning(string displayName, string envName, SocialProviderConfig provider)
     {
         var missing = provider.ClientId.Length == 0

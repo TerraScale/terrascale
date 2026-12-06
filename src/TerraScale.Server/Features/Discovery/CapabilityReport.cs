@@ -29,7 +29,7 @@ public static class CapabilityReport
     }
 
     public static IReadOnlyList<string> Warnings(ServerConfig config) =>
-        ProductionConfigValidator.OptionalIntegrationWarnings(config);
+        ProductionConfigValidator.PublicOptionalIntegrationWarnings(config);
 
     private static TieringCapability Tiering(IServiceProvider services)
     {

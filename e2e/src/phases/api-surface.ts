@@ -101,7 +101,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     const capabilities = obj(discovery["capabilities"], "discovery.capabilities");
     equal(obj(capabilities["billing"], "capabilities.billing")["enabled"], false, "partially configured Stripe must stay disabled");
     const warnings = arr(discovery["warnings"], "discovery.warnings").map((w, i) => str(w, `warnings[${i}]`));
-    ok(warnings.some((w) => w.startsWith("Stripe billing is disabled") && w.includes("TS_STRIPE_SECRET_KEY") && !w.includes(serverLimits.stripeWebhookSecret)), `discovery must warn about partial Stripe without leaking secrets (got ${JSON.stringify(warnings)})`);
+    ok(warnings.some((w) => w.startsWith("Stripe billing is disabled") && !w.includes("TS_STRIPE_") && !w.includes(serverLimits.stripeWebhookSecret)), `discovery must warn about partial Stripe without leaking env names or secrets (got ${JSON.stringify(warnings)})`);
   });
 
   await step("Scalar API reference (/api/docs) and assets", async () => {

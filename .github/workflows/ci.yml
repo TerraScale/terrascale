@@ -70,7 +70,7 @@ jobs:
             -e TS_MASTER_KEY="$(openssl rand -hex 32)" \
             terrascale:ci
           ready=0
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -fsS -o /dev/null http://127.0.0.1:8080/ready; then
               ready=1
               break

@@ -3,8 +3,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaStore) : Endpoint<MfaChallengeRequest, IResult>
+public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaStore, LocalRateLimiter limiter) : Endpoint<MfaChallengeRequest, IResult>
 {
+    private const int PerUserChallengeLimitPerMinute = 10;
+
     public override void Configure()
     {
         Post("/auth/mfa/challenge");
@@ -20,7 +22,7 @@ public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaSt
     public override async ValueTask<IResult> HandleAsync(MfaChallengeRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
-        var challenge = await mfaStore.FindChallengeAsync(request.ChallengeToken, cancellationToken);
+        var challenge = await mfaStore.ReserveChallengeAttemptAsync(request.ChallengeToken, cancellationToken);
         return challenge switch
         {
             MfaChallengeGrant grant => await VerifyAsync(grant, request.Code, cancellationToken),
@@ -31,20 +33,19 @@ public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaSt
 
     private async ValueTask<IResult> VerifyAsync(MfaChallengeGrant grant, string? code, CancellationToken cancellationToken)
     {
+        if (limiter.Acquire($"mfa-user:{grant.UserId}", PerUserChallengeLimitPerMinute) is RateLimitExceeded throttled)
+        {
+            return AuthHttp.Throttled(HttpContext, throttled.RetryAfter);
+        }
+
         var verified = await mfaStore.VerifyCodeAsync(grant.UserId, code, cancellationToken);
         return verified switch
         {
             MfaVerified => await ConsumeAsync(grant, cancellationToken),
-            MfaCodeRejected rejected => await RejectAsync(grant, rejected, cancellationToken),
+            MfaCodeRejected rejected => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_mfa_code", rejected.Reason),
             MfaNotEnabled => InvalidChallenge("Two-factor authentication is no longer enabled. Sign in again."),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
-    }
-
-    private async ValueTask<IResult> RejectAsync(MfaChallengeGrant grant, MfaCodeRejected rejected, CancellationToken cancellationToken)
-    {
-        await mfaStore.RecordChallengeFailureAsync(grant, cancellationToken);
-        return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_mfa_code", rejected.Reason);
     }
 
     private async ValueTask<IResult> ConsumeAsync(MfaChallengeGrant grant, CancellationToken cancellationToken)

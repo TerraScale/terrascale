@@ -2,7 +2,7 @@ name: Release SDKs
 
 on:
   push:
-    tags: ['v*', 'sdk-v*']
+    tags: ['sdk-v*']
   workflow_dispatch:
     inputs:
       version:
@@ -37,6 +37,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require main ancestry before publishing
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error title=Release ref::Refusing to publish SDKs from a commit that is not on origin/main."
+            exit 1
+          fi
 
       - name: Prepare release directories
         run: |
@@ -245,6 +257,7 @@ jobs:
           exit "$missing"
 
       - name: Publish TerraScale.Sdk to NuGet
+        id: nuget
         if: env.DRY_RUN != 'true'
         env:
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
@@ -255,10 +268,19 @@ jobs:
             echo "::error title=Missing secret::NUGET_API_KEY is not configured."
             exit 1
           fi
+          lower_version="$(printf '%s' "$NUGET_VERSION" | tr '[:upper:]' '[:lower:]')"
+          if curl -fsS "https://api.nuget.org/v3-flatcontainer/terrascale.sdk/index.json" 2>/dev/null \
+            | jq -e --arg v "$lower_version" '.versions | index($v) != null' >/dev/null; then
+            echo "TerraScale.Sdk@$NUGET_VERSION is already published on NuGet; skipping."
+            echo "status=skipped (already published)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           dotnet nuget push "$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --no-symbols
           dotnet nuget push "$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.snupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Publish @terrascale/sdk to npm
+        id: npm
         if: env.DRY_RUN != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -273,13 +295,17 @@ jobs:
           published="$(npm view "@terrascale/sdk@${SDK_VERSION%%+*}" version 2>/dev/null || true)"
           if [ -n "$published" ]; then
             echo "@terrascale/sdk@$published is already published; skipping."
+            echo "status=skipped (already published)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG"
+          echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         env:
           SDK_VERSION: ${{ steps.version.outputs.version }}
+          NUGET_STATUS: ${{ steps.nuget.outputs.status }}
+          NPM_STATUS: ${{ steps.npm.outputs.status }}
         run: |
           {
             echo "### TerraScale SDK $SDK_VERSION"
@@ -287,6 +313,7 @@ jobs:
             if [ "$DRY_RUN" = true ]; then
               echo "Dry run: verified and packed TerraScale.Sdk and @terrascale/sdk without publishing."
             else
-              echo "Published TerraScale.Sdk to NuGet and @terrascale/sdk to npm."
+              echo "- NuGet (\`TerraScale.Sdk\`): ${NUGET_STATUS:-unknown}"
+              echo "- npm (\`@terrascale/sdk\`): ${NPM_STATUS:-unknown}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

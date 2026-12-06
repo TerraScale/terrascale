@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore systemStore) : Endpoint<ResetPasswordRequest, IResult>
+public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore systemStore, MfaStore mfaStore) : Endpoint<ResetPasswordRequest, IResult>
 {
     public override void Configure()
     {
@@ -45,6 +46,12 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore syste
         if (refresh is SystemStorageError refreshFailure)
         {
             return AccountAccess.StorageFailure(refreshFailure);
+        }
+
+        var challenges = await mfaStore.RevokeChallengesForUserAsync(userId, cancellationToken);
+        if (challenges is SystemStorageError challengeFailure)
+        {
+            return AccountAccess.StorageFailure(challengeFailure);
         }
 
         if (AuthHttp.SessionCookie(HttpContext) is not null)

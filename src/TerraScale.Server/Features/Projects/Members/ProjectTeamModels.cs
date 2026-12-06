@@ -49,6 +49,8 @@ public readonly record struct CreatedProjectInvite(ProjectInviteInfo Invite, str
 
 public readonly record struct InviteEmailMismatch(string Message);
 
+public readonly record struct InviteRoleForbidden(string Message);
+
 public readonly union TeamStoreInitOutcome(TeamStoreReady, SystemStorageError);
 
 public readonly union MembershipLookupOutcome(ProjectMembership, ProjectNonMember, SystemStorageError);
@@ -61,7 +63,7 @@ public readonly union InviteListOutcome(IReadOnlyList<ProjectInviteInfo>, System
 
 public readonly union InviteLookupOutcome(ProjectInviteInfo, SystemNotFound, SystemStorageError);
 
-public readonly union InviteCreateOutcome(CreatedProjectInvite, SystemConflict, SystemValidation, SystemStorageError);
+public readonly union InviteCreateOutcome(CreatedProjectInvite, InviteRoleForbidden, SystemConflict, SystemValidation, SystemStorageError);
 
 public readonly union InviteAcceptOutcome(AcceptedProjectInviteResponse, SystemNotFound, InviteEmailMismatch, SystemConflict, SystemStorageError);
 
