@@ -2,12 +2,14 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
+import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
+import { follow, Mirror } from "../live-wire.ts";
 import type { Step } from "../runner.ts";
 import { freePort, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
 const bookmarkHeader = "x-terrascale-bookmark";
@@ -142,5 +144,29 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await eventually("fra-1 catches up o_offline", 15_000, async () => {
       equal(await docIds(h2, dbBase, token, ""), ["o_fra", "o_gru", "o_offline"], "fra-1 converged orders");
     });
+  });
+
+  await step("fra-1 live stream follows gru-1 writes (vv) and backup restore epoch", async () => {
+    const orders = new Mirror();
+    const mirrors = { orders };
+    const stream = await SseStream.open(n2.url, `${dbBase}/live`, { token, json: { queries: { orders: { collection: "orders", total: true } } } });
+    try {
+      const first = await follow(stream, "initial", mirrors, () => true);
+      equal(orders.ids(), ["o_fra", "o_gru", "o_offline"], "fra-1 live initial rows");
+      await write(h1, { id: "o_live", from: "gru-live" });
+      const remote = await follow(stream, "gru-1 write", mirrors, (f) => f.q["orders"]?.put.some((row) => row.id === "o_live") === true, 5_000);
+      ok((remote.vv["gru-1"] ?? 0) > (first.vv["gru-1"] ?? 0), `w.vv[gru-1] must advance (${JSON.stringify(first.vv)} -> ${JSON.stringify(remote.vv)})`);
+      const backup = expectJson(await h2.post(`${dbBase}/backups`, { label: "live-restore" }, { token }), 201, "POST backup on fra-1");
+      const snapshot = { ids: orders.ids(), digest: orders.digest };
+      await write(h2, { id: "o_after_backup", from: "fra" });
+      await follow(stream, "post-backup write", mirrors, (f) => f.q["orders"]?.put.some((row) => row.id === "o_after_backup") === true);
+      const restored = expectJson(await h2.post(`${dbBase}/backups/${str(backup["id"], "backup.id")}/restore`, {}, { token }), 200, "POST restore on fra-1");
+      const epoch = num(restored["restoreEpoch"], "restoreEpoch");
+      ok(epoch > remote.e, `restore epoch must advance past ${remote.e}`);
+      await follow(stream, "restore epoch frame", mirrors, (f) => f.e === epoch, 5_000);
+      equal({ ids: orders.ids(), digest: orders.digest }, snapshot, "live state rewound to the backup with matching digest");
+    } finally {
+      stream.close();
+    }
   });
 }

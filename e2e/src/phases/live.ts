@@ -1,0 +1,209 @@
+import { createClient, parseBookmark, vectorCovers, type LiveQueryHandle, type LiveSession, type SdkResult } from "../../../sdk/ts/dist/index.js";
+import { equal, field, ok } from "../assert.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus } from "../http.ts";
+import { changedIds, delta, follow, hasOp, Mirror, nextFrame, type WireDelta, type WireFrame } from "../live-wire.ts";
+import type { Step } from "../runner.ts";
+import { SseStream } from "../sse.ts";
+import { createKey, createTenant, type Tenant } from "../tenant.ts";
+
+const db = "realtimedb";
+
+const queries = {
+  customers: { collection: "customers", total: true },
+  orders: { collection: "orders", include: ["customer"], total: true },
+} as const;
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(label: string, probe: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!probe()) {
+    ok(Date.now() < deadline, `${label}: not reached within ${timeoutMs}ms`);
+    await delay(10);
+  }
+}
+
+async function within<T>(label: string, promise: Promise<T>, timeoutMs = 3_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: not settled within ${timeoutMs}ms`)), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const rowOf = (handle: LiveQueryHandle, id: string) => handle.get().byId.get(id);
+
+export async function livePhase(ctx: Context, step: Step): Promise<void> {
+  const { http } = ctx;
+  let tenant: Tenant | undefined;
+  let token = "";
+  const customers = new Mirror();
+  const orders = new Mirror();
+  const docs = (collection: string) => `/databases/${db}/collections/${collection}/documents`;
+  const patch = async (collection: string, id: string, json: unknown): Promise<void> => {
+    expectStatus(await http.send("PATCH", `${docs(collection)}/${id}`, { token, json }), 200, `PATCH ${collection}/${id}`);
+  };
+  const mirrors = { customers, orders };
+  const touches = (d: WireDelta | undefined, id: string): boolean =>
+    d !== undefined && (d.rm.includes(id) || d.put.some((row) => row.id === id) || d.chg.some((change) => change.id === id));
+  const touching = (id: string) => (f: WireFrame): boolean => touches(f.q["customers"], id) || touches(f.q["orders"], id);
+
+  await step("multiplexed POST /live: lossless null/$unset diffs, include relation, atomic tx frame, FK cascade", async () => {
+    tenant = await createTenant(http, "realtime", db);
+    token = tenant.key;
+    const collections = `/databases/${db}/collections`;
+    expectJson(await http.post(collections, { name: "customers", mode: "Schemaless" }, { token }), 201, "POST customers");
+    expectJson(await http.post(`${collections}/customers/indexes`, { name: "email_unique", fields: ["email"], unique: true }, { token }), 201, "POST email index");
+    expectJson(
+      await http.post(collections, {
+        name: "orders",
+        mode: "Schema",
+        fields: [
+          { name: "customer_id", type: "Ref", refCollection: "customers", required: true, onDelete: "Cascade" },
+          { name: "amount", type: "Whole", required: true },
+        ],
+      }, { token }),
+      201,
+      "POST orders",
+    );
+    expectJson(
+      await http.post(`${collections}/customers/bulk/insert`, {
+        documents: [
+          { id: "c1", email: "ada@example.com", name: "Ada", tier: "gold", note: "vip" },
+          { id: "c2", email: "bob@example.com", name: "Bob", tier: "free" },
+        ],
+      }, { token }),
+      201,
+      "seed customers",
+    );
+    expectJson(await http.post(`${collections}/orders/bulk/insert`, { documents: [{ id: "o1", customer_id: "c1", amount: 10 }, { id: "o2", customer_id: "c2", amount: 20 }] }, { token }), 201, "seed orders");
+    const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: { queries } });
+    try {
+      const first = await follow(stream, "initial frame", mirrors, () => true);
+      ok(typeof first.vv[first.n] === "number" && first.e === 0, `initial watermark must carry vv[${first.n}] and e=0`);
+      for (const [alias, view] of [["customers", customers], ["orders", orders]] as const) {
+        const d = delta(first, alias, "initial");
+        ok(d.reset && d.total === 2, `${alias} initial frame must be reset with total 2`);
+        equal(view.ids(), alias === "customers" ? ["c1", "c2"] : ["o1", "o2"], `${alias} initial rows`);
+      }
+      equal(field(delta(first, "orders", "initial").put.find((row) => row.id === "o1")?.data, "customer.email", "o1 include"), "ada@example.com", "o1 included customer");
+
+      await patch("customers", "c1", { tier: null, $unset: ["note"] });
+      const lossless = await follow(stream, "null/$unset diff", mirrors, (f) => touches(f.q["customers"], "c1"));
+      ok(lossless.s > first.s && (lossless.vv[lossless.n] ?? 0) > (first.vv[first.n] ?? 0), "watermark must advance");
+      const c1 = delta(lossless, "customers", "null/$unset").chg.find((change) => change.id === "c1");
+      ok(c1 !== undefined && delta(lossless, "customers", "null/$unset").put.length === 0, "c1 must arrive as a field-level chg, not a full row");
+      ok(hasOp(c1.ops, ["=", ["data", "tier"], null]), `explicit null must be ["=",["data","tier"],null]: ${JSON.stringify(c1.ops)}`);
+      ok(hasOp(c1.ops, ["-", ["data", "note"]]), `$unset must be ["-",["data","note"]]: ${JSON.stringify(c1.ops)}`);
+
+      await patch("customers", "c2", { name: "Bobby" });
+      const relation = await follow(stream, "included relation diff", mirrors, (f) => touches(f.q["orders"], "o2"));
+      const o2 = delta(relation, "orders", "relation").chg.find((change) => change.id === "o2");
+      ok(o2 !== undefined && hasOp(o2.ops, ["=", ["data", "customer", "name"], "Bobby"]), `orders must receive included customer diff: ${JSON.stringify(o2?.ops)}`);
+
+      expectJson(
+        await http.post(`/databases/${db}/transactions`, {
+          operations: [
+            { op: "Create", collection: "customers", id: "c3", data: { email: "cy@example.com", name: "Cy" } },
+            { op: "Create", collection: "orders", id: "o3", data: { customer_id: "c3", amount: 30 } },
+          ],
+        }, { token }),
+        200,
+        "2-collection transaction",
+      );
+      const tx = await follow(stream, "atomic tx frame", mirrors, (f) => touching("c3")(f) || touching("o3")(f));
+      equal(changedIds(delta(tx, "customers", "tx")), ["c3"], "tx customers put");
+      equal(changedIds(delta(tx, "orders", "tx")), ["o3"], "tx orders put in the same frame");
+      equal(field(delta(tx, "orders", "tx").put[0]?.data, "customer.id", "o3 include"), "c3", "o3 included customer");
+      ok(delta(tx, "customers", "tx").total === 3 && delta(tx, "orders", "tx").total === 3, "tx totals");
+
+      expectStatus(await http.delete(`${docs("customers")}/c2`, { token }), 200, "DELETE c2");
+      const cascade = await follow(stream, "FK cascade frame", mirrors, (f) => touching("c2")(f) || touching("o2")(f));
+      ok(delta(cascade, "customers", "cascade").rm.includes("c2") && delta(cascade, "customers", "cascade").total === 2, "c2 removed, total 2");
+      ok(delta(cascade, "orders", "cascade").rm.includes("o2") && delta(cascade, "orders", "cascade").total === 2, "cascade removed o2 in the same frame, total 2");
+      equal([customers.ids(), orders.ids()], [["c1", "c3"], ["o1", "o3"]], "mirrored live state");
+    } finally {
+      stream.close();
+    }
+  });
+
+  await step("resume digest (empty + minimal delta) and ?format=datastar _-prefixed signals", async () => {
+    const body = { queries, resume: { customers: customers.resume(), orders: orders.resume() } };
+    const unchanged = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: body });
+    try {
+      equal(Object.keys((await nextFrame(unchanged, "resume unchanged")).q), [], "unchanged resume must send an empty delta");
+    } finally {
+      unchanged.close();
+    }
+    await patch("customers", "c3", { name: "Cyd" });
+    const stale = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: body });
+    try {
+      const resumed = await nextFrame(stale, "resume stale");
+      for (const [alias, id] of [["customers", "c3"], ["orders", "o3"]] as const) {
+        const d = delta(resumed, alias, "resume stale");
+        ok(!d.reset && d.rm.length === 0, `${alias} stale resume must be a minimal delta, not a reset`);
+        equal(changedIds(d), [id], `${alias} stale resume resends only the changed row`);
+      }
+    } finally {
+      stale.close();
+    }
+    const signals = await SseStream.open(http.baseUrl, `/databases/${db}/collections/customers/live?format=datastar&mode=aggregate`, { token });
+    try {
+      const first = await signals.next("aggregate signal", (e) => e.event === "datastar-patch-signals");
+      equal(first.data, 'signals {"_customers":{"count":2}}', "datastar aggregate signal");
+      expectJson(await http.post(docs("customers"), { id: "c4", email: "dee@example.com", name: "Dee" }, { token }), 201, "insert c4");
+      const next = await signals.next("aggregate signal update", (e) => e.event === "datastar-patch-signals");
+      equal(next.data, 'signals {"_customers":{"count":3}}', "datastar aggregate signal after insert");
+    } finally {
+      signals.close();
+    }
+  });
+
+  await step("read-scoped API key streams live and revocation emits event: revoked", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const readOnly = await createKey(http, tenant, "live-read", ["read"]);
+    equal(expectJson(await http.post(docs("customers"), { email: "nope@example.com" }, { token: readOnly.secret }), 403, "read key write")["code"], "insufficient_scope", "read key cannot write");
+    const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token: readOnly.secret, json: { queries: { customers: queries.customers } } });
+    try {
+      ok(delta(await nextFrame(stream, "read key initial"), "customers", "read key").reset, "read key initial reset");
+      const revokedAt = Date.now();
+      expectJson(await http.delete(`/projects/${tenant.projectId}/keys/${readOnly.id}`, { token: tenant.userToken }), 200, "revoke read key");
+      equal(await stream.json("revoked event", "revoked", () => true, 2_000), { reason: "api_key_revoked" }, "revoked payload");
+      ok(await stream.closedByServer(2_000), "server must close the stream after revocation");
+      ok(Date.now() - revokedAt < 2_000, "revocation must reach the stream promptly");
+    } finally {
+      stream.close();
+    }
+    expectStatus(await http.get(`/databases/${db}/collections/customers/count`, { token: readOnly.secret }), 401, "revoked key rejected");
+  });
+
+  await step("TS SDK db.live(): optimistic update settles on vv, 409 conflict rolls back", async () => {
+    const session: LiveSession = createClient({ url: http.baseUrl, apiKey: token }).db(db).live({ debounceMs: 0 });
+    try {
+      const people = session.query("customers", { total: true });
+      await until("SDK live snapshot", () => people.get().status === "live" && people.get().total === 3);
+      const optimistic = session.mutate.update("customers", "c1", { name: "Ada Lovelace" });
+      ok(rowOf(people, "c1")?.pending === true && rowOf(people, "c1")?.data["name"] === "Ada Lovelace", "optimistic overlay applied synchronously");
+      const settled = await within("optimistic update", optimistic.settled);
+      ok(settled.ok && optimistic.status === "settled", `optimistic update must settle: ${JSON.stringify(settled)}`);
+      const mark = parseBookmark(optimistic.bookmark);
+      const watermark = session.watermark;
+      ok(mark !== null && watermark !== null && vectorCovers(watermark, mark.originNode, mark.seq), "settled only once live vv covers the write bookmark");
+      ok(rowOf(people, "c1")?.data["name"] === "Ada Lovelace" && rowOf(people, "c1")?.pending !== true, "server truth replaces overlay");
+      const original = rowOf(people, "c3")?.data["email"];
+      const conflict = session.mutate.update("customers", "c3", { email: "ada@example.com" });
+      ok(rowOf(people, "c3")?.data["email"] === "ada@example.com" && people.get().pending, "conflicting overlay applied optimistically");
+      const failed: SdkResult<unknown> = await within("conflicting update", conflict.settled);
+      ok(!failed.ok && failed.error.status === 409 && failed.error.code === "unique_violation", `conflict must fail with 409 unique_violation: ${JSON.stringify(failed)}`);
+      equal(conflict.status, "failed", "conflict mutation status");
+      ok(rowOf(people, "c3")?.data["email"] === original && rowOf(people, "c3")?.pending !== true && !people.get().pending, "overlay rolled back to server truth");
+    } finally {
+      session.close();
+    }
+  });
+}

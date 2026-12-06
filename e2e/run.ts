@@ -1,9 +1,11 @@
 import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
+import { apiSurfacePhase } from "./src/phases/api-surface.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
+import { livePhase } from "./src/phases/live.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { Runner, type Step } from "./src/runner.ts";
@@ -12,6 +14,8 @@ import { resolveServerBinary, ServerProcess } from "./src/server.ts";
 const phases = {
   auth: authPhase,
   engine: enginePhase,
+  api_surface: apiSurfacePhase,
+  live: livePhase,
   files_billing: filesBillingPhase,
   tiering_backups: tieringBackupsPhase,
   replication: replicationPhase,
