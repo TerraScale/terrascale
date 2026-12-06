@@ -86,6 +86,7 @@ builder.Services.AddSingleton<DatabaseAccess>();
 builder.Services.AddSingleton<AuthStore>();
 builder.Services.AddSingleton<MfaStore>();
 builder.Services.AddSingleton<AccountExportBuilder>();
+builder.Services.AddSingleton<MemberCredentialOffboarding>();
 builder.Services.AddSingleton<OidcKeyService>();
 builder.Services.AddSingleton<SocialAuthAdapter>();
 builder.Services.AddSingleton<BillingStore>();

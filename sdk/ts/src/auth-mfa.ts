@@ -123,6 +123,14 @@ export interface AccountExport {
   readonly projects: readonly AccountExportProject[];
   readonly subscription?: AccountExportSubscription | null;
   readonly usage?: AccountUsage | null;
+  readonly memberships?: readonly AccountExportMembership[];
+}
+
+export interface AccountExportMembership {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly role: string;
+  readonly joinedAt: string;
 }
 
 export interface AccountSummary {

@@ -28,13 +28,13 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await RotateAsync(projectId, keyId, cancellationToken),
+            OwnerSessionGranted granted => await RotateAsync(projectId, keyId, granted.User.UserId, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> RotateAsync(string projectId, string keyId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> RotateAsync(string projectId, string keyId, string rotatedBy, CancellationToken cancellationToken)
     {
-        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, cancellationToken);
+        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, rotatedBy, cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse rotated => await audit.RecordedAsync(

@@ -1,11 +1,13 @@
+using System.Globalization;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class UpdateOAuthClientEndpoint(RequestAuth auth, AuthStore authStore) : Endpoint<UpdateOAuthClientRequest, IResult>
+public sealed class UpdateOAuthClientEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit) : Endpoint<UpdateOAuthClientRequest, IResult>
 {
     public override void Configure()
     {
@@ -38,7 +40,16 @@ public sealed class UpdateOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
         var updated = await authStore.UpdateOAuthClientAsync(projectId, clientId, request, cancellationToken);
         return updated switch
         {
-            OAuthClientInfo client => Results.Json(client, ServerJson.Options),
+            OAuthClientInfo client => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(client, ServerJson.Options),
+                projectId,
+                AuditActions.OAuthClientUpdated,
+                AuditTargets.OAuthClient,
+                client.ClientId,
+                AuditStore.Details(
+                    ("name", request.Name is null ? null : client.Name),
+                    ("redirect_uris", request.RedirectUris is null ? null : client.RedirectUris.Count.ToString(CultureInfo.InvariantCulture)))),
             OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),

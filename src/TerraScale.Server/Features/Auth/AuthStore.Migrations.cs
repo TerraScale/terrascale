@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -19,6 +20,7 @@ public sealed partial class AuthStore
             await EnsureIndexAsync(RefreshTokensCol, new CreateIndexRequest(ParentTokenIndex, [ParentTokenIdField], Unique: true), cancellationToken),
             await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(FamilyIdField, FieldType.Text), cancellationToken),
             await EnsureIndexAsync(OAuthCodesCol, new CreateIndexRequest(CodeFamilyIndex, [FamilyIdField]), cancellationToken),
+            await EnsureFieldAsync(OAuthClientsCol, new FieldDefinition(CredentialAttribution.Field, FieldType.Text), cancellationToken),
         ];
         return failures.OfType<string>().FirstOrDefault() is { } failure
             ? new AuthInitializeFailed(nameof(AuthStore), failure)

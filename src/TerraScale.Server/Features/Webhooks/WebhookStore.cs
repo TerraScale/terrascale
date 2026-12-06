@@ -109,6 +109,7 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         IReadOnlyList<string> events,
         bool enabled,
         string? description,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(secret);
@@ -124,6 +125,11 @@ public sealed partial class WebhookStore(DocumentEngine engine)
         if (!string.IsNullOrEmpty(description))
         {
             values["description"] = description;
+        }
+
+        if (!string.IsNullOrEmpty(createdBy))
+        {
+            values[CredentialAttribution.Field] = createdBy;
         }
 
         var inserted = await engine.InsertDocumentAsync(
@@ -359,6 +365,7 @@ public sealed partial class WebhookStore(DocumentEngine engine)
             new FieldDefinition("description", FieldType.Text, MaxLength: MaxDescriptionLength),
             new FieldDefinition("previous_secret_enc", FieldType.Text),
             new FieldDefinition("previous_secret_expires_at", FieldType.DateTime),
+            new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
         ],
         [
             new IndexDefinition("webhooks_project", ["project_id"]),
@@ -421,6 +428,7 @@ public sealed partial class WebhookStore(DocumentEngine engine)
     {
         PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
         PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
+        CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),
     };
 
     private static string[] ReadEvents(StoredDocument document)

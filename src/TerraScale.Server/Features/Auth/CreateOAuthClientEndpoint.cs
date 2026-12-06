@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authStore) : Endpoint<CreateOAuthClientRequest, IResult>
+public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit) : Endpoint<CreateOAuthClientRequest, IResult>
 {
     public override void Configure()
     {
@@ -27,18 +28,24 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            OwnerSessionGranted => await CreateAsync(projectId, request, cancellationToken),
+            OwnerSessionGranted granted => await CreateAsync(projectId, request, granted.User.UserId, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> CreateAsync(string projectId, CreateOAuthClientRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(string projectId, CreateOAuthClientRequest request, string createdBy, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
-        var created = await authStore.CreateOAuthClientAsync(projectId, request, cancellationToken);
+        var created = await authStore.CreateOAuthClientAsync(projectId, request, createdBy, cancellationToken);
         return created switch
         {
-            CreatedOAuthClientResponse response =>
+            CreatedOAuthClientResponse response => await audit.RecordedAsync(
+                HttpContext,
                 Results.Json(response, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+                projectId,
+                AuditActions.OAuthClientCreated,
+                AuditTargets.OAuthClient,
+                response.Client.ClientId,
+                AuditStore.Details(("name", response.Client.Name), ("scopes", response.Client.Scopes), ("public", response.Client.IsPublic ? "true" : "false"))),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

@@ -57,6 +57,16 @@ public static class AuditActions
     public const string WebhookCreated = "webhook.created";
     public const string WebhookDeleted = "webhook.deleted";
     public const string WebhookSecretRotated = "webhook.secret_rotated";
+    public const string WebhookUpdated = "webhook.updated";
+    public const string WebhookDisabledOnMemberRemoval = "webhook.disabled_on_member_removal";
+    public const string OAuthClientCreated = "oauth_client.created";
+    public const string OAuthClientUpdated = "oauth_client.updated";
+    public const string OAuthClientSecretRotated = "oauth_client.secret_rotated";
+    public const string OAuthClientDeleted = "oauth_client.deleted";
+    public const string BucketDeleted = "bucket.deleted";
+    public const string CollectionDeleted = "collection.deleted";
+    public const string FieldDropped = "field.dropped";
+    public const string IndexDropped = "index.dropped";
 }
 
 public static class AuditTargets
@@ -68,4 +78,9 @@ public static class AuditTargets
     public const string Database = "database";
     public const string Backup = "backup";
     public const string Webhook = "webhook";
+    public const string OAuthClient = "oauth_client";
+    public const string Bucket = "bucket";
+    public const string Collection = "collection";
+    public const string Field = "field";
+    public const string Index = "index";
 }

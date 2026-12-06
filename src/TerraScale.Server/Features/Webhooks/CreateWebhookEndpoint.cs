@@ -55,7 +55,8 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, AuditStore audit, We
         CreateWebhookRequest request,
         CancellationToken cancellationToken)
     {
-        var created = await webhooks.CreateAsync(projectId, request, cancellationToken);
+        var createdBy = await CredentialAttribution.ResolveAsync(auth, HttpContext, cancellationToken);
+        var created = await webhooks.CreateAsync(projectId, request, createdBy, cancellationToken);
         return created switch
         {
             CreatedWebhookResponse response => await audit.RecordedAsync(

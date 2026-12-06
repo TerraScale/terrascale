@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
+public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -30,16 +31,23 @@ public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            OwnerSessionGranted => await RotateAsync(projectId, clientId, cancellationToken),
+            OwnerSessionGranted granted => await RotateAsync(projectId, clientId, granted.User.UserId, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> RotateAsync(string projectId, string clientId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> RotateAsync(string projectId, string clientId, string rotatedBy, CancellationToken cancellationToken)
     {
-        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, cancellationToken);
+        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, rotatedBy, cancellationToken);
         return rotated switch
         {
-            CreatedOAuthClientResponse response => Results.Json(response, ServerJson.Options),
+            CreatedOAuthClientResponse response => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(response, ServerJson.Options),
+                projectId,
+                AuditActions.OAuthClientSecretRotated,
+                AuditTargets.OAuthClient,
+                response.Client.ClientId,
+                AuditStore.Details(("name", response.Client.Name))),
             OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
             OAuthClientIsPublic pub => RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,

@@ -36,6 +36,16 @@ public sealed record UpdateProjectMemberRequest(string Role);
 
 public sealed record ProjectMemberRoleResponse(string ProjectId, string UserId, string Role);
 
+public sealed record MemberCreatedCredentials(int ApiKeys, int Webhooks, int OAuthClients);
+
+public sealed record MemberRevokedCredentials(int ApiKeys, int Webhooks);
+
+public sealed record RemovedMemberResponse(
+    bool Removed,
+    string UserId,
+    MemberCreatedCredentials CreatedCredentials,
+    MemberRevokedCredentials RevokedCredentials);
+
 public sealed record AuditLogEntry(
     string Id,
     string ProjectId,
@@ -72,7 +82,7 @@ public readonly union UpdateMemberRoleOutcome(ProjectMemberRoleResponse, ApiFail
     static UpdateMemberRoleOutcome ISdkOutcome<UpdateMemberRoleOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
-public readonly union RemoveMemberOutcome(DeletedResponse, ApiFailure) : ISdkOutcome<RemoveMemberOutcome>
+public readonly union RemoveMemberOutcome(RemovedMemberResponse, ApiFailure) : ISdkOutcome<RemoveMemberOutcome>
 {
     static RemoveMemberOutcome ISdkOutcome<RemoveMemberOutcome>.FromFailure(ApiFailure failure) => failure;
 }

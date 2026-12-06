@@ -172,6 +172,8 @@ public sealed record WebhookRecord(
 
     public DateTimeOffset? PreviousSecretExpiresAt { get; init; }
 
+    public string? CreatedBy { get; init; }
+
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
 
     public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);

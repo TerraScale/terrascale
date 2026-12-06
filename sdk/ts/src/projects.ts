@@ -17,6 +17,8 @@ import {
   type ListAuditLogsOptions,
   type ProjectMemberRoleResponse,
   type ProjectMembersResponse,
+  type RemovedMemberResponse,
+  type RemoveMemberOptions,
 } from './projects-team.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { WebhooksClient } from './webhooks.js';
@@ -175,7 +177,7 @@ export class ProjectsClient {
     return updateMemberRole(this.#transport, projectId, userId, role, options);
   }
 
-  removeMember(projectId: string, userId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
+  removeMember(projectId: string, userId: string, options?: RemoveMemberOptions): Promise<SdkResult<RemovedMemberResponse>> {
     return removeMember(this.#transport, projectId, userId, options);
   }
 

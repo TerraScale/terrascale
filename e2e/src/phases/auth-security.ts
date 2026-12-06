@@ -147,6 +147,7 @@ export async function authSecurityPhase(ctx: Context, step: Step): Promise<void>
     const exported = obj(projects.find((p) => isObject(p) && p["name"] === "gdpr_export"), "export project entry");
     equal(num(arr(exported["apiKeys"], "export apiKeys").length, "apiKeys length"), 1, "export api key count");
     ok(arr(body["sessions"], "export.sessions").length >= 1, "export sessions");
+    equal(arr(body["memberships"], "export.memberships").length, 0, "owner-only account has no memberships");
     assertNoSecretKeys(body, "export");
     ok(!res.text.includes(token) && !res.text.includes(str(key["secret"], "key.secret")) && !res.text.includes("$argon2"), "export leaks no credentials");
     const cookie = { cookie: `ts_session=${token}` };

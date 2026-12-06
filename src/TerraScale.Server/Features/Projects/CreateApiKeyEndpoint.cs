@@ -27,13 +27,13 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await CreateAsync(projectId, request, cancellationToken),
+            OwnerSessionGranted granted => await CreateAsync(projectId, request, granted.User.UserId, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> CreateAsync(string projectId, CreateApiKeyRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(string projectId, CreateApiKeyRequest request, string createdBy, CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateApiKeyAsync(projectId, request, cancellationToken);
+        var res = await systemStore.CreateApiKeyAsync(projectId, request, createdBy, cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse created => await audit.RecordedAsync(

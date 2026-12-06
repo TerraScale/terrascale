@@ -94,6 +94,16 @@ public static class TeamView
         "webhook.created",
         "webhook.deleted",
         "webhook.secret_rotated",
+        "webhook.updated",
+        "webhook.disabled_on_member_removal",
+        "oauth_client.created",
+        "oauth_client.updated",
+        "oauth_client.secret_rotated",
+        "oauth_client.deleted",
+        "bucket.deleted",
+        "collection.deleted",
+        "field.dropped",
+        "index.dropped",
     ];
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "audit_logs", "projects" };

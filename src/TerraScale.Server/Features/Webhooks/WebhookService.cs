@@ -1,3 +1,5 @@
+using TerraScale.Server.Infrastructure;
+
 namespace TerraScale.Server.Features.Webhooks;
 
 public readonly union WebhookEventsOutcome(string[], WebhookInvalid);
@@ -16,7 +18,11 @@ public sealed class WebhookService(
 
     private readonly SemaphoreSlim _createGate = new(1, 1);
 
-    public async ValueTask<WebhookCreateOutcome> CreateAsync(string projectId, CreateWebhookRequest? request, CancellationToken cancellationToken)
+    public async ValueTask<WebhookCreateOutcome> CreateAsync(
+        string projectId,
+        CreateWebhookRequest? request,
+        string? createdBy,
+        CancellationToken cancellationToken)
     {
         if (request is null)
         {
@@ -26,7 +32,7 @@ public sealed class WebhookService(
         var events = NormalizeEvents(request.Events);
         return events switch
         {
-            string[] types => await CreateWithEventsAsync(projectId, request, types, cancellationToken),
+            string[] types => await CreateWithEventsAsync(projectId, request, types, createdBy, cancellationToken),
             WebhookInvalid invalid => invalid,
         };
     }
@@ -35,12 +41,13 @@ public sealed class WebhookService(
         string projectId,
         CreateWebhookRequest request,
         string[] events,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         var description = NormalizeDescription(request.Description);
         return description switch
         {
-            string text => await CreateCheckedAsync(projectId, request.Url, events, text, request.Enabled, cancellationToken),
+            string text => await CreateCheckedAsync(projectId, request.Url, events, text, request.Enabled, createdBy, cancellationToken),
             WebhookInvalid invalid => invalid,
         };
     }
@@ -113,12 +120,12 @@ public sealed class WebhookService(
         };
     }
 
-    public async ValueTask<WebhookRotateOutcome> RotateSecretAsync(string projectId, string webhookId, CancellationToken cancellationToken)
+    public async ValueTask<WebhookRotateOutcome> RotateSecretAsync(string projectId, string webhookId, string? rotatedBy, CancellationToken cancellationToken)
     {
         var found = await FindAsync(projectId, webhookId, cancellationToken);
         return found switch
         {
-            WebhookRecord record => await RotateRecordSecretAsync(record, cancellationToken),
+            WebhookRecord record => await RotateRecordSecretAsync(record, rotatedBy, cancellationToken),
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -179,12 +186,13 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         var checkedUrl = await guard.ValidateUrlAsync(url, cancellationToken);
         return checkedUrl switch
         {
-            SsrfAllowed allowed => await InsertAsync(projectId, allowed.Uri.AbsoluteUri, events, description, enabled, cancellationToken),
+            SsrfAllowed allowed => await InsertAsync(projectId, allowed.Uri.AbsoluteUri, events, description, enabled, createdBy, cancellationToken),
             SsrfBlocked blocked => new WebhookInvalid(blocked.Reason),
         };
     }
@@ -195,6 +203,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         await _createGate.WaitAsync(cancellationToken);
@@ -205,7 +214,7 @@ public sealed class WebhookService(
             {
                 long count when count >= config.MaxPerProject =>
                     new WebhookLimitExceeded($"Project already has the maximum of {config.MaxPerProject} webhooks."),
-                long => await InsertRecordAsync(projectId, url, events, description, enabled, cancellationToken),
+                long => await InsertRecordAsync(projectId, url, events, description, enabled, createdBy, cancellationToken),
                 WebhookStorageFailure failure => failure,
             };
         }
@@ -221,6 +230,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         var secret = signer.CreateSecret();
@@ -231,6 +241,7 @@ public sealed class WebhookService(
             events,
             enabled,
             description.Length == 0 ? null : description,
+            createdBy,
             cancellationToken);
         return inserted switch
         {
@@ -330,7 +341,7 @@ public sealed class WebhookService(
         };
     }
 
-    private async ValueTask<WebhookRotateOutcome> RotateRecordSecretAsync(WebhookRecord record, CancellationToken cancellationToken)
+    private async ValueTask<WebhookRotateOutcome> RotateRecordSecretAsync(WebhookRecord record, string? rotatedBy, CancellationToken cancellationToken)
     {
         var secret = signer.CreateSecret();
         var expiresAt = time.GetUtcNow() + PreviousSecretGrace;
@@ -341,6 +352,11 @@ public sealed class WebhookService(
             ["previous_secret_enc"] = record.SecretEnc,
             ["previous_secret_expires_at"] = WebhookStore.FormatTimestamp(expiresAt),
         };
+        if (rotatedBy is { Length: > 0 })
+        {
+            changes[CredentialAttribution.Field] = rotatedBy;
+        }
+
         var updated = await store.UpdateWebhookAsync(record.ProjectId, record.Id, changes, cancellationToken);
         return updated switch
         {

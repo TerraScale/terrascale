@@ -9,7 +9,10 @@ public sealed record AccountExport(
     IReadOnlyList<AccountExportOAuthClient> OAuthClients,
     IReadOnlyList<AccountExportProject> Projects,
     AccountExportSubscription? Subscription,
-    AccountUsageResponse? Usage);
+    AccountUsageResponse? Usage,
+    IReadOnlyList<AccountExportMembership> Memberships);
+
+public sealed record AccountExportMembership(string ProjectId, string ProjectName, string Role, DateTimeOffset JoinedAt);
 
 public sealed record AccountExportProfile(
     string Id,

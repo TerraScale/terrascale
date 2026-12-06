@@ -49,8 +49,12 @@
                     <td>
                         @if (Model.CanRemove(member))
                         {
-                            <form method="post" action="@Model.RemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RemoveUrl, Model.IsSelf(member) ? "You lose access to this project immediately." : $"{member.Email} loses access to this project immediately.", Model.IsSelf(member) ? "Leave this project?" : "Remove this member?", Model.IsSelf(member) ? "Leave project" : "Remove member")">
+                            <form class="row" method="post" action="@Model.RemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RemoveUrl, Model.IsSelf(member) ? "You lose access to this project immediately." : $"{member.Email} loses access to this project immediately.", Model.IsSelf(member) ? "Leave this project?" : "Remove this member?", Model.IsSelf(member) ? "Leave project" : "Remove member")">
                                 <input type="hidden" name="userId" value="@member.UserId" />
+                                @if (!Model.IsSelf(member))
+                                {
+                                    <label class="checkbox-row"><input type="checkbox" name="revokeCreated" value="true" aria-label="@($"Revoke API keys and disable webhooks created by {member.Email}")" /> Revoke API keys &amp; disable webhooks created by this member</label>
+                                }
                                 <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
                             </form>
                         }
@@ -126,7 +130,7 @@
             <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
         </form>
         <ErrorBanner Error="@Model.AuditError" />
-        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="No audit entries" EmptyMessage="Changes to members, keys, databases, backups and webhooks appear here.">
+        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="No audit entries" EmptyMessage="Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.">
             <Header>
                 <th>Time</th>
                 <th>Action</th>

@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -25,16 +26,23 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await DropAsync(db.EngineKey, collection, index, cancellationToken),
+            AuthorizedDatabase db => await DropAsync(db, collection, index, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> DropAsync(string dbKey, string collection, string index, CancellationToken cancellationToken)
+    private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, string index, CancellationToken cancellationToken)
     {
-        var res = await engine.DropIndexAsync(dbKey, collection, index, cancellationToken);
+        var res = await engine.DropIndexAsync(db.EngineKey, collection, index, cancellationToken);
         return res switch
         {
-            IndexDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
+            IndexDeleted del => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
+                db.Project.Id,
+                AuditActions.IndexDropped,
+                AuditTargets.Index,
+                del.Name,
+                AuditStore.Details(("database", db.Database.Name), ("collection", collection))),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             IndexNotFound missing => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "index_not_found", $"Index '{missing.Name}' not found on '{missing.Collection}'."),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

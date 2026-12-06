@@ -63,6 +63,28 @@ export interface AuditLogEntry {
   readonly ipAddress?: string;
 }
 
+export interface MemberCreatedCredentials {
+  readonly apiKeys: number;
+  readonly webhooks: number;
+  readonly oauthClients: number;
+}
+
+export interface MemberRevokedCredentials {
+  readonly apiKeys: number;
+  readonly webhooks: number;
+}
+
+export interface RemovedMemberResponse {
+  readonly removed: boolean;
+  readonly userId: string;
+  readonly createdCredentials: MemberCreatedCredentials;
+  readonly revokedCredentials: MemberRevokedCredentials;
+}
+
+export interface RemoveMemberOptions extends RequestOptions {
+  readonly revokeCreated?: boolean;
+}
+
 export interface ListAuditLogsOptions extends PageOptions {
   readonly action?: string;
 }
@@ -105,8 +127,18 @@ export function updateMemberRole(
   });
 }
 
-export function removeMember(transport: Transport, projectId: string, userId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-  return transport.json<DeletedResponse>({ method: 'DELETE', path: pathOf('projects', projectId, 'members', userId), options });
+export function removeMember(
+  transport: Transport,
+  projectId: string,
+  userId: string,
+  options?: RemoveMemberOptions,
+): Promise<SdkResult<RemovedMemberResponse>> {
+  return transport.json<RemovedMemberResponse>({
+    method: 'DELETE',
+    path: pathOf('projects', projectId, 'members', userId),
+    query: options?.revokeCreated === true ? { revokeCreated: 'true' } : undefined,
+    options,
+  });
 }
 
 export function revokeInvite(transport: Transport, projectId: string, inviteId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {

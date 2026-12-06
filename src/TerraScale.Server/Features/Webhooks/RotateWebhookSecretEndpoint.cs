@@ -50,7 +50,8 @@ public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore aud
     private async ValueTask<RotateWebhookSecretResult> RotateAsync(WebhookService webhooks, string projectId, CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
-        var rotated = await webhooks.RotateSecretAsync(projectId, webhookId, cancellationToken);
+        var rotatedBy = await CredentialAttribution.ResolveAsync(auth, HttpContext, cancellationToken);
+        var rotated = await webhooks.RotateSecretAsync(projectId, webhookId, rotatedBy, cancellationToken);
         return rotated switch
         {
             RotatedWebhookSecretResponse response => await audit.RecordedAsync(HttpContext, response, projectId, AuditActions.WebhookSecretRotated, AuditTargets.Webhook, webhookId),

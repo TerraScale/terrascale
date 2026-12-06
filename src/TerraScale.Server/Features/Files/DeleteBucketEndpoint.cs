@@ -1,12 +1,13 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemStore, TieredBlobStore blobs) : EndpointWithoutRequest<IResult>
+public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemStore, TieredBlobStore blobs, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -36,7 +37,13 @@ public sealed class DeleteBucketEndpoint(RequestAuth auth, SystemStore systemSto
         var res = await systemStore.DeleteBucketAsync(projectId, bucket, cancellationToken);
         return res switch
         {
-            bool => await DeleteBlobsAndRespondAsync(projectId, bucket, cancellationToken),
+            bool => await audit.RecordedAsync(
+                HttpContext,
+                await DeleteBlobsAndRespondAsync(projectId, bucket, cancellationToken),
+                projectId,
+                AuditActions.BucketDeleted,
+                AuditTargets.Bucket,
+                bucket),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

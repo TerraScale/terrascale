@@ -1,6 +1,7 @@
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 
@@ -14,11 +15,16 @@ public sealed class AccountExportBuilder(
     MfaStore mfaStore,
     BillingStore billingStore,
     WebhookStore webhookStore,
+    ProjectTeamStore teamStore,
     TimeProvider timeProvider)
 {
     private static readonly PageRequest AllItems = new(CursorPagination.MaxLimit, 0);
 
     private readonly union ProjectExportOutcome(AccountExportProject, SystemStorageError);
+
+    private readonly union OwnedProjectsOutcome(IReadOnlyList<ProjectInfo>, SystemStorageError);
+
+    private readonly union MembershipExportOutcome(IReadOnlyList<AccountExportMembership>, SystemStorageError);
 
     public async ValueTask<AccountExportOutcome> BuildAsync(string userId, string? currentToken, CancellationToken cancellationToken)
     {
@@ -47,10 +53,16 @@ public sealed class AccountExportBuilder(
             return sessionFailure;
         }
 
-        var projects = await systemStore.ListProjectsAsync(userId, cancellationToken);
+        var projects = await ListOwnedProjectsAsync(userId, cancellationToken);
         if (projects is SystemStorageError projectFailure)
         {
             return projectFailure;
+        }
+
+        var memberships = await ExportMembershipsAsync(userId, cancellationToken);
+        if (memberships is SystemStorageError membershipFailure)
+        {
+            return membershipFailure;
         }
 
         var exportedProjects = new List<AccountExportProject>();
@@ -104,7 +116,54 @@ public sealed class AccountExportBuilder(
             subscription is SubscriptionInfo info
                 ? new AccountExportSubscription(info.PlanSlug, info.PlanName, info.Status, info.CurrentPeriodEnd, info.CancelAtPeriodEnd)
                 : null,
-            usage is AccountUsageResponse accountUsage ? accountUsage : null);
+            usage is AccountUsageResponse accountUsage ? accountUsage : null,
+            memberships is IReadOnlyList<AccountExportMembership> joined ? joined : []);
+    }
+
+    private async ValueTask<OwnedProjectsOutcome> ListOwnedProjectsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var owned = new List<ProjectInfo>();
+        while (true)
+        {
+            var page = await systemStore.ListProjectsAsync(userId, new PageRequest(CursorPagination.MaxLimit, owned.Count), cancellationToken);
+            if (page is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            var items = page is ItemPage<ProjectInfo> found ? found : null;
+            owned.AddRange(items?.Items ?? []);
+            if (items is not { NextCursor: not null, Items.Count: > 0 })
+            {
+                return owned;
+            }
+        }
+    }
+
+    private async ValueTask<MembershipExportOutcome> ExportMembershipsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var listed = await teamStore.ListMembershipsForUserAsync(userId, cancellationToken);
+        if (listed is SystemStorageError failure)
+        {
+            return failure;
+        }
+
+        var exported = new List<AccountExportMembership>();
+        foreach (var membership in listed is IReadOnlyList<ProjectMembership> found ? found : [])
+        {
+            var project = await systemStore.GetProjectAsync(membership.ProjectId, cancellationToken);
+            if (project is SystemStorageError lookupFailure)
+            {
+                return lookupFailure;
+            }
+
+            if (project is ProjectInfo info)
+            {
+                exported.Add(new AccountExportMembership(membership.ProjectId, info.Name, ProjectRoles.Name(membership.Role), membership.CreatedAt));
+            }
+        }
+
+        return exported;
     }
 
     private async ValueTask<ProjectExportOutcome> ExportProjectAsync(ProjectInfo project, CancellationToken cancellationToken)

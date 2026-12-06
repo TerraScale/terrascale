@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authStore) : EndpointWithoutRequest<IResult>
+public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -37,7 +38,13 @@ public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
         var deleted = await authStore.DeleteOAuthClientAsync(projectId, clientId, cancellationToken);
         return deleted switch
         {
-            OAuthClientDeleted removed => Results.Json(new DeletedResponse(removed.ClientId), ServerJson.Options),
+            OAuthClientDeleted removed => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(new DeletedResponse(removed.ClientId), ServerJson.Options),
+                projectId,
+                AuditActions.OAuthClientDeleted,
+                AuditTargets.OAuthClient,
+                removed.ClientId),
             OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

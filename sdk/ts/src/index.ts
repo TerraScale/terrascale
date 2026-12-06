@@ -4,6 +4,7 @@ export {
   isMfaChallenge,
   type AccountExport,
   type AccountExportApiKey,
+  type AccountExportMembership,
   type AccountExportNamedResource,
   type AccountExportOAuthClient,
   type AccountExportProfile,

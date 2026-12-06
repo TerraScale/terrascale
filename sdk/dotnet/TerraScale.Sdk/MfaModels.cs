@@ -25,7 +25,12 @@ public sealed record AccountDataExport(
     IReadOnlyList<AccountExportOAuthClient> OAuthClients,
     IReadOnlyList<AccountExportProject> Projects,
     AccountExportSubscription? Subscription,
-    AccountUsage? Usage);
+    AccountUsage? Usage)
+{
+    public IReadOnlyList<AccountExportMembership>? Memberships { get; init; }
+}
+
+public sealed record AccountExportMembership(string ProjectId, string ProjectName, string Role, DateTimeOffset JoinedAt);
 
 public sealed record AccountExportProfile(string Id, string Email, string Name, DateTimeOffset CreatedAt, bool EmailVerified, bool MfaEnabled);
 

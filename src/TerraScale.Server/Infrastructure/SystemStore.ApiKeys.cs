@@ -24,6 +24,7 @@ public sealed partial class SystemStore
         new FieldDefinition(ApiKeyScopesField, FieldType.Text),
         new FieldDefinition(ApiKeyExpiresAtField, FieldType.DateTime),
         new FieldDefinition(ApiKeyLastUsedAtField, FieldType.DateTime),
+        new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
     ];
 
     private async ValueTask EnsureApiKeyLifecycleFieldsAsync(CancellationToken cancellationToken)
@@ -57,9 +58,13 @@ public sealed partial class SystemStore
     }
 
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(string projectId, string name, CancellationToken cancellationToken) =>
-        await CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name), cancellationToken);
+        await CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name), null, cancellationToken);
 
-    public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(string projectId, CreateApiKeyRequest request, CancellationToken cancellationToken)
+    public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(
+        string projectId,
+        CreateApiKeyRequest request,
+        string? createdBy,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var trimmed = request.Name is { } rawName ? rawName.Trim() : string.Empty;
@@ -71,7 +76,7 @@ public sealed partial class SystemStore
         var scopes = ApiKeyScopePolicy.Parse(request.Scopes);
         return scopes switch
         {
-            ApiKeyScopesParsed parsed => await InsertApiKeyAsync(projectId, trimmed, parsed.Scopes, request.ExpiresAt, cancellationToken),
+            ApiKeyScopesParsed parsed => await InsertApiKeyAsync(projectId, trimmed, parsed.Scopes, request.ExpiresAt, createdBy, cancellationToken),
             ApiKeyScopesInvalid invalid => new SystemValidation(invalid.Message),
         };
     }
@@ -81,6 +86,7 @@ public sealed partial class SystemStore
         string name,
         ApiKeyScopes scopes,
         DateTimeOffset? expiresAt,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         if (expiresAt is { } expiry && expiry <= timeProvider.GetUtcNow())
@@ -100,6 +106,11 @@ public sealed partial class SystemStore
         if (expiresAt is { } expires)
         {
             fields[ApiKeyExpiresAtField] = FormatInstant(expires);
+        }
+
+        if (createdBy is { Length: > 0 })
+        {
+            fields[CredentialAttribution.Field] = createdBy;
         }
 
         var inserted = await engine.InsertDocumentAsync(SystemDb, ApiKeysCol, BuildJson(fields), cancellationToken: cancellationToken);
@@ -174,12 +185,12 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<ApiKeyRotateOutcome> RotateApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken)
+    public async ValueTask<ApiKeyRotateOutcome> RotateApiKeyAsync(string projectId, string keyId, string? rotatedBy, CancellationToken cancellationToken)
     {
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument doc when GetString(doc, "project_id") == projectId => await ReplaceApiKeySecretAsync(doc, cancellationToken),
+            StoredDocument doc when GetString(doc, "project_id") == projectId => await ReplaceApiKeySecretAsync(doc, rotatedBy, cancellationToken),
             StoredDocument => new SystemNotFound($"API key '{keyId}' not found."),
             DocumentNotFound => new SystemNotFound($"API key '{keyId}' not found."),
             EngineValidationFailure => new SystemNotFound($"API key '{keyId}' not found."),
@@ -188,14 +199,20 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<ApiKeyRotateOutcome> ReplaceApiKeySecretAsync(StoredDocument doc, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyRotateOutcome> ReplaceApiKeySecretAsync(StoredDocument doc, string? rotatedBy, CancellationToken cancellationToken)
     {
         var secret = crypto.GenerateSecretToken("ts_key");
-        var patch = BuildJson(new Dictionary<string, object?>
+        var fields = new Dictionary<string, object?>
         {
             ["prefix"] = secret[..14],
             ["key_hash"] = crypto.HashToken(secret),
-        });
+        };
+        if (rotatedBy is { Length: > 0 })
+        {
+            fields[CredentialAttribution.Field] = rotatedBy;
+        }
+
+        var patch = BuildJson(fields);
         var updated = await engine.UpdateDocumentAsync(SystemDb, ApiKeysCol, doc.Id, patch, partial: true, cancellationToken);
         return updated switch
         {
@@ -207,6 +224,44 @@ public sealed partial class SystemStore
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    public async ValueTask<ApiKeyListOutcome> ListApiKeysCreatedByAsync(string projectId, string createdBy, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
+                new FilterNode(FilterOperator.Eq, CredentialAttribution.Field, ToElement(createdBy)),
+            ]);
+        var keys = new List<ApiKeyInfo>();
+        while (true)
+        {
+            var res = await engine.QueryAsync(
+                SystemDb,
+                ApiKeysCol,
+                new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: CursorPagination.MaxLimit, Offset: keys.Count, IncludeTotal: false),
+                cancellationToken);
+            var page = res switch
+            {
+                QueryResponse r => (ApiKeyListOutcome)r.Items.Select(ToScopedApiKeyInfo).ToArray(),
+                CollectionNotFound nf => new SystemStorageError(nf.Name),
+                EngineValidationFailure v => new SystemStorageError(v.Message),
+                StorageFailure s => new SystemStorageError(s.Detail),
+            };
+            if (page is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            var items = page is IReadOnlyList<ApiKeyInfo> found ? found : [];
+            keys.AddRange(items);
+            if (items.Count < CursorPagination.MaxLimit)
+            {
+                return keys.ToArray();
+            }
+        }
     }
 
     private async ValueTask<CallerIdentity> AuthenticateApiKeyAsync(string tokenHash, CancellationToken cancellationToken)

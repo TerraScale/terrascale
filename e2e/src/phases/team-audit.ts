@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { arr, equal, field, obj, ok, str, type JsonObject } from "../assert.ts";
+import { arr, equal, field, isObject, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
@@ -100,7 +100,52 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     const tab = await http.get(`/app/_/tabs/team?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${owner.userToken}` } });
     expectStatus(tab, 200, "team tab");
     ok(tab.text.includes("team-members-table") && tab.text.includes("api_key.created"), "team tab renders members and audit log");
-    expectJson(await http.delete(`${base}/members/${viewer.userId}`, { token: owner.userToken }), 200, "owner removes member");
+  });
+
+  await step("member export lists memberships; removal with revokeCreated revokes their keys; governance audit", async () => {
+    if (owner === undefined || viewer === undefined) {
+      throw new Error("team setup missing");
+    }
+    const adminKey = expectJson(await http.post(`${base}/keys`, { name: "admin-key-2", scopes: ["read"] }, { token: viewer.token }), 201, "admin creates second key");
+    const adminSecret = str(adminKey["secret"], "admin key secret");
+    expectJson(await http.get(`${base}/databases`, { token: adminSecret }), 200, "admin key works before removal");
+
+    const exportRes = await http.get("/auth/me/export", { token: viewer.token });
+    const exported = expectJson(exportRes, 200, "member GET /auth/me/export");
+    const memberships = arr(exported["memberships"], "export.memberships").map((m, i) => obj(m, `memberships[${i}]`));
+    const membership = memberships.find((m) => m["projectId"] === owner?.projectId);
+    equal(membership?.["projectName"], "team_owner", "membership project name");
+    equal(membership?.["role"], "admin", "membership role");
+    equal(Object.keys(membership ?? {}).sort(), ["joinedAt", "projectId", "projectName", "role"], "membership fields");
+    ok(!arr(exported["projects"], "export.projects").some((p) => isObject(p) && p["id"] === owner?.projectId), "shared project not exported as owned");
+    ok(!exportRes.text.includes(owner.key) && !exportRes.text.includes(adminSecret) && !exportRes.text.includes("ts_cs_"), "member export leaks no secrets");
+
+    const dbBase = `${base}/databases/teamdb`;
+    expectJson(await http.post(`${dbBase}/collections`, { name: "scratch", mode: "Schemaless" }, { token: owner.key }), 201, "create scratch collection");
+    expectJson(await http.delete(`${dbBase}/collections/scratch`, { token: owner.key }), 200, "drop scratch collection");
+    expectJson(await http.post(`${base}/buckets`, { name: "scratch" }, { token: owner.key }), 201, "create scratch bucket");
+    expectJson(await http.delete(`${base}/buckets/scratch`, { token: owner.key }), 200, "delete scratch bucket");
+    expectJson(
+      await http.post(`${base}/oauth/clients`, { name: "team-app", redirectUris: ["https://app.example.com/callback"] }, { token: owner.userToken }),
+      201,
+      "owner creates OAuth client",
+    );
+
+    const removed = expectJson(
+      await http.delete(`${base}/members/${viewer.userId}?revokeCreated=true`, { token: owner.userToken }),
+      200,
+      "owner removes admin with revokeCreated",
+    );
+    equal(removed["removed"], true, "removed flag");
+    equal(removed["userId"], viewer.userId, "removed userId");
+    ok(num(field(removed, "createdCredentials.apiKeys", "removed"), "created apiKeys") >= 1, "created api keys counted");
+    ok(num(field(removed, "revokedCredentials.apiKeys", "removed"), "revoked apiKeys") >= 1, "created api keys revoked");
     expectJson(await http.get(`${base}/databases`, { token: viewer.token }), 403, "removed member denied");
+    expectStatus(await http.get(`${base}/databases`, { token: adminSecret }), 401, "removed admin's key revoked");
+
+    const audit = actions(expectJson(await http.get(`${base}/audit?limit=200`, { token: owner.userToken }), 200, "owner GET audit after removal"), "audit");
+    for (const action of ["collection.deleted", "bucket.deleted", "oauth_client.created", "member.removed", "api_key.revoked"]) {
+      ok(audit.includes(action), `audit contains ${action}: ${audit.join(", ")}`);
+    }
   });
 }

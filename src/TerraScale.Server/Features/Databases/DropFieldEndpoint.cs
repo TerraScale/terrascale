@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -26,7 +27,24 @@ public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => SchemaChangeResults.Map(await engine.DropFieldAsync(db.EngineKey, collection, field, cancellationToken)),
+            AuthorizedDatabase db => await DropAsync(db, collection, field, cancellationToken),
         };
+    }
+
+    private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, string field, CancellationToken cancellationToken)
+    {
+        var res = await engine.DropFieldAsync(db.EngineKey, collection, field, cancellationToken);
+        if (res is CollectionDefinition)
+        {
+            await audit.RecordAsync(
+                HttpContext,
+                db.Project.Id,
+                AuditActions.FieldDropped,
+                AuditTargets.Field,
+                field,
+                AuditStore.Details(("database", db.Database.Name), ("collection", collection)));
+        }
+
+        return SchemaChangeResults.Map(res);
     }
 }

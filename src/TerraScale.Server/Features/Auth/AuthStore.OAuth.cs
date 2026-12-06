@@ -29,6 +29,8 @@ public readonly union OAuthClientUpdateOutcome(OAuthClientInfo, OAuthClientNotFo
 
 public readonly union OAuthClientRotateOutcome(CreatedOAuthClientResponse, OAuthClientNotFound, OAuthClientIsPublic, SystemStorageError);
 
+public readonly union OAuthClientCountOutcome(long, SystemStorageError);
+
 public sealed partial class AuthStore
 {
     public const string PkceMethod = "S256";
@@ -41,6 +43,7 @@ public sealed partial class AuthStore
     public async ValueTask<OAuthClientCreateOutcome> CreateOAuthClientAsync(
         string projectId,
         CreateOAuthClientRequest request,
+        string? createdBy,
         CancellationToken cancellationToken)
     {
         if (NormalizeClientName(request.Name) is not { } name)
@@ -70,6 +73,10 @@ public sealed partial class AuthStore
             WriteRedirectUris(writer, distinctUris);
             writer.WriteString("scopes", OAuthScopes.Join(scopes));
             writer.WriteBoolean("is_public", request.IsPublic);
+            if (createdBy is { Length: > 0 })
+            {
+                writer.WriteString(CredentialAttribution.Field, createdBy);
+            }
         });
         var inserted = await InsertAsync(OAuthClientsCol, payload, cancellationToken);
         return inserted switch
@@ -90,6 +97,24 @@ public sealed partial class AuthStore
         return found switch
         {
             QueryResponse r => new OAuthClientPage(r.Items.Select(ToClientInfo).ToArray(), r.Total),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    public async ValueTask<OAuthClientCountOutcome> CountOAuthClientsCreatedByAsync(string projectId, string createdBy, CancellationToken cancellationToken)
+    {
+        var found = await engine.QueryAsync(
+            SystemDb,
+            OAuthClientsCol,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq(CredentialAttribution.Field, createdBy)]),
+                Limit: 1),
+            cancellationToken);
+        return found switch
+        {
+            QueryResponse r => r.Total,
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -142,13 +167,14 @@ public sealed partial class AuthStore
     public async ValueTask<OAuthClientRotateOutcome> RotateOAuthClientSecretAsync(
         string projectId,
         string clientId,
+        string? rotatedBy,
         CancellationToken cancellationToken)
     {
         var lookup = await GetOwnedClientAsync(projectId, clientId, cancellationToken);
         return lookup switch
         {
             OAuthClientRecord client when client.Info.IsPublic => new OAuthClientIsPublic(client.Info.ClientId),
-            OAuthClientRecord client => await StoreRotatedSecretAsync(client.Info, cancellationToken),
+            OAuthClientRecord client => await StoreRotatedSecretAsync(client.Info, rotatedBy, cancellationToken),
             OAuthClientNotFound nf => nf,
             SystemStorageError s => s,
         };
@@ -219,13 +245,20 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<OAuthClientRotateOutcome> StoreRotatedSecretAsync(OAuthClientInfo client, CancellationToken cancellationToken)
+    private async ValueTask<OAuthClientRotateOutcome> StoreRotatedSecretAsync(OAuthClientInfo client, string? rotatedBy, CancellationToken cancellationToken)
     {
         var secret = crypto.GenerateSecretToken("ts_cs");
         var updated = await UpdateAsync(
             OAuthClientsCol,
             client.Id,
-            Payload(writer => writer.WriteString("client_secret_hash", crypto.HashToken(secret))),
+            Payload(writer =>
+            {
+                writer.WriteString("client_secret_hash", crypto.HashToken(secret));
+                if (rotatedBy is { Length: > 0 })
+                {
+                    writer.WriteString(CredentialAttribution.Field, rotatedBy);
+                }
+            }),
             cancellationToken);
         return updated switch
         {

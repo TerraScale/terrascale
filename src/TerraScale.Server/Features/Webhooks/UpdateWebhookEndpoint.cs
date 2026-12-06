@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -12,7 +13,7 @@ public readonly union UpdateWebhookResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class UpdateWebhookEndpoint(RequestAuth auth, WebhookService? webhooks = null)
+public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, WebhookService? webhooks = null)
     : Endpoint<UpdateWebhookRequest, UpdateWebhookResult>
 {
     public override void Configure()
@@ -57,10 +58,46 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, WebhookService? webh
         var updated = await webhooks.UpdateAsync(projectId, webhookId, request, cancellationToken);
         return updated switch
         {
-            WebhookInfo info => info,
+            WebhookInfo info => await audit.RecordedAsync(
+                HttpContext,
+                info,
+                projectId,
+                AuditActions.WebhookUpdated,
+                AuditTargets.Webhook,
+                info.Id,
+                ChangeDetails(request, info)),
             WebhookInvalid invalid => WebhookEndpointSupport.Invalid(invalid),
             WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };
+    }
+
+    private static Dictionary<string, string> ChangeDetails(UpdateWebhookRequest request, WebhookInfo info)
+    {
+        var fields = new List<string>(4);
+        if (request.Url is not null)
+        {
+            fields.Add("url");
+        }
+
+        if (request.Events is not null)
+        {
+            fields.Add("events");
+        }
+
+        if (request.Enabled is not null)
+        {
+            fields.Add("enabled");
+        }
+
+        if (request.Description is not null)
+        {
+            fields.Add("description");
+        }
+
+        return AuditStore.Details(
+            ("fields", string.Join(',', fields)),
+            ("enabled", info.Enabled ? "true" : "false"),
+            ("events", request.Events is null ? null : string.Join(',', info.Events)));
     }
 }

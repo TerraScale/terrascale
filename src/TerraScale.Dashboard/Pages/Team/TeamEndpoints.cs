@@ -149,13 +149,30 @@ public sealed class RemoveMemberActionEndpoint(DashboardTabScopes scopes, TimePr
             return Invalid("Choose the member to remove.", "Member required");
         }
 
-        return await scope.Client.Projects.RemoveMemberAsync(projectId, userId, cancellationToken) switch
+        var revokeCreated = string.Equals(form["revokeCreated"], "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(form["revokeCreated"], "on", StringComparison.OrdinalIgnoreCase);
+        return await scope.Client.Projects.RemoveMemberAsync(projectId, userId, revokeCreated, cancellationToken) switch
         {
-            DeletedResponse when string.Equals(userId, scope.User.Id, StringComparison.Ordinal) =>
+            RemovedMemberResponse when string.Equals(userId, scope.User.Id, StringComparison.Ordinal) =>
                 DatastarResults.Redirect(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)),
-            DeletedResponse => Done(scope, "The member no longer has access to this project.", "Member removed"),
+            RemovedMemberResponse removed => Done(scope, RemovedMessage(removed), "Member removed"),
             ApiFailure failure => DashboardErrorMapper.Toast(failure),
         };
+    }
+
+    private static string RemovedMessage(RemovedMemberResponse removed)
+    {
+        var revoked = removed.RevokedCredentials;
+        var created = removed.CreatedCredentials;
+        if (revoked.ApiKeys > 0 || revoked.Webhooks > 0)
+        {
+            return $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s) and disabled {DashboardFormat.Count(revoked.Webhooks)} webhook(s) they created.";
+        }
+
+        var remaining = created.ApiKeys + created.Webhooks + created.OAuthClients;
+        return remaining > 0
+            ? $"The member no longer has access to this project. They created {DashboardFormat.Count(created.ApiKeys)} API key(s), {DashboardFormat.Count(created.Webhooks)} webhook(s) and {DashboardFormat.Count(created.OAuthClients)} OAuth client(s) that are still active."
+            : "The member no longer has access to this project.";
     }
 }
 

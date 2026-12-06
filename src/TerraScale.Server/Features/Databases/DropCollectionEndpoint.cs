@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -24,16 +25,23 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await DropAsync(db.EngineKey, collection, cancellationToken),
+            AuthorizedDatabase db => await DropAsync(db, collection, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> DropAsync(string dbKey, string collection, CancellationToken cancellationToken)
+    private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, CancellationToken cancellationToken)
     {
-        var res = await engine.DropCollectionAsync(dbKey, collection, cancellationToken);
+        var res = await engine.DropCollectionAsync(db.EngineKey, collection, cancellationToken);
         return res switch
         {
-            CollectionDeleted del => Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
+            CollectionDeleted del => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
+                db.Project.Id,
+                AuditActions.CollectionDeleted,
+                AuditTargets.Collection,
+                del.Name,
+                AuditStore.Details(("database", db.Database.Name))),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
