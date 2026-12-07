@@ -80,7 +80,7 @@ public sealed class MfaChallengeEndpoint(
         var reuse = await ledger.RecordAndCheckAsync(
             [
                 new Redemption(RedemptionKind.MfaChallenge, challengeHash, userId, sessionId, null, now.Add(MfaStore.ChallengeLifetime)),
-                new Redemption(RedemptionKind.MfaFactor, ledger.TokenKey("mfa-factor", factor.Factor), userId, sessionId, null, now.Add(factor.UsedRecoveryCode ? AuthLedger.ReplayWindow : FactorReplayLifetime)),
+                new Redemption(RedemptionKind.MfaFactor, ledger.TokenKey("mfa-factor", factor.Factor), userId, sessionId, null, factor.UsedRecoveryCode ? AuthLedger.NeverExpires : now.Add(FactorReplayLifetime)),
             ],
             cancellationToken);
         return reuse switch

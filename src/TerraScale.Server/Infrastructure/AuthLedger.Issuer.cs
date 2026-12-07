@@ -12,7 +12,7 @@ public readonly union IssuerVerdict(IssuerConsistent, IssuerConflict, SystemStor
 
 public sealed partial class AuthLedger
 {
-    public static readonly TimeSpan IssuerRefreshInterval = TimeSpan.FromHours(12);
+    public static readonly TimeSpan IssuerRefreshInterval = TimeSpan.FromHours(1);
 
     private static readonly TimeSpan IssuerLiveWindow = IssuerRefreshInterval * 2;
 

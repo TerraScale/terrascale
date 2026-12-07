@@ -74,7 +74,7 @@ public sealed partial class AuthLedger(
 
     private static readonly TimeSpan CredentialLifetime = TimeSpan.FromDays(30);
 
-    private static readonly DateTimeOffset NeverExpires = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset NeverExpires = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
     private static readonly string[] KindCodes = ["c", "t", "p", "v", "i", "m", "o"];
 
