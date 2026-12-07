@@ -28,6 +28,8 @@ public sealed partial class LiveClient
 
     private bool _oversized;
 
+    private bool _applied;
+
     public void Reconnect()
     {
         lock (_gate)
@@ -256,7 +258,7 @@ public sealed partial class LiveClient
         List<LiveQueryCore> cores;
         LiveWatermark? watermark;
         var recovered = _oversized;
-        _attempt = 0;
+        _applied = true;
         _oversized = false;
         lock (_gate)
         {
@@ -384,6 +386,11 @@ public sealed partial class LiveClient
 
     private LiveDecision Reconnect(LiveReconnect reconnect, LivePlan plan)
     {
+        if (_applied && !_oversized)
+        {
+            _attempt = 0;
+        }
+        _applied = false;
         _attempt++;
         if (_attempt > Options.MaxReconnectAttempts)
         {
@@ -436,6 +443,7 @@ public sealed partial class LiveClient
 
     private void MarkOpened(LivePlan plan)
     {
+        _applied = false;
         if (_oversized)
         {
             return;

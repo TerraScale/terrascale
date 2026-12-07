@@ -66,6 +66,7 @@ internal sealed class ServerSentEventReader : IDisposable
     private bool _overflow;
     private int? _retry;
     private string? _lastEventId;
+    private string? _idBuffer;
 
     public ServerSentEventReader(Stream stream, Action? onActivity = null, int maxEventBytes = DefaultMaxEventBytes)
     {
@@ -288,6 +289,7 @@ internal sealed class ServerSentEventReader : IDisposable
     {
         if (line.IsEmpty)
         {
+            _lastEventId = _idBuffer;
             if (_hasData && _data.WrittenCount > 0)
             {
                 return new ServerSentEvent(
@@ -331,7 +333,7 @@ internal sealed class ServerSentEventReader : IDisposable
         {
             if (!value.Contains((byte)0))
             {
-                _lastEventId = Encoding.UTF8.GetString(value);
+                _idBuffer = Encoding.UTF8.GetString(value);
             }
         }
         else if (name.SequenceEqual("event"u8))

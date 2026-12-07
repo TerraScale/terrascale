@@ -108,6 +108,8 @@ public sealed class ChangeSubscription : IAsyncDisposable
         while (CurrentConnection() is { } connection)
         {
             var stop = StreamStop.Reconnect;
+            var applied = false;
+            var endedTooLarge = false;
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var watchdog = new IdleWatchdog(_transport.TimeProvider, _options.IdleTimeout, idle))
             using (var reader = new ServerSentEventReader(connection.Stream, watchdog.Touch, _options.MaxEventBytes))
@@ -120,7 +122,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                     if (read.Failure is { } transportFailure)
                     {
                         lastFailure = transportFailure;
-                        oversized |= read.TooLarge;
+                        endedTooLarge = read.TooLarge;
                     }
                     if (next is not { } received)
                     {
@@ -147,8 +149,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         continue;
                     }
                     lastFailure = null;
-                    attempts = 0;
-                    oversized = false;
+                    applied = true;
                     RecordError(null);
                     if (item.IsOverflow && resyncs)
                     {
@@ -176,6 +177,15 @@ public sealed class ChangeSubscription : IAsyncDisposable
             }
 
             await ReleaseConnectionAsync(connection).ConfigureAwait(false);
+            if (endedTooLarge)
+            {
+                oversized = true;
+            }
+            else if (applied)
+            {
+                oversized = false;
+                attempts = 0;
+            }
             if (lastFailure is { } ended)
             {
                 RecordError(ended);
