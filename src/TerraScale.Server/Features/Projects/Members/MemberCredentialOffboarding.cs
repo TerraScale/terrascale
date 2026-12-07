@@ -245,7 +245,7 @@ public sealed class MemberCredentialOffboarding(
 
         foreach (var hook in credentials.Webhooks.Where(static hook => hook.Enabled))
         {
-            var disabled = await webhookStore.UpdateWebhookAsync(projectId, hook.Id, DisableWebhook(), cancellationToken);
+            var disabled = await webhookStore.UpdateWebhookAsync(hook, DisableWebhook(), cancellationToken);
             if (disabled is WebhookStorageFailure hookFailure)
             {
                 return new SystemStorageError(hookFailure.Message);

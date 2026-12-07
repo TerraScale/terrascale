@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -115,6 +116,7 @@ public sealed partial class WebhookEventBridge
         {
             while (!await StartOutboxSafelyAsync(stoppingToken))
             {
+                LogOutboxStartFailed(logger, OutboxRetryDelay);
                 await Task.Delay(OutboxRetryDelay, time, stoppingToken);
             }
 
@@ -256,7 +258,7 @@ public sealed partial class WebhookEventBridge
         var start = await ResumeAfterAsync(position, RewindSince(position.Mark, project.OpLogHooks, project.State, ProjectOpLogEvents), cancellationToken);
         var pulled = start switch
         {
-            OpLogStart after => await engine.PullLocalOpLogBatchAsync(position.DatabaseKey, after.AfterSeq, OpLogPageSize, cancellationToken),
+            OpLogStart after => await engine.PullLocalOpLogBatchAsync(position.DatabaseKey, after.AfterSeq, OpLogPageSize, ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes), cancellationToken),
             DatabaseNotLocal notLocal => notLocal,
             TerraScale.Engine.StorageFailure failure => failure,
         };
@@ -461,6 +463,9 @@ public sealed partial class WebhookEventBridge
 
         return keys;
     }
+
+    [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Webhook outbox could not start; tiered eviction stays paused on every database and webhook events wait until it starts; retrying in {Delay}")]
+    private static partial void LogOutboxStartFailed(ILogger logger, TimeSpan delay);
 
     [LoggerMessage(EventId = 7615, Level = LogLevel.Information, Message = "Webhook outbox started (events since {StartedAt}); {Databases} databases to scan")]
     private static partial void LogOutboxStarted(ILogger logger, DateTimeOffset startedAt, int databases);

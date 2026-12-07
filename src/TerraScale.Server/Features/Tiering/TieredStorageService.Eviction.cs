@@ -27,6 +27,8 @@ public sealed partial class TieredStorageService
 
     private const string PinnedMessage = "The database was pinned while eviction started; eviction deferred.";
 
+    public const string OutboxHeldMessage = "Webhook deliveries are still being recorded for this database; retry the eviction once they are recorded.";
+
     public static bool TryParseDatabaseKey(string databaseKey, out string projectId, out string databaseName)
     {
         projectId = string.Empty;
@@ -266,6 +268,12 @@ public sealed partial class TieredStorageService
             databaseKey,
             async (rawPath, meta, ct) =>
             {
+                if (_livePins.IsHeld(databaseKey))
+                {
+                    uploadFailure = new TierEvictConflict(databaseKey, OutboxHeldMessage);
+                    return new StorageFailure(OutboxHeldMessage);
+                }
+
                 if (requirePeerCatchUp && _livePins.IsPinned(databaseKey))
                 {
                     uploadFailure = new TierEvictConflict(databaseKey, PinnedMessage);

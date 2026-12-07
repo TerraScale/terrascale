@@ -243,7 +243,7 @@ public sealed class WebhookService(
             enabled,
             description.Length == 0 ? null : description,
             createdBy,
-            ListeningMap(null, events, time.GetUtcNow()),
+            WebhookStore.ListeningTimes(null, events, time.GetUtcNow()),
             cancellationToken);
         return inserted switch
         {
@@ -331,10 +331,10 @@ public sealed class WebhookService(
         if (request.Events is not null || (request.Enabled is true && !record.Enabled))
         {
             changes[WebhookStore.SubscribedAtField] = WebhookStore.SubscribedAtValue(
-                ListeningMap(request.Enabled is true && !record.Enabled ? null : record, subscribed, time.GetUtcNow()));
+                WebhookStore.ListeningTimes(request.Enabled is true && !record.Enabled ? null : record, subscribed, time.GetUtcNow()));
         }
 
-        var updated = await store.UpdateWebhookAsync(record.ProjectId, record.Id, changes, cancellationToken);
+        var updated = await store.UpdateWebhookAsync(record, changes, cancellationToken);
         return updated switch
         {
             WebhookRecord next => next.ToInfo(),
@@ -372,7 +372,7 @@ public sealed class WebhookService(
             changes[CredentialAttribution.Field] = rotatedBy;
         }
 
-        var updated = await store.UpdateWebhookAsync(record.ProjectId, record.Id, changes, cancellationToken);
+        var updated = await store.UpdateWebhookAsync(record, changes, cancellationToken);
         return updated switch
         {
             WebhookRecord next => new RotatedWebhookSecretResponse(next.Id, secret.Value, next.SecretPrefix, expiresAt),
@@ -392,12 +392,6 @@ public sealed class WebhookService(
             WebhookStorageFailure failure => failure,
         };
     }
-
-    private static Dictionary<string, DateTimeOffset> ListeningMap(WebhookRecord? kept, IReadOnlyList<string> events, DateTimeOffset now) =>
-        events.Distinct(StringComparer.Ordinal).ToDictionary(
-            static type => type,
-            type => kept is not null && kept.Events.Contains(type, StringComparer.Ordinal) ? kept.ListeningSince(type) : now,
-            StringComparer.Ordinal);
 
     private static string? Record(Dictionary<string, object?> changes, string field, object? value)
     {

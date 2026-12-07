@@ -72,7 +72,7 @@ public sealed class PullReplicationOpsEndpoint(
                 break;
         }
 
-        var pulled = await engine.PullOpLogBatchAsync(databaseKey, since, limit, cancellationToken);
+        var pulled = await engine.PullOpLogBatchAsync(databaseKey, since, limit, ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes), cancellationToken);
         return pulled switch
         {
             OpLogBatch batch => Respond(new ReplicationPullResponse(

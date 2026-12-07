@@ -15,8 +15,6 @@ public readonly union LocalOpLogStartOutcome(OpLogStart, DatabaseNotLocal, Stora
 
 public sealed partial class DocumentEngine
 {
-    public const long MaxPullBatchPayloadBytes = 8L * 1024 * 1024;
-
     private const int CompactBatchSize = 2000;
 
     private const int CompactMaxBatches = 500;
@@ -31,12 +29,13 @@ public sealed partial class DocumentEngine
         string databaseKey,
         long afterSeq,
         int limit,
+        long maxPayloadBytes,
         CancellationToken cancellationToken = default)
     {
         var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => await RunPullOpLogBatchAsync(conn, databaseKey, afterSeq, Math.Max(1, limit), cancellationToken).ConfigureAwait(false) switch
+            SqliteConnection conn => await RunPullOpLogBatchAsync(conn, databaseKey, afterSeq, Math.Max(1, limit), maxPayloadBytes, cancellationToken).ConfigureAwait(false) switch
             {
                 OpLogBatch batch => batch,
                 StorageFailure failure => failure,
@@ -135,6 +134,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         long afterSeq,
         int limit,
+        long maxPayloadBytes,
         CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -150,7 +150,7 @@ public sealed partial class DocumentEngine
         var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunPullOpLogBatchAsync(conn, databaseKey, afterSeq, limit, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunPullOpLogBatchAsync(conn, databaseKey, afterSeq, limit, maxPayloadBytes, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -187,12 +187,13 @@ public sealed partial class DocumentEngine
         string databaseKey,
         long afterSeq,
         int limit,
+        long maxPayloadBytes,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
             await using var tx = conn.BeginTransaction(deferred: true);
-            var outcome = await ReadPullBatchAsync(conn, tx, databaseKey, afterSeq, limit, cancellationToken).ConfigureAwait(false);
+            var outcome = await ReadPullBatchAsync(conn, tx, databaseKey, afterSeq, limit, maxPayloadBytes, cancellationToken).ConfigureAwait(false);
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             return outcome;
         }
@@ -204,6 +205,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         long afterSeq,
         int limit,
+        long maxPayloadBytes,
         CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
@@ -222,7 +224,7 @@ public sealed partial class DocumentEngine
             WHERE bytes_before < @maxBytes
             ORDER BY seq ASC;
             """,
-            [("@after", afterSeq), ("@limit", limit), ("@maxBytes", MaxPullBatchPayloadBytes)],
+            [("@after", afterSeq), ("@limit", limit), ("@maxBytes", maxPayloadBytes)],
             ReadOpLogEntry,
             cancellationToken).ConfigureAwait(false);
         var readFailure = rows switch

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
@@ -9,8 +10,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitializer
+public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookStore> logger) : IServerInitializer
 {
+    private readonly ConcurrentDictionary<string, byte> _malformedWarned = new(StringComparer.Ordinal);
+
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch
         {
@@ -238,12 +241,14 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
     }
 
     public async ValueTask<WebhookRecordOutcome> UpdateWebhookAsync(
-        string projectId,
-        string webhookId,
+        WebhookRecord current,
         Dictionary<string, object?> changes,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(changes);
+        var webhookId = current.Id;
+        changes.TryAdd(SubscribedAtField, SubscribedAtValue(ListeningTimes(current, current.Events, current.UpdatedAt)));
         var updated = await engine.UpdateDocumentAsync(
             SystemStore.SystemDb,
             WebhooksCollection,
@@ -251,7 +256,7 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
             SystemDocuments.BuildJson(changes),
             partial: true,
             cancellationToken: cancellationToken);
-        Invalidate(projectId);
+        Invalidate(current.ProjectId);
         return updated switch
         {
             StoredDocument document => ToWebhook(document),
@@ -434,51 +439,59 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
     private static FilterNode Eq(string field, string value) =>
         new(FilterOperator.Eq, field, SystemDocuments.ToElement(value));
 
-    private static WebhookRecord ToWebhook(StoredDocument document) => new(
-        document.Id,
-        SystemDocuments.ReadRequiredString(document, "project_id"),
-        SystemDocuments.ReadRequiredString(document, "url"),
-        SystemDocuments.ReadRequiredString(document, "secret_enc"),
-        SystemDocuments.ReadRequiredString(document, "secret_prefix"),
-        ReadEvents(document),
-        ReadBool(document, "enabled"),
-        SystemDocuments.ReadString(document, "description"),
-        document.CreatedAt,
-        document.UpdatedAt)
+    private WebhookRecord ToWebhook(StoredDocument document)
     {
-        PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
-        PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
-        CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),
-        SubscribedAt = ReadSubscribedAt(document),
-    };
+        var events = ReadJsonField(document, "events", out var eventsMalformed) is { } eventsElement
+            ? ReadStringArray(eventsElement, ref eventsMalformed)
+            : [];
+        var subscribedAt = ReadSubscribedAt(document, out var subscribedMalformed);
+        if ((eventsMalformed || subscribedMalformed) && _malformedWarned.TryAdd(document.Id, 0))
+        {
+            LogMalformedWebhook(logger, document.Id, eventsMalformed ? "events" : SubscribedAtField);
+        }
+
+        return new WebhookRecord(
+            document.Id,
+            SystemDocuments.ReadRequiredString(document, "project_id"),
+            SystemDocuments.ReadRequiredString(document, "url"),
+            SystemDocuments.ReadRequiredString(document, "secret_enc"),
+            SystemDocuments.ReadRequiredString(document, "secret_prefix"),
+            events,
+            ReadBool(document, "enabled"),
+            SystemDocuments.ReadString(document, "description"),
+            document.CreatedAt,
+            document.UpdatedAt)
+        {
+            PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
+            PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
+            CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),
+            SubscribedAt = subscribedAt,
+        };
+    }
+
+    public static Dictionary<string, DateTimeOffset> ListeningTimes(WebhookRecord? kept, IReadOnlyList<string> events, DateTimeOffset now) =>
+        events.Distinct(StringComparer.Ordinal).ToDictionary(
+            static type => type,
+            type => kept is not null && kept.Events.Contains(type, StringComparer.Ordinal) ? kept.ListeningSince(type) : now,
+            StringComparer.Ordinal);
 
     public static Dictionary<string, string> SubscribedAtValue(IReadOnlyDictionary<string, DateTimeOffset> subscribedAt) =>
         subscribedAt.ToDictionary(static pair => pair.Key, static pair => FormatTimestamp(pair.Value), StringComparer.Ordinal);
 
-    private static Dictionary<string, DateTimeOffset>? ReadSubscribedAt(StoredDocument document)
+    private static Dictionary<string, DateTimeOffset>? ReadSubscribedAt(StoredDocument document, out bool malformed)
     {
-        if (!document.Data.TryGetValue(SubscribedAtField, out var element))
+        if (ReadJsonField(document, SubscribedAtField, out malformed) is not { } element)
         {
-            return null;
-        }
-
-        if (element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } raw)
-        {
-            using var parsed = JsonDocument.Parse(raw);
-            return ReadTimestampMap(parsed.RootElement);
-        }
-
-        return ReadTimestampMap(element);
-    }
-
-    private static Dictionary<string, DateTimeOffset>? ReadTimestampMap(JsonElement element)
-    {
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            return null;
+            return malformed ? new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) : null;
         }
 
         var map = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            malformed = true;
+            return map;
+        }
+
         foreach (var property in element.EnumerateObject())
         {
             if (property.Value.ValueKind == JsonValueKind.String
@@ -486,31 +499,55 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
             {
                 map[property.Name] = since;
             }
+            else
+            {
+                malformed = true;
+            }
         }
 
         return map;
     }
 
-    private static string[] ReadEvents(StoredDocument document)
+    private static JsonElement? ReadJsonField(StoredDocument document, string field, out bool malformed)
     {
-        if (!document.Data.TryGetValue("events", out var element))
+        malformed = false;
+        if (!document.Data.TryGetValue(field, out var element) || element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
-            return [];
+            return null;
         }
 
-        if (element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } raw)
+        if (element.ValueKind != JsonValueKind.String)
         {
-            using var parsed = JsonDocument.Parse(raw);
-            return ReadStringArray(parsed.RootElement);
+            return element;
         }
 
-        return ReadStringArray(element);
+        if (TryParseJson(element.GetString() ?? string.Empty) is { } parsed)
+        {
+            return parsed;
+        }
+
+        malformed = true;
+        return null;
     }
 
-    private static string[] ReadStringArray(JsonElement element)
+    private static JsonElement? TryParseJson(string raw)
+    {
+        try
+        {
+            using var parsed = JsonDocument.Parse(raw);
+            return parsed.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string[] ReadStringArray(JsonElement element, ref bool malformed)
     {
         if (element.ValueKind != JsonValueKind.Array)
         {
+            malformed = true;
             return [];
         }
 
@@ -525,6 +562,9 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
 
         return [.. items];
     }
+
+    [LoggerMessage(EventId = 7617, Level = LogLevel.Warning, Message = "Webhook {WebhookId} has a malformed {Field} value; it is read as absent")]
+    private static partial void LogMalformedWebhook(ILogger logger, string webhookId, string field);
 
     private static bool ReadBool(StoredDocument document, string field) =>
         document.Data.TryGetValue(field, out var element)

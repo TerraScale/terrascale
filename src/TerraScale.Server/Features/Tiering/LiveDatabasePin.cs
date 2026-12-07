@@ -115,6 +115,15 @@ public sealed class LiveDatabasePin
         }
     }
 
+    public bool IsHeld(string databaseKey)
+    {
+        ArgumentNullException.ThrowIfNull(databaseKey);
+        lock (_lock)
+        {
+            return _holdAll || _held.Contains(databaseKey);
+        }
+    }
+
     public bool IsPinned(string databaseKey)
     {
         ArgumentNullException.ThrowIfNull(databaseKey);

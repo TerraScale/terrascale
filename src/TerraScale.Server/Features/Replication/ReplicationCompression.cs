@@ -39,6 +39,15 @@ public static class ReplicationCompression
 
     public const long MaxControlBytes = 32L * 1024 * 1024;
 
+    public const int MaxEncodedBytesPerStoredByte = 6;
+
+    public const int MaxEncodedBytesPerDocumentByte = 7;
+
+    public const long PullEnvelopeReserveBytes = 1024 * 1024;
+
+    public static long PullPagePayloadBytes(int maxDocumentBytes) =>
+        Math.Max(1, (MaxControlBytes - PullEnvelopeReserveBytes - ((long)MaxEncodedBytesPerDocumentByte * maxDocumentBytes)) / MaxEncodedBytesPerStoredByte);
+
     private const int StreamBufferBytes = 81920;
     private const string IdentityEncoding = "identity";
 
