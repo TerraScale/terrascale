@@ -70,7 +70,7 @@ func floatIs(x, y float64) bool {
 	return x != x && y != y
 }
 
-func applyAt(container any, path []string, index int, op *LiveWireFieldOp) (any, bool, bool) {
+func applyAt(container any, path []string, index int, op *liveWireFieldOp) (any, bool, bool) {
 	m, ok := container.(map[string]any)
 	if !ok {
 		return nil, false, false
@@ -78,7 +78,7 @@ func applyAt(container any, path []string, index int, op *LiveWireFieldOp) (any,
 	key := path[index]
 	current, present := m[key]
 	if index == len(path)-1 {
-		if op.Op == LiveFieldUnset {
+		if op.Op == liveFieldUnset {
 			if !present {
 				return m, false, true
 			}
@@ -90,7 +90,7 @@ func applyAt(container any, path []string, index int, op *LiveWireFieldOp) (any,
 		return withKey(m, key, op.Value), true, true
 	}
 	if !present {
-		if op.Op == LiveFieldUnset {
+		if op.Op == liveFieldUnset {
 			return m, false, true
 		}
 		return withKey(m, key, nestValue(path[index+1:], op.Value)), true, true
@@ -105,7 +105,7 @@ func applyAt(container any, path []string, index int, op *LiveWireFieldOp) (any,
 	return withKey(m, key, next), true, true
 }
 
-func ApplyFieldOps(row *LiveRow, ops []LiveWireFieldOp) (*LiveRow, bool) {
+func applyFieldOps(row *LiveRow, ops []liveWireFieldOp) (*LiveRow, bool) {
 	if row == nil {
 		return nil, false
 	}
@@ -120,13 +120,13 @@ func ApplyFieldOps(row *LiveRow, ops []LiveWireFieldOp) (*LiveRow, bool) {
 	}
 	for i := range ops {
 		op := &ops[i]
-		if (op.Op != LiveFieldSet && op.Op != LiveFieldUnset) || len(op.Path) == 0 || !isLiveRootField(op.Path[0]) {
+		if (op.Op != liveFieldSet && op.Op != liveFieldUnset) || len(op.Path) == 0 || !isLiveRootField(op.Path[0]) {
 			return nil, false
 		}
 		if op.Path[0] == "data" {
 			if len(op.Path) == 1 {
 				data, ok := op.Value.(map[string]any)
-				if op.Op == LiveFieldUnset || !ok {
+				if op.Op == liveFieldUnset || !ok {
 					return nil, false
 				}
 				writable()
@@ -147,7 +147,7 @@ func ApplyFieldOps(row *LiveRow, ops []LiveWireFieldOp) (*LiveRow, bool) {
 			return nil, false
 		}
 		value := ""
-		if op.Op == LiveFieldSet {
+		if op.Op == liveFieldSet {
 			s, ok := op.Value.(string)
 			if !ok {
 				return nil, false

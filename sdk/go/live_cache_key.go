@@ -25,7 +25,7 @@ type canonKV struct {
 	v any
 }
 
-func CanonicalKey(kind, collection string, payload any) string {
+func liveCacheKey(kind, collection string, payload any) string {
 	b := make([]byte, 0, 96)
 	b = appendJSONString(b, kind)
 	b = append(b, ':')

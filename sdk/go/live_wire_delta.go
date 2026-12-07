@@ -7,79 +7,79 @@ import (
 	"strconv"
 )
 
-func fieldOpFromAny(v any) (LiveWireFieldOp, bool) {
+func fieldOpFromAny(v any) (liveWireFieldOp, bool) {
 	arr, ok := v.([]any)
 	if !ok || len(arr) < 2 {
-		return LiveWireFieldOp{}, false
+		return liveWireFieldOp{}, false
 	}
 	kind, ok := arr[0].(string)
-	if !ok || (kind != string(LiveFieldSet) && kind != string(LiveFieldUnset)) {
-		return LiveWireFieldOp{}, false
+	if !ok || (kind != string(liveFieldSet) && kind != string(liveFieldUnset)) {
+		return liveWireFieldOp{}, false
 	}
 	segments, ok := arr[1].([]any)
 	if !ok || len(segments) == 0 || len(segments) > 64 {
-		return LiveWireFieldOp{}, false
+		return liveWireFieldOp{}, false
 	}
 	path := make([]string, len(segments))
 	for i, segment := range segments {
 		s, ok := segment.(string)
 		if !ok {
-			return LiveWireFieldOp{}, false
+			return liveWireFieldOp{}, false
 		}
 		path[i] = s
 	}
-	op := LiveWireFieldOp{Op: LiveFieldOpKind(kind), Path: path}
-	if op.Op == LiveFieldSet {
+	op := liveWireFieldOp{Op: liveFieldOpKind(kind), Path: path}
+	if op.Op == liveFieldSet {
 		if len(arr) < 3 {
-			return LiveWireFieldOp{}, false
+			return liveWireFieldOp{}, false
 		}
 		op.Value = arr[2]
 	}
 	return op, true
 }
 
-func changeFromAny(v any) (LiveWireChange, bool) {
+func changeFromAny(v any) (liveWireChange, bool) {
 	arr, ok := v.([]any)
 	if !ok || len(arr) < 3 {
-		return LiveWireChange{}, false
+		return liveWireChange{}, false
 	}
 	id, ok := arr[0].(string)
 	if !ok {
-		return LiveWireChange{}, false
+		return liveWireChange{}, false
 	}
 	hash, ok := arr[1].(string)
 	if !ok {
-		return LiveWireChange{}, false
+		return liveWireChange{}, false
 	}
 	rawOps, ok := arr[2].([]any)
 	if !ok {
-		return LiveWireChange{}, false
+		return liveWireChange{}, false
 	}
-	ops := make([]LiveWireFieldOp, len(rawOps))
+	ops := make([]liveWireFieldOp, len(rawOps))
 	for i, raw := range rawOps {
 		if ops[i], ok = fieldOpFromAny(raw); !ok {
-			return LiveWireChange{}, false
+			return liveWireChange{}, false
 		}
 	}
-	return LiveWireChange{ID: id, Hash: hash, Ops: ops}, true
+	return liveWireChange{ID: id, Hash: hash, Ops: ops}, true
 }
 
-func moveFromAny(v any) (LiveWireMove, bool) {
+func moveFromAny(v any) (liveWireMove, bool) {
 	arr, ok := v.([]any)
 	if !ok || len(arr) < 2 {
-		return LiveWireMove{}, false
+		return liveWireMove{}, false
 	}
 	id, ok := arr[0].(string)
 	if !ok {
-		return LiveWireMove{}, false
+		return liveWireMove{}, false
 	}
 	switch after := arr[1].(type) {
 	case nil:
-		return LiveWireMove{ID: id}, true
+		return liveWireMove{ID: id}, true
 	case string:
-		return LiveWireMove{ID: id, AfterID: &after}, true
+		return liveWireMove{ID: id, AfterID: &after}, true
 	}
-	return LiveWireMove{}, false
+	return liveWireMove{}, false
 }
 
 func decodeAny(b []byte) (any, bool) {
@@ -87,13 +87,13 @@ func decodeAny(b []byte) (any, bool) {
 		return v, true
 	}
 	var v any
-	if json.Unmarshal(b, &v) != nil {
+	if unmarshalExact(b, &v) != nil {
 		return nil, false
 	}
 	return v, true
 }
 
-func (op *LiveWireFieldOp) UnmarshalJSON(b []byte) error {
+func (op *liveWireFieldOp) UnmarshalJSON(b []byte) error {
 	v, ok := decodeAny(b)
 	if ok {
 		*op, ok = fieldOpFromAny(v)
@@ -104,16 +104,16 @@ func (op *LiveWireFieldOp) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (op LiveWireFieldOp) MarshalJSON() ([]byte, error) {
+func (op liveWireFieldOp) MarshalJSON() ([]byte, error) {
 	return op.appendJSON(make([]byte, 0, 32))
 }
 
-func (op *LiveWireFieldOp) appendJSON(b []byte) ([]byte, error) {
+func (op *liveWireFieldOp) appendJSON(b []byte) ([]byte, error) {
 	b = append(b, '[')
 	b = appendJSONString(b, string(op.Op))
 	b = append(b, ',')
 	b, _ = appendJSONValue(b, op.Path)
-	if op.Op == LiveFieldSet {
+	if op.Op == liveFieldSet {
 		b = append(b, ',')
 		var err error
 		if b, err = appendJSONValue(b, op.Value); err != nil {
@@ -123,7 +123,7 @@ func (op *LiveWireFieldOp) appendJSON(b []byte) ([]byte, error) {
 	return append(b, ']'), nil
 }
 
-func (c *LiveWireChange) UnmarshalJSON(b []byte) error {
+func (c *liveWireChange) UnmarshalJSON(b []byte) error {
 	v, ok := decodeAny(b)
 	if ok {
 		*c, ok = changeFromAny(v)
@@ -134,7 +134,7 @@ func (c *LiveWireChange) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (c LiveWireChange) MarshalJSON() ([]byte, error) {
+func (c liveWireChange) MarshalJSON() ([]byte, error) {
 	b := make([]byte, 0, 64)
 	b = append(b, '[')
 	b = appendJSONString(b, c.ID)
@@ -153,7 +153,7 @@ func (c LiveWireChange) MarshalJSON() ([]byte, error) {
 	return append(b, "]]"...), nil
 }
 
-func (m *LiveWireMove) UnmarshalJSON(b []byte) error {
+func (m *liveWireMove) UnmarshalJSON(b []byte) error {
 	v, ok := decodeAny(b)
 	if ok {
 		*m, ok = moveFromAny(v)
@@ -164,7 +164,7 @@ func (m *LiveWireMove) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (m LiveWireMove) MarshalJSON() ([]byte, error) {
+func (m liveWireMove) MarshalJSON() ([]byte, error) {
 	b := make([]byte, 0, 48)
 	b = append(b, '[')
 	b = appendJSONString(b, m.ID)
@@ -185,16 +185,16 @@ type wireRowAux struct {
 	Data      Document   `json:"data"`
 }
 
-func (r *wireRowAux) row() (LiveWireRow, bool) {
+func (r *wireRowAux) row() (liveWireRow, bool) {
 	if !r.ID.ok || r.ID.s == "" || !r.H.ok || !r.CreatedAt.ok || !r.UpdatedAt.ok || r.Data == nil {
-		return LiveWireRow{}, false
+		return liveWireRow{}, false
 	}
-	return LiveWireRow{ID: r.ID.s, H: r.H.s, CreatedAt: r.CreatedAt.s, UpdatedAt: r.UpdatedAt.s, Data: r.Data}, true
+	return liveWireRow{ID: r.ID.s, H: r.H.s, CreatedAt: r.CreatedAt.s, UpdatedAt: r.UpdatedAt.s, Data: r.Data}, true
 }
 
-func (r *LiveWireRow) UnmarshalJSON(b []byte) error {
+func (r *liveWireRow) UnmarshalJSON(b []byte) error {
 	var aux wireRowAux
-	if firstJSONByte(b) == '{' && json.Unmarshal(b, &aux) == nil {
+	if firstJSONByte(b) == '{' && unmarshalExact(b, &aux) == nil {
 		if row, ok := aux.row(); ok {
 			*r = row
 			return nil
@@ -203,7 +203,7 @@ func (r *LiveWireRow) UnmarshalJSON(b []byte) error {
 	return invalidLiveWire("row")
 }
 
-func validWireRow(r *LiveWireRow) bool {
+func validWireRow(r *liveWireRow) bool {
 	return r.ID != "" && r.Data != nil
 }
 
@@ -291,7 +291,7 @@ func (d *deltaIDs) UnmarshalJSON(b []byte) error {
 
 type deltaRows struct {
 	present, ok bool
-	v           []LiveWireRow
+	v           []liveWireRow
 }
 
 func (d *deltaRows) UnmarshalJSON(b []byte) error {
@@ -304,10 +304,10 @@ func (d *deltaRows) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	var items []wireRowAux
-	if json.Unmarshal(b, &items) != nil {
+	if unmarshalExact(b, &items) != nil {
 		return nil
 	}
-	rows := make([]LiveWireRow, len(items))
+	rows := make([]liveWireRow, len(items))
 	for i := range items {
 		row, ok := items[i].row()
 		if !ok {
@@ -321,7 +321,7 @@ func (d *deltaRows) UnmarshalJSON(b []byte) error {
 
 type deltaChanges struct {
 	present, ok bool
-	v           []LiveWireChange
+	v           []liveWireChange
 }
 
 func (d *deltaChanges) UnmarshalJSON(b []byte) error {
@@ -337,7 +337,7 @@ func (d *deltaChanges) UnmarshalJSON(b []byte) error {
 	if !ok {
 		return nil
 	}
-	changes := make([]LiveWireChange, len(items))
+	changes := make([]liveWireChange, len(items))
 	for i, item := range items {
 		change, ok := changeFromAny(item)
 		if !ok {
@@ -351,7 +351,7 @@ func (d *deltaChanges) UnmarshalJSON(b []byte) error {
 
 type deltaMoves struct {
 	present, ok bool
-	v           []LiveWireMove
+	v           []liveWireMove
 }
 
 func (d *deltaMoves) UnmarshalJSON(b []byte) error {
@@ -363,7 +363,7 @@ func (d *deltaMoves) UnmarshalJSON(b []byte) error {
 	if !ok {
 		return nil
 	}
-	moves := make([]LiveWireMove, len(items))
+	moves := make([]liveWireMove, len(items))
 	for i, item := range items {
 		move, ok := moveFromAny(item)
 		if !ok {
@@ -423,7 +423,7 @@ func decodeDeltaWire(b []byte) (*deltaWire, bool) {
 		return d, true
 	}
 	*d = deltaWire{}
-	if json.Unmarshal(b, d) != nil {
+	if unmarshalExact(b, d) != nil {
 		return nil, false
 	}
 	return d, true
@@ -460,7 +460,7 @@ func fastDeltaWire(b []byte, d *deltaWire) bool {
 	})
 }
 
-func (d *LiveWireQueryDelta) wire() *deltaWire {
+func (d *liveWireQueryDelta) wire() *deltaWire {
 	w := &deltaWire{D: deltaText(d.D), Reset: deltaFlag(d.Reset)}
 	if d.HasTotal || d.Total != nil {
 		w.Total.present = true
@@ -492,12 +492,12 @@ func (d *LiveWireQueryDelta) wire() *deltaWire {
 	return w
 }
 
-func (d *LiveWireQueryDelta) UnmarshalJSON(b []byte) error {
+func (d *liveWireQueryDelta) UnmarshalJSON(b []byte) error {
 	w, ok := decodeDeltaWire(b)
 	if !ok || (w.Rm.present && !w.Rm.ok) || (w.Put.present && !w.Put.ok) || (w.Chg.present && !w.Chg.ok) || (w.Mv.present && !w.Mv.ok) {
 		return invalidLiveWire("query delta")
 	}
-	*d = LiveWireQueryDelta{D: string(w.D), Reset: bool(w.Reset), HasTotal: w.Total.present, Rm: w.Rm.v, Put: w.Put.v, Chg: w.Chg.v, Mv: w.Mv.v}
+	*d = liveWireQueryDelta{D: string(w.D), Reset: bool(w.Reset), HasTotal: w.Total.present, Rm: w.Rm.v, Put: w.Put.v, Chg: w.Chg.v, Mv: w.Mv.v}
 	if w.Total.has {
 		d.Total = Ptr(w.Total.v)
 	}
@@ -507,7 +507,7 @@ func (d *LiveWireQueryDelta) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (d LiveWireQueryDelta) MarshalJSON() ([]byte, error) {
+func (d liveWireQueryDelta) MarshalJSON() ([]byte, error) {
 	b := make([]byte, 0, 128)
 	b = append(b, '{')
 	sep := func() {

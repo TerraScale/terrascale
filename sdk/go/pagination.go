@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"reflect"
+	"strconv"
 )
 
 type Page[T any] struct {
@@ -46,7 +48,7 @@ func fetchArrayField[T any](ctx context.Context, t *transport, c *call, key, art
 		return nil, nil, err
 	}
 	var out []T
-	if err := json.Unmarshal(items, &out); err != nil {
+	if err := unmarshalExact(items, &out); err != nil {
 		return nil, nil, NewSdkError(KindParse, CodeInvalidJSON, "Failed to parse JSON response: "+err.Error(), 0, err)
 	}
 	return out, body, nil
@@ -90,6 +92,9 @@ func StreamCursorPages[P CursorPage](ctx context.Context, initialCursor string, 
 				return
 			}
 			page, err := fetch(ctx, cursor)
+			if err == nil && nilPage(page) {
+				err = NewSdkError(KindParse, CodeEmptyResponse, "The page fetcher returned neither a page nor an error.", 0, nil)
+			}
 			if !yield(page, err) || err != nil {
 				return
 			}
@@ -98,10 +103,24 @@ func StreamCursorPages[P CursorPage](ctx context.Context, initialCursor string, 
 				return
 			}
 			if _, dup := seen[next]; dup {
+				var zero P
+				yield(zero, NewSdkError(KindParse, CodeInvalidCursor, "The server returned cursor "+strconv.Quote(next)+" a second time; the page stream stopped instead of looping.", 0, nil))
 				return
 			}
 			seen[next] = struct{}{}
 			cursor = next
 		}
 	}
+}
+
+func nilPage[P CursorPage](page P) bool {
+	v := reflect.ValueOf(page)
+	if !v.IsValid() {
+		return true
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	}
+	return false
 }

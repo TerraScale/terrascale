@@ -173,7 +173,7 @@ func liveInvalidInput(message string) *SdkError {
 	return validationError(message)
 }
 
-func liveWireError(e LiveWireError, data string) *SdkError {
+func liveWireError(e liveWireFailure, data string) *SdkError {
 	err := NewSdkError(KindHTTP, e.Code, e.Message, 0, nil)
 	if data != "" {
 		err.Body = []byte(data)

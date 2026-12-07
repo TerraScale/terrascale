@@ -277,7 +277,7 @@ type liveFrameQuery struct {
 	wire *deltaWire
 }
 
-func parseLiveFrame(data []byte, lookup func(string) *LiveStore) (*LiveWatermark, []liveFrameQuery, bool) {
+func parseLiveFrame(data []byte, lookup func(string) *liveStore) (*LiveWatermark, []liveFrameQuery, bool) {
 	var w *LiveWatermark
 	var queries []liveFrameQuery
 	seenQ := false
@@ -308,7 +308,7 @@ func parseLiveFrame(data []byte, lookup func(string) *LiveStore) (*LiveWatermark
 					}
 				}
 				start := p.i
-				var store *LiveStore
+				var store *liveStore
 				if lookup != nil {
 					store = lookup(query)
 				}
@@ -329,7 +329,7 @@ func parseLiveFrame(data []byte, lookup func(string) *LiveStore) (*LiveWatermark
 	if ok && w != nil {
 		return w, queries, true
 	}
-	frame, ok := ParseFrame(data)
+	frame, ok := parseFrame(data)
 	if !ok {
 		return nil, nil, false
 	}
@@ -340,16 +340,16 @@ func parseLiveFrame(data []byte, lookup func(string) *LiveStore) (*LiveWatermark
 	return &frame.W, queries, true
 }
 
-func fastFieldOp(p *fastJSON) (LiveWireFieldOp, bool) {
-	var op LiveWireFieldOp
+func fastFieldOp(p *fastJSON) (liveWireFieldOp, bool) {
+	var op liveWireFieldOp
 	if !p.eat('[') || p.peek() != '"' || p.i+3 > len(p.b) || p.b[p.i+2] != '"' {
 		return op, false
 	}
 	switch p.b[p.i+1] {
 	case '=':
-		op.Op = LiveFieldSet
+		op.Op = liveFieldSet
 	case '-':
-		op.Op = LiveFieldUnset
+		op.Op = liveFieldUnset
 	default:
 		return op, false
 	}
@@ -369,7 +369,7 @@ func fastFieldOp(p *fastJSON) (LiveWireFieldOp, bool) {
 		return op, false
 	}
 	op.Path = path
-	if op.Op == LiveFieldSet {
+	if op.Op == liveFieldSet {
 		if !p.eat(',') {
 			return op, false
 		}
@@ -383,9 +383,9 @@ func fastFieldOp(p *fastJSON) (LiveWireFieldOp, bool) {
 	return op, p.eat(']')
 }
 
-func fastChanges(b []byte) ([]LiveWireChange, bool) {
+func fastChanges(b []byte) ([]liveWireChange, bool) {
 	p := fastJSON{b: b}
-	out := make([]LiveWireChange, 0, 1)
+	out := make([]liveWireChange, 0, 1)
 	ok := p.list(func() bool {
 		if !p.eat('[') {
 			return false
@@ -398,7 +398,7 @@ func fastChanges(b []byte) ([]LiveWireChange, bool) {
 		if !ok || !p.eat(',') {
 			return false
 		}
-		ops := make([]LiveWireFieldOp, 0, 4)
+		ops := make([]liveWireFieldOp, 0, 4)
 		if !p.list(func() bool {
 			op, ok := fastFieldOp(&p)
 			ops = append(ops, op)
@@ -406,17 +406,17 @@ func fastChanges(b []byte) ([]LiveWireChange, bool) {
 		}) {
 			return false
 		}
-		out = append(out, LiveWireChange{ID: id, Hash: hash, Ops: ops})
+		out = append(out, liveWireChange{ID: id, Hash: hash, Ops: ops})
 		return p.eat(']')
 	})
 	return out, ok && p.done()
 }
 
-func fastRows(b []byte) ([]LiveWireRow, bool) {
+func fastRows(b []byte) ([]liveWireRow, bool) {
 	p := fastJSON{b: b}
-	out := make([]LiveWireRow, 0, 1)
+	out := make([]liveWireRow, 0, 1)
 	ok := p.list(func() bool {
-		var r LiveWireRow
+		var r liveWireRow
 		var seen [5]bool
 		ok := p.membersRaw(func(key []byte) bool {
 			name, known := knownJSONKeyBytes(key, "id", "h", "createdAt", "updatedAt", "data")
@@ -475,7 +475,7 @@ func fastIDs(b []byte) ([]string, bool) {
 	return out, ok && p.done()
 }
 
-func fastDeltaAt(p *fastJSON, d *deltaWire, store *LiveStore) bool {
+func fastDeltaAt(p *fastJSON, d *deltaWire, store *liveStore) bool {
 	return p.peek() == '{' && p.membersRaw(func(key []byte) bool {
 		name, known := knownJSONKeyBytes(key, "d", "reset", "total", "rm", "put", "chg", "mv", "agg")
 		if !known {
@@ -513,7 +513,7 @@ func fastDeltaAt(p *fastJSON, d *deltaWire, store *LiveStore) bool {
 	})
 }
 
-func fastAggregates(p *fastJSON, agg *deltaAggregates, store *LiveStore) bool {
+func fastAggregates(p *fastJSON, agg *deltaAggregates, store *liveStore) bool {
 	var prev []LiveAggregateRow
 	var prevBuf []byte
 	var prevSpans [][2]int
@@ -583,7 +583,7 @@ func jsonDelimiter(c byte) bool {
 	return false
 }
 
-func (s *LiveStore) applyAggregatesLocked(agg *deltaAggregates) {
+func (s *liveStore) applyAggregatesLocked(agg *deltaAggregates) {
 	if !agg.fast {
 		s.aggRaw = false
 		if next, changed := shareAggregates(s.aggregates, agg.v); changed {

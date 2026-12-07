@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -427,7 +429,7 @@ func (o *DownloadedObject) Bytes() ([]byte, error) {
 	if o.Body == nil || o.Body == http.NoBody {
 		return []byte{}, nil
 	}
-	if ob, ok := o.Body.(*objectBody); ok && ob.used {
+	if ob, ok := o.Body.(*objectBody); ok && ob.used.Load() {
 		return nil, networkError(errBodyConsumed)
 	}
 	data, err := readAllSized(o.Body, o.ContentLength)
@@ -461,14 +463,31 @@ func (o *DownloadedObject) Close() error {
 
 type objectBody struct {
 	src  io.ReadCloser
+	mu   sync.Mutex
 	done error
-	used bool
+	used atomic.Bool
+}
+
+func (b *objectBody) finished() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.done
+}
+
+func (b *objectBody) finish(err error) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.done != nil {
+		return false
+	}
+	b.done = err
+	return true
 }
 
 func (b *objectBody) Read(p []byte) (int, error) {
-	b.used = true
-	if b.done != nil {
-		return 0, b.done
+	b.used.Store(true)
+	if done := b.finished(); done != nil {
+		return 0, done
 	}
 	n, err := b.src.Read(p)
 	if err != nil {
@@ -477,17 +496,18 @@ func (b *objectBody) Read(p []byte) (int, error) {
 				err = networkError(err)
 			}
 		}
-		b.done = err
-		b.src.Close()
+		if b.finish(err) {
+			b.src.Close()
+		} else if err != io.EOF {
+			err = b.finished()
+		}
 	}
 	return n, err
 }
 
 func (b *objectBody) Close() error {
-	b.used = true
-	if b.done == nil {
-		b.done = networkError(errBodyConsumed)
-	}
+	b.used.Store(true)
+	b.finish(networkError(errBodyConsumed))
 	return b.src.Close()
 }
 

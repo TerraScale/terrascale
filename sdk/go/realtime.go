@@ -33,6 +33,7 @@ type SubscribeOptions struct {
 	MaxReconnectAttempts *int
 	IdleTimeout          time.Duration
 	Headers              http.Header
+	Resync               *bool
 }
 
 type CollectionSubscription[T any] struct {
@@ -48,6 +49,9 @@ type CollectionSubscription[T any] struct {
 	maxAttempts int
 	idle        time.Duration
 	delay       time.Duration
+	resync      bool
+	reauthed    bool
+	resynced    *CollectionChangeEvent[T]
 	started     atomic.Bool
 	mu          sync.Mutex
 	cancel      context.CancelFunc
@@ -74,6 +78,7 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		path:        path,
 		resumable:   collectionScoped,
 		reconnect:   true,
+		resync:      true,
 		maxAttempts: -1,
 		idle:        DefaultIdleTimeout,
 		delay:       rtDefaultReconnectDelay,
@@ -82,6 +87,9 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		return s
 	}
 	s.lastEventID = opts.LastEventID
+	if opts.Resync != nil {
+		s.resync = *opts.Resync
+	}
 	if opts.AfterSeq != nil {
 		s.afterSeq = strconv.FormatInt(*opts.AfterSeq, 10)
 	}
@@ -211,7 +219,7 @@ func (s *CollectionSubscription[T]) finish(cancel context.CancelFunc) {
 func (s *CollectionSubscription[T]) run(ctx context.Context, yield func(CollectionChangeEvent[T], error) bool) bool {
 	delay := s.delay
 	attempts := 0
-	var parser SSEParser
+	var parser sseParser
 	for ctx.Err() == nil {
 		action, wait := s.attempt(ctx, &parser, &delay, &attempts, yield)
 		switch action {
@@ -247,7 +255,7 @@ func (s *CollectionSubscription[T]) open(ctx context.Context) (*http.Response, e
 	return s.t.stream(ctx, &c)
 }
 
-func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEParser, delay *time.Duration, attempts *int, yield func(CollectionChangeEvent[T], error) bool) (rtAction, time.Duration) {
+func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *sseParser, delay *time.Duration, attempts *int, yield func(CollectionChangeEvent[T], error) bool) (rtAction, time.Duration) {
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
 	resp, err := s.open(connCtx)
@@ -271,15 +279,22 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 	}
 	s.setErr(nil)
 	*attempts = 0
+	if change := s.resynced; change != nil {
+		s.resynced = nil
+		if !yield(*change, nil) {
+			return rtStopped, 0
+		}
+	}
 	parser.Reset()
 	parser.lazy = true
 	guard := newSSEIdleGuard(s.idle, connCancel)
 	defer guard.disarm()
 	terminal := false
 	stopped := false
+	overflowed := false
 	var drop *SdkError
 	var strings rtStrings
-	pumpErr := pumpSSE(ctx, resp.Body, parser, guard, func(ev SSEEvent) bool {
+	pumpErr := pumpSSE(ctx, resp.Body, parser, guard, func(ev sseEvent) bool {
 		if ev.HasRetry {
 			*delay = ev.Retry
 		}
@@ -303,15 +318,21 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 			return true
 		}
 		if change.EventType == EventOverflow {
-			if change.EventID != "" {
-				s.setLastEventID(change.EventID)
+			if !s.resync || !s.reconnect || s.maxAttempts == 0 {
+				if change.EventID != "" {
+					s.setLastEventID(change.EventID)
+				}
+				terminal = true
+				if !yield(change, docErr) {
+					stopped = true
+				}
+				return false
 			}
-			terminal = true
-			if !yield(change, docErr) {
-				stopped = true
-			}
+			overflowed = true
+			s.resynced = &change
 			return false
 		}
+		s.reauthed = false
 		if !yield(change, docErr) {
 			stopped = true
 			return false
@@ -324,8 +345,23 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 	if ctx.Err() != nil {
 		return rtBreak, 0
 	}
+	if overflowed {
+		s.afterSeq = ""
+		s.setLastEventID("")
+		s.setErr(NewSdkError(KindNetwork, string(EventOverflow), "The server could not resume the event stream ("+s.resynced.OverflowReason+"); reopening from the current position.", 0, nil))
+		if s.exhausted(*attempts) {
+			return rtBreak, 0
+		}
+		wait := rtBackoff(nil, *attempts, *delay)
+		*attempts++
+		return rtRetry, wait
+	}
 	if terminal {
 		s.setErr(drop)
+		if drop != nil && drop.Status == http.StatusUnauthorized && !s.reauthed && s.t.refreshToken(ctx) {
+			s.reauthed = true
+			return rtRetry, 0
+		}
 		return rtBreak, 0
 	}
 	if errors.Is(pumpErr, errSSEOverflow) {
@@ -413,7 +449,7 @@ type rtTerminationBody struct {
 	LastEventID string `json:"lastEventId"`
 }
 
-func rtToTermination(ev SSEEvent) (rtTermination, bool) {
+func rtToTermination(ev sseEvent) (rtTermination, bool) {
 	switch ev.Event {
 	case "shutdown", "revoked", "closed":
 	default:
@@ -442,7 +478,7 @@ func rtDecodeObject(data []byte, v any) (bool, error) {
 	if firstJSONByte(data) != '{' {
 		return false, nil
 	}
-	err := json.Unmarshal(data, v)
+	err := unmarshalExact(data, v)
 	if err == nil {
 		return true, nil
 	}
@@ -453,14 +489,14 @@ func rtDecodeObject(data []byte, v any) (bool, error) {
 	return true, err
 }
 
-type ParsedEventID struct {
+type parsedEventID struct {
 	NodeID       string
 	RestoreEpoch int64
 	Seq          string
 	HLC          string
 }
 
-func ParseEventID(eventID string) (ParsedEventID, bool) {
+func parseEventID(eventID string) (parsedEventID, bool) {
 	text := eventID
 	if n := len(text); n == 0 || text[0] <= ' ' || text[0] >= 0x7f || text[n-1] <= ' ' || text[n-1] >= 0x7f {
 		text = strings.TrimFunc(eventID, rtIsJSSpace)
@@ -468,27 +504,27 @@ func ParseEventID(eventID string) (ParsedEventID, bool) {
 	c3 := strings.LastIndexByte(text, ':')
 	if c3 < 0 {
 		if !rtDigits(text) {
-			return ParsedEventID{}, false
+			return parsedEventID{}, false
 		}
-		return ParsedEventID{Seq: text}, true
+		return parsedEventID{Seq: text}, true
 	}
 	c2 := strings.LastIndexByte(text[:c3], ':')
 	if c2 < 0 {
 		seq, hlc := text[:c3], text[c3+1:]
 		if !rtDigits(seq) || !rtDigits(hlc) {
-			return ParsedEventID{}, false
+			return parsedEventID{}, false
 		}
-		return ParsedEventID{Seq: seq, HLC: hlc}, true
+		return parsedEventID{Seq: seq, HLC: hlc}, true
 	}
 	c1 := strings.LastIndexByte(text[:c2], ':')
 	if c1 < 0 {
-		return ParsedEventID{}, false
+		return parsedEventID{}, false
 	}
 	nodeID, epoch, seq, hlc := text[:c1], text[c1+1:c2], text[c2+1:c3], text[c3+1:]
 	if nodeID == "" || !rtDigits(epoch) || !rtDigits(seq) || !rtDigits(hlc) {
-		return ParsedEventID{}, false
+		return parsedEventID{}, false
 	}
-	return ParsedEventID{NodeID: nodeID, RestoreEpoch: rtParseInt(epoch), Seq: seq, HLC: hlc}, true
+	return parsedEventID{NodeID: nodeID, RestoreEpoch: rtParseInt(epoch), Seq: seq, HLC: hlc}, true
 }
 
 func rtIsJSSpace(r rune) bool {
@@ -543,19 +579,7 @@ type rtWireEvent[T any] struct {
 	Reason      string          `json:"reason"`
 }
 
-func ToChangeEvent[T any](event SSEEvent, fallbackID string) (*CollectionChangeEvent[T], error) {
-	change, ok, err := toChangeEvent[T](event, fallbackID)
-	if !ok {
-		return nil, nil
-	}
-	return &change, err
-}
-
-func toChangeEvent[T any](ev SSEEvent, fallbackID string) (CollectionChangeEvent[T], bool, error) {
-	return toChangeEventData[T](ev, []byte(ev.Data), fallbackID, nil)
-}
-
-func toChangeEventData[T any](ev SSEEvent, data []byte, fallbackID string, cache *rtStrings) (CollectionChangeEvent[T], bool, error) {
+func toChangeEventData[T any](ev sseEvent, data []byte, fallbackID string, cache *rtStrings) (CollectionChangeEvent[T], bool, error) {
 	if isBlankJSON(data) {
 		return CollectionChangeEvent[T]{}, false, nil
 	}
@@ -589,7 +613,7 @@ func toChangeEventData[T any](ev SSEEvent, data []byte, fallbackID string, cache
 	default:
 		eventID = fallbackID
 	}
-	parsed, parsedOK := ParseEventID(eventID)
+	parsed, parsedOK := parseEventID(eventID)
 	var seq int64
 	switch {
 	case len(w.Seq) > 0 && (w.Seq[0] == '-' || (w.Seq[0] >= '0' && w.Seq[0] <= '9')):
@@ -635,8 +659,8 @@ func rtExactHLC(data []byte, raw json.RawMessage) string {
 		return "0"
 	case '"':
 		return rawString(raw)
-	case '{':
-		return "[object Object]"
+	case '{', '[':
+		return ""
 	}
 	return string(raw)
 }

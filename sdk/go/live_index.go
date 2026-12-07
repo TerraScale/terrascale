@@ -110,7 +110,7 @@ func buildLiveIndex(items []*LiveRow) map[string]*LiveRow {
 	return m
 }
 
-func (s *LiveStore) nextCellLocked(items []*LiveRow, fromServer bool) *liveIndex {
+func (s *liveStore) nextCellLocked(items []*LiveRow, fromServer bool) *liveIndex {
 	prev := s.cell
 	touched := s.touched
 	s.touched = touched[:0]

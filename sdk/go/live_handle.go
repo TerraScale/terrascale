@@ -6,7 +6,7 @@ import (
 )
 
 type LiveQuery struct {
-	store   *LiveStore
+	store   *liveStore
 	session *LiveSession
 }
 
@@ -50,7 +50,7 @@ func (q *LiveQuery) Subscribe(listener func()) func() {
 }
 
 func LiveItems[T any](q *LiveQuery) ([]StoredDocument[T], error) {
-	return DecodeLiveRows[T](q.store.Get().Items)
+	return decodeLiveRows[T](q.store.Get().Items)
 }
 
 type liveSub struct {

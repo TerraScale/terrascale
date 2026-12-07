@@ -11,6 +11,7 @@ type ClientOptions struct {
 	URL              string
 	APIKey           string
 	Token            string
+	TokenProvider    TokenProvider
 	HTTPClient       *http.Client
 	Headers          http.Header
 	Timeout          time.Duration
@@ -37,7 +38,10 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		forward = *opts.ForwardBookmarks
 	}
 	cfg := newTransportConfig(raw, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
-	return &Client{t: newTransport(cfg, opts.Token, opts.APIKey, opts.Bookmark)}, nil
+	if cfg.headerErr != nil {
+		return nil, cfg.headerErr
+	}
+	return &Client{t: newTransport(cfg, opts.Token, newCredential(opts.APIKey), newTokenSource(opts.TokenProvider), opts.Bookmark)}, nil
 }
 
 func (c *Client) URL() string {

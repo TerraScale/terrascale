@@ -239,7 +239,7 @@ func (l *liveLayer) expireLocked(m *LiveMutation) {
 }
 
 func liveCovered(m *LiveMutation, w *LiveWatermark) bool {
-	return !m.parsedOK || VectorCovers(w, m.parsed.OriginNode, m.parsed.Seq)
+	return !m.parsedOK || vectorCovers(w, m.parsed.OriginNode, m.parsed.Seq)
 }
 
 func (l *liveLayer) dropLocked(m *LiveMutation) {
@@ -311,7 +311,7 @@ func (l *liveLayer) closeLocked(err *SdkError) {
 	}
 }
 
-func (l *liveLayer) Fold(store *LiveStore, server []*LiveRow) LiveOverlayResult {
+func (l *liveLayer) Fold(store *liveStore, server []*LiveRow) liveOverlayResult {
 	memo := store.Memo()
 	collection := store.Collection()
 	var groups map[string][]*LiveMutation
@@ -333,7 +333,7 @@ func (l *liveLayer) Fold(store *LiveStore, server []*LiveRow) LiveOverlayResult 
 	}
 	if len(groups) == 0 {
 		clear(memo)
-		return LiveOverlayResult{Items: server}
+		return liveOverlayResult{Items: server}
 	}
 	items := make([]*LiveRow, 0, len(server)+len(order))
 	used := make(map[string]struct{}, len(order))
@@ -375,9 +375,9 @@ func (l *liveLayer) Fold(store *LiveStore, server []*LiveRow) LiveOverlayResult 
 		}
 	}
 	if !touched {
-		return LiveOverlayResult{Items: server}
+		return liveOverlayResult{Items: server}
 	}
-	return LiveOverlayResult{Items: items, Pending: true}
+	return liveOverlayResult{Items: items, Pending: true}
 }
 
 func livePosition(at InsertPosition, items []*LiveRow) int {
@@ -399,7 +399,7 @@ func liveSameMutations(memo []any, muts []*LiveMutation) bool {
 	return true
 }
 
-func (l *liveLayer) patched(store *LiveStore, memo map[string]LiveOverlayMemo, base *LiveRow, muts []*LiveMutation) *LiveRow {
+func (l *liveLayer) patched(store *liveStore, memo map[string]liveOverlayMemo, base *LiveRow, muts []*LiveMutation) *LiveRow {
 	id := muts[0].id
 	if cached, ok := memo[id]; ok && cached.Base == base && liveSameMutations(cached.Mutations, muts) {
 		return cached.Result
@@ -429,6 +429,6 @@ func (l *liveLayer) patched(store *LiveStore, memo map[string]LiveOverlayMemo, b
 	for i, m := range muts {
 		list[i] = m
 	}
-	memo[id] = LiveOverlayMemo{Base: base, Mutations: list, Result: row}
+	memo[id] = liveOverlayMemo{Base: base, Mutations: list, Result: row}
 	return row
 }

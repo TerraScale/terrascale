@@ -1,7 +1,5 @@
 package terrascale
 
-import "encoding/json"
-
 var rtEventKeys = [...]string{"eventType", "lastEventId", "seq", "hlc", "opId", "originNode", "database", "collection", "documentId", "document", "timestamp", "reason"}
 
 type rtStrings struct {
@@ -20,19 +18,10 @@ func rtFastWireEvent[T any](data []byte, w *rtWireEvent[T], cache *rtStrings) bo
 	ok := p.membersRaw(func(key []byte) bool {
 		idx := rtEventKeyIndex(key)
 		if idx < 0 {
-			name, known := knownJSONKeyBytes(key, rtEventKeys[:]...)
-			if !known {
+			if _, known := knownJSONKey(string(key), rtEventKeys[:]...); !known {
 				return false
 			}
-			if name == "" {
-				return p.skip(1)
-			}
-			for i := range rtEventKeys {
-				if rtEventKeys[i] == name {
-					idx = i
-					break
-				}
-			}
+			return p.skip(1)
 		}
 		bit := uint16(1) << idx
 		if seen&bit != 0 {
@@ -141,7 +130,7 @@ func rtDecodeDocument[T any](raw []byte, dst **T) bool {
 		return true
 	}
 	var doc *T
-	if json.Unmarshal(raw, &doc) != nil {
+	if unmarshalExact(raw, &doc) != nil {
 		return false
 	}
 	*dst = doc

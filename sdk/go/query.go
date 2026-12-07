@@ -25,13 +25,6 @@ func ParseSort(input string) SortSpec {
 	return SortSpec{Field: strings.TrimPrefix(text, "+"), Direction: Asc}
 }
 
-func sortShorthand(spec SortSpec) string {
-	if spec.Direction == Desc {
-		return "-" + spec.Field
-	}
-	return spec.Field
-}
-
 func normalizeSorts(sorts []SortSpec) []SortSpec {
 	if sorts == nil {
 		return nil

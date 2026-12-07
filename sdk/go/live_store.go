@@ -25,11 +25,11 @@ const (
 	LiveKindSearch    LiveQueryKind = "search"
 )
 
-type LiveDeltaOutcome string
+type liveDeltaOutcome string
 
 const (
-	LiveDeltaApplied LiveDeltaOutcome = "applied"
-	LiveDeltaResync  LiveDeltaOutcome = "resync"
+	liveDeltaApplied liveDeltaOutcome = "applied"
+	liveDeltaResync  liveDeltaOutcome = "resync"
 )
 
 type LiveRow struct {
@@ -63,33 +63,27 @@ func (s *LiveSnapshot) Row(id string) (*LiveRow, bool) {
 	return s.index.lookup(id)
 }
 
-type LiveOverlayResult struct {
+type liveOverlayResult struct {
 	Items   []*LiveRow
 	Pending bool
 }
 
-type LiveOverlay interface {
-	Fold(store *LiveStore, server []*LiveRow) LiveOverlayResult
+type liveOverlay interface {
+	Fold(store *liveStore, server []*LiveRow) liveOverlayResult
 }
 
-type LiveOverlayMemo struct {
+type liveOverlayMemo struct {
 	Base      *LiveRow
 	Mutations []any
 	Result    *LiveRow
 }
 
-type LiveDigestState struct {
-	Total  *int64
-	Order  []string
-	Hashes map[string]string
-}
-
-type LiveStoreOptions struct {
+type liveStoreOptions struct {
 	Name            string
 	Collection      string
 	Kind            LiveQueryKind
-	Overlay         LiveOverlay
-	OnClose         func(*LiveStore)
+	Overlay         liveOverlay
+	OnClose         func(*liveStore)
 	OnListenerPanic func(any)
 	Owner           any
 }
@@ -134,15 +128,15 @@ func (l *liveListener) stop() {
 
 var emptyLiveItems = make([]*LiveRow, 0)
 
-type LiveStore struct {
+type liveStore struct {
 	name       string
 	collection string
 	kind       LiveQueryKind
 	owner      any
-	overlay    LiveOverlay
-	onClose    func(*LiveStore)
+	overlay    liveOverlay
+	onClose    func(*liveStore)
 	onPanic    func(any)
-	memo       map[string]LiveOverlayMemo
+	memo       map[string]liveOverlayMemo
 
 	snapshot   atomic.Pointer[LiveSnapshot]
 	closed     atomic.Bool
@@ -174,8 +168,8 @@ type LiveStore struct {
 	cell       *liveIndex
 }
 
-func NewLiveStore(opts LiveStoreOptions) *LiveStore {
-	s := &LiveStore{
+func newLiveStore(opts liveStoreOptions) *liveStore {
+	s := &liveStore{
 		name:       opts.Name,
 		collection: opts.Collection,
 		kind:       opts.Kind,
@@ -183,7 +177,7 @@ func NewLiveStore(opts LiveStoreOptions) *LiveStore {
 		overlay:    opts.Overlay,
 		onClose:    opts.OnClose,
 		onPanic:    opts.OnListenerPanic,
-		memo:       make(map[string]LiveOverlayMemo),
+		memo:       make(map[string]liveOverlayMemo),
 		rows:       make(map[string]*liveNode),
 		status:     LiveStatusConnecting,
 		server:     emptyLiveItems,
@@ -195,55 +189,49 @@ func NewLiveStore(opts LiveStoreOptions) *LiveStore {
 	return s
 }
 
-func (s *LiveStore) Name() string                     { return s.name }
-func (s *LiveStore) Collection() string               { return s.collection }
-func (s *LiveStore) Kind() LiveQueryKind              { return s.kind }
-func (s *LiveStore) Owner() any                       { return s.owner }
-func (s *LiveStore) Memo() map[string]LiveOverlayMemo { return s.memo }
-func (s *LiveStore) Get() *LiveSnapshot               { return s.snapshot.Load() }
-func (s *LiveStore) Closed() bool                     { return s.closed.Load() }
+func (s *liveStore) Name() string                     { return s.name }
+func (s *liveStore) Collection() string               { return s.collection }
+func (s *liveStore) Kind() LiveQueryKind              { return s.kind }
+func (s *liveStore) Owner() any                       { return s.owner }
+func (s *liveStore) Memo() map[string]liveOverlayMemo { return s.memo }
+func (s *liveStore) Get() *LiveSnapshot               { return s.snapshot.Load() }
+func (s *liveStore) Closed() bool                     { return s.closed.Load() }
 
-func (s *LiveStore) Version() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.version
-}
-
-func (s *LiveStore) Status() LiveStatus {
+func (s *liveStore) Status() LiveStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status
 }
 
-func (s *LiveStore) HasSnapshot() bool {
+func (s *liveStore) HasSnapshot() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hasDigest
 }
 
-func (s *LiveStore) Invalidate() {
+func (s *liveStore) Invalidate() {
 	s.mu.Lock()
 	s.invalidateLocked()
 	s.mu.Unlock()
 }
 
-func (s *LiveStore) invalidateLocked() {
+func (s *liveStore) invalidateLocked() {
 	s.hasDigest, s.digest = false, ""
 }
 
-func (s *LiveStore) Subscribe(listener func()) func() {
+func (s *liveStore) Subscribe(listener func()) func() {
 	if listener == nil {
 		return func() {}
 	}
 	return s.addListener(&liveListener{fn: listener})
 }
 
-func (s *LiveStore) Changes() (<-chan struct{}, func()) {
+func (s *liveStore) Changes() (<-chan struct{}, func()) {
 	l := &liveListener{ch: make(chan struct{}, 1)}
 	return l.ch, s.addListener(l)
 }
 
-func (s *LiveStore) addListener(l *liveListener) func() {
+func (s *liveStore) addListener(l *liveListener) func() {
 	s.lmu.Lock()
 	if s.lclosed {
 		s.lmu.Unlock()
@@ -285,7 +273,7 @@ func removeListener(current []*liveListener, l *liveListener) []*liveListener {
 	return current
 }
 
-func (s *LiveStore) storeListeners(list []*liveListener) {
+func (s *liveStore) storeListeners(list []*liveListener) {
 	if len(list) == 0 {
 		s.listeners.Store(nil)
 		return
@@ -293,7 +281,7 @@ func (s *LiveStore) storeListeners(list []*liveListener) {
 	s.listeners.Store(&list)
 }
 
-func (s *LiveStore) Close() {
+func (s *liveStore) Close() {
 	if s.closed.Load() {
 		return
 	}
@@ -304,7 +292,7 @@ func (s *LiveStore) Close() {
 	s.MarkClosed(nil)
 }
 
-func (s *LiveStore) MarkClosed(err *SdkError) {
+func (s *liveStore) MarkClosed(err *SdkError) {
 	if s.closed.Load() {
 		return
 	}
@@ -326,7 +314,7 @@ func (s *LiveStore) MarkClosed(err *SdkError) {
 	s.mu.Unlock()
 }
 
-func (s *LiveStore) SetStatus(status LiveStatus, err *SdkError) {
+func (s *liveStore) SetStatus(status LiveStatus, err *SdkError) {
 	s.mu.Lock()
 	if !s.closed.Load() {
 		s.status = status
@@ -335,7 +323,7 @@ func (s *LiveStore) SetStatus(status LiveStatus, err *SdkError) {
 	s.mu.Unlock()
 }
 
-func (s *LiveStore) ResumeEntry() (LiveResumeEntry, bool) {
+func (s *liveStore) ResumeEntry() (LiveResumeEntry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.hasDigest {
@@ -348,46 +336,26 @@ func (s *LiveStore) ResumeEntry() (LiveResumeEntry, bool) {
 	return LiveResumeEntry{D: s.digest, Rows: rows}, true
 }
 
-func (s *LiveStore) totalPtrLocked() *int64 {
+func (s *liveStore) totalPtrLocked() *int64 {
 	if !s.hasTotal {
 		return nil
 	}
 	return Ptr(s.total)
 }
 
-func (s *LiveStore) DigestState() LiveDigestState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	order := make([]string, 0, len(s.order))
-	for _, n := range s.order {
-		order = append(order, n.id)
-	}
-	hashes := make(map[string]string, len(s.rows))
-	for id, n := range s.rows {
-		hashes[id] = n.hash
-	}
-	return LiveDigestState{Total: s.totalPtrLocked(), Order: order, Hashes: hashes}
-}
-
-func (s *LiveStore) Digest() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.digestLocked()
-}
-
-func (s *LiveStore) VerifyDigest(expected string) bool {
+func (s *liveStore) verifyDigest(expected string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.digestLocked() == expected
 }
 
-func (s *LiveStore) digestLocked() string {
+func (s *liveStore) digestLocked() string {
 	var out [liveDigestLen]byte
 	s.digestInto(&out)
 	return string(out[:])
 }
 
-func (s *LiveStore) digestInto(out *[liveDigestLen]byte) {
+func (s *liveStore) digestInto(out *[liveDigestLen]byte) {
 	p := getDigestScratch()
 	var total *int64
 	if s.hasTotal {
@@ -402,50 +370,18 @@ func (s *LiveStore) digestInto(out *[liveDigestLen]byte) {
 	putDigestScratch(p, b)
 }
 
-func (s *LiveStore) ServerRow(id string) *LiveRow {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if n, ok := s.rows[id]; ok {
-		return n.row
-	}
-	return nil
-}
-
-func (s *LiveStore) ApplyDelta(delta []byte, at *LiveWatermark) LiveDeltaOutcome {
-	if s.closed.Load() {
-		return LiveDeltaApplied
-	}
-	w, ok := decodeDeltaWire(delta)
-	if !ok {
-		s.Invalidate()
-		return LiveDeltaResync
-	}
-	return s.applyWire(w, at)
-}
-
-func (s *LiveStore) ApplyWireDelta(delta *LiveWireQueryDelta, at *LiveWatermark) LiveDeltaOutcome {
-	if s.closed.Load() {
-		return LiveDeltaApplied
-	}
-	if delta == nil {
-		s.Invalidate()
-		return LiveDeltaResync
-	}
-	return s.applyWire(delta.wire(), at)
-}
-
-func (s *LiveStore) applyWire(w *deltaWire, at *LiveWatermark) LiveDeltaOutcome {
+func (s *liveStore) applyWire(w *deltaWire, at *LiveWatermark) liveDeltaOutcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.applyLocked(w, at)
 }
 
-func (s *LiveStore) resyncLocked() LiveDeltaOutcome {
+func (s *liveStore) resyncLocked() liveDeltaOutcome {
 	s.invalidateLocked()
-	return LiveDeltaResync
+	return liveDeltaResync
 }
 
-func (s *LiveStore) applyLocked(w *deltaWire, at *LiveWatermark) LiveDeltaOutcome {
+func (s *liveStore) applyLocked(w *deltaWire, at *LiveWatermark) liveDeltaOutcome {
 	previous := s.rows
 	if w.Reset {
 		s.rows = make(map[string]*liveNode, len(previous))
@@ -487,10 +423,10 @@ func (s *LiveStore) applyLocked(w *deltaWire, at *LiveWatermark) LiveDeltaOutcom
 		s.digest, s.hasDigest = "", true
 	}
 	s.at = at
-	return LiveDeltaApplied
+	return liveDeltaApplied
 }
 
-func (s *LiveStore) touch(id string) {
+func (s *liveStore) touch(id string) {
 	if s.rebase {
 		return
 	}
@@ -502,7 +438,7 @@ func (s *LiveStore) touch(id string) {
 	s.touched = append(s.touched, id)
 }
 
-func (s *LiveStore) writable() {
+func (s *liveStore) writable() {
 	if !s.shared {
 		return
 	}
@@ -512,7 +448,7 @@ func (s *LiveStore) writable() {
 	s.shared = false
 }
 
-func (s *LiveStore) position(n *liveNode) int {
+func (s *liveStore) position(n *liveNode) int {
 	if p := n.pos; p < len(s.order) && s.order[p] == n {
 		return p
 	}
@@ -525,20 +461,20 @@ func (s *LiveStore) position(n *liveNode) int {
 	return -1
 }
 
-func (s *LiveStore) cut(p int) {
+func (s *liveStore) cut(p int) {
 	s.writable()
 	s.order = slices.Delete(s.order, p, p+1)
 	s.server = slices.Delete(s.server, p, p+1)
 }
 
-func (s *LiveStore) place(n *liveNode, p int) {
+func (s *liveStore) place(n *liveNode, p int) {
 	s.writable()
 	s.order = slices.Insert(s.order, p, n)
 	s.server = slices.Insert(s.server, p, n.row)
 	n.pos = p
 }
 
-func (s *LiveStore) remove(ids []string) {
+func (s *liveStore) remove(ids []string) {
 	for _, id := range ids {
 		if n, ok := s.rows[id]; ok {
 			delete(s.rows, id)
@@ -550,7 +486,7 @@ func (s *LiveStore) remove(ids []string) {
 	}
 }
 
-func (s *LiveStore) setRow(n *liveNode, row *LiveRow) {
+func (s *liveStore) setRow(n *liveNode, row *LiveRow) {
 	if n.row == row {
 		return
 	}
@@ -562,14 +498,14 @@ func (s *LiveStore) setRow(n *liveNode, row *LiveRow) {
 	}
 }
 
-func (s *LiveStore) change(changes []LiveWireChange) bool {
+func (s *liveStore) change(changes []liveWireChange) bool {
 	for i := range changes {
 		c := &changes[i]
 		n, ok := s.rows[c.ID]
 		if !ok {
 			return false
 		}
-		next, ok := ApplyFieldOps(n.row, c.Ops)
+		next, ok := applyFieldOps(n.row, c.Ops)
 		if !ok {
 			return false
 		}
@@ -579,7 +515,7 @@ func (s *LiveStore) change(changes []LiveWireChange) bool {
 	return true
 }
 
-func (s *LiveStore) put(rows []LiveWireRow, previous map[string]*liveNode) {
+func (s *liveStore) put(rows []liveWireRow, previous map[string]*liveNode) {
 	for i := range rows {
 		r := &rows[i]
 		n, present := s.rows[r.ID]
@@ -605,7 +541,7 @@ func (s *LiveStore) put(rows []LiveWireRow, previous map[string]*liveNode) {
 	}
 }
 
-func (s *LiveStore) move(moves []LiveWireMove) bool {
+func (s *liveStore) move(moves []liveWireMove) bool {
 	for i := range moves {
 		m := &moves[i]
 		n, ok := s.rows[m.ID]
@@ -672,12 +608,12 @@ func sameTotal(p *int64, has bool, v int64) bool {
 	return has && *p == v
 }
 
-func (s *LiveStore) Refresh() {
+func (s *liveStore) Refresh() {
 	if s.closed.Load() {
 		return
 	}
 	s.mu.Lock()
-	folded := LiveOverlayResult{Items: s.server}
+	folded := liveOverlayResult{Items: s.server}
 	if s.overlay != nil {
 		server := s.server[:len(s.server):len(s.server)]
 		s.mu.Unlock()
@@ -692,7 +628,7 @@ func (s *LiveStore) Refresh() {
 	}
 }
 
-func (s *LiveStore) refreshLocked(folded LiveOverlayResult) bool {
+func (s *liveStore) refreshLocked(folded liveOverlayResult) bool {
 	previous := s.snapshot.Load()
 	items := folded.Items
 	fromServer := sameSlice(items, s.server)
@@ -734,7 +670,7 @@ func (s *LiveStore) refreshLocked(folded LiveOverlayResult) bool {
 	return true
 }
 
-func (s *LiveStore) notify() {
+func (s *liveStore) notify() {
 	current := s.listeners.Load()
 	if current == nil {
 		return

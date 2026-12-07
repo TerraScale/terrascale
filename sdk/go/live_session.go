@@ -8,7 +8,7 @@ import (
 )
 
 type liveEntry struct {
-	store    *LiveStore
+	store    *liveStore
 	handle   *LiveQuery
 	input    LiveQueryInput
 	invalid  *SdkError
@@ -34,7 +34,7 @@ type LiveSession struct {
 	status     LiveStatus
 	err        *SdkError
 	watermark  *LiveWatermark
-	owner      *LiveStore
+	owner      *liveStore
 	stopCtx    func() bool
 	active     int
 	done       chan struct{}
@@ -235,7 +235,7 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 	if prev := s.entries[name]; prev != nil {
 		s.releaseLocked(prev.store)
 	}
-	store := NewLiveStore(LiveStoreOptions{
+	store := newLiveStore(liveStoreOptions{
 		Name:            name,
 		Collection:      collection,
 		Kind:            kind,
@@ -283,13 +283,13 @@ func (s *LiveSession) validEntriesLocked() int {
 	return n
 }
 
-func (s *LiveSession) release(store *LiveStore) {
+func (s *LiveSession) release(store *liveStore) {
 	s.mu.Lock()
 	s.releaseLocked(store)
 	s.unlockAndDispatch()
 }
 
-func (s *LiveSession) releaseLocked(store *LiveStore) {
+func (s *LiveSession) releaseLocked(store *liveStore) {
 	if s.owner == store {
 		s.closeLocked()
 		return

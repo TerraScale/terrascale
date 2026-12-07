@@ -72,7 +72,7 @@ type LiveMutation struct {
 	unset      []string
 	row        *LiveRow
 	body       Document
-	into       map[*LiveStore]struct{}
+	into       map[*liveStore]struct{}
 	at         InsertPosition
 	hooks      *liveHooks
 	written    chan struct{}
@@ -162,7 +162,7 @@ func (m *LiveMutation) writtenOK() bool {
 	return m.hasResult && m.writeErr == nil
 }
 
-func (m *LiveMutation) creates(store *LiveStore) bool {
+func (m *LiveMutation) creates(store *liveStore) bool {
 	if m.kind != LiveMutationInsert && m.kind != LiveMutationUpsert {
 		return false
 	}
@@ -170,11 +170,11 @@ func (m *LiveMutation) creates(store *LiveStore) bool {
 	return ok
 }
 
-func liveIntoSet(into []*LiveQuery) map[*LiveStore]struct{} {
+func liveIntoSet(into []*LiveQuery) map[*liveStore]struct{} {
 	if len(into) == 0 {
 		return nil
 	}
-	set := make(map[*LiveStore]struct{}, len(into))
+	set := make(map[*liveStore]struct{}, len(into))
 	for _, q := range into {
 		if q != nil {
 			set[q.store] = struct{}{}

@@ -20,31 +20,31 @@ type LiveWatermark struct {
 	VV map[string]json.Number `json:"vv"`
 }
 
-type LiveFieldOpKind string
+type liveFieldOpKind string
 
 const (
-	LiveFieldSet   LiveFieldOpKind = "="
-	LiveFieldUnset LiveFieldOpKind = "-"
+	liveFieldSet   liveFieldOpKind = "="
+	liveFieldUnset liveFieldOpKind = "-"
 )
 
-type LiveWireFieldOp struct {
-	Op    LiveFieldOpKind
+type liveWireFieldOp struct {
+	Op    liveFieldOpKind
 	Path  []string
 	Value any
 }
 
-type LiveWireChange struct {
+type liveWireChange struct {
 	ID   string
 	Hash string
-	Ops  []LiveWireFieldOp
+	Ops  []liveWireFieldOp
 }
 
-type LiveWireMove struct {
+type liveWireMove struct {
 	ID      string
 	AfterID *string
 }
 
-type LiveWireRow struct {
+type liveWireRow struct {
 	ID        string   `json:"id"`
 	H         string   `json:"h"`
 	CreatedAt string   `json:"createdAt"`
@@ -54,31 +54,31 @@ type LiveWireRow struct {
 
 type LiveAggregateRow = map[string]any
 
-type LiveWireQueryDelta struct {
+type liveWireQueryDelta struct {
 	D        string
 	Reset    bool
 	HasTotal bool
 	Total    *int64
 	Rm       []string
-	Put      []LiveWireRow
-	Chg      []LiveWireChange
-	Mv       []LiveWireMove
+	Put      []liveWireRow
+	Chg      []liveWireChange
+	Mv       []liveWireMove
 	Agg      []LiveAggregateRow
 }
 
-type LiveWireFrame struct {
+type liveWireFrame struct {
 	W LiveWatermark              `json:"w"`
 	Q map[string]json.RawMessage `json:"q"`
 }
 
-type LiveWireError struct {
+type liveWireFailure struct {
 	Q         string `json:"q,omitempty"`
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
 }
 
-type LiveWireReason struct {
+type liveWireReason struct {
 	Reason string `json:"reason"`
 }
 
@@ -195,7 +195,7 @@ func (w *watermarkWire) watermark() LiveWatermark {
 
 func (w *LiveWatermark) UnmarshalJSON(b []byte) error {
 	var aux watermarkWire
-	if firstJSONByte(b) != '{' || json.Unmarshal(b, &aux) != nil || !aux.valid() {
+	if firstJSONByte(b) != '{' || unmarshalExact(b, &aux) != nil || !aux.valid() {
 		return invalidLiveWire("watermark")
 	}
 	*w = aux.watermark()
@@ -207,21 +207,21 @@ type frameWire struct {
 	Q map[string]json.RawMessage `json:"q"`
 }
 
-func ParseFrame(data []byte) (*LiveWireFrame, bool) {
+func parseFrame(data []byte) (*liveWireFrame, bool) {
 	if firstJSONByte(data) != '{' {
 		return nil, false
 	}
 	var aux frameWire
 	if !fastFrameWire(data, &aux) {
 		aux = frameWire{}
-		if json.Unmarshal(data, &aux) != nil {
+		if unmarshalExact(data, &aux) != nil {
 			return nil, false
 		}
 	}
 	if !aux.W.valid() {
 		return nil, false
 	}
-	return &LiveWireFrame{W: aux.W.watermark(), Q: aux.Q}, true
+	return &liveWireFrame{W: aux.W.watermark(), Q: aux.Q}, true
 }
 
 func fastFrameWire(data []byte, aux *frameWire) bool {
@@ -265,7 +265,7 @@ type looseObject struct {
 
 func parseLooseObject(data []byte) looseObject {
 	var aux looseObject
-	if firstJSONByte(data) != '{' || json.Unmarshal(data, &aux) != nil {
+	if firstJSONByte(data) != '{' || unmarshalExact(data, &aux) != nil {
 		return looseObject{}
 	}
 	return aux
@@ -278,9 +278,9 @@ func nonEmptyString(raw []byte, fallback string) string {
 	return fallback
 }
 
-func ParseWireError(data []byte) LiveWireError {
+func parseWireError(data []byte) liveWireFailure {
 	aux := parseLooseObject(data)
-	return LiveWireError{
+	return liveWireFailure{
 		Q:         nonEmptyString(aux.Q, ""),
 		Code:      nonEmptyString(aux.Code, liveErrorCode),
 		Message:   nonEmptyString(aux.Message, liveErrorMessage),
@@ -288,11 +288,11 @@ func ParseWireError(data []byte) LiveWireError {
 	}
 }
 
-func ParseWireReason(data []byte, fallback string) LiveWireReason {
-	return LiveWireReason{Reason: nonEmptyString(parseLooseObject(data).Reason, fallback)}
+func parseWireReason(data []byte, fallback string) liveWireReason {
+	return liveWireReason{Reason: nonEmptyString(parseLooseObject(data).Reason, fallback)}
 }
 
-func VectorCovers(watermark *LiveWatermark, originNode string, seq uint64) bool {
+func vectorCovers(watermark *LiveWatermark, originNode string, seq uint64) bool {
 	if watermark == nil {
 		return false
 	}
@@ -352,19 +352,6 @@ func appendDigestText(b []byte, s string) []byte {
 	return append(b, s...)
 }
 
-func DigestInput(total *int64, order []string, hashes map[string]string) []byte {
-	size := 18
-	for _, id := range order {
-		size += 18 + len(id) + len(hashes[id])
-	}
-	b := appendDigestHeader(make([]byte, 0, size), total, len(order))
-	for _, id := range order {
-		b = appendDigestText(b, id)
-		b = appendDigestText(b, hashes[id])
-	}
-	return b
-}
-
 var digestPool = sync.Pool{New: func() any {
 	b := make([]byte, 0, 4096)
 	return &b
@@ -389,13 +376,7 @@ func encodeLiveDigest(input []byte, out *[liveDigestLen]byte) {
 	base64.RawURLEncoding.Encode(out[:], sum[:8])
 }
 
-func LiveDigest(total *int64, order []string, hashes map[string]string) string {
-	var out [liveDigestLen]byte
-	digestInto(total, order, hashes, &out)
-	return string(out[:])
-}
-
-func VerifyDigest(total *int64, order []string, hashes map[string]string, expected string) bool {
+func verifyDigest(total *int64, order []string, hashes map[string]string, expected string) bool {
 	var out [liveDigestLen]byte
 	digestInto(total, order, hashes, &out)
 	return string(out[:]) == expected

@@ -119,9 +119,9 @@ func (c *LiveQueryCache) AcquireQuery(collection string, opts *LiveQueryOptions,
 	}
 	if key == "" {
 		if config == nil {
-			key = CanonicalKey("query", collection, nil)
+			key = liveCacheKey("query", collection, nil)
 		} else {
-			key = CanonicalKey("query", collection, config)
+			key = liveCacheKey("query", collection, config)
 		}
 	}
 	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
@@ -139,7 +139,7 @@ func (c *LiveQueryCache) AcquireDoc(collection, id string, opts *LiveDocOptions,
 	}
 	key := keyOverride
 	if key == "" {
-		key = CanonicalKey("doc", collection, liveDocKey{id: id, opts: config})
+		key = liveCacheKey("doc", collection, liveDocKey{id: id, opts: config})
 	}
 	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
 		h, _ := s.Doc(collection, id, config)
@@ -151,7 +151,7 @@ func (c *LiveQueryCache) AcquireAggregate(collection string, opts LiveAggregateO
 	opts.Name = ""
 	key := keyOverride
 	if key == "" {
-		key = CanonicalKey("aggregate", collection, &opts)
+		key = liveCacheKey("aggregate", collection, &opts)
 	}
 	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
 		h, _ := s.Aggregate(collection, opts)
@@ -168,7 +168,7 @@ func (c *LiveQueryCache) AcquireSearch(collection, query string, opts *LiveSearc
 	}
 	key := keyOverride
 	if key == "" {
-		key = CanonicalKey("search", collection, liveSearchKey{query: query, opts: config})
+		key = liveCacheKey("search", collection, liveSearchKey{query: query, opts: config})
 	}
 	return c.acquire(key, collection, func(s *LiveSession) *LiveQuery {
 		h, _ := s.Search(collection, query, config)

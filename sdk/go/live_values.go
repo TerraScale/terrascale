@@ -116,34 +116,59 @@ func numericValue(v any) (float64, bool) {
 	return 0, false
 }
 
-func DecodeLiveRow[T any](row *LiveRow) (StoredDocument[T], error) {
+func decodeLiveRow[T any](row *LiveRow) (StoredDocument[T], error) {
 	var out StoredDocument[T]
 	if row == nil {
 		return out, validationError("Live row must not be nil.")
 	}
 	out.ID, out.CreatedAt, out.UpdatedAt = row.ID, row.CreatedAt, row.UpdatedAt
 	if target, ok := any(&out.Data).(*Document); ok {
-		*target = row.Data
+		*target = cloneRecord(row.Data)
 		return out, nil
 	}
 	data, err := marshalJSON(row.Data)
 	if err != nil {
 		return out, invalidDocumentError("Live row data could not be encoded as JSON: " + err.Error())
 	}
-	if err := json.Unmarshal(data, &out.Data); err != nil {
+	if err := unmarshalExact(data, &out.Data); err != nil {
 		return out, parseError("Failed to decode live row "+row.ID+": "+err.Error(), 0, err)
 	}
 	return out, nil
 }
 
-func DecodeLiveRows[T any](rows []*LiveRow) ([]StoredDocument[T], error) {
+func decodeLiveRows[T any](rows []*LiveRow) ([]StoredDocument[T], error) {
 	out := make([]StoredDocument[T], len(rows))
 	for i, row := range rows {
-		decoded, err := DecodeLiveRow[T](row)
+		decoded, err := decodeLiveRow[T](row)
 		if err != nil {
 			return nil, err
 		}
 		out[i] = decoded
 	}
 	return out, nil
+}
+
+func cloneRecord(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneJSONValue(v)
+	}
+	return out
+}
+
+func cloneJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneRecord(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = cloneJSONValue(e)
+		}
+		return out
+	}
+	return v
 }

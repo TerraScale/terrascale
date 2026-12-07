@@ -125,7 +125,7 @@ func decodeBody(data []byte, status int, out any) error {
 		*raw = append((*raw)[:0], data...)
 		return nil
 	}
-	if err := json.Unmarshal(data, out); err != nil {
+	if err := unmarshalExact(data, out); err != nil {
 		return NewSdkError(KindParse, CodeInvalidJSON, "Failed to parse JSON response: "+err.Error(), status, err)
 	}
 	return nil

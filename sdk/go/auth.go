@@ -21,6 +21,10 @@ func (o *SessionOptions) persist() bool {
 	return o == nil || o.PersistToken == nil || *o.PersistToken
 }
 
+func (o *SessionOptions) adopt() bool {
+	return o != nil && o.PersistToken != nil && *o.PersistToken
+}
+
 type authCodeBody struct {
 	Code string `json:"code"`
 }
@@ -42,7 +46,7 @@ func (a *AuthClient) Register(ctx context.Context, in RegisterRequest, opts *Ses
 	if err != nil {
 		return nil, err
 	}
-	if opts.persist() {
+	if opts.adopt() {
 		a.t.setToken(out.Token)
 	}
 	return out, nil
@@ -53,7 +57,7 @@ func (a *AuthClient) Login(ctx context.Context, in LoginRequest, opts *SessionOp
 	if err != nil {
 		return nil, err
 	}
-	if !out.IsMfaChallenge() && out.Auth != nil && opts.persist() {
+	if !out.IsMfaChallenge() && out.Auth != nil && opts.adopt() {
 		a.t.setToken(out.Auth.Token)
 	}
 	return out, nil

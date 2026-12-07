@@ -1,7 +1,6 @@
 package terrascale
 
 import (
-	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -33,7 +32,7 @@ func decodeJSONArray(b []byte) ([]any, bool) {
 		return items, isArray
 	}
 	var items []any
-	if json.Unmarshal(b, &items) != nil {
+	if unmarshalExact(b, &items) != nil {
 		return nil, false
 	}
 	return items, true
@@ -399,11 +398,12 @@ func boxFloat(f float64) any {
 }
 
 func (p *fastJSON) number() (any, bool) {
+	start := p.i
 	f, ok := p.float()
 	if !ok {
 		return nil, false
 	}
-	return boxFloat(f), true
+	return boxNumber(p.b[start:p.i], f), true
 }
 
 func (p *fastJSON) valueLike(depth int, hint any) (any, bool, bool) {
@@ -428,14 +428,16 @@ func (p *fastJSON) valueLike(depth int, hint any) (any, bool, bool) {
 			}
 		case c == '-' || (c >= '0' && c <= '9'):
 			if h, isFloat := hint.(float64); isFloat {
+				start := p.i
 				f, ok := p.float()
 				if !ok {
 					return nil, false, false
 				}
-				if f == h && (f != 0 || math.Signbit(f) == math.Signbit(h)) {
+				v := boxNumber(p.b[start:p.i], f)
+				if _, exact := v.(float64); exact && f == h && (f != 0 || math.Signbit(f) == math.Signbit(h)) {
 					return hint, true, true
 				}
-				return boxFloat(f), false, true
+				return v, false, true
 			}
 		}
 	}
@@ -600,13 +602,15 @@ func scanJSONObject(b []byte, field func(key string, raw []byte) bool) bool {
 	}
 }
 
+var jsonKeyStripper = strings.NewReplacer("_", "", "-", "")
+
 func knownJSONKey(key string, names ...string) (string, bool) {
 	for _, name := range names {
 		if key == name {
 			return name, true
 		}
 	}
-	loose := strings.NewReplacer("_", "", "-", "").Replace(key)
+	loose := jsonKeyStripper.Replace(key)
 	for _, name := range names {
 		if strings.EqualFold(key, name) || strings.EqualFold(loose, name) {
 			return "", false

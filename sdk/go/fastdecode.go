@@ -181,8 +181,7 @@ func fdLooseEqual(a, b string) bool {
 	if strings.IndexAny(a, "_-") < 0 && strings.IndexAny(b, "_-") < 0 {
 		return false
 	}
-	strip := strings.NewReplacer("_", "", "-", "")
-	return strings.EqualFold(strip.Replace(a), strip.Replace(b))
+	return strings.EqualFold(jsonKeyStripper.Replace(a), jsonKeyStripper.Replace(b))
 }
 
 func fdPlainName(name string) bool {

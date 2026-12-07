@@ -320,16 +320,34 @@ func (c *Collection[T]) Delete(ctx context.Context, id string, opts *WriteOption
 	return fetchJSON[DeletedResponse](ctx, c.ref.t, cl)
 }
 
+const MaxBulkDocuments = 250
+
 func (c *Collection[T]) BulkInsert(ctx context.Context, docs []T) (*BulkInsertResponse[T], error) {
-	body, err := encodeBulkDocuments(docs)
-	if err != nil {
-		return nil, err
-	}
 	path, err := c.ref.sub("bulk", "insert")
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[BulkInsertResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: body})
+	bodies := make([]json.RawMessage, 0, (len(docs)+MaxBulkDocuments-1)/MaxBulkDocuments+1)
+	for start := 0; start == 0 || start < len(docs); start += MaxBulkDocuments {
+		body, err := encodeBulkDocuments(docs[start:min(start+MaxBulkDocuments, len(docs))])
+		if err != nil {
+			return nil, err
+		}
+		bodies = append(bodies, body)
+	}
+	if len(bodies) == 1 {
+		return fetchJSON[BulkInsertResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: bodies[0]})
+	}
+	out := &BulkInsertResponse[T]{Items: make([]StoredDocument[T], 0, len(docs))}
+	for _, body := range bodies {
+		part, err := fetchJSON[BulkInsertResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: body})
+		if err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, part.Items...)
+		out.Count += part.Count
+	}
+	return out, nil
 }
 
 func (c *Collection[T]) BulkUpdate(ctx context.Context, where FilterNode, set Patch) (*BulkWriteResponse, error) {

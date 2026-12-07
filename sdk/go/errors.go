@@ -149,6 +149,8 @@ const (
 	CodeServerShuttingDown       = "server_shutting_down"
 	CodeDigestMismatch           = "digest_mismatch"
 	CodeSettleTimeout            = "settle_timeout"
+	CodeEmptyToken               = "empty_token"
+	CodeTokenUnavailable         = "token_unavailable"
 )
 
 type SdkError struct {

@@ -21,7 +21,7 @@ func (a *AuthClient) CompleteMfaChallenge(ctx context.Context, in MfaChallengeIn
 	if err != nil {
 		return nil, err
 	}
-	if opts.persist() {
+	if opts.adopt() {
 		a.t.setToken(out.Token)
 	}
 	return out, nil

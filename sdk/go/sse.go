@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-type SSEEvent struct {
+type sseEvent struct {
 	ID       string
 	HasID    bool
 	Event    string
@@ -38,7 +38,7 @@ var (
 	errSSEOverflow = errors.New("terrascale: event stream line or event too large")
 )
 
-type SSEParser struct {
+type sseParser struct {
 	carry      []byte
 	data       []byte
 	id         string
@@ -58,18 +58,14 @@ type SSEParser struct {
 	raw        []byte
 }
 
-func (p *SSEParser) Overflowed() bool {
-	return p.overflowed
-}
-
-func (p *SSEParser) limit() int {
+func (p *sseParser) limit() int {
 	if p.maxLength > 0 {
 		return p.maxLength
 	}
 	return sseMaxLineLength
 }
 
-func (p *SSEParser) overflow() {
+func (p *sseParser) overflow() {
 	p.overflowed = true
 	p.carry = nil
 	p.data = nil
@@ -77,7 +73,7 @@ func (p *SSEParser) overflow() {
 	p.hasData = false
 }
 
-func (p *SSEParser) Reset() {
+func (p *sseParser) Reset() {
 	if cap(p.carry) > sseMaxRetained {
 		p.carry = nil
 	} else {
@@ -102,7 +98,7 @@ func (p *SSEParser) Reset() {
 	p.raw = nil
 }
 
-func (p *SSEParser) Feed(chunk []byte, emit func(SSEEvent)) {
+func (p *sseParser) Feed(chunk []byte, emit func(sseEvent)) {
 	if len(chunk) == 0 || p.overflowed {
 		return
 	}
@@ -135,7 +131,7 @@ func (p *SSEParser) Feed(chunk []byte, emit func(SSEEvent)) {
 	p.scan(chunk, emit)
 }
 
-func (p *SSEParser) Flush(emit func(SSEEvent)) {
+func (p *sseParser) Flush(emit func(sseEvent)) {
 	if p.overflowed {
 		return
 	}
@@ -154,11 +150,7 @@ func (p *SSEParser) Flush(emit func(SSEEvent)) {
 	p.pendingCR = false
 }
 
-func (p *SSEParser) End(emit func(SSEEvent)) {
-	p.Flush(emit)
-}
-
-func (p *SSEParser) releaseCarry() {
+func (p *sseParser) releaseCarry() {
 	if cap(p.carry) > sseMaxRetained {
 		p.carry = nil
 		return
@@ -166,7 +158,7 @@ func (p *SSEParser) releaseCarry() {
 	p.carry = p.carry[:0]
 }
 
-func (p *SSEParser) scan(s []byte, emit func(SSEEvent)) {
+func (p *sseParser) scan(s []byte, emit func(sseEvent)) {
 	if len(s) == 0 {
 		return
 	}
@@ -241,7 +233,7 @@ func sseIndex(s []byte, from int, c byte) int {
 	return -1
 }
 
-func (p *SSEParser) line(b []byte, emit func(SSEEvent)) {
+func (p *sseParser) line(b []byte, emit func(sseEvent)) {
 	if len(b) == 0 {
 		p.dispatch(emit)
 		return
@@ -291,7 +283,7 @@ func (p *SSEParser) line(b []byte, emit func(SSEEvent)) {
 	}
 }
 
-func (p *SSEParser) dispatch(emit func(SSEEvent)) {
+func (p *sseParser) dispatch(emit func(sseEvent)) {
 	if p.hasData {
 		event := p.event
 		if event == "" {
@@ -311,7 +303,7 @@ func (p *SSEParser) dispatch(emit func(SSEEvent)) {
 		}
 		p.event = ""
 		p.dataLen = 0
-		emit(SSEEvent{ID: p.id, HasID: p.hasID, Event: event, Data: data, Retry: p.retry, HasRetry: p.hasRetry})
+		emit(sseEvent{ID: p.id, HasID: p.hasID, Event: event, Data: data, Retry: p.retry, HasRetry: p.hasRetry})
 		p.raw = nil
 		return
 	}
@@ -319,7 +311,7 @@ func (p *SSEParser) dispatch(emit func(SSEEvent)) {
 	p.event = ""
 }
 
-func (p *SSEParser) eventData(ev *SSEEvent) []byte {
+func (p *sseParser) eventData(ev *sseEvent) []byte {
 	if !p.lazy {
 		return []byte(ev.Data)
 	}
@@ -329,7 +321,7 @@ func (p *SSEParser) eventData(ev *SSEEvent) []byte {
 	return []byte(decodeUTF8Lossy(p.raw))
 }
 
-func (p *SSEParser) eventText(ev *SSEEvent) string {
+func (p *sseParser) eventText(ev *sseEvent) string {
 	if !p.lazy {
 		return ev.Data
 	}
@@ -399,12 +391,7 @@ func (g *sseIdleGuard) idled() bool {
 	return g != nil && g.fired.Load()
 }
 
-func readSSE(ctx context.Context, r io.Reader, emit func(SSEEvent) bool) error {
-	var p SSEParser
-	return pumpSSE(ctx, r, &p, nil, emit)
-}
-
-func pumpSSE(ctx context.Context, r io.Reader, p *SSEParser, guard *sseIdleGuard, emit func(SSEEvent) bool) error {
+func pumpSSE(ctx context.Context, r io.Reader, p *sseParser, guard *sseIdleGuard, emit func(sseEvent) bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -412,7 +399,7 @@ func pumpSSE(ctx context.Context, r io.Reader, p *SSEParser, guard *sseIdleGuard
 	defer sseReadPool.Put(bufp)
 	buf := *bufp
 	stopped := false
-	sink := func(ev SSEEvent) {
+	sink := func(ev sseEvent) {
 		if !stopped && !emit(ev) {
 			stopped = true
 		}
