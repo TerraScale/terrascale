@@ -132,6 +132,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
     dbBase = `/projects/${projectId}/databases/main`;
     expectJson(remember(await h1.post(`/projects/${projectId}/databases`, { name: "main" }, { token })), 201, "POST main");
+    const origin = expectJson(await new HttpClient(str(n1.internalUrl, "gru-1 internal")).get(`/internal/replication/index?key=p_${projectId}_main`, { headers: peerAuth }), 200, "gru-1 holds main at creation");
+    ok(origin["certain"] === true && arr(origin["rows"], "origin.rows").length === 1, "gru-1 holds an empty copy of main as soon as it is created");
     expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "orders", mode: "Schemaless" }, { token })), 201, "POST orders");
     await write(h1, { id: "o_gru", from: "gru" });
     const seenOnFra = expectJson(await h2.get(`${dbBase}/collections/orders/documents/o_gru`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on fra-1");

@@ -93,6 +93,7 @@ public sealed partial class PushReplicationOpsEndpoint(
 
     private async ValueTask<IResult> ApplyMatchingEpochAsync(ReplicationPushRequest request, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
     {
+        var copied = !engine.DatabaseExists(request.DatabaseKey);
         var applied = await coordinator.ApplyIncomingBatchAsync(
             request.DatabaseKey,
             entries,
@@ -103,19 +104,14 @@ public sealed partial class PushReplicationOpsEndpoint(
             cancellationToken);
         return applied switch
         {
-            ApplyRemoteBatchResult { DeferredCount: > 0 } stalled => await RespondAsync(
-                request.DatabaseKey,
+            ApplyRemoteBatchResult { DeferredCount: > 0 } stalled => await RespondCopiedAsync(
+                request,
+                copied ? MaxSeq(entries) : 0,
                 Stopped(request, stalled.StallReason ?? "The batch stalled.", stalled),
                 cancellationToken),
-            ApplyRemoteBatchResult result => await RespondAsync(request.DatabaseKey, Progressed(request, result), cancellationToken),
-            ApplyRemoteBatchPartial partial => Stopped(
-                request,
-                partial.Failure.Detail,
-                PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", partial.Failure.Detail)),
-            StorageFailure failure => Stopped(
-                request,
-                failure.Detail,
-                PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail)),
+            ApplyRemoteBatchResult result => await RespondCopiedAsync(request, copied ? MaxSeq(entries) : 0, Progressed(request, result), cancellationToken),
+            ApplyRemoteBatchPartial partial => Stopped(request, partial.Failure.Detail, FailCopied(request, copied, partial.Failure)),
+            StorageFailure failure => Stopped(request, failure.Detail, FailCopied(request, copied, failure)),
         };
     }
 
@@ -137,6 +133,60 @@ public sealed partial class PushReplicationOpsEndpoint(
         }
 
         return result;
+    }
+
+    private static long MaxSeq(IReadOnlyList<OpLogEntry> entries)
+    {
+        var max = 0L;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            max = Math.Max(max, entries[i].Seq);
+        }
+
+        return max;
+    }
+
+    private IResult FailCopied(ReplicationPushRequest request, bool copied, StorageFailure failure)
+    {
+        if (copied)
+        {
+            coordinator.NoteBehindSender(request.DatabaseKey, request.SourceNode);
+        }
+
+        return PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail);
+    }
+
+    private async ValueTask<IResult> RespondCopiedAsync(ReplicationPushRequest request, long copiedThrough, ApplyRemoteBatchResult result, CancellationToken cancellationToken)
+    {
+        var summary = await engine.GetReplicationSummaryAsync(request.DatabaseKey, cancellationToken);
+        return summary switch
+        {
+            DatabaseReplicationSummary found => RespondCopied(request.SourceNode, copiedThrough, found, result),
+            StorageFailure failure => FailCopied(request, copiedThrough > 0, failure),
+        };
+    }
+
+    private ReplicationPayloadResult RespondCopied(string sourceNode, long copiedThrough, DatabaseReplicationSummary found, ApplyRemoteBatchResult result)
+    {
+        if (CursorFor(found, sourceNode) < copiedThrough)
+        {
+            coordinator.NoteBehindSender(found.DatabaseKey, sourceNode);
+        }
+
+        return Respond(found, result);
+    }
+
+    private static long CursorFor(DatabaseReplicationSummary summary, string node)
+    {
+        for (var i = 0; i < summary.PeerCursors.Count; i++)
+        {
+            if (string.Equals(summary.PeerCursors[i].PeerNode, node, StringComparison.Ordinal))
+            {
+                return summary.PeerCursors[i].LastSeq;
+            }
+        }
+
+        return 0;
     }
 
     private async ValueTask<IResult> RespondAsync(string databaseKey, ApplyRemoteBatchResult result, CancellationToken cancellationToken)

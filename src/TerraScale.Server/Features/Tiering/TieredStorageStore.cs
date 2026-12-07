@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
 
-public readonly record struct TierColdLocal(string DatabaseKey, long RestoreEpoch);
+public readonly record struct TierColdLocal(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc);
 
 public readonly record struct TierNotColdLocal(string DatabaseKey);
 
@@ -42,7 +42,7 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         var state = await GetAsync(databaseKey, cancellationToken);
         return state switch
         {
-            DatabaseStorageState found when found.Tier == StorageTier.Cold => new TierColdLocal(databaseKey, found.RestoreEpoch),
+            DatabaseStorageState found when found.Tier == StorageTier.Cold => new TierColdLocal(databaseKey, found.RestoreEpoch, found.LastSeq, found.MaxHlc),
             DatabaseStorageState => new TierNotColdLocal(databaseKey),
             TierStateMissing => new TierNotColdLocal(databaseKey),
             TierStorageFailure failure => failure,

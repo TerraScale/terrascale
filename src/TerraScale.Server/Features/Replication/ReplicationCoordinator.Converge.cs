@@ -14,7 +14,6 @@ public sealed record PeerWalkView(string Node, string Region, bool Reachable, bo
 public sealed record ConvergenceSummary(
     bool InitialSyncComplete,
     bool IndexReady,
-    bool WalksKnown,
     int BehindDatabases,
     int FailingDatabases,
     long BackupsSkipped,
@@ -38,8 +37,6 @@ public sealed partial class ReplicationCoordinator
     private int _systemFresh = -1;
     private int _initialSyncComplete;
     private int _recoveryStarted;
-    private readonly Lock _walksKnownLock = new();
-    private int _walksKnown;
 
     public bool InitialSyncComplete
     {
@@ -116,7 +113,6 @@ public sealed partial class ReplicationCoordinator
         return new ConvergenceSummary(
             InitialSyncComplete,
             _index.Ready,
-            Volatile.Read(ref _walksKnown) == 1,
             _index.BehindCount,
             _failing.Count,
             Interlocked.Read(ref _backupsSkipped),
@@ -130,21 +126,6 @@ public sealed partial class ReplicationCoordinator
         && _index.GetPeer(node) is { } known
         && string.Equals(known.Incarnation, advertised.Incarnation, StringComparison.Ordinal)
         && known.Mark >= advertised.Generation;
-
-    private void RecomputeWalksKnown()
-    {
-        lock (_walksKnownLock)
-        {
-            var known = _index.Ready;
-            var peers = _discovery.GetPeers();
-            for (var i = 0; i < peers.Count && known; i++)
-            {
-                known = _discovery.IsReachable(peers[i].Node) && Walk(peers[i].Node).Supported && WalkComplete(peers[i].Node);
-            }
-
-            Volatile.Write(ref _walksKnown, known ? 1 : 0);
-        }
-    }
 
     private int PendingBehindCount()
     {
@@ -304,8 +285,16 @@ public sealed partial class ReplicationCoordinator
         (theirs.LastSeq <= 0 && theirs.RestoreEpoch <= (mine?.RestoreEpoch ?? 0))
         || (mine is not null && mine.RestoreEpoch == theirs.RestoreEpoch && mine.CursorFor(node) >= theirs.LastSeq);
 
-    private static ChangeIndexRow ToRow(DatabaseReplicationSummary summary) =>
-        new(summary.DatabaseKey, 0, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, Cold: false);
+    private static ChangeIndexRow ToRow(DatabaseReplicationSummary summary)
+    {
+        var cursors = new Dictionary<string, long>(summary.PeerCursors.Count, StringComparer.Ordinal);
+        for (var i = 0; i < summary.PeerCursors.Count; i++)
+        {
+            cursors[summary.PeerCursors[i].PeerNode] = summary.PeerCursors[i].LastSeq;
+        }
+
+        return new ChangeIndexRow(summary.DatabaseKey, 0, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, Cold: false) { Cursors = cursors };
+    }
 
     private static DatabaseReplicationSummary ToSummary(ChangeIndexRow row) =>
         new(row.DatabaseKey, row.LastSeq, row.MaxHlc, []) { RestoreEpoch = row.RestoreEpoch };
@@ -365,7 +354,6 @@ public sealed partial class ReplicationCoordinator
         }
 
         _index.MarkReady();
-        RecomputeWalksKnown();
     }
 
     private int NoteHeld(DatabaseReplicationSummary summary)

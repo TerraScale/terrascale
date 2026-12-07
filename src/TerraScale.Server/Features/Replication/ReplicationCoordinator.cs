@@ -12,7 +12,7 @@ public readonly record struct BookmarkTimedOut(string DatabaseKey, CausalBookmar
 
 public readonly union BookmarkWaitOutcome(BookmarkReached, BookmarkTimedOut, StorageFailure);
 
-public readonly record struct LocalColdDatabase(string DatabaseKey, long RestoreEpoch);
+public readonly record struct LocalColdDatabase(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc);
 
 public readonly record struct LocalNotCold(string DatabaseKey);
 
@@ -195,7 +195,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
     public async Task AntiEntropyLoopAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
-        RecomputeWalksKnown();
         SeedActiveFromRecentFiles();
         await DetectFreshSystemAsync(cancellationToken);
         var tick = 0L;
@@ -203,7 +202,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             StartIndexRecovery();
             await RunAntiEntropyRoundAsync(probeDeparted: tick % BlobHealEveryTicks == 0, cancellationToken);
-            RecomputeWalksKnown();
             await _index.FlushAsync(cancellationToken);
             var healDue = tick % BlobHealEveryTicks == 0;
             if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)

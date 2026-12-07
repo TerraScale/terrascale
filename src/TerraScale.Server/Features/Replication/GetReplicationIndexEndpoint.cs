@@ -43,10 +43,11 @@ public sealed class GetReplicationIndexEndpoint(
                 return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Query parameter 'key' is not a replicable database key.");
             }
 
-            return coordinator.ReadChangeIndexRow(key) switch
+            var answer = await coordinator.AnswerHoldsAsync(key, cancellationToken);
+            return answer switch
             {
                 ChangeIndexPage row => ReplicationPayloadResult.Create(HttpContext, row, ReplicationWireKind.Control, metrics),
-                ChangeIndexRecovering => PeerAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "index_recovering", "The change index is being rebuilt after an unclean shutdown."),
+                ChangeIndexKeyUnknown unknown => PeerAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "holding_unknown", $"This node cannot tell yet whether it holds the database: {unknown.Detail}"),
             };
         }
 

@@ -65,6 +65,7 @@ public sealed class TerraScaleStartupService(
             services.GetRequiredService<TieredStorageService>(),
             services.GetRequiredService<BackupStore>(),
             services.GetRequiredService<ReplicationCoordinator>(),
+            services.GetRequiredService<SystemStore>(),
             lifetime.ApplicationStopping);
 
         services.GetRequiredService<AnalyticsStore>();

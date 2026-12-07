@@ -12,7 +12,10 @@ public sealed record ChangeIndexRow(string DatabaseKey, long Generation, long La
     public long CursorFor(string node) => Cursors is { } cursors && cursors.TryGetValue(node, out var seq) ? seq : -1;
 }
 
-public sealed record ChangeIndexPage(string Node, string Incarnation, long Generation, IReadOnlyList<ChangeIndexRow> Rows, bool More);
+public sealed record ChangeIndexPage(string Node, string Incarnation, long Generation, IReadOnlyList<ChangeIndexRow> Rows, bool More)
+{
+    public bool Certain { get; init; }
+}
 
 public sealed record ChangeIndexPeer(string Node, string Region, string Url, string Incarnation, long Mark, DateTimeOffset? DepartedAt)
 {

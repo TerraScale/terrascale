@@ -15,9 +15,9 @@ public sealed record ChangeIndexQuery(string? Key, long Since, int Limit)
         : string.Create(CultureInfo.InvariantCulture, $"internal/replication/index?since={Since}&limit={Limit}");
 }
 
-public readonly record struct ChangeIndexRecovering(string Node);
+public readonly record struct ChangeIndexKeyUnknown(string Detail);
 
-public readonly union ChangeIndexKeyOutcome(ChangeIndexPage, ChangeIndexRecovering);
+public readonly union ChangeIndexKeyOutcome(ChangeIndexPage, ChangeIndexKeyUnknown);
 
 public readonly record struct PeersConfirmed(long ThroughSeq);
 
@@ -30,22 +30,53 @@ public sealed partial class ReplicationCoordinator
     public ValueTask<ChangeIndexPageOutcome> ReadChangeIndexPageAsync(long since, int limit, CancellationToken cancellationToken) =>
         _index.ReadPageAsync(_config.NodeId, since, Math.Clamp(limit, 1, MaxIndexPage), cancellationToken);
 
-    public ChangeIndexKeyOutcome ReadChangeIndexRow(string databaseKey)
+    public async ValueTask<ChangeIndexKeyOutcome> AnswerHoldsAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        if (!_index.Ready)
+        if (_index.Ready && _index.Get(databaseKey) is { } indexed)
         {
-            return new ChangeIndexRecovering(_config.NodeId);
+            return KeyAnswer(indexed);
         }
 
-        IReadOnlyList<ChangeIndexRow> rows = _index.Get(databaseKey) is { } row ? [row] : [];
-        return new ChangeIndexPage(_config.NodeId, _index.Incarnation, _index.DurableGeneration, rows, false);
+        if (_engine.DatabaseExists(databaseKey))
+        {
+            var local = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+            return local switch
+            {
+                DatabaseReplicationSummary found => KeyAnswer(ToRow(found)),
+                StorageFailure failure => new ChangeIndexKeyUnknown(failure.Detail),
+            };
+        }
+
+        if (Volatile.Read(ref _coldChecker) is not { } checker)
+        {
+            return new ChangeIndexKeyUnknown("Object storage is not wired on this node yet.");
+        }
+
+        var cold = await checker(databaseKey, cancellationToken);
+        return cold switch
+        {
+            LocalColdDatabase found => KeyAnswer(new ChangeIndexRow(found.DatabaseKey, 0, found.LastSeq, found.MaxHlc, found.RestoreEpoch, Cold: true)),
+            LocalNotCold => KeyAnswer(null),
+            StorageFailure failure => new ChangeIndexKeyUnknown(failure.Detail),
+        };
     }
+
+    private ChangeIndexPage KeyAnswer(ChangeIndexRow? row) =>
+        new(_config.NodeId, _index.Incarnation, _index.DurableGeneration, row is null ? [] : [row], false) { Certain = true };
 
     public void NoteHeldSummary(DatabaseReplicationSummary summary)
     {
         if (IsTenantKey(summary.DatabaseKey) && _engine.DatabaseExists(summary.DatabaseKey))
         {
             NoteHeld(summary);
+        }
+    }
+
+    public void NoteBehindSender(string databaseKey, string sourceNode)
+    {
+        if (IsTenantKey(databaseKey))
+        {
+            _index.AddBehind(databaseKey, sourceNode);
         }
     }
 

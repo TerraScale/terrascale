@@ -23,9 +23,11 @@ public static class EngineTieringWiring
         TieredStorageService tiering,
         BackupStore backupStore,
         ReplicationCoordinator coordinator,
+        SystemStore systemStore,
         CancellationToken stopping)
     {
         ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(systemStore);
         ArgumentNullException.ThrowIfNull(tiering);
         ArgumentNullException.ThrowIfNull(backupStore);
         ArgumentNullException.ThrowIfNull(coordinator);
@@ -35,6 +37,7 @@ public static class EngineTieringWiring
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
+        coordinator.SetDatabaseRecordChecker((databaseKey, ct) => CheckRecordedAsync(systemStore, databaseKey, ct));
         coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
         coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
         coordinator.SetColdLister((after, ct) => ListLocalColdAsync(tiering, after, ct));
@@ -115,9 +118,25 @@ public static class EngineTieringWiring
         var cold = await tiering.GetLocalColdAsync(databaseKey, cancellationToken);
         return cold switch
         {
-            TierColdLocal found => new LocalColdDatabase(found.DatabaseKey, found.RestoreEpoch),
+            TierColdLocal found => new LocalColdDatabase(found.DatabaseKey, found.RestoreEpoch, found.LastSeq, found.MaxHlc),
             TierNotColdLocal missing => new LocalNotCold(missing.DatabaseKey),
             TierStorageFailure failure => new StorageFailure(failure.Message),
+        };
+    }
+
+    private static async ValueTask<DatabaseRecordOutcome> CheckRecordedAsync(SystemStore systemStore, string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!TieredStorageService.TryParseDatabaseKey(databaseKey, out var projectId, out var databaseName))
+        {
+            return new DatabaseUnrecorded(databaseKey);
+        }
+
+        var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
+        return lookup switch
+        {
+            DatabaseInfo => new DatabaseRecorded(databaseKey),
+            SystemNotFound => new DatabaseUnrecorded(databaseKey),
+            SystemStorageError failure => new StorageFailure(failure.Message),
         };
     }
 

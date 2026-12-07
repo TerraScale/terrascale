@@ -196,13 +196,24 @@ public sealed partial class SystemStore
         var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => ToDatabaseInfo(doc),
+            StoredDocument doc => await CreateDatabaseFileAsync(ToDatabaseInfo(doc), cancellationToken),
             UniqueConstraintFailure => new SystemConflict($"Database '{trimmed}' already exists in project."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             DocumentNotFound dnf => new SystemStorageError(dnf.Id),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<DatabaseCreateOutcome> CreateDatabaseFileAsync(DatabaseInfo info, CancellationToken cancellationToken)
+    {
+        var created = await engine.CreateEmptyDatabaseAsync(ProjectDbKey(info.ProjectId, info.Name), cancellationToken);
+        return created switch
+        {
+            DbCreatedEmpty => info,
+            DbAlreadyLocal => info,
+            StorageFailure s => new SystemStorageError($"Database '{info.Name}' was recorded but its file could not be created: {s.Detail}"),
         };
     }
 

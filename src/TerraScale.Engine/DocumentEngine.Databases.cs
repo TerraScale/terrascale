@@ -5,8 +5,52 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
+public readonly record struct DbCreatedEmpty(string DatabaseKey);
+
+public readonly union CreateEmptyDatabaseOutcome(DbCreatedEmpty, DbAlreadyLocal, StorageFailure);
+
 public sealed partial class DocumentEngine
 {
+    public async ValueTask<CreateEmptyDatabaseOutcome> CreateEmptyDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var path = DatabasePath(databaseKey);
+        if (_hot.IsHot(databaseKey) || File.Exists(path))
+        {
+            return new DbAlreadyLocal(databaseKey);
+        }
+
+        if (EnsureParentDirectory(path) is { } directoryFailure)
+        {
+            return new StorageFailure(directoryFailure.Detail);
+        }
+
+        var opened = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
+        SqliteOpenOutcome booted = opened switch
+        {
+            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, path, hydrated: false, fresh: true, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+        return booted switch
+        {
+            SqliteConnection conn => await CloseCreatedAsync(conn, databaseKey).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<CreateEmptyDatabaseOutcome> CloseCreatedAsync(SqliteConnection conn, string databaseKey)
+    {
+        await conn.DisposeAsync().ConfigureAwait(false);
+        return new DbCreatedEmpty(databaseKey);
+    }
+
     public async ValueTask<DeleteDatabaseOutcome> DeleteDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
