@@ -253,12 +253,21 @@ public sealed partial class SystemStore
 
     private async ValueTask<AccountDeleteOutcome> DeleteUserDocAsync(string userId, int deletedProjects, CancellationToken cancellationToken)
     {
-        var deleted = await engine.DeleteDocumentAsync(SystemDb, UsersCol, userId, cancellationToken);
+        var deleted = await engine.ExecuteTransactionAsync(
+            SystemDb,
+            new TransactionRequest(
+            [
+                authLedger.RecordDeletion(userId),
+                new TransactionOperation(TransactionOpKind.Delete, UsersCol, userId),
+            ]),
+            cancellationToken);
         return deleted switch
         {
-            DocumentDeleted => new AccountDeletedResponse(userId, deletedProjects),
+            TransactionResponse => new AccountDeletedResponse(userId, deletedProjects),
             DocumentNotFound => new UserNotFound(userId),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };

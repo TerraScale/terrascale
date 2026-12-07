@@ -49,8 +49,19 @@ public sealed partial class AuthStore
         var found = await FindOneAsync(UsersCol, Eq("email", normalizedEmail), cancellationToken);
         return found switch
         {
-            StoredDocument doc => ToUserInfo(doc),
+            StoredDocument doc => await UnlessDeletedAsync(doc, normalizedEmail, cancellationToken),
             NoMatchingDocument => new UserNotFound(normalizedEmail),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<AuthUserByEmailOutcome> UnlessDeletedAsync(StoredDocument doc, string normalizedEmail, CancellationToken cancellationToken)
+    {
+        var deleted = await ledger.IsUserDeletedAsync(doc.Id, cancellationToken);
+        return deleted switch
+        {
+            bool gone when gone => new UserNotFound(normalizedEmail),
+            bool => ToUserInfo(doc),
             SystemStorageError s => s,
         };
     }
@@ -289,9 +300,26 @@ public sealed partial class AuthStore
             return stop;
         }
 
+        var deleted = await ledger.IsUserDeletedAsync(userId, cancellationToken);
+        if (deleted is not false)
+        {
+            return deleted switch
+            {
+                bool => InvalidMailToken,
+                SystemStorageError s => s,
+            };
+        }
+
         var tokenHash = GetString(tokenDoc, "token_hash");
         var reset = newPasswordHash is not null;
         var oldHash = user is StoredDocument current ? GetOptionalString(current, "password_hash") : null;
+        var redemption = new Redemption(
+            reset ? RedemptionKind.PasswordReset : RedemptionKind.EmailVerification,
+            tokenHash,
+            userId,
+            userId,
+            ledger.CredentialFingerprint(newPasswordHash),
+            ParseExpiry(tokenDoc));
         List<TransactionOperation> operations =
         [
             new TransactionOperation(
@@ -300,13 +328,7 @@ public sealed partial class AuthStore
                 tokenDoc.Id,
                 Payload(writer => writer.WriteString(UsedAtField, FormatTimestamp(timeProvider.GetUtcNow())))),
             new TransactionOperation(TransactionOpKind.Update, UsersCol, userId, userPatch),
-            ledger.Redeem(new Redemption(
-                reset ? RedemptionKind.PasswordReset : RedemptionKind.EmailVerification,
-                tokenHash,
-                userId,
-                userId,
-                ledger.CredentialFingerprint(newPasswordHash),
-                ParseExpiry(tokenDoc))),
+            ledger.Redeem(redemption),
         ];
         if (reset)
         {
@@ -318,11 +340,23 @@ public sealed partial class AuthStore
         {
             TransactionResponse => await CommittedUnlessReusedAsync(tokenHash, reset, wasUnverified, cancellationToken),
             DocumentNotFound => InvalidMailToken,
-            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
+            UniqueConstraintFailure u => await RejectReplayedMailTokenAsync(redemption, u.Detail, cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure st => new SystemStorageError(st.Detail),
+        };
+    }
+
+    private async ValueTask<MailTokenCommitOutcome> RejectReplayedMailTokenAsync(Redemption redemption, string detail, CancellationToken cancellationToken)
+    {
+        var replay = await ledger.ResolveReplayAsync([redemption], cancellationToken);
+        return replay switch
+        {
+            NoReplay => new SystemStorageError(detail),
+            ReuseDetected when redemption.Kind == RedemptionKind.PasswordReset => new MailTokenInvalid("This reset link was already used, so every session was signed out and the password it set was blocked. Request a new reset link."),
+            ReuseDetected => InvalidMailToken,
+            SystemStorageError s => s,
         };
     }
 }

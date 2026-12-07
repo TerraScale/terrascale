@@ -16,7 +16,7 @@ const bookmarkHeader = "x-terrascale-bookmark";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function eventually<T>(label: string, timeoutMs: number, probe: () => Promise<T>): Promise<T> {
+async function eventually<T>(label: string, timeoutMs: number, probe: () => Promise<T>, intervalMs = 150): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let last = "no attempt";
   while (Date.now() < deadline) {
@@ -25,7 +25,7 @@ async function eventually<T>(label: string, timeoutMs: number, probe: () => Prom
     } catch (error) {
       last = error instanceof Error ? error.message : String(error);
     }
-    await delay(150);
+    await delay(intervalMs);
   }
   throw new Error(`${label}: did not converge within ${timeoutMs}ms (${last})`);
 }
@@ -80,6 +80,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
+    TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
   };
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
     const dataDir = path.join(root, `${name}-data`);
@@ -199,25 +200,52 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       const issued = expectJson(await h1.form("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier }), 200, "exchange code on gru-1");
       return str(issued["refresh_token"], "refresh_token");
     };
-    const refresh = (http: HttpClient, refreshToken: string): Promise<HttpResponse> =>
-      http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId });
-    let lineages: string[] = [];
-    let original = "";
-    for (let attempt = 0; attempt < 5 && lineages.length < 2; attempt++) {
-      original = await login();
-      await delay(1_000);
-      const redeemed = await Promise.all([refresh(h1, original), refresh(h2, original)]);
-      lineages = redeemed.filter((res) => res.status === 200).map((res) => str(obj(res.body, "refresh body")["refresh_token"], "rotated refresh_token"));
+    const refresh = (http: HttpClient, refreshToken: string, scope?: string): Promise<HttpResponse> =>
+      http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, ...(scope === undefined ? {} : { scope }) });
+    const probe = async (http: HttpClient, refreshToken: string): Promise<string> => {
+      const body = obj((await refresh(http, refreshToken, "unsupported_probe_scope")).body, "probe body");
+      return body["error"] === "invalid_scope" ? "held" : String(body["error_description"]);
+    };
+    const held = (http: HttpClient, name: string, refreshToken: string): Promise<void> =>
+      eventually(`${name} holds the refresh token`, 10_000, async () => equal(await probe(http, refreshToken), "held", `${name} holds the token unconsumed`), 50);
+    const internal = [new HttpClient(str(n1.internalUrl, "gru-1 internal")), new HttpClient(str(n2.internalUrl, "fra-1 internal"))];
+    const peerCount = async (http: HttpClient): Promise<number> =>
+      arr(expectJson(await http.get("/internal/replication/status", { headers: peerAuth }), 200, "replication status")["peers"], "status.peers").length;
+    const linked = fs.readFileSync(peersFile, "utf8");
+    const linkedPeers = await peerCount(internal[0] as HttpClient);
+    const setPeers = async (content: string, expected: number): Promise<void> => {
+      fs.writeFileSync(peersFile, content);
+      await eventually(`peers file applied (${expected} peers)`, 10_000, async () => {
+        for (const http of internal) {
+          equal(await peerCount(http), expected, "peer count");
+        }
+      }, 50);
+    };
+    const original = await login();
+    await held(h2, "fra-1", original);
+    await setPeers("[]", 0);
+    let lineages: string[];
+    try {
+      const first = await refresh(h1, original);
+      const second = await refresh(h2, original);
+      equal([first.status, second.status], [200, 200], "both split nodes accept the same refresh token");
+      lineages = [first, second].map((res) => str(obj(res.body, "refresh body")["refresh_token"], "rotated refresh_token"));
+    } finally {
+      await setPeers(linked, linkedPeers);
     }
-    equal(lineages.length, 2, "both nodes accepted the same refresh token before seeing each other");
-    await delay(2_000);
+    const surviving = str(lineages[1], "fra-1 lineage");
+    for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
+      await eventually(`${name} revokes the family`, 10_000, async () => {
+        equal(await probe(http, surviving), "Refresh token was revoked.", `${name} denies the reused family`);
+      }, 50);
+    }
     for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
       for (const candidate of [...lineages, original]) {
         equal((await refresh(http, candidate)).status, 400, `${name} rejects a token from the reused family`);
       }
     }
     const fresh = await login();
-    await delay(1_000);
+    await held(h2, "fra-1", fresh);
     expectJson(await refresh(h2, fresh), 200, "a new sign-in refreshes on fra-1");
   });
 

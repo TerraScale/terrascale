@@ -241,7 +241,7 @@ public sealed partial class AuthStore
     {
         var familyId = crypto.GenerateUrlSafeToken(16);
         var userId = GetString(doc, "user_id");
-        var expiresAt = ParseExpiry(doc);
+        var redemption = new Redemption(RedemptionKind.AuthCode, codeHash, userId, familyId, null, ParseExpiry(doc));
         var committed = await engine.ExecuteTransactionAsync(
             SystemDb,
             new TransactionRequest(
@@ -255,13 +255,14 @@ public sealed partial class AuthStore
                         writer.WriteBoolean("consumed", true);
                         writer.WriteString(FamilyIdField, familyId);
                     })),
-                ledger.Redeem(new Redemption(RedemptionKind.AuthCode, codeHash, userId, familyId, null, expiresAt)),
+                ledger.Redeem(redemption),
             ]),
             cancellationToken);
         return committed switch
         {
             TransactionResponse => await ValidateUnlessReusedAsync(doc, codeHash, clientId, redirectUri, codeVerifier, familyId, cancellationToken),
-            DocumentNotFound or UniqueConstraintFailure => new AuthCodeInvalid("Authorization code is invalid or was already used."),
+            DocumentNotFound => new AuthCodeInvalid("Authorization code is invalid or was already used."),
+            UniqueConstraintFailure => await RejectReplayedCodeAsync(redemption, cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
@@ -299,6 +300,17 @@ public sealed partial class AuthStore
         {
             bool revoked when revoked => new AuthCodeInvalid("The authorization grant was revoked."),
             bool => grant,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<AuthCodeConsumeOutcome> RejectReplayedCodeAsync(Redemption redemption, CancellationToken cancellationToken)
+    {
+        var replay = await ledger.ResolveReplayAsync([redemption], cancellationToken);
+        return replay switch
+        {
+            NoReplay => new AuthCodeInvalid("Authorization code is invalid or was already used."),
+            ReuseDetected => new AuthCodeInvalid("Authorization code was already redeemed on this node; every token minted from it has been revoked."),
             SystemStorageError s => s,
         };
     }
@@ -482,6 +494,7 @@ public sealed partial class AuthStore
         var userId = GetString(doc, "user_id");
         var familyId = origin.FamilyKey;
         var token = crypto.GenerateSecretToken("ts_rt");
+        var redemption = new Redemption(RedemptionKind.RefreshToken, tokenHash, userId, familyId, null, ParseExpiry(doc));
         var request = new TransactionRequest(
         [
             new TransactionOperation(
@@ -497,14 +510,14 @@ public sealed partial class AuthStore
                 TransactionOpKind.Create,
                 RefreshTokensCol,
                 Data: RefreshTokenPayload(token, clientId, userId, grantedScope, origin, doc.Id)),
-            ledger.Redeem(new Redemption(RedemptionKind.RefreshToken, tokenHash, userId, familyId, null, ParseExpiry(doc))),
+            ledger.Redeem(redemption),
         ]);
         var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
         return committed switch
         {
             TransactionResponse => await RejectIfReusedAsync(tokenHash, new RotatedRefreshToken(userId, grantedScope, issuedScope, token), cancellationToken),
             DocumentNotFound => new RefreshTokenInvalid("Refresh token is invalid."),
-            UniqueConstraintFailure => new RefreshTokenInvalid("Refresh token was already redeemed."),
+            UniqueConstraintFailure => await RejectReplayedRefreshAsync(redemption, cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
@@ -519,6 +532,17 @@ public sealed partial class AuthStore
             GetOptionalString(doc, FamilyIdField) is { Length: > 0 } familyId ? familyId : "legacy_" + doc.Id,
             AuthLedger.IssuedHlc(doc, FamilyHlcField),
             GetOptionalString(doc, CredentialFingerprintField));
+
+    private async ValueTask<RefreshTokenRotateOutcome> RejectReplayedRefreshAsync(Redemption redemption, CancellationToken cancellationToken)
+    {
+        var replay = await ledger.ResolveReplayAsync([redemption], cancellationToken);
+        return replay switch
+        {
+            NoReplay => new RefreshTokenInvalid("Refresh token was already redeemed."),
+            ReuseDetected => new RefreshTokenInvalid("Refresh token was already redeemed on this node; every token in its family has been revoked."),
+            SystemStorageError s => s,
+        };
+    }
 
     private async ValueTask<RefreshTokenRotateOutcome> RejectIfReusedAsync(string tokenHash, RotatedRefreshToken rotated, CancellationToken cancellationToken)
     {

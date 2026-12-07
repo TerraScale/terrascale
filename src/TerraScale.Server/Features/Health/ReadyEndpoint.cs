@@ -32,6 +32,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
             ReadyStopping => Unavailable("shutting_down", "The node is shutting down."),
             ReadySystemUnavailable system => Unavailable(system.Reason, "The system store is unavailable."),
             ReadyDiskLow => Unavailable("disk_low", "The data volume is low on free space."),
+            ReadyIssuerConflict => Unavailable("oidc_issuer_conflict", "This node's OIDC issuer differs from one declared earlier by another live node; set TS_OIDC_ISSUER to the same value on every node."),
         };
     }
 

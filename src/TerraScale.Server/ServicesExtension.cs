@@ -136,6 +136,7 @@ public static class ServicesExtension
                 sp.GetRequiredService<IHostApplicationLifetime>(),
                 sp.GetRequiredService<ILogger<ReadinessProbe>>(),
                 sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<AuthLedger>(),
                 sp.GetService<ObjectStoreHealthProbe>()));
             return services;
         }

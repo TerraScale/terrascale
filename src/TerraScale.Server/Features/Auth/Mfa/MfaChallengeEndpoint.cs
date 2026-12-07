@@ -80,13 +80,13 @@ public sealed class MfaChallengeEndpoint(
         var reuse = await ledger.RecordAndCheckAsync(
             [
                 new Redemption(RedemptionKind.MfaChallenge, challengeHash, userId, sessionId, null, now.Add(MfaStore.ChallengeLifetime)),
-                new Redemption(RedemptionKind.MfaFactor, ledger.TokenKey("mfa-factor", factor.Factor), userId, sessionId, null, now.Add(FactorReplayLifetime)),
+                new Redemption(RedemptionKind.MfaFactor, ledger.TokenKey("mfa-factor", factor.Factor), userId, sessionId, null, now.Add(factor.UsedRecoveryCode ? AuthLedger.ReplayWindow : FactorReplayLifetime)),
             ],
             cancellationToken);
         return reuse switch
         {
             SingleRedemption => await IssueAsync(userId, sessionId, cancellationToken),
-            ReuseDetected => InvalidChallenge("This sign-in challenge or code was already used on another server; both sign-ins were revoked. Sign in again."),
+            ReuseDetected => InvalidChallenge("This sign-in challenge or code was already used; every sign-in made with it was revoked. Sign in again."),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

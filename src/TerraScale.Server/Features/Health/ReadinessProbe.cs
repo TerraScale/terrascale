@@ -15,7 +15,9 @@ public readonly record struct ReadySystemUnavailable(string Reason);
 
 public readonly record struct ReadyDiskLow(long AvailableBytes, long RequiredBytes);
 
-public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadySystemUnavailable, ReadyDiskLow);
+public readonly record struct ReadyIssuerConflict;
+
+public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict);
 
 public readonly record struct DiskSpace(long AvailableBytes, long TotalBytes);
 
@@ -25,6 +27,7 @@ public sealed partial class ReadinessProbe(
     IHostApplicationLifetime lifetime,
     ILogger<ReadinessProbe> logger,
     TimeProvider timeProvider,
+    AuthLedger authLedger,
     ObjectStoreHealthProbe? objectStorage = null)
 {
     public const long MinFreeBytes = 50L * 1024 * 1024;
@@ -65,6 +68,11 @@ public sealed partial class ReadinessProbe(
         if (FreeSpace(config.DataDirectory) is { } disk && disk.AvailableBytes < MinFreeBytes)
         {
             return new ReadyDiskLow(disk.AvailableBytes, MinFreeBytes);
+        }
+
+        if (authLedger.IssuerBlocksReadiness)
+        {
+            return new ReadyIssuerConflict();
         }
 
         return new ReadyOk(config.Region, config.Node, ObjectStorageDegradation());

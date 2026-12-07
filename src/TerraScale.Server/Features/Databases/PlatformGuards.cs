@@ -9,6 +9,23 @@ public static class PlatformGuards
     private const string ProjectsCollection = "projects";
     private const string DatabasesCollection = "databases";
     private const string UsersCollection = "users";
+    private const string AuthLedgerCollection = "auth_ledger";
+    private const string ApiKeyLedgerCollection = "api_key_ledger";
+
+    public static IResult? CheckLedgerWrite(AuthorizedDatabase db, string collection)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name)
+            || !(string.Equals(collection, AuthLedgerCollection, StringComparison.Ordinal)
+                || string.Equals(collection, ApiKeyLedgerCollection, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status403Forbidden,
+            "system_ledger_read_only",
+            $"Documents in '{collection}' are written only by the server; they can be read but not written or deleted.");
+    }
 
     public static IResult? CheckCoreSchemaMutation(AuthorizedDatabase db, string collection)
     {
@@ -25,6 +42,11 @@ public static class PlatformGuards
 
     public static IResult? CheckDocumentDelete(AuthorizedDatabase db, string collection, string id)
     {
+        if (CheckLedgerWrite(db, collection) is { } ledger)
+        {
+            return ledger;
+        }
+
         if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
         {
             return null;
@@ -49,6 +71,11 @@ public static class PlatformGuards
 
     public static IResult? CheckDocumentUpdate(AuthorizedDatabase db, string collection, string id, JsonElement payload, bool partial)
     {
+        if (CheckLedgerWrite(db, collection) is { } ledger)
+        {
+            return ledger;
+        }
+
         if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
         {
             return null;
@@ -84,6 +111,11 @@ public static class PlatformGuards
 
     public static IResult? CheckBulkWrite(AuthorizedDatabase db, string collection, bool isDelete)
     {
+        if (CheckLedgerWrite(db, collection) is { } ledger)
+        {
+            return ledger;
+        }
+
         if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
         {
             return null;
@@ -114,7 +146,12 @@ public static class PlatformGuards
         for (var i = 0; i < request.Operations.Count; i++)
         {
             var op = request.Operations[i];
-            IResult? blocked = null;
+            IResult? blocked = CheckLedgerWrite(db, op.Collection);
+            if (blocked is not null)
+            {
+                return blocked;
+            }
+
             if (op.Op == TransactionOpKind.Delete && op.Id is { } deleteId)
             {
                 blocked = CheckDocumentDelete(db, op.Collection, deleteId);

@@ -10,26 +10,15 @@ public readonly record struct ReuseDetected(int Redemptions, bool Revoked);
 
 public readonly union ReuseCheckOutcome(SingleRedemption, ReuseDetected, SystemStorageError);
 
-public readonly union RedemptionScanOutcome(IReadOnlyList<string>, SystemStorageError);
+public readonly record struct RedemptionScan(IReadOnlyList<string> Reused, bool Capped, int ScannedRows);
+
+public readonly union RedemptionScanOutcome(RedemptionScan, SystemStorageError);
 
 public sealed partial class AuthLedger
 {
     private const int MaxRedemptionRows = 64;
     private const int ScanPageSize = 1000;
     private const int MaxScanPages = 1000;
-    private const int MaxIssuerRows = 256;
-
-    public async ValueTask<ReuseCheckOutcome> RecordAndCheckAsync(IReadOnlyList<Redemption> redemptions, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(redemptions);
-        var written = await WriteAsync([.. redemptions.Select(Redeem)], cancellationToken);
-        if (written is { } failure)
-        {
-            return failure;
-        }
-
-        return await CheckAllAsync(redemptions.Select(static redemption => redemption.TokenHash), cancellationToken);
-    }
 
     public async ValueTask<ReuseCheckOutcome> CheckAllAsync(IEnumerable<string> tokenHashes, CancellationToken cancellationToken)
     {
@@ -109,7 +98,7 @@ public sealed partial class AuthLedger
 
                     if (response.NextCursor is not { Length: > 0 } next || response.Items.Count < ScanPageSize)
                     {
-                        return reused;
+                        return new RedemptionScan(reused, false, (page * ScanPageSize) + response.Items.Count);
                     }
 
                     cursor = next;
@@ -123,41 +112,7 @@ public sealed partial class AuthLedger
             }
         }
 
-        return reused;
-    }
-
-    public TransactionOperation DeclareIssuer() =>
-        Row(IssuerPrefix + ShortHash(NodeId, 16), IssuerKind, config.Oidc.Issuer, null, Now().Add(ReplayWindow), []);
-
-    public string? ConflictingIssuer(string docId, string payloadIssuer) =>
-        docId.StartsWith(IssuerPrefix, StringComparison.Ordinal) && !string.Equals(payloadIssuer, config.Oidc.Issuer, StringComparison.Ordinal)
-            ? payloadIssuer
-            : null;
-
-    private async ValueTask<StartupOutcome> DeclareIssuerAsync(CancellationToken cancellationToken)
-    {
-        var rows = await QueryAsync(Eq(KindField, IssuerKind), MaxIssuerRows, cancellationToken);
-        if (rows is SystemStorageError failure)
-        {
-            return new StartupFailed(nameof(AuthLedger), failure.Message);
-        }
-
-        var now = Now();
-        var conflict = rows is IReadOnlyList<StoredDocument> declared
-            ? declared.FirstOrDefault(row =>
-                !string.Equals(SystemDocuments.ReadString(row, NodeField), NodeId, StringComparison.Ordinal)
-                && SystemDocuments.ReadTimestamp(row, ExpiresAtField) is { } expires && expires > now
-                && !string.Equals(SystemDocuments.ReadString(row, SubjectField), config.Oidc.Issuer, StringComparison.Ordinal))
-            : null;
-        if (conflict is not null)
-        {
-            return new StartupFailed(
-                nameof(AuthLedger),
-                $"This node's OIDC issuer '{config.Oidc.Issuer}' differs from '{SystemDocuments.ReadString(conflict, SubjectField)}' declared by node '{SystemDocuments.ReadString(conflict, NodeField)}'. Tokens signed by one node would fail on the other; set TS_OIDC_ISSUER to the same value on every node.");
-        }
-
-        var declaredOwn = await WriteAsync([DeclareIssuer()], cancellationToken);
-        return declaredOwn is { } writeFailure ? new StartupFailed(nameof(AuthLedger), writeFailure.Message) : new StartupReady();
+        return new RedemptionScan(reused, true, MaxScanPages * ScanPageSize);
     }
 
     private List<TransactionOperation> ReuseDenials(string tokenHash, IReadOnlyList<StoredDocument> redemptions)

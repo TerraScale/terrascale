@@ -10,7 +10,8 @@ public sealed class SocialCallbackEndpoint(
     SocialAuthAdapter social,
     SystemStore systemStore,
     MfaStore mfaStore,
-    PlatformBootstrap platformBootstrap)
+    PlatformBootstrap platformBootstrap,
+    AuthLedger ledger)
     : EndpointWithoutRequest<IResult>
 {
     private const string DefaultReturnUrl = "/app";
@@ -97,7 +98,7 @@ public sealed class SocialCallbackEndpoint(
             cancellationToken);
         return outcome switch
         {
-            UserInfo user => await BootstrapAndEnforceMfaAsync(user, returnUrl, cancellationToken),
+            UserInfo user => await UnlessDeletedAsync(user, returnUrl, cancellationToken),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
@@ -109,6 +110,17 @@ public sealed class SocialCallbackEndpoint(
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_profile_invalid", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> UnlessDeletedAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
+    {
+        var deleted = await ledger.IsUserDeletedAsync(user.Id, cancellationToken);
+        return deleted switch
+        {
+            bool gone when gone => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "account_deleted", "This account was deleted."),
+            bool => await BootstrapAndEnforceMfaAsync(user, returnUrl, cancellationToken),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 

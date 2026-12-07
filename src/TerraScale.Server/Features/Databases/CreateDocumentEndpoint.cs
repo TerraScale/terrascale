@@ -26,7 +26,9 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await InsertAsync(db.EngineKey, collection, request, cancellationToken),
+            AuthorizedDatabase db => PlatformGuards.CheckLedgerWrite(db, collection) is { } blocked
+                ? blocked
+                : await InsertAsync(db.EngineKey, collection, request, cancellationToken),
         };
     }
 

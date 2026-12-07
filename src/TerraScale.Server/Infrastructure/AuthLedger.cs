@@ -48,6 +48,7 @@ public sealed partial class AuthLedger(
     internal const string MembershipPrefix = "m_";
     internal const string RedemptionPrefix = "r_";
     internal const string IssuerPrefix = "i_";
+    internal const string DeletedPrefix = "d_";
 
     private const string SystemDb = SystemStore.SystemDb;
     private const string KindField = "kind";
@@ -66,11 +67,14 @@ public sealed partial class AuthLedger(
     private const string FamilyKind = "family";
     private const string MembershipKind = "member";
     private const string IssuerKind = "issuer";
+    private const string DeletedKind = "deleted";
     private const string RedemptionKindPrefix = "redeem_";
     private const string EngineTimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffffffZ";
     private const int DenyRowLimit = 64;
 
     private static readonly TimeSpan CredentialLifetime = TimeSpan.FromDays(30);
+
+    private static readonly DateTimeOffset NeverExpires = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
     private static readonly string[] KindCodes = ["c", "t", "p", "v", "i", "m", "o"];
 
@@ -102,6 +106,9 @@ public sealed partial class AuthLedger(
     public TransactionOperation DenyClient(string clientId) =>
         Row(FamilyPrefix + ClientFamilyKey(clientId), FamilyKind, ClientFamilyKey(clientId), null, Now().Add(config.Oidc.RefreshTokenLifetime).Add(ReplayWindow), []);
 
+    public TransactionOperation RecordDeletion(string userId) =>
+        Row(DeletedPrefix + userId, DeletedKind, userId, userId, NeverExpires, []);
+
     public TransactionOperation DenyMembership(string grant, string userId) =>
         Row(MembershipPrefix + grant, MembershipKind, grant, userId, Now().Add(ReplayWindow), []);
 
@@ -128,10 +135,22 @@ public sealed partial class AuthLedger(
             RedemptionKindPrefix + KindCode(redemption.Kind),
             redemption.TokenHash,
             redemption.UserId,
-            Later(redemption.TokenExpiresAt).Add(ReplayWindow),
+            Later(redemption.TokenExpiresAt),
             [
                 (ResultField, redemption.Result),
                 (DetailField, redemption.Detail),
+            ]) with { Op = TransactionOpKind.Create };
+
+    private TransactionOperation ReplayMarker(Redemption redemption) =>
+        Row(
+            RedemptionPrefix + KindCode(redemption.Kind) + "_" + redemption.TokenHash + "_" + ShortHash(NodeId + "|replay", 16),
+            RedemptionKindPrefix + KindCode(redemption.Kind),
+            redemption.TokenHash,
+            redemption.UserId,
+            Later(redemption.TokenExpiresAt),
+            [
+                (ResultField, string.Empty),
+                (DetailField, redemption.Kind == RedemptionKind.PasswordReset ? null : redemption.Detail),
             ]);
 
     public async ValueTask<SystemStorageError?> WriteAsync(IReadOnlyList<TransactionOperation> operations, CancellationToken cancellationToken)
@@ -165,9 +184,18 @@ public sealed partial class AuthLedger(
             EngineValidationFailure v => v.Message,
             StorageFailure s => s.Detail,
         };
-        return failure is null
-            ? await DeclareIssuerAsync(cancellationToken)
-            : new StartupFailed(nameof(AuthLedger), failure);
+        if (failure is not null)
+        {
+            return new StartupFailed(nameof(AuthLedger), failure);
+        }
+
+        if (await DeclareIssuerAsync(cancellationToken) is { } declareFailure)
+        {
+            return new StartupFailed(nameof(AuthLedger), declareFailure.Message);
+        }
+
+        _ = await EvaluateIssuerAsync(cancellationToken);
+        return new StartupReady();
     }
 
     private static CreateCollectionRequest Definition() => new(

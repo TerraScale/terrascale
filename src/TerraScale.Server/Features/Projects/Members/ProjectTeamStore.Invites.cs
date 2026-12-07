@@ -269,17 +269,29 @@ public sealed partial class ProjectTeamStore
         List<TransactionOperation> operations = ghostId is null ? [] : [new TransactionOperation(TransactionOpKind.Delete, MembersCollection, ghostId)];
         operations.Add(new TransactionOperation(TransactionOpKind.Upsert, MembersCollection, MembershipDocumentId(invite.ProjectId, user.UserId), member));
         operations.Add(new TransactionOperation(TransactionOpKind.Update, InvitesCollection, invite.Id, accepted));
-        operations.Add(ledger.Redeem(new Redemption(RedemptionKind.ProjectInvite, inviteTokenHash, user.UserId, grant, user.UserId, invite.ExpiresAt)));
+        var redemption = new Redemption(RedemptionKind.ProjectInvite, inviteTokenHash, user.UserId, grant, user.UserId, invite.ExpiresAt);
+        operations.Add(ledger.Redeem(redemption));
         var tx = await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(operations), cancellationToken);
         return tx switch
         {
             TransactionResponse => await AcceptedUnlessReusedAsync(invite, inviteTokenHash, cancellationToken),
-            UniqueConstraintFailure => new SystemConflict("You are already a member of this project."),
+            UniqueConstraintFailure => await RejectReplayedInviteAsync(redemption, cancellationToken),
             ForeignKeyFailure => new SystemNotFound(InvalidInviteMessage),
             DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome> RejectReplayedInviteAsync(Redemption redemption, CancellationToken cancellationToken)
+    {
+        var replay = await ledger.ResolveReplayAsync([redemption], cancellationToken);
+        return replay switch
+        {
+            NoReplay => new SystemConflict("You are already a member of this project."),
+            ReuseDetected => new SystemNotFound(InvalidInviteMessage),
+            SystemStorageError s => s,
         };
     }
 

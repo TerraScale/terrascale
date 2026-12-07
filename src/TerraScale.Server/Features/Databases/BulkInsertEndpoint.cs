@@ -34,6 +34,7 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db when PlatformGuards.CheckLedgerWrite(db, collection) is { } blocked => blocked,
             AuthorizedDatabase db => Prepare(collection, request.Documents) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),

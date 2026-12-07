@@ -34,8 +34,9 @@ public sealed partial class AuthLedger
             .Select(fingerprint => Eq(RetiredField, fingerprint))
             .ToArray();
         var userRows = And(Eq(SubjectField, userId), Eq(KindField, UserKind), Or([AtLeast(CutoffField, oldest), .. fingerprints]));
-        var limit = sessions.Count + DenyRowLimit;
-        var rows = await QueryAsync(Or(IdIn(sessions.Select(static session => SessionPrefix + session.SessionId)), userRows), limit, cancellationToken);
+        var limit = sessions.Count + DenyRowLimit + 1;
+        var ids = sessions.Select(static session => SessionPrefix + session.SessionId).Append(DeletedPrefix + userId);
+        var rows = await QueryAsync(Or(IdIn(ids), userRows), limit, cancellationToken);
         return rows switch
         {
             IReadOnlyList<StoredDocument> found => DeniedAmong(sessions, found, found.Count >= limit),
@@ -55,7 +56,7 @@ public sealed partial class AuthLedger
             ? [AtLeast(CutoffField, familyHlc), Eq(RetiredField, fingerprint)]
             : [AtLeast(CutoffField, familyHlc)];
         var filter = Or(
-            IdIn([FamilyPrefix + familyKey, FamilyPrefix + ClientFamilyKey(clientId)]),
+            IdIn([FamilyPrefix + familyKey, FamilyPrefix + ClientFamilyKey(clientId), DeletedPrefix + userId]),
             And(Eq(SubjectField, userId), Eq(KindField, UserKind), Or(userMatches)));
         var rows = await QueryAsync(filter, 1, cancellationToken);
         return rows switch
@@ -67,12 +68,21 @@ public sealed partial class AuthLedger
 
     public async ValueTask<LedgerDenyOutcome> IsCredentialRetiredAsync(string userId, string? credentialFingerprint, CancellationToken cancellationToken)
     {
-        if (credentialFingerprint is not { } fingerprint)
+        var deleted = IdIn([DeletedPrefix + userId]);
+        var filter = credentialFingerprint is { } fingerprint
+            ? Or(deleted, And(Eq(SubjectField, userId), Eq(KindField, UserKind), Eq(RetiredField, fingerprint)))
+            : deleted;
+        var rows = await QueryAsync(filter, 1, cancellationToken);
+        return rows switch
         {
-            return false;
-        }
+            IReadOnlyList<StoredDocument> found => found.Count > 0,
+            SystemStorageError failure => failure,
+        };
+    }
 
-        var rows = await QueryAsync(And(Eq(SubjectField, userId), Eq(KindField, UserKind), Eq(RetiredField, fingerprint)), 1, cancellationToken);
+    public async ValueTask<LedgerDenyOutcome> IsUserDeletedAsync(string userId, CancellationToken cancellationToken)
+    {
+        var rows = await QueryAsync(IdIn([DeletedPrefix + userId]), 1, cancellationToken);
         return rows switch
         {
             IReadOnlyList<StoredDocument> found => found.Count > 0,
@@ -113,6 +123,16 @@ public sealed partial class AuthLedger
 
         foreach (var row in rows)
         {
+            if (row.Id.StartsWith(DeletedPrefix, StringComparison.Ordinal))
+            {
+                foreach (var session in sessions)
+                {
+                    denied.Add(session.SessionId);
+                }
+
+                continue;
+            }
+
             if (row.Id.StartsWith(SessionPrefix, StringComparison.Ordinal))
             {
                 denied.Add(row.Id[SessionPrefix.Length..]);
