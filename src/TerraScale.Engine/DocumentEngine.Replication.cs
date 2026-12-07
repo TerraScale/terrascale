@@ -397,16 +397,19 @@ public sealed partial class DocumentEngine
 
     private readonly union OpLogStatsOutcome(OpLogStats, StorageFailure);
 
-    private static PendingOp DocumentWriteOp(string kind, string collection, StoredDocument doc) =>
-        new(
-            kind,
-            collection,
+    private readonly union DocumentOpOutcome(PendingOp, EngineValidationFailure);
+
+    private DocumentOpOutcome DocumentWriteOp(string kind, string collection, StoredDocument doc)
+    {
+        var snapshot = EngineJson.SerializeDocumentSnapshot(new DocumentSnapshotPayload(
             doc.Id,
-            EngineJson.SerializeDocumentSnapshot(new DocumentSnapshotPayload(
-                doc.Id,
-                QueryCompiler.FormatTimestamp(doc.CreatedAt),
-                QueryCompiler.FormatTimestamp(doc.UpdatedAt),
-                doc.Data)));
+            QueryCompiler.FormatTimestamp(doc.CreatedAt),
+            QueryCompiler.FormatTimestamp(doc.UpdatedAt),
+            doc.Data));
+        return snapshot.DataBytes > _maxDocumentBytes
+            ? new EngineValidationFailure($"Document would be {snapshot.DataBytes} bytes once stored; the maximum is {_maxDocumentBytes} bytes.")
+            : new PendingOp(kind, collection, doc.Id, snapshot.Json);
+    }
 
     private static PendingOp DocumentDeleteOp(string collection, string id, long hlc) =>
         new(OpLogKinds.DocumentDelete, collection, id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(id)), hlc);

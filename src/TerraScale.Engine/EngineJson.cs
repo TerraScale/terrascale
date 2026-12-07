@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -13,6 +14,8 @@ public readonly record struct JsonParseFailed(string Message);
 public readonly union ParseJsonOutcome(JsonElement, JsonParseFailed);
 
 public readonly union ParseCollectionSchemaOutcome(CollectionDefinition, JsonParseFailed);
+
+internal readonly record struct DocumentSnapshotJson(string Json, long DataBytes);
 
 internal readonly union ParseDocumentSnapshotOutcome(DocumentSnapshotPayload, JsonParseFailed);
 
@@ -79,8 +82,16 @@ internal static class EngineJson
     public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields) =>
         JsonSerializer.Serialize(fields, Options);
 
-    public static string SerializeDocumentSnapshot(DocumentSnapshotPayload payload) =>
-        JsonSerializer.Serialize(payload, Options);
+    private static readonly IReadOnlyDictionary<string, JsonElement> NoData = new Dictionary<string, JsonElement>();
+
+    private static readonly int NoDataBytes = Encoding.UTF8.GetByteCount(SerializeObject(NoData));
+
+    public static DocumentSnapshotJson SerializeDocumentSnapshot(DocumentSnapshotPayload payload)
+    {
+        var json = JsonSerializer.Serialize(payload, Options);
+        var envelopeBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(payload with { Data = NoData }, Options)) - NoDataBytes;
+        return new DocumentSnapshotJson(json, Encoding.UTF8.GetByteCount(json) - envelopeBytes);
+    }
 
     public static string SerializeCollectionAddField(CollectionAddFieldPayload payload) =>
         JsonSerializer.Serialize(payload, Options);

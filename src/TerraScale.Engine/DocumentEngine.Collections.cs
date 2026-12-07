@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
@@ -215,6 +216,12 @@ public sealed partial class DocumentEngine
         CollectionDefinition schema,
         CancellationToken cancellationToken)
     {
+        var payload = EngineJson.SerializeSchema(schema);
+        if (CheckSchemaOpSize(payload) is { } tooLarge)
+        {
+            return tooLarge;
+        }
+
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
 
@@ -230,7 +237,7 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             databaseKey,
-            [new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, EngineJson.SerializeSchema(schema), createHlc)],
+            [new PendingOp(OpLogKinds.CollectionCreate, schema.Name, null, payload, createHlc)],
             cancellationToken).ConfigureAwait(false);
         return commit switch
         {
@@ -339,6 +346,12 @@ public sealed partial class DocumentEngine
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             return ddlErr;
+        }
+
+        if (CheckSchemaOpSize(op.Payload) is { } tooLarge)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return tooLarge;
         }
 
         var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [op], cancellationToken).ConfigureAwait(false);
@@ -646,6 +659,14 @@ public sealed partial class DocumentEngine
         SqliteBusy b => new StorageFailure(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
+
+    private EngineValidationFailure? CheckSchemaOpSize(string payload)
+    {
+        var bytes = Encoding.UTF8.GetByteCount(payload);
+        return bytes > _maxDocumentBytes
+            ? new EngineValidationFailure($"Collection definition change would be {bytes} bytes once stored; the maximum is {_maxDocumentBytes} bytes.")
+            : null;
+    }
 
     private static AlterCollectionOutcome? MapAlterError(SchemaDdlOutcome outcome) => outcome switch
     {

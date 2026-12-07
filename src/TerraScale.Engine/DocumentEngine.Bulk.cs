@@ -211,8 +211,16 @@ public sealed partial class DocumentEngine
             switch (outcome)
             {
                 case StoredDocument doc:
-                    pending.Add(DocumentWriteOp(OpLogKinds.DocumentUpdate, schema.Name, doc));
-                    written.Add(doc.Id);
+                    BulkApplied? refused = DocumentWriteOp(OpLogKinds.DocumentUpdate, schema.Name, doc) switch
+                    {
+                        PendingOp op => KeepBulkWrite(pending, written, op, doc.Id),
+                        EngineValidationFailure tooLarge => new BulkApplied(new EngineValidationFailure($"Document '{ids[i]}': {tooLarge.Message}"), []),
+                    };
+                    if (refused is { } stop)
+                    {
+                        return stop;
+                    }
+
                     break;
                 case DocumentNotFound:
                     break;
@@ -230,6 +238,13 @@ public sealed partial class DocumentEngine
         }
 
         return new BulkApplied(new BulkWriteResponse(ids.Count, written.Count, written), pending);
+    }
+
+    private static BulkApplied? KeepBulkWrite(List<PendingOp> pending, List<string> written, PendingOp op, string id)
+    {
+        pending.Add(op);
+        written.Add(id);
+        return null;
     }
 
     private async ValueTask<BulkApplied> ApplyBulkDeleteAsync(

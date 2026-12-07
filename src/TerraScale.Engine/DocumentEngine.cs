@@ -300,7 +300,11 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
         return writeOutcome switch
         {
-            StoredDocument doc => await CommitDocumentAsync(conn, tx, databaseKey, DocumentWriteOp(opKind, collectionName, doc), doc, cancellationToken).ConfigureAwait(false),
+            StoredDocument doc => DocumentWriteOp(opKind, collectionName, doc) switch
+            {
+                PendingOp op => await CommitDocumentAsync(conn, tx, databaseKey, op, doc, cancellationToken).ConfigureAwait(false),
+                EngineValidationFailure tooLarge => await RollbackWithAsync(tx, tooLarge).ConfigureAwait(false),
+            },
             CollectionNotFound nf => await RollbackWithAsync(tx, nf).ConfigureAwait(false),
             DocumentNotFound dnf => await RollbackWithAsync(tx, dnf).ConfigureAwait(false),
             EngineValidationFailure v => await RollbackWithAsync(tx, v).ConfigureAwait(false),
@@ -473,7 +477,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    private static TransactionOutcome? RecordWrite(
+    private TransactionOutcome? RecordWrite(
         List<TransactionResultItem> results,
         List<PendingOp> pendingOps,
         string opKind,
@@ -481,7 +485,11 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         WriteDocumentOutcome outcome,
         long writeHlc) => outcome switch
         {
-            StoredDocument doc => AppendTxItem(results, pendingOps, DocumentWriteOp(opKind, op.Collection, doc) with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, doc),
+            StoredDocument doc => DocumentWriteOp(opKind, op.Collection, doc) switch
+            {
+                PendingOp pending => AppendTxItem(results, pendingOps, pending with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, doc),
+                EngineValidationFailure tooLarge => tooLarge,
+            },
             CollectionNotFound nf => nf,
             DocumentNotFound dnf => dnf,
             EngineValidationFailure v => v,
