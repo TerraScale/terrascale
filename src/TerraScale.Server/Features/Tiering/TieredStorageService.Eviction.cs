@@ -271,7 +271,12 @@ public sealed partial class TieredStorageService
             TierStorageFailure => 0L,
         };
         var confirmation = await ConfirmPeersAsync(databaseKey, cancellationToken);
-        if (confirmation is not PeersConfirmed { ThroughSeq: var confirmedThrough })
+        var confirmedThrough = confirmation switch
+        {
+            PeersConfirmed confirmed => confirmed.ThroughSeq,
+            PeersUnconfirmed => -1L,
+        };
+        if (confirmedThrough < 0)
         {
             return PeersBehind(databaseKey, confirmation);
         }

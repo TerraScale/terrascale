@@ -17,115 +17,155 @@ public sealed partial class ReplicationCoordinator
 {
     public static readonly TimeSpan CatchUpBound = TimeSpan.FromSeconds(60);
 
-    private const int MaxConcurrentCatchUps = 8;
-    private const int BehindRetryPerTick = 32;
+    public static readonly TimeSpan CatchUpRetryDelay = TimeSpan.FromSeconds(10);
+
+    public const int MaxConcurrentCatchUps = 8;
+
+    public const int MaxBackgroundCatchUps = 4;
 
     private readonly SemaphoreSlim _catchUpSlots = new(MaxConcurrentCatchUps, MaxConcurrentCatchUps);
+    private readonly SemaphoreSlim _backgroundSlots = new(MaxBackgroundCatchUps, MaxBackgroundCatchUps);
     private readonly ConcurrentDictionary<string, Task<bool>> _catchUps = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<VerifiedKey, byte> _verified = new();
-    private readonly ConcurrentDictionary<string, long> _failingSince = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _reportedBehind = new(StringComparer.Ordinal);
-    private string? _behindRetryAfter;
-    private int _gateArmed = 1;
+    private readonly ConcurrentDictionary<string, FailingCatchUp> _failing = new(StringComparer.Ordinal);
+    private long _backupsSkipped;
 
-    public bool GateArmed => Volatile.Read(ref _gateArmed) == 1;
-
-    public async ValueTask<ReadGateOutcome> PassReadGateAsync(string databaseKey, CancellationToken cancellationToken)
+    public ReadGateOutcome CheckReadGate(string databaseKey)
     {
         if (!IsTenantKey(databaseKey))
         {
             return new GateOpen(databaseKey);
         }
 
-        if (PeersToVerify(databaseKey).Count > 0)
-        {
-            var catchUp = SharedCatchUp(databaseKey);
-            using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var finished = await Task.WhenAny(catchUp, Task.Delay(_config.BookmarkWaitTimeout, _timeProvider, wait.Token));
-            await wait.CancelAsync();
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(finished, catchUp) || !await catchUp)
-            {
-                return Unfinished(databaseKey);
-            }
-        }
-
-        if (_failingSince.TryRemove(databaseKey, out _))
-        {
-            _reportedBehind.TryRemove(databaseKey, out _);
-        }
-
-        return _index.BehindPeers(databaseKey).Length > 0 ? new GateStale(databaseKey) : new GateOpen(databaseKey);
-    }
-
-    public bool IsCaughtUp(string databaseKey) =>
-        !GateArmed || !IsTenantKey(databaseKey) || (PeersToVerify(databaseKey).Count == 0 && _index.BehindPeers(databaseKey).Length == 0);
-
-    private void ArmGate() => Volatile.Write(ref _gateArmed, 1);
-
-    private void RecomputeGate()
-    {
-        var armed = _index.BehindCount > 0 || !_index.Ready;
-        var peers = _discovery.GetPeers();
-        for (var i = 0; i < peers.Count && !armed; i++)
-        {
-            var walk = Walk(peers[i].Node);
-            armed = walk.Supported && !walk.Complete && _discovery.IsReachable(peers[i].Node);
-        }
-
-        Volatile.Write(ref _gateArmed, armed ? 1 : 0);
-        if (!armed)
-        {
-            _verified.Clear();
-        }
-    }
-
-    private ReadGateOutcome Unfinished(string databaseKey)
-    {
-        var now = _timeProvider.GetTimestamp();
-        var since = _failingSince.GetOrAdd(databaseKey, now);
-        if (_timeProvider.GetElapsedTime(since, now) < CatchUpBound)
+        var view = _index.Peek(databaseKey);
+        if (view.Behind.Length > 0)
         {
             return new GateCatchingUp(databaseKey);
         }
 
-        var local = _engine.DatabaseExists(databaseKey) || _index.Get(databaseKey) is { Cold: true };
-        if (_reportedBehind.TryAdd(databaseKey, 0))
-        {
-            LogCatchUpExpired(_logger, databaseKey, CatchUpBound.TotalSeconds, local);
-        }
-
-        return local ? new GateStale(databaseKey) : new GateUnavailable(databaseKey);
+        return Volatile.Read(ref _walksKnown) == 1 || view.Held || _engine.DatabaseExists(databaseKey)
+            ? new GateOpen(databaseKey)
+            : new GateUnavailable(databaseKey);
     }
 
-    private List<PeerDescriptor> PeersToVerify(string databaseKey)
+    public async ValueTask<ReadGateOutcome> PassReadGateAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        var targets = new List<PeerDescriptor>();
-        var behind = _index.BehindPeers(databaseKey);
-        for (var i = 0; i < behind.Length; i++)
+        var now = _timeProvider.GetTimestamp();
+        if (_failing.TryGetValue(databaseKey, out var failing) && now < failing.NextRetry)
         {
-            if (_discovery.IsReachable(behind[i])
-                && (_discovery.Find(behind[i]) ?? _index.GetPeer(behind[i])?.Descriptor) is { } holder)
-            {
-                targets.Add(holder);
-            }
+            return AfterFailure(databaseKey, failing, now);
         }
 
-        var peers = _discovery.GetPeers();
+        var catchUp = SharedCatchUp(databaseKey);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var finished = await Task.WhenAny(catchUp, Task.Delay(_config.BookmarkWaitTimeout, _timeProvider, wait.Token));
+        await wait.CancelAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ReferenceEquals(finished, catchUp) && await catchUp)
+        {
+            return CheckReadGate(databaseKey) switch
+            {
+                GateOpen open => open,
+                GateCatchingUp => new GateCatchingUp(databaseKey),
+                GateStale stale => stale,
+                GateUnavailable unavailable => unavailable,
+            };
+        }
+
+        return _failing.TryGetValue(databaseKey, out var failed)
+            ? AfterFailure(databaseKey, failed, _timeProvider.GetTimestamp())
+            : new GateCatchingUp(databaseKey);
+    }
+
+    public bool ShouldBackUp(string databaseKey)
+    {
+        var caughtUp = CheckReadGate(databaseKey) switch
+        {
+            GateOpen => true,
+            GateCatchingUp => false,
+            GateStale => false,
+            GateUnavailable => false,
+        };
+        if (!caughtUp)
+        {
+            Interlocked.Increment(ref _backupsSkipped);
+            LogBackupSkipped(_logger, databaseKey);
+        }
+
+        return caughtUp;
+    }
+
+    public async Task CatchUpLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
+        do
+        {
+            var hydrated = _active.DrainCatchUp();
+            for (var i = 0; i < hydrated.Count; i++)
+            {
+                await StartBackgroundAsync(hydrated[i], PullHydratedAsync, cancellationToken);
+            }
+
+            var now = _timeProvider.GetTimestamp();
+            foreach (var databaseKey in _index.BehindKeys)
+            {
+                if (!_catchUps.ContainsKey(databaseKey) && (!_failing.TryGetValue(databaseKey, out var failing) || now >= failing.NextRetry))
+                {
+                    await StartBackgroundAsync(databaseKey, static (self, key) => self.SharedCatchUp(key), cancellationToken);
+                }
+            }
+        }
+        while (await timer.WaitForNextTickAsync(cancellationToken));
+    }
+
+    private async ValueTask StartBackgroundAsync(string databaseKey, Func<ReplicationCoordinator, string, Task<bool>> run, CancellationToken cancellationToken)
+    {
+        await _backgroundSlots.WaitAsync(cancellationToken);
+        _ = run(this, databaseKey).ContinueWith(static (_, slots) => ((SemaphoreSlim)slots!).Release(), _backgroundSlots, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static async Task<bool> PullHydratedAsync(ReplicationCoordinator self, string databaseKey)
+    {
+        var peers = self._discovery.GetPeers();
+        var caughtUp = true;
         for (var i = 0; i < peers.Count; i++)
         {
-            var walk = Walk(peers[i].Node);
-            if (walk.Supported
-                && !walk.Complete
-                && _discovery.IsReachable(peers[i].Node)
-                && Array.IndexOf(behind, peers[i].Node) < 0
-                && !_verified.ContainsKey(new VerifiedKey(peers[i].Node, databaseKey)))
+            if (self._discovery.IsReachable(peers[i].Node))
             {
-                targets.Add(peers[i]);
+                var pulled = await self.PullDatabaseAsync(peers[i], databaseKey, highWaterHint: -1, self._shutdown.Token);
+                caughtUp &= pulled.CaughtUp;
+                if (pulled.CaughtUp)
+                {
+                    self._index.RemoveBehind(databaseKey, peers[i].Node);
+                }
             }
         }
 
-        return targets;
+        return caughtUp;
+    }
+
+    private ReadGateOutcome AfterFailure(string databaseKey, FailingCatchUp failing, long now)
+    {
+        var view = _index.Peek(databaseKey);
+        var expired = _timeProvider.GetElapsedTime(failing.FirstFailure, now) >= CatchUpBound;
+        if ((view.Held || _engine.DatabaseExists(databaseKey)) && (expired || OnlyUnreachable(view.Behind)))
+        {
+            return new GateStale(databaseKey);
+        }
+
+        return expired ? new GateUnavailable(databaseKey) : new GateCatchingUp(databaseKey);
+    }
+
+    private bool OnlyUnreachable(string[] behind)
+    {
+        for (var i = 0; i < behind.Length; i++)
+        {
+            if (_discovery.IsReachable(behind[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private Task<bool> SharedCatchUp(string databaseKey)
@@ -154,13 +194,8 @@ public sealed partial class ReplicationCoordinator
             await _catchUpSlots.WaitAsync(token);
             try
             {
-                var targets = PeersToVerify(databaseKey);
-                var caughtUp = true;
-                for (var i = 0; i < targets.Count; i++)
-                {
-                    caughtUp &= await CatchUpFromPeerAsync(targets[i], databaseKey, token);
-                }
-
+                var caughtUp = await CatchUpBehindAsync(databaseKey, token);
+                RecordCatchUp(databaseKey, caughtUp);
                 _catchUps.TryRemove(new KeyValuePair<string, Task<bool>>(databaseKey, done.Task));
                 done.TrySetResult(caughtUp);
             }
@@ -176,84 +211,85 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
+    private void RecordCatchUp(string databaseKey, bool caughtUp)
+    {
+        var now = _timeProvider.GetTimestamp();
+        if (caughtUp)
+        {
+            _failing.TryRemove(databaseKey, out _);
+            return;
+        }
+
+        var retry = now + (long)(CatchUpRetryDelay.TotalSeconds * _timeProvider.TimestampFrequency);
+        var failing = _failing.AddOrUpdate(
+            databaseKey,
+            static (_, state) => new FailingCatchUp(state.Now, state.Retry),
+            static (_, current, state) => current with { NextRetry = state.Retry },
+            (Now: now, Retry: retry));
+        if (failing.FirstFailure == now)
+        {
+            LogCatchUpFailing(_logger, databaseKey, _index.Peek(databaseKey).Behind.Length);
+        }
+    }
+
+    private async ValueTask<bool> CatchUpBehindAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var behind = _index.Peek(databaseKey).Behind;
+        var caughtUp = true;
+        for (var i = 0; i < behind.Length; i++)
+        {
+            var holder = _discovery.Find(behind[i]) ?? _index.GetPeer(behind[i])?.Descriptor;
+            caughtUp &= holder is not null
+                && _discovery.IsReachable(holder.Node)
+                && await CatchUpFromPeerAsync(holder, databaseKey, cancellationToken);
+        }
+
+        return caughtUp;
+    }
+
     private async ValueTask<bool> CatchUpFromPeerAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
     {
         var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.ForKey(databaseKey), cancellationToken);
         var caughtUp = answered switch
         {
             ChangeIndexPage { Rows.Count: 0 } => true,
-            ChangeIndexPage page => await CatchUpRowAsync(peer, page.Rows[0], cancellationToken),
-            PeerUnreachable unreachable => SkipUnreachable(peer, unreachable) is null,
-            PeerRejected { StatusCode: StatusCodes.Status404NotFound } => true,
-            PeerRejected { StatusCode: StatusCodes.Status503ServiceUnavailable } => (await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken)).CaughtUp,
-            PeerRejected rejected => ConfirmationRejected(peer, rejected) is null,
+            ChangeIndexPage page => await CatchUpRowAsync(peer, databaseKey, page.Rows[0], cancellationToken),
+            PeerUnreachable unreachable => NoteUnreachable(peer, unreachable) is not null,
+            PeerRejected { StatusCode: StatusCodes.Status404NotFound or StatusCodes.Status503ServiceUnavailable } => await CatchUpRowAsync(peer, databaseKey, null, cancellationToken),
+            PeerRejected rejected => NoteRejected(peer, rejected) is not null,
         };
-        if (caughtUp && answered is not PeerUnreachable)
+        if (caughtUp)
         {
             _index.RemoveBehind(databaseKey, peer.Node);
-            _verified.TryAdd(new VerifiedKey(peer.Node, databaseKey), 0);
         }
 
         return caughtUp;
     }
 
-    private async ValueTask<bool> CatchUpRowAsync(PeerDescriptor peer, ChangeIndexRow row, CancellationToken cancellationToken)
+    private async ValueTask<bool> CatchUpRowAsync(PeerDescriptor peer, string databaseKey, ChangeIndexRow? row, CancellationToken cancellationToken)
     {
-        if (InSyncWith(_index.Get(row.DatabaseKey), peer.Node, row))
+        if (row is not null && InSyncWith(_index.Get(databaseKey), peer.Node, row))
         {
             return true;
         }
 
-        if (!_engine.DatabaseExists(row.DatabaseKey)
-            && _index.Get(row.DatabaseKey) is { Cold: true }
-            && !await HydrateForCatchUpAsync(peer, row.DatabaseKey, cancellationToken))
+        if (!_engine.DatabaseExists(databaseKey)
+            && _index.Peek(databaseKey).Cold
+            && !await HydrateForCatchUpAsync(peer, databaseKey, cancellationToken))
         {
             return false;
         }
 
-        return await SyncDatabaseFromPeerAsync(peer, ToSummary(row), cancellationToken);
+        return row is not null
+            ? await SyncDatabaseFromPeerAsync(peer, ToSummary(row), cancellationToken)
+            : (await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken)).CaughtUp;
     }
 
-    private async ValueTask RetryBehindAsync(CancellationToken cancellationToken)
-    {
-        if (_index.BehindCount == 0)
-        {
-            return;
-        }
+    private readonly record struct FailingCatchUp(long FirstFailure, long NextRetry);
 
-        var keys = _index.BehindKeysAfter(Volatile.Read(ref _behindRetryAfter), BehindRetryPerTick);
-        Volatile.Write(ref _behindRetryAfter, keys.Count == BehindRetryPerTick ? keys[^1] : null);
-        var pending = new List<Task<bool>>(keys.Count);
-        for (var i = 0; i < keys.Count; i++)
-        {
-            if (_engine.DatabaseExists(keys[i]) || HeldByDepartedPeer(keys[i]))
-            {
-                pending.Add(SharedCatchUp(keys[i]));
-            }
-        }
+    [LoggerMessage(EventId = 7118, Level = LogLevel.Warning, Message = "Replication could not catch up {DatabaseKey} from {Behind} peer(s); retrying in the background, reads wait at most the catch-up bound")]
+    private static partial void LogCatchUpFailing(ILogger logger, string databaseKey, int behind);
 
-        if (pending.Count > 0)
-        {
-            await Task.WhenAll(pending).WaitAsync(cancellationToken);
-        }
-    }
-
-    private bool HeldByDepartedPeer(string databaseKey)
-    {
-        var behind = _index.BehindPeers(databaseKey);
-        for (var i = 0; i < behind.Length; i++)
-        {
-            if (_index.GetPeer(behind[i]) is { DepartedAt: not null })
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private readonly record struct VerifiedKey(string Node, string DatabaseKey);
-
-    [LoggerMessage(EventId = 7118, Level = LogLevel.Error, Message = "Replication could not catch up {DatabaseKey} from its reachable peers within {Seconds}s (local copy held: {HasLocalCopy}); a held copy is served marked behind, a missing one is refused rather than created empty")]
-    private static partial void LogCatchUpExpired(ILogger logger, string databaseKey, double seconds, bool hasLocalCopy);
+    [LoggerMessage(EventId = 7111, Level = LogLevel.Warning, Message = "Scheduled backup of {DatabaseKey} skipped: this node has not caught up on it from its peers")]
+    private static partial void LogBackupSkipped(ILogger logger, string databaseKey);
 }

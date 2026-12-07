@@ -25,7 +25,9 @@ public sealed partial class ReplicationChangeIndex
             max_hlc INTEGER NOT NULL,
             restore_epoch INTEGER NOT NULL,
             cold INTEGER NOT NULL,
-            cursors TEXT
+            held INTEGER NOT NULL,
+            cursors TEXT,
+            behind TEXT
         ) STRICT, WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_index_rows_gen ON index_rows(gen);
         CREATE TABLE IF NOT EXISTS index_peers (
@@ -36,7 +38,6 @@ public sealed partial class ReplicationChangeIndex
             mark INTEGER NOT NULL,
             departed_ms INTEGER
         ) STRICT, WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS index_behind (db_key TEXT NOT NULL, node TEXT NOT NULL, PRIMARY KEY (db_key, node)) STRICT, WITHOUT ROWID;
         """;
 
     private const string ConnectionPragmas = "PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;";
@@ -79,7 +80,7 @@ public sealed partial class ReplicationChangeIndex
         {
             await using var connection = await OpenAsync(cancellationToken);
             await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold FROM index_rows WHERE gen > @since ORDER BY gen LIMIT @limit;";
+            command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold FROM index_rows WHERE gen > @since AND held = 1 ORDER BY gen LIMIT @limit;";
             command.Parameters.AddWithValue("@since", since);
             command.Parameters.AddWithValue("@limit", limit + 1);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -143,29 +144,26 @@ public sealed partial class ReplicationChangeIndex
     private async ValueTask<bool> FlushLockedAsync()
     {
         var cancellationToken = CancellationToken.None;
-        var batch = new List<(Entry Entry, ChangeIndexRow Row, bool Removed)>();
+        var batch = new List<(Entry Entry, FlushedRow Row)>();
         while (_dirty.TryDequeue(out var entry))
         {
             Volatile.Write(ref entry.Dirty, 0);
             lock (entry.Gate)
             {
-                batch.Add((entry, entry.ToRow(includeCursors: true), entry.Removed));
+                batch.Add((entry, new FlushedRow(entry.ToRow(), entry.Held, entry.Behind, Drop(entry))));
             }
         }
 
         List<ChangeIndexPeer?> peers;
         List<string> peerNodes;
-        List<(string DatabaseKey, string Node, bool Add)> behind;
         lock (_stateLock)
         {
             peerNodes = [.. _dirtyPeers];
             peers = peerNodes.ConvertAll(node => _peers.TryGetValue(node, out var peer) ? peer : null);
-            behind = [.. _behindChanges];
             _dirtyPeers.Clear();
-            _behindChanges.Clear();
         }
 
-        if (batch.Count == 0 && peerNodes.Count == 0 && behind.Count == 0)
+        if (batch.Count == 0 && peerNodes.Count == 0)
         {
             return true;
         }
@@ -175,9 +173,10 @@ public sealed partial class ReplicationChangeIndex
         {
             await using var connection = await OpenAsync(cancellationToken);
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-            foreach (var (_, row, removed) in batch)
+            foreach (var (_, flushed) in batch)
             {
-                if (removed)
+                var row = flushed.Row;
+                if (flushed.Drop)
                 {
                     await ExecuteAsync(connection, transaction, "DELETE FROM index_rows WHERE db_key = @k;", cancellationToken, ("@k", row.DatabaseKey));
                     continue;
@@ -188,9 +187,9 @@ public sealed partial class ReplicationChangeIndex
                     connection,
                     transaction,
                     """
-                    INSERT INTO index_rows (db_key, gen, last_seq, max_hlc, restore_epoch, cold, cursors) VALUES (@k, @g, @s, @h, @e, @c, @u)
+                    INSERT INTO index_rows (db_key, gen, last_seq, max_hlc, restore_epoch, cold, held, cursors, behind) VALUES (@k, @g, @s, @h, @e, @c, @d, @u, @b)
                     ON CONFLICT(db_key) DO UPDATE SET gen = excluded.gen, last_seq = excluded.last_seq, max_hlc = excluded.max_hlc,
-                        restore_epoch = excluded.restore_epoch, cold = excluded.cold, cursors = excluded.cursors;
+                        restore_epoch = excluded.restore_epoch, cold = excluded.cold, held = excluded.held, cursors = excluded.cursors, behind = excluded.behind;
                     """,
                     cancellationToken,
                     ("@k", row.DatabaseKey),
@@ -199,7 +198,9 @@ public sealed partial class ReplicationChangeIndex
                     ("@h", row.MaxHlc),
                     ("@e", row.RestoreEpoch),
                     ("@c", row.Cold ? 1L : 0L),
-                    ("@u", row.Cursors is { } cursors ? JsonSerializer.Serialize(cursors, ServerJson.Options) : null));
+                    ("@d", flushed.Held ? 1L : 0L),
+                    ("@u", row.Cursors is { } cursors ? JsonSerializer.Serialize(cursors, ServerJson.Options) : null),
+                    ("@b", flushed.Behind.Length > 0 ? JsonSerializer.Serialize(flushed.Behind, ServerJson.Options) : null));
             }
 
             for (var i = 0; i < peerNodes.Count; i++)
@@ -224,46 +225,32 @@ public sealed partial class ReplicationChangeIndex
                 }
             }
 
-            foreach (var (databaseKey, node, add) in behind)
-            {
-                await ExecuteAsync(
-                    connection,
-                    transaction,
-                    add ? "INSERT OR IGNORE INTO index_behind (db_key, node) VALUES (@k, @n);" : "DELETE FROM index_behind WHERE db_key = @k AND node = @n;",
-                    cancellationToken,
-                    ("@k", databaseKey),
-                    ("@n", node));
-            }
-
             await ExecuteAsync(connection, transaction, "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('generation', @g);", cancellationToken, ("@g", generation.ToString(CultureInfo.InvariantCulture)));
             await transaction.CommitAsync(cancellationToken);
         }
         catch (SqliteException ex)
         {
             LogFlushFailed(_logger, ex.Message);
-            Requeue(batch, peerNodes, behind);
+            Requeue(batch, peerNodes);
             return false;
         }
 
         generation = _generation;
-        foreach (var (entry, _, removed) in batch)
+        foreach (var (entry, flushed) in batch)
         {
-            if (removed)
+            lock (entry.Gate)
             {
-                lock (entry.Gate)
+                if (flushed.Drop)
                 {
-                    if (entry.Removed)
+                    if (Drop(entry) && Volatile.Read(ref entry.Dirty) == 0)
                     {
                         _rows.TryRemove(new KeyValuePair<string, Entry>(entry.Key, entry));
                     }
+
+                    continue;
                 }
 
-                continue;
-            }
-
-            generation++;
-            lock (entry.Gate)
-            {
+                generation++;
                 entry.Generation = generation;
             }
         }
@@ -273,9 +260,11 @@ public sealed partial class ReplicationChangeIndex
         return true;
     }
 
-    private void Requeue(List<(Entry Entry, ChangeIndexRow Row, bool Removed)> batch, List<string> peerNodes, List<(string DatabaseKey, string Node, bool Add)> behind)
+    private static bool Drop(Entry entry) => entry.Removed || (!entry.Held && entry.Behind.Length == 0);
+
+    private void Requeue(List<(Entry Entry, FlushedRow Row)> batch, List<string> peerNodes)
     {
-        foreach (var (entry, _, _) in batch)
+        foreach (var (entry, _) in batch)
         {
             MarkDirty(entry);
         }
@@ -286,8 +275,6 @@ public sealed partial class ReplicationChangeIndex
             {
                 _dirtyPeers.Add(node);
             }
-
-            _behindChanges.InsertRange(0, behind);
         }
     }
 
@@ -309,7 +296,6 @@ public sealed partial class ReplicationChangeIndex
             var generation = long.TryParse(ReadMeta(connection, "generation"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
             LoadRows(connection);
             LoadPeers(connection);
-            LoadBehind(connection);
             Incarnation = incarnation;
             _generation = generation;
             _durableGeneration = generation;
@@ -320,11 +306,11 @@ public sealed partial class ReplicationChangeIndex
         {
             LogLoadFailed(_logger, _path, ex.Message);
             _rows.Clear();
+            _behindKeys.Clear();
+            _behindPerNode.Clear();
             lock (_stateLock)
             {
                 _peers.Clear();
-                _behind.Clear();
-                _behindPerNode.Clear();
             }
 
             return false;
@@ -334,7 +320,7 @@ public sealed partial class ReplicationChangeIndex
     private void LoadRows(SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold, cursors FROM index_rows;";
+        command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold, held, cursors, behind FROM index_rows;";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -345,9 +331,17 @@ public sealed partial class ReplicationChangeIndex
                 MaxHlc = reader.GetInt64(3),
                 RestoreEpoch = reader.GetInt64(4),
                 Cold = reader.GetInt64(5) != 0,
-                Cursors = reader.IsDBNull(6) ? null : JsonSerializer.Deserialize<Dictionary<string, long>>(reader.GetString(6), ServerJson.Options),
+                Held = reader.GetInt64(6) != 0,
+                Cursors = reader.IsDBNull(7) ? null : JsonSerializer.Deserialize<Dictionary<string, long>>(reader.GetString(7), ServerJson.Options),
             };
             _rows[entry.Key] = entry;
+            if (!reader.IsDBNull(8) && JsonSerializer.Deserialize<string[]>(reader.GetString(8), ServerJson.Options) is { Length: > 0 } behind)
+            {
+                lock (entry.Gate)
+                {
+                    SetBehindLocked(entry, behind);
+                }
+            }
         }
     }
 
@@ -363,32 +357,6 @@ public sealed partial class ReplicationChangeIndex
                 var departed = reader.IsDBNull(5) ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(5));
                 _peers[reader.GetString(0)] = new ChangeIndexPeer(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt64(4), departed);
             }
-        }
-    }
-
-    private void LoadBehind(SqliteConnection connection)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT db_key, node FROM index_behind;";
-        using var reader = command.ExecuteReader();
-        lock (_stateLock)
-        {
-            while (reader.Read())
-            {
-                var databaseKey = reader.GetString(0);
-                if (!_behind.TryGetValue(databaseKey, out var nodes))
-                {
-                    nodes = new HashSet<string>(StringComparer.Ordinal);
-                    _behind[databaseKey] = nodes;
-                }
-
-                if (nodes.Add(reader.GetString(1)))
-                {
-                    CountBehindLocked(reader.GetString(1), 1);
-                }
-            }
-
-            Volatile.Write(ref _behindCount, _behind.Count);
         }
     }
 
@@ -508,6 +476,8 @@ public sealed partial class ReplicationChangeIndex
         command.Parameters.AddWithValue("@k", key);
         return command.ExecuteScalar() as string;
     }
+
+    private readonly record struct FlushedRow(ChangeIndexRow Row, bool Held, string[] Behind, bool Drop);
 
     [LoggerMessage(EventId = 7135, Level = LogLevel.Warning, Message = "Replication change index at {Path} could not be loaded and is rebuilt: {Detail}")]
     private static partial void LogLoadFailed(ILogger logger, string path, string detail);

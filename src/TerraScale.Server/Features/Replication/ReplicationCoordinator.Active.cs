@@ -173,28 +173,6 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    private async ValueTask RunCatchUpAsync(CancellationToken cancellationToken)
-    {
-        var keys = _active.DrainCatchUp();
-        if (keys.Count == 0)
-        {
-            return;
-        }
-
-        var peers = _discovery.GetPeers();
-        for (var k = 0; k < keys.Count; k++)
-        {
-            for (var p = 0; p < peers.Count; p++)
-            {
-                if (_discovery.IsReachable(peers[p].Node)
-                    && (await PullDatabaseAsync(peers[p], keys[k], highWaterHint: -1, cancellationToken)).CaughtUp)
-                {
-                    _index.RemoveBehind(keys[k], peers[p].Node);
-                }
-            }
-        }
-    }
-
     private async ValueTask<bool> SyncDatabaseFromPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary remote, CancellationToken cancellationToken)
     {
         var databaseKey = remote.DatabaseKey;
@@ -230,7 +208,7 @@ public sealed partial class ReplicationCoordinator
         }
         else if (current.LocallyCold)
         {
-            DeferColdCatchUp(peer.Node, remote);
+            NoteRemoteRow(peer.Node, ToRow(remote));
             return true;
         }
 
@@ -241,15 +219,6 @@ public sealed partial class ReplicationCoordinator
         }
 
         return pulled.CaughtUp;
-    }
-
-    private void DeferColdCatchUp(string peerNode, DatabaseReplicationSummary remote)
-    {
-        var theirs = new ChangeIndexRow(remote.DatabaseKey, 0, remote.LastSeq, remote.MaxHlc, remote.RestoreEpoch, Cold: false);
-        if (IsTenantKey(remote.DatabaseKey) && !InSyncWith(_index.Get(remote.DatabaseKey), peerNode, theirs) && _index.AddBehind(remote.DatabaseKey, peerNode))
-        {
-            ArmGate();
-        }
     }
 
     private async ValueTask<bool> HydrateForCatchUpAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)

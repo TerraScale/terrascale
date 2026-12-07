@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Replication;
@@ -18,17 +19,17 @@ public sealed record ChangeIndexPeer(string Node, string Region, string Url, str
     public PeerDescriptor Descriptor => new(Node, Region, Url);
 }
 
+public readonly record struct ChangeIndexView(bool Held, bool Cold, string[] Behind);
+
 public sealed partial class ReplicationChangeIndex : IDisposable
 {
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Entry> _rows = new(StringComparer.Ordinal);
-    private readonly System.Collections.Concurrent.ConcurrentQueue<Entry> _dirty = new();
+    private readonly ConcurrentDictionary<string, Entry> _rows = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<Entry> _dirty = new();
+    private readonly ConcurrentDictionary<string, byte> _behindKeys = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _behindPerNode = new(StringComparer.Ordinal);
     private readonly Lock _stateLock = new();
     private readonly Dictionary<string, ChangeIndexPeer> _peers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dirtyPeers = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, HashSet<string>> _behind = new(StringComparer.Ordinal);
-    private readonly List<(string DatabaseKey, string Node, bool Add)> _behindChanges = [];
-    private readonly Dictionary<string, int> _behindPerNode = new(StringComparer.Ordinal);
-    private int _behindCount;
     private int _ready;
     private int _closed;
 
@@ -42,9 +43,16 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
     public ChangeIndexMark Mark => new(Incarnation, DurableGeneration, Ready);
 
-    public int BehindCount => Volatile.Read(ref _behindCount);
+    public int BehindCount => _behindKeys.Count;
+
+    public ICollection<string> BehindKeys => _behindKeys.Keys;
 
     public void MarkReady() => Volatile.Write(ref _ready, 1);
+
+    public ChangeIndexView Peek(string databaseKey) =>
+        _rows.TryGetValue(databaseKey, out var entry)
+            ? new ChangeIndexView(entry.Held, entry.Cold, Volatile.Read(ref entry.Behind))
+            : new ChangeIndexView(false, false, []);
 
     public void NoteChange(string databaseKey, long seq, long hlc)
     {
@@ -54,44 +62,38 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             entry.LastSeq = Math.Max(entry.LastSeq, seq);
             entry.MaxHlc = Math.Max(entry.MaxHlc, hlc);
             entry.Cold = false;
+            entry.Held = true;
             entry.Removed = false;
         }
 
         MarkDirty(entry);
     }
 
-    public void NoteSummary(DatabaseReplicationSummary summary, bool cold)
+    public void NoteState(string databaseKey, long lastSeq, long maxHlc, long restoreEpoch, IReadOnlyList<PeerCursor>? cursors, bool cold)
     {
-        var entry = _rows.GetOrAdd(summary.DatabaseKey, static key => new Entry(key));
-        var changed = false;
+        var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
         lock (entry.Gate)
         {
-            changed = entry.Removed
-                || entry.LastSeq != summary.LastSeq
-                || entry.MaxHlc != summary.MaxHlc
-                || entry.RestoreEpoch != summary.RestoreEpoch
-                || entry.Cold != cold;
-            entry.LastSeq = summary.LastSeq;
-            entry.MaxHlc = summary.MaxHlc;
-            entry.RestoreEpoch = summary.RestoreEpoch;
-            entry.Cold = cold;
-            entry.Removed = false;
-            if (summary.PeerCursors.Count > 0)
+            var sameCursors = SameCursors(entry.Cursors, cursors);
+            if (entry.Held && !entry.Removed && entry.LastSeq == lastSeq && entry.MaxHlc == maxHlc
+                && entry.RestoreEpoch == restoreEpoch && entry.Cold == cold && sameCursors)
             {
-                entry.Cursors ??= new Dictionary<string, long>(StringComparer.Ordinal);
-                for (var i = 0; i < summary.PeerCursors.Count; i++)
-                {
-                    var cursor = summary.PeerCursors[i];
-                    changed |= !entry.Cursors.TryGetValue(cursor.PeerNode, out var known) || known != cursor.LastSeq;
-                    entry.Cursors[cursor.PeerNode] = cursor.LastSeq;
-                }
+                return;
+            }
+
+            entry.LastSeq = lastSeq;
+            entry.MaxHlc = maxHlc;
+            entry.RestoreEpoch = restoreEpoch;
+            entry.Cold = cold;
+            entry.Held = true;
+            entry.Removed = false;
+            if (!sameCursors)
+            {
+                entry.Cursors = ToCursors(cursors);
             }
         }
 
-        if (changed)
-        {
-            MarkDirty(entry);
-        }
+        MarkDirty(entry);
     }
 
     public void NoteCursor(string databaseKey, string node, long seq)
@@ -103,12 +105,12 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
         lock (entry.Gate)
         {
-            entry.Cursors ??= new Dictionary<string, long>(StringComparer.Ordinal);
-            if (entry.Cursors.TryGetValue(node, out var known) && known == seq)
+            if (!entry.Held || entry.Removed || (entry.Cursors is { } known && known.TryGetValue(node, out var current) && current == seq))
             {
                 return;
             }
 
+            entry.Cursors ??= new Dictionary<string, long>(StringComparer.Ordinal);
             entry.Cursors[node] = seq;
         }
 
@@ -123,6 +125,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             entry.RestoreEpoch = restoreEpoch;
             entry.LastSeq = lastSeq;
             entry.Cold = false;
+            entry.Held = true;
             entry.Removed = false;
             entry.Cursors = null;
         }
@@ -139,32 +142,12 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
         lock (entry.Gate)
         {
-            if (entry.Cold == cold || entry.Removed)
+            if (entry.Cold == cold || !entry.Held || entry.Removed)
             {
                 return;
             }
 
             entry.Cold = cold;
-        }
-
-        MarkDirty(entry);
-    }
-
-    public void NoteColdState(string databaseKey, long lastSeq, long maxHlc, long restoreEpoch)
-    {
-        var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
-        lock (entry.Gate)
-        {
-            if (!entry.Removed && entry.Cold && entry.LastSeq == lastSeq && entry.RestoreEpoch == restoreEpoch)
-            {
-                return;
-            }
-
-            entry.LastSeq = lastSeq;
-            entry.MaxHlc = Math.Max(entry.MaxHlc, maxHlc);
-            entry.RestoreEpoch = restoreEpoch;
-            entry.Cold = true;
-            entry.Removed = false;
         }
 
         MarkDirty(entry);
@@ -179,11 +162,39 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
         lock (entry.Gate)
         {
+            entry.LastSeq = 0;
+            entry.MaxHlc = 0;
+            entry.RestoreEpoch = 0;
+            entry.Cold = false;
+            entry.Held = false;
+            entry.Cursors = null;
             entry.Removed = true;
+            SetBehindLocked(entry, []);
         }
 
         MarkDirty(entry);
-        ClearBehind(databaseKey);
+    }
+
+    public int RemoveUnheld(HashSet<string> held, long atOrBelowGeneration, Func<string, bool> stillExists)
+    {
+        var removed = 0;
+        foreach (var (databaseKey, entry) in _rows)
+        {
+            bool stale;
+            lock (entry.Gate)
+            {
+                stale = entry.Held && !entry.Removed && entry.Generation > 0 && entry.Generation <= atOrBelowGeneration
+                    && Volatile.Read(ref entry.Dirty) == 0 && !held.Contains(databaseKey);
+            }
+
+            if (stale && !stillExists(databaseKey))
+            {
+                Remove(databaseKey);
+                removed++;
+            }
+        }
+
+        return removed;
     }
 
     public ChangeIndexRow? Get(string databaseKey)
@@ -195,20 +206,51 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
         lock (entry.Gate)
         {
-            return entry.Removed ? null : entry.ToRow(includeCursors: true);
+            return entry.Held && !entry.Removed ? entry.ToRow() : null;
         }
     }
 
-    public IReadOnlyList<string> Keys()
+    public bool AddBehind(string databaseKey, string node)
     {
-        var keys = new List<string>(_rows.Count);
-        foreach (var pair in _rows)
+        var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
+        lock (entry.Gate)
         {
-            keys.Add(pair.Key);
+            var behind = entry.Behind;
+            if (Array.IndexOf(behind, node) >= 0)
+            {
+                return false;
+            }
+
+            entry.Removed = false;
+            SetBehindLocked(entry, [.. behind, node]);
         }
 
-        return keys;
+        MarkDirty(entry);
+        return true;
     }
+
+    public void RemoveBehind(string databaseKey, string node)
+    {
+        if (!_rows.TryGetValue(databaseKey, out var entry) || Array.IndexOf(Volatile.Read(ref entry.Behind), node) < 0)
+        {
+            return;
+        }
+
+        lock (entry.Gate)
+        {
+            var behind = entry.Behind;
+            if (Array.IndexOf(behind, node) < 0)
+            {
+                return;
+            }
+
+            SetBehindLocked(entry, Array.FindAll(behind, other => !string.Equals(other, node, StringComparison.Ordinal)));
+        }
+
+        MarkDirty(entry);
+    }
+
+    public int BehindCountFor(string node) => _behindPerNode.TryGetValue(node, out var count) ? count : 0;
 
     public ChangeIndexPeer? GetPeer(string node)
     {
@@ -257,6 +299,18 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         }
     }
 
+    public void ResetPeerMarks()
+    {
+        lock (_stateLock)
+        {
+            foreach (var node in _peers.Keys.ToArray())
+            {
+                _peers[node] = _peers[node] with { Mark = 0 };
+                _dirtyPeers.Add(node);
+            }
+        }
+    }
+
     public void DepartPeer(string node, DateTimeOffset at)
     {
         lock (_stateLock)
@@ -277,145 +331,77 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             {
                 _dirtyPeers.Add(node);
             }
+        }
 
-            foreach (var (databaseKey, nodes) in _behind)
-            {
-                if (nodes.Remove(node))
-                {
-                    _behindChanges.Add((databaseKey, node, false));
-                }
-            }
-
-            _behindPerNode.Remove(node);
-            PruneBehindLocked();
+        foreach (var databaseKey in _behindKeys.Keys)
+        {
+            RemoveBehind(databaseKey, node);
         }
     }
 
-    public bool AddBehind(string databaseKey, string node)
+    private void SetBehindLocked(Entry entry, string[] next)
     {
-        lock (_stateLock)
+        var previous = entry.Behind;
+        for (var i = 0; i < previous.Length; i++)
         {
-            if (!_behind.TryGetValue(databaseKey, out var nodes))
+            if (Array.IndexOf(next, previous[i]) < 0)
             {
-                nodes = new HashSet<string>(StringComparer.Ordinal);
-                _behind[databaseKey] = nodes;
-            }
-
-            if (!nodes.Add(node))
-            {
-                return false;
-            }
-
-            _behindChanges.Add((databaseKey, node, true));
-            CountBehindLocked(node, 1);
-            Volatile.Write(ref _behindCount, _behind.Count);
-            return true;
-        }
-    }
-
-    public void RemoveBehind(string databaseKey, string node)
-    {
-        lock (_stateLock)
-        {
-            if (_behind.TryGetValue(databaseKey, out var nodes) && nodes.Remove(node))
-            {
-                _behindChanges.Add((databaseKey, node, false));
-                CountBehindLocked(node, -1);
-                PruneBehindLocked();
+                _behindPerNode.AddOrUpdate(previous[i], 0, static (_, count) => Math.Max(0, count - 1));
             }
         }
-    }
 
-    public string[] BehindPeers(string databaseKey)
-    {
-        lock (_stateLock)
+        for (var i = 0; i < next.Length; i++)
         {
-            return _behind.TryGetValue(databaseKey, out var nodes) ? [.. nodes] : [];
-        }
-    }
-
-    public int BehindCountFor(string node)
-    {
-        lock (_stateLock)
-        {
-            return _behindPerNode.GetValueOrDefault(node);
-        }
-    }
-
-    public List<string> BehindKeysAfter(string? after, int limit)
-    {
-        lock (_stateLock)
-        {
-            var keys = new List<string>(Math.Min(limit, _behind.Count));
-            foreach (var key in _behind.Keys)
+            if (Array.IndexOf(previous, next[i]) < 0)
             {
-                if (after is null || string.CompareOrdinal(key, after) > 0)
-                {
-                    keys.Add(key);
-                }
-            }
-
-            keys.Sort(StringComparer.Ordinal);
-            if (keys.Count > limit)
-            {
-                keys.RemoveRange(limit, keys.Count - limit);
-            }
-
-            return keys;
-        }
-    }
-
-    private void ClearBehind(string databaseKey)
-    {
-        lock (_stateLock)
-        {
-            if (_behind.TryGetValue(databaseKey, out var nodes))
-            {
-                foreach (var node in nodes)
-                {
-                    _behindChanges.Add((databaseKey, node, false));
-                    CountBehindLocked(node, -1);
-                }
-
-                nodes.Clear();
-                PruneBehindLocked();
+                _behindPerNode.AddOrUpdate(next[i], 1, static (_, count) => count + 1);
             }
         }
-    }
 
-    private void CountBehindLocked(string node, int delta)
-    {
-        var count = _behindPerNode.GetValueOrDefault(node) + delta;
-        if (count > 0)
+        Volatile.Write(ref entry.Behind, next);
+        if (next.Length > 0)
         {
-            _behindPerNode[node] = count;
+            _behindKeys.TryAdd(entry.Key, 0);
         }
         else
         {
-            _behindPerNode.Remove(node);
+            _behindKeys.TryRemove(entry.Key, out _);
         }
     }
 
-    private void PruneBehindLocked()
+    private static bool SameCursors(Dictionary<string, long>? current, IReadOnlyList<PeerCursor>? next)
     {
-        List<string>? empty = null;
-        foreach (var (databaseKey, nodes) in _behind)
+        var count = next?.Count ?? 0;
+        if ((current?.Count ?? 0) != count)
         {
-            if (nodes.Count == 0)
+            return false;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            if (!current!.TryGetValue(next![i].PeerNode, out var seq) || seq != next[i].LastSeq)
             {
-                (empty ??= []).Add(databaseKey);
+                return false;
             }
         }
 
-        if (empty is not null)
+        return true;
+    }
+
+    private static Dictionary<string, long>? ToCursors(IReadOnlyList<PeerCursor>? cursors)
+    {
+        if (cursors is not { Count: > 0 })
         {
-            for (var i = 0; i < empty.Count; i++)
-            {
-                _behind.Remove(empty[i]);
-            }
+            return null;
         }
 
-        Volatile.Write(ref _behindCount, _behind.Count);
+        var map = new Dictionary<string, long>(cursors.Count, StringComparer.Ordinal);
+        for (var i = 0; i < cursors.Count; i++)
+        {
+            map[cursors[i].PeerNode] = cursors[i].LastSeq;
+        }
+
+        return map;
     }
 
     private void MarkDirty(Entry entry)
@@ -440,13 +426,15 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         public long RestoreEpoch;
         public long Generation;
         public bool Cold;
+        public bool Held;
         public bool Removed;
         public Dictionary<string, long>? Cursors;
+        public string[] Behind = [];
         public int Dirty;
 
-        public ChangeIndexRow ToRow(bool includeCursors) => new(Key, Generation, LastSeq, MaxHlc, RestoreEpoch, Cold)
+        public ChangeIndexRow ToRow() => new(Key, Generation, LastSeq, MaxHlc, RestoreEpoch, Cold)
         {
-            Cursors = includeCursors && Cursors is { Count: > 0 } cursors ? new Dictionary<string, long>(cursors, StringComparer.Ordinal) : null,
+            Cursors = Cursors is { Count: > 0 } cursors ? new Dictionary<string, long>(cursors, StringComparer.Ordinal) : null,
         };
     }
 }

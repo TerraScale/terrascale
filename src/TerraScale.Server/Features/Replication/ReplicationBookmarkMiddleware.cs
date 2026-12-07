@@ -55,10 +55,7 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        if (coordinator.GateArmed
-            && targetDatabase is { } gated
-            && await MayTriggerFirstAccessAsync(context, shortDatabase, context.RequestAborted)
-            && await RefusedByReadGateAsync(context, gated, context.RequestAborted))
+        if (targetDatabase is { } gated && await RefusedByReadGateAsync(context, gated, shortDatabase, context.RequestAborted))
         {
             return;
         }
@@ -83,17 +80,30 @@ public sealed class ReplicationBookmarkMiddleware(
         shortDatabase is not null
         || (CarriesCredentials(context.Request) && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken));
 
-    private async ValueTask<bool> RefusedByReadGateAsync(HttpContext context, string databaseKey, CancellationToken cancellationToken)
-    {
-        var gate = await coordinator.PassReadGateAsync(databaseKey, cancellationToken);
-        return gate switch
+    private ValueTask<bool> RefusedByReadGateAsync(HttpContext context, string databaseKey, string? shortDatabase, CancellationToken cancellationToken) =>
+        coordinator.CheckReadGate(databaseKey) switch
         {
-            GateOpen => false,
-            GateStale => MarkBehind(context),
-            GateCatchingUp => await RefuseAsync(context, CatchingUpCode, "This node is still catching up on this database from its peers; retry shortly.", retryAfter: true),
-            GateUnavailable => await RefuseAsync(context, UnavailableCode, "This node holds no copy of this database and could not fetch one from its peers; use another region.", retryAfter: false),
+            GateOpen => ValueTask.FromResult(false),
+            GateCatchingUp => CatchUpIfAuthorizedAsync(context, databaseKey, shortDatabase, cancellationToken),
+            GateStale => ValueTask.FromResult(MarkBehind(context)),
+            GateUnavailable => RefuseIfAuthorizedAsync(context, new GateUnavailable(databaseKey), shortDatabase, cancellationToken),
         };
-    }
+
+    private async ValueTask<bool> CatchUpIfAuthorizedAsync(HttpContext context, string databaseKey, string? shortDatabase, CancellationToken cancellationToken) =>
+        await MayTriggerFirstAccessAsync(context, shortDatabase, cancellationToken)
+        && await ApplyGateAsync(context, await coordinator.PassReadGateAsync(databaseKey, cancellationToken));
+
+    private async ValueTask<bool> RefuseIfAuthorizedAsync(HttpContext context, ReadGateOutcome gate, string? shortDatabase, CancellationToken cancellationToken) =>
+        await MayTriggerFirstAccessAsync(context, shortDatabase, cancellationToken) && await ApplyGateAsync(context, gate);
+
+    private static ValueTask<bool> ApplyGateAsync(HttpContext context, ReadGateOutcome gate) =>
+        gate switch
+        {
+            GateOpen => ValueTask.FromResult(false),
+            GateStale => ValueTask.FromResult(MarkBehind(context)),
+            GateCatchingUp => RefuseAsync(context, CatchingUpCode, "This node is still catching up on this database from its peers; retry shortly."),
+            GateUnavailable => RefuseAsync(context, UnavailableCode, "This node holds no copy of this database yet and has not heard from every peer whether one exists; retry shortly."),
+        };
 
     private static bool MarkBehind(HttpContext context)
     {
@@ -101,13 +111,9 @@ public sealed class ReplicationBookmarkMiddleware(
         return false;
     }
 
-    private static async ValueTask<bool> RefuseAsync(HttpContext context, string code, string message, bool retryAfter)
+    private static async ValueTask<bool> RefuseAsync(HttpContext context, string code, string message)
     {
-        if (retryAfter)
-        {
-            context.Response.Headers.RetryAfter = "1";
-        }
-
+        context.Response.Headers.RetryAfter = "1";
         await RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, code, message).ExecuteAsync(context);
         return true;
     }

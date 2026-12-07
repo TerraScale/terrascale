@@ -5,21 +5,20 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public readonly record struct RowInSync(string DatabaseKey);
-
-public readonly record struct RowDeferred(string DatabaseKey);
-
-public readonly record struct RowFailed(string DatabaseKey, string Reason);
-
-public readonly union RowSyncOutcome(RowInSync, RowDeferred, RowFailed);
-
 public readonly record struct ColdDatabaseState(string DatabaseKey, long LastSeq, long MaxHlc, long RestoreEpoch);
 
 public readonly union ColdListOutcome(IReadOnlyList<ColdDatabaseState>, StorageFailure);
 
 public sealed record PeerWalkView(string Node, string Region, bool Reachable, bool Supported, bool Complete, long Mark, int Behind, DateTimeOffset? DepartedAt);
 
-public sealed record ConvergenceSummary(bool InitialSyncComplete, bool IndexReady, bool GateArmed, int BehindDatabases, IReadOnlyList<PeerWalkView> Walks);
+public sealed record ConvergenceSummary(
+    bool InitialSyncComplete,
+    bool IndexReady,
+    bool WalksKnown,
+    int BehindDatabases,
+    int FailingDatabases,
+    long BackupsSkipped,
+    IReadOnlyList<PeerWalkView> Walks);
 
 public sealed partial class ReplicationCoordinator
 {
@@ -39,6 +38,8 @@ public sealed partial class ReplicationCoordinator
     private int _systemFresh = -1;
     private int _initialSyncComplete;
     private int _recoveryStarted;
+    private readonly Lock _walksKnownLock = new();
+    private int _walksKnown;
 
     public bool InitialSyncComplete
     {
@@ -49,24 +50,41 @@ public sealed partial class ReplicationCoordinator
                 return true;
             }
 
-            var peers = _discovery.GetPeers();
-            if (peers.Count > 0)
+            if (!_index.Ready)
             {
-                lock (_settleLock)
-                {
-                    for (var i = 0; i < peers.Count; i++)
-                    {
-                        if (!_systemSettled.Contains(peers[i].Node))
-                        {
-                            return false;
-                        }
-                    }
+                return false;
+            }
 
-                    if (_systemFresh != 0 && !_systemPulled)
+            var peers = _discovery.GetPeers();
+            bool fresh;
+            lock (_settleLock)
+            {
+                for (var i = 0; i < peers.Count; i++)
+                {
+                    if (!_systemSettled.Contains(peers[i].Node))
                     {
                         return false;
                     }
                 }
+
+                fresh = _systemFresh != 0;
+                if (peers.Count > 0 && fresh && !_systemPulled)
+                {
+                    return false;
+                }
+            }
+
+            for (var i = 0; i < peers.Count; i++)
+            {
+                if (_discovery.IsReachable(peers[i].Node) && Walk(peers[i].Node).Supported && !WalkComplete(peers[i].Node))
+                {
+                    return false;
+                }
+            }
+
+            if (fresh && PendingBehindCount() > 0)
+            {
+                return false;
             }
 
             Volatile.Write(ref _initialSyncComplete, 1);
@@ -84,22 +102,63 @@ public sealed partial class ReplicationCoordinator
         for (var i = 0; i < known.Count; i++)
         {
             var peer = known[i];
-            var walk = Walk(peer.Node);
             walks.Add(new PeerWalkView(
                 peer.Node,
                 peer.Region,
                 _discovery.IsReachable(peer.Node),
-                walk.Supported,
-                walk.Complete,
+                Walk(peer.Node).Supported,
+                WalkComplete(peer.Node),
                 peer.Mark,
                 _index.BehindCountFor(peer.Node),
                 peer.DepartedAt));
         }
 
-        return new ConvergenceSummary(InitialSyncComplete, _index.Ready, GateArmed, _index.BehindCount, walks);
+        return new ConvergenceSummary(
+            InitialSyncComplete,
+            _index.Ready,
+            Volatile.Read(ref _walksKnown) == 1,
+            _index.BehindCount,
+            _failing.Count,
+            Interlocked.Read(ref _backupsSkipped),
+            walks);
     }
 
     private PeerWalk Walk(string node) => _walks.GetOrAdd(node, static _ => new PeerWalk());
+
+    private bool WalkComplete(string node) =>
+        Walk(node).Advertised is { Ready: true } advertised
+        && _index.GetPeer(node) is { } known
+        && string.Equals(known.Incarnation, advertised.Incarnation, StringComparison.Ordinal)
+        && known.Mark >= advertised.Generation;
+
+    private void RecomputeWalksKnown()
+    {
+        lock (_walksKnownLock)
+        {
+            var known = _index.Ready;
+            var peers = _discovery.GetPeers();
+            for (var i = 0; i < peers.Count && known; i++)
+            {
+                known = _discovery.IsReachable(peers[i].Node) && Walk(peers[i].Node).Supported && WalkComplete(peers[i].Node);
+            }
+
+            Volatile.Write(ref _walksKnown, known ? 1 : 0);
+        }
+    }
+
+    private int PendingBehindCount()
+    {
+        var pending = 0;
+        foreach (var databaseKey in _index.BehindKeys)
+        {
+            if (!_failing.ContainsKey(databaseKey))
+            {
+                pending++;
+            }
+        }
+
+        return pending;
+    }
 
     private void SettleSystem(string node, bool pulled)
     {
@@ -146,7 +205,6 @@ public sealed partial class ReplicationCoordinator
             if (known.DepartedAt is not { } departedAt)
             {
                 _index.DepartPeer(known.Node, now);
-                Walk(known.Node).Complete = false;
                 LogPeerDeparting(_logger, known.Node);
                 targets.Add(known.Descriptor);
             }
@@ -169,6 +227,7 @@ public sealed partial class ReplicationCoordinator
     {
         var walk = Walk(peer.Node);
         walk.Supported = remote is not null;
+        walk.Advertised = remote;
         if (remote is null || !_index.Ready || _index.GetPeer(peer.Node) is not { } known)
         {
             return;
@@ -176,13 +235,7 @@ public sealed partial class ReplicationCoordinator
 
         var incarnation = known.Incarnation;
         var since = known.Mark;
-        if (string.Equals(incarnation, remote.Incarnation, StringComparison.Ordinal) && since >= remote.Generation)
-        {
-            CompleteWalk(peer.Node, walk, remote.Ready);
-            return;
-        }
-
-        for (var pages = 0; pages < MaxPagesPerTick; pages++)
+        for (var pages = 0; pages < MaxPagesPerTick && !WalkComplete(peer.Node); pages++)
         {
             var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.Page(since, MaxIndexPage), cancellationToken);
             var page = answered switch
@@ -194,6 +247,7 @@ public sealed partial class ReplicationCoordinator
             };
             if (page is null)
             {
+                walk.Advertised = null;
                 return;
             }
 
@@ -210,82 +264,48 @@ public sealed partial class ReplicationCoordinator
 
             for (var i = 0; i < page.Rows.Count; i++)
             {
-                var outcome = await ReconcileRowAsync(peer, page.Rows[i], cancellationToken);
-                if (outcome is RowFailed failed)
-                {
-                    _index.AddBehind(failed.DatabaseKey, peer.Node);
-                    ArmGate();
-                    LogRowFailed(_logger, failed.DatabaseKey, peer.Node, failed.Reason);
-                }
+                NoteRemoteRow(peer.Node, page.Rows[i]);
             }
 
-            if (page.Rows.Count > 0)
-            {
-                since = page.Rows[^1].Generation;
-            }
-
+            since = page.More ? page.Rows[^1].Generation : Math.Max(page.Rows.Count > 0 ? page.Rows[^1].Generation : since, page.Generation);
             _index.SetPeerMark(peer.Node, incarnation, since);
             if (!page.More)
             {
-                CompleteWalk(peer.Node, walk, remote.Ready);
-                return;
+                break;
             }
+        }
+
+        if (WalkComplete(peer.Node) && _index.GetPeer(peer.Node) is { DepartedAt: not null } && _index.BehindCountFor(peer.Node) == 0)
+        {
+            _index.ForgetPeer(peer.Node);
+            _walks.TryRemove(peer.Node, out _);
+            LogDepartedDrained(_logger, peer.Node);
         }
     }
 
-    private void CompleteWalk(string node, PeerWalk walk, bool remoteReady)
+    private void NoteRemoteRow(string node, ChangeIndexRow theirs)
     {
-        if (!remoteReady)
+        if (!IsTenantKey(theirs.DatabaseKey))
         {
             return;
         }
 
-        if (_index.GetPeer(node) is { DepartedAt: not null } && _index.BehindCountFor(node) == 0)
+        if (InSyncWith(_index.Get(theirs.DatabaseKey), node, theirs))
         {
-            _index.ForgetPeer(node);
-            _walks.TryRemove(node, out _);
-            LogDepartedDrained(_logger, node);
-            return;
+            _index.RemoveBehind(theirs.DatabaseKey, node);
         }
-
-        if (walk.Complete)
+        else
         {
-            return;
+            _index.AddBehind(theirs.DatabaseKey, node);
         }
-
-        walk.Complete = true;
-        foreach (var verified in _verified.Keys)
-        {
-            if (string.Equals(verified.Node, node, StringComparison.Ordinal))
-            {
-                _verified.TryRemove(verified, out _);
-            }
-        }
-    }
-
-    private async ValueTask<RowSyncOutcome> ReconcileRowAsync(PeerDescriptor peer, ChangeIndexRow row, CancellationToken cancellationToken)
-    {
-        var databaseKey = row.DatabaseKey;
-        if (!IsTenantKey(databaseKey) || InSyncWith(_index.Get(databaseKey), peer.Node, row))
-        {
-            return new RowInSync(databaseKey);
-        }
-
-        if (_engine.DatabaseExists(databaseKey) || (!row.Cold && _index.Get(databaseKey) is null))
-        {
-            return await SyncDatabaseFromPeerAsync(peer, ToSummary(row), cancellationToken)
-                ? new RowInSync(databaseKey)
-                : new RowFailed(databaseKey, $"Catching up {databaseKey} from {peer.Node} did not complete.");
-        }
-
-        _index.AddBehind(databaseKey, peer.Node);
-        ArmGate();
-        return new RowDeferred(databaseKey);
     }
 
     private static bool InSyncWith(ChangeIndexRow? mine, string node, ChangeIndexRow theirs) =>
         (theirs.LastSeq <= 0 && theirs.RestoreEpoch <= (mine?.RestoreEpoch ?? 0))
         || (mine is not null && mine.RestoreEpoch == theirs.RestoreEpoch && mine.CursorFor(node) >= theirs.LastSeq);
+
+    private static ChangeIndexRow ToRow(DatabaseReplicationSummary summary) =>
+        new(summary.DatabaseKey, 0, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, Cold: false);
 
     private static DatabaseReplicationSummary ToSummary(ChangeIndexRow row) =>
         new(row.DatabaseKey, row.LastSeq, row.MaxHlc, []) { RestoreEpoch = row.RestoreEpoch };
@@ -319,48 +339,45 @@ public sealed partial class ReplicationCoordinator
         await Task.Yield();
         if (_index.NeedsRecovery)
         {
+            var startedAt = _index.DurableGeneration;
+            _index.ResetPeerMarks();
             var held = new HashSet<string>(StringComparer.Ordinal);
             var unreadable = 0;
             foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
             {
-                if (!IsTenantKey(databaseKey) || !held.Add(databaseKey))
+                if (IsTenantKey(databaseKey) && held.Add(databaseKey))
                 {
-                    continue;
-                }
-
-                var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-                switch (summary)
-                {
-                    case DatabaseReplicationSummary found:
-                        _index.NoteSummary(found, cold: false);
-                        break;
-                    case StorageFailure failure:
-                        unreadable++;
-                        LogRecoveryReadFailed(_logger, databaseKey, failure.Detail);
-                        break;
+                    var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+                    unreadable += summary switch
+                    {
+                        DatabaseReplicationSummary found => NoteHeld(found),
+                        StorageFailure failure => NoteUnreadable(databaseKey, failure),
+                    };
                 }
             }
 
             var hot = held.Count;
-            var listedCold = await ListColdAsync(held, cancellationToken);
-            var removed = 0;
-            if (listedCold)
-            {
-                foreach (var databaseKey in _index.Keys())
-                {
-                    if (!held.Contains(databaseKey))
-                    {
-                        _index.Remove(databaseKey);
-                        removed++;
-                    }
-                }
-            }
-
+            var removed = await ListColdAsync(held, cancellationToken)
+                ? _index.RemoveUnheld(held, startedAt, _engine.DatabaseExists)
+                : 0;
             await _index.FlushAsync(cancellationToken);
             LogIndexRecovered(_logger, hot, held.Count - hot, removed, unreadable);
         }
 
         _index.MarkReady();
+        RecomputeWalksKnown();
+    }
+
+    private int NoteHeld(DatabaseReplicationSummary summary)
+    {
+        _index.NoteState(summary.DatabaseKey, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, summary.PeerCursors, cold: false);
+        return 0;
+    }
+
+    private int NoteUnreadable(string databaseKey, StorageFailure failure)
+    {
+        LogRecoveryReadFailed(_logger, databaseKey, failure.Detail);
+        return 1;
     }
 
     private async ValueTask<bool> ListColdAsync(HashSet<string> held, CancellationToken cancellationToken)
@@ -388,7 +405,7 @@ public sealed partial class ReplicationCoordinator
             {
                 if (IsTenantKey(page[i].DatabaseKey) && held.Add(page[i].DatabaseKey))
                 {
-                    _index.NoteColdState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch);
+                    _index.NoteState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch, null, cold: true);
                 }
             }
 
@@ -427,19 +444,19 @@ public sealed partial class ReplicationCoordinator
 
     private sealed class PeerWalk
     {
-        private int _complete;
         private int _supported = 1;
-
-        public bool Complete
-        {
-            get => Volatile.Read(ref _complete) == 1;
-            set => Volatile.Write(ref _complete, value ? 1 : 0);
-        }
+        private ChangeIndexMark? _advertised;
 
         public bool Supported
         {
             get => Volatile.Read(ref _supported) == 1;
             set => Volatile.Write(ref _supported, value ? 1 : 0);
+        }
+
+        public ChangeIndexMark? Advertised
+        {
+            get => Volatile.Read(ref _advertised);
+            set => Volatile.Write(ref _advertised, value);
         }
     }
 
@@ -452,15 +469,12 @@ public sealed partial class ReplicationCoordinator
     [LoggerMessage(EventId = 7114, Level = LogLevel.Error, Message = "Replication abandoned departed peer {Node} after it stayed undrained past the retention window ({Behind} database(s) still behind it)")]
     private static partial void LogDepartingAbandoned(ILogger logger, string node, int behind);
 
-    [LoggerMessage(EventId = 7115, Level = LogLevel.Warning, Message = "Replication could not catch up {DatabaseKey} from {Node}; it stays pending and the walk continues: {Reason}")]
-    private static partial void LogRowFailed(ILogger logger, string databaseKey, string node, string reason);
-
     [LoggerMessage(EventId = 7116, Level = LogLevel.Information, Message = "Replication change index rebuilt from local state: {Hot} hot and {Cold} cold database(s), {Removed} stale row(s) removed, {Unreadable} unreadable")]
     private static partial void LogIndexRecovered(ILogger logger, int hot, int cold, int removed, int unreadable);
 
-    [LoggerMessage(EventId = 7119, Level = LogLevel.Error, Message = "Replication change index recovery failed; it restarts on the next anti-entropy tick")]
-    private static partial void LogRecoveryFailed(ILogger logger, Exception exception);
-
     [LoggerMessage(EventId = 7117, Level = LogLevel.Warning, Message = "Replication change index recovery could not read {Subject}: {Detail}")]
     private static partial void LogRecoveryReadFailed(ILogger logger, string subject, string detail);
+
+    [LoggerMessage(EventId = 7119, Level = LogLevel.Error, Message = "Replication change index recovery failed; it restarts on the next anti-entropy tick")]
+    private static partial void LogRecoveryFailed(ILogger logger, Exception exception);
 }

@@ -41,6 +41,14 @@ public sealed partial class ReplicationCoordinator
         return new ChangeIndexPage(_config.NodeId, _index.Incarnation, _index.DurableGeneration, rows, false);
     }
 
+    public void NoteHeldSummary(DatabaseReplicationSummary summary)
+    {
+        if (IsTenantKey(summary.DatabaseKey) && _engine.DatabaseExists(summary.DatabaseKey))
+        {
+            NoteHeld(summary);
+        }
+    }
+
     public void NoteEvicted(string databaseKey)
     {
         ForgetDatabase(databaseKey);
@@ -50,12 +58,17 @@ public sealed partial class ReplicationCoordinator
     public async ValueTask<PeerConfirmationOutcome> ConfirmPeersHoldAsync(string databaseKey, CancellationToken cancellationToken)
     {
         var local = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-        if (local is not DatabaseReplicationSummary summary)
+        var summary = local switch
+        {
+            DatabaseReplicationSummary found => found,
+            StorageFailure => null,
+        };
+        if (summary is null)
         {
             return new PeersUnconfirmed($"The local replication summary of {databaseKey} is unreadable.");
         }
 
-        _index.NoteSummary(summary, cold: false);
+        NoteHeldSummary(summary);
         if (summary.LastSeq <= 0)
         {
             return new PeersConfirmed(summary.LastSeq);

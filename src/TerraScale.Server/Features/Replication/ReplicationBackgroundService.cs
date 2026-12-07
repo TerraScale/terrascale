@@ -20,16 +20,26 @@ public sealed partial class ReplicationBackgroundService(
         LogStarted(logger, peerCount);
         await Task.WhenAll(
             RunGuardedAsync("push", coordinator.PushLoopAsync, stoppingToken),
-            RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken));
+            RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken),
+            RunGuardedAsync("catch-up", coordinator.CatchUpLoopAsync, stoppingToken));
         LogStopped(logger);
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, cancellationToken);
-        LogDrained(logger, drained);
-        await base.StopAsync(cancellationToken);
-        await coordinator.CloseIndexAsync(cancellationToken);
+        try
+        {
+            var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, cancellationToken);
+            LogDrained(logger, drained);
+            await base.StopAsync(cancellationToken);
+        }
+        finally
+        {
+            var started = timeProvider.GetTimestamp();
+            await coordinator.CloseIndexAsync(CancellationToken.None);
+            var elapsed = timeProvider.GetElapsedTime(started);
+            LogIndexClosed(logger, elapsed.TotalMilliseconds);
+        }
     }
 
     private async Task RunGuardedAsync(string loopName, Func<CancellationToken, Task> loop, CancellationToken stoppingToken)
@@ -65,6 +75,9 @@ public sealed partial class ReplicationBackgroundService(
 
     [LoggerMessage(EventId = 7104, Level = LogLevel.Information, Message = "Replication shutdown drain finished (all pending pushes delivered: {Drained})")]
     private static partial void LogDrained(ILogger logger, bool drained);
+
+    [LoggerMessage(EventId = 7105, Level = LogLevel.Information, Message = "Replication change index closed in {Milliseconds} ms")]
+    private static partial void LogIndexClosed(ILogger logger, double milliseconds);
 
     [LoggerMessage(EventId = 7102, Level = LogLevel.Error, Message = "Replication {LoopName} loop crashed; restarting")]
     private static partial void LogLoopCrashed(ILogger logger, string loopName, Exception exception);

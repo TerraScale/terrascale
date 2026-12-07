@@ -144,21 +144,27 @@ public sealed partial class PushReplicationOpsEndpoint(
         var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
         return summary switch
         {
-            DatabaseReplicationSummary found => ReplicationPayloadResult.Create(
-                HttpContext,
-                new ReplicationPushResponse(
-                    config.NodeId,
-                    databaseKey,
-                    result.AppliedCount,
-                    result.DuplicateCount,
-                    result.SupersededCount,
-                    result.DeferredCount,
-                    found.LastSeq,
-                    found.MaxHlc),
-                ReplicationWireKind.Control,
-                metrics),
+            DatabaseReplicationSummary found => Respond(found, result),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
+    }
+
+    private ReplicationPayloadResult Respond(DatabaseReplicationSummary found, ApplyRemoteBatchResult result)
+    {
+        coordinator.NoteHeldSummary(found);
+        return ReplicationPayloadResult.Create(
+            HttpContext,
+            new ReplicationPushResponse(
+                config.NodeId,
+                found.DatabaseKey,
+                result.AppliedCount,
+                result.DuplicateCount,
+                result.SupersededCount,
+                result.DeferredCount,
+                found.LastSeq,
+                found.MaxHlc),
+            ReplicationWireKind.Control,
+            metrics);
     }
 
     [LoggerMessage(EventId = 7147, Level = LogLevel.Warning, Message = "Replication push of {DatabaseKey} from {PeerNode} stopped before the cursor moved: {Reason}")]
