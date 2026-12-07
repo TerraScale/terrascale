@@ -47,7 +47,7 @@ public sealed partial class DocumentEngine
             databaseKey,
             collectionName,
             request.Where,
-            (conn, tx, schema, ids, ct) => ApplyBulkUpdateAsync(conn, tx, schema, ids, patch, ct),
+            (conn, tx, _, schema, ids, ct) => ApplyBulkUpdateAsync(conn, tx, schema, ids, patch, ct),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -70,6 +70,7 @@ public sealed partial class DocumentEngine
     private delegate ValueTask<BulkApplied> BulkApply(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         IReadOnlyList<string> ids,
         CancellationToken cancellationToken);
@@ -137,7 +138,7 @@ public sealed partial class DocumentEngine
                 return new BulkWriteResponse(0, 0, []);
             }
 
-            var applied = await apply(conn, tx, schema, ids, cancellationToken).ConfigureAwait(false);
+            var applied = await apply(conn, tx, schemas, schema, ids, cancellationToken).ConfigureAwait(false);
             if (applied.Outcome is not BulkWriteResponse response)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -234,6 +235,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<BulkApplied> ApplyBulkDeleteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         IReadOnlyList<string> ids,
         CancellationToken cancellationToken)
@@ -243,7 +245,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < ids.Count; i++)
         {
             var deleteHlc = Clock.Next();
-            var outcome = await DeleteInTransactionAsync(conn, tx, schema, ids[i], deleteHlc, cancellationToken).ConfigureAwait(false);
+            var outcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, ids[i], deleteHlc, cancellationToken).ConfigureAwait(false);
             switch (outcome)
             {
                 case DocumentDeleted done:

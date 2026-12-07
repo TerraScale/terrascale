@@ -350,7 +350,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             {
                 StorageFailure f => f,
                 Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
-                    await DeleteAndCommitAsync(conn, databaseKey, schema, id, cancellationToken).ConfigureAwait(false),
+                    await DeleteAndCommitAsync(conn, databaseKey, schemas, schema, id, cancellationToken).ConfigureAwait(false),
                 Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
             };
         }
@@ -359,13 +359,14 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<DeleteDocumentOutcome> DeleteAndCommitAsync(
         SqliteConnection conn,
         string databaseKey,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         string id,
         CancellationToken cancellationToken)
     {
         await using var tx = conn.BeginTransaction();
         var deleteHlc = Clock.Next();
-        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
+        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
         if (deleteOutcome is DocumentDeleted deleted)
         {
             var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, deleted.Id, deleteHlc)], cancellationToken).ConfigureAwait(false);
@@ -421,7 +422,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             }
 
             TransactionOutcome? stepFailure = schemas.TryGetValue(op.Collection, out var schema)
-                ? await ExecuteTransactionOperationAsync(conn, tx, schema, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false)
+                ? await ExecuteTransactionOperationAsync(conn, tx, schemas, schema, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false)
                 : new CollectionNotFound(op.Collection);
 
             if (stepFailure is { } failed)
@@ -446,6 +447,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<TransactionOutcome?> ExecuteTransactionOperationAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         TransactionOperation op,
         int index,
@@ -465,7 +467,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, schema, upsertId, upsertData, cancellationToken).ConfigureAwait(false))
                 : new EngineValidationFailure($"Operation {index} (Upsert) requires id and data."),
             TransactionOpKind.Delete => op.Id is { } deleteId
-                ? await DeleteTransactionStepAsync(conn, tx, schema, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
+                ? await DeleteTransactionStepAsync(conn, tx, schemas, schema, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
                 : new EngineValidationFailure($"Operation {index} (Delete) requires id."),
             _ => throw new UnreachableException(),
         };
@@ -490,6 +492,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<TransactionOutcome?> DeleteTransactionStepAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         TransactionOperation op,
         string deleteId,
@@ -498,7 +501,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         var deleteHlc = Clock.Next();
-        var outcome = await DeleteInTransactionAsync(conn, tx, schema, deleteId, deleteHlc, cancellationToken).ConfigureAwait(false);
+        var outcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, deleteId, deleteHlc, cancellationToken).ConfigureAwait(false);
         return RecordDelete(results, pendingOps, op, outcome, deleteHlc);
     }
 

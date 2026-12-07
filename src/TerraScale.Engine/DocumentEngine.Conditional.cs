@@ -274,7 +274,7 @@ public sealed partial class DocumentEngine
             }
 
             var deleteHlc = Clock.Next();
-            var deleted = await DeleteInTransactionAsync(conn, tx, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
+            var deleted = await DeleteInTransactionAsync(conn, tx, schemas, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
             if (deleted is not DocumentDeleted done)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

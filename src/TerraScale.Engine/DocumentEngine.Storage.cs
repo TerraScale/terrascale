@@ -15,7 +15,7 @@ public sealed partial class DocumentEngine
 
     public const string MaxHotDatabasesVariable = "TS_ENGINE_MAX_HOT_DBS";
 
-    private const string DatabaseBootstrapSql = $"{SqliteAdapter.WalPragma}\n{SchemaCompiler.BootstrapSql}";
+    private const string DatabaseBootstrapSql = $"{SqliteAdapter.WalPragma}\n{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}";
 
     public KeyedGatePool Gates => _gates;
 
@@ -404,28 +404,57 @@ public sealed partial class DocumentEngine
         SqliteTransaction? transaction,
         CancellationToken cancellationToken)
     {
-        var query = await SqliteAdapter.QueryAsync(
+        var token = await SqliteAdapter.QueryAsync(
             conn,
             transaction,
-            "SELECT name, definition FROM _ts_collections ORDER BY name ASC;",
+            SchemaCatalogCache.TokenSql,
             [],
-            static reader => (Name: reader.GetString(0), Json: reader.GetString(1)),
+            static reader => reader.GetString(0),
             cancellationToken).ConfigureAwait(false);
 
-        return query switch
+        return token switch
         {
-            IReadOnlyList<(string Name, string Json)> rows => ParseSchemaRows(rows),
+            IReadOnlyList<string> found when found.Count == 1 && SchemaCatalogCache.TryGet(conn.DataSource, found[0]) is { } cached => cached,
+            IReadOnlyList<string> => await LoadCatalogSnapshotAsync(conn, transaction, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    private static LoadSchemasOutcome ParseSchemaRows(IReadOnlyList<(string Name, string Json)> rows)
+    private static async ValueTask<LoadSchemasOutcome> LoadCatalogSnapshotAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        var query = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction,
+            SchemaCatalogCache.SnapshotSql,
+            [],
+            static reader => new CatalogRow(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2)),
+            cancellationToken).ConfigureAwait(false);
+
+        return query switch
+        {
+            IReadOnlyList<CatalogRow> rows => ParseCatalogRows(conn.DataSource, rows),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static LoadSchemasOutcome ParseCatalogRows(string databasePath, IReadOnlyList<CatalogRow> rows)
     {
         var map = new Dictionary<string, CollectionDefinition>(rows.Count, StringComparer.Ordinal);
+        string? token = null;
         for (var i = 0; i < rows.Count; i++)
         {
-            var parsed = EngineJson.ParseSchema(rows[i].Json);
+            if (rows[i].Kind == SchemaCatalogCache.TokenRow)
+            {
+                token = rows[i].Value;
+                continue;
+            }
+
+            var parsed = EngineJson.ParseSchema(rows[i].Value);
             var err = parsed switch
             {
                 CollectionDefinition def => AddSchema(map, def),
@@ -436,6 +465,12 @@ public sealed partial class DocumentEngine
                 return failure;
             }
         }
+
+        if (token is not null)
+        {
+            SchemaCatalogCache.Store(databasePath, new CatalogSnapshot(token, map));
+        }
+
         return map;
     }
 

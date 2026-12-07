@@ -256,6 +256,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<DeleteDocumentOutcome> DeleteInTransactionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         string id,
         long deleteHlc,
@@ -290,25 +291,10 @@ public sealed partial class DocumentEngine
             return captureFailure;
         }
 
-        var schemas = await LoadSchemasAsync(conn, tx, cancellationToken).ConfigureAwait(false);
-        var schemaMap = schemas switch
-        {
-            Dictionary<string, CollectionDefinition> map => map,
-            StorageFailure => null,
-        };
-        if (schemaMap is null)
-        {
-            return schemas switch
-            {
-                StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> => new StorageFailure("Collection catalog could not be loaded."),
-            };
-        }
-
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var removed = await RunWriteStepsAsync(
             [
-                () => OpLogApplier.CleanCascadedChildrenAsync(conn, tx, schemaMap, schema.Name, id, deleteHlc, nodeId, cancellationToken),
+                () => OpLogApplier.CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, id, deleteHlc, nodeId, cancellationToken),
                 () => FtsIndex.DeleteRowidAsync(conn, tx, schema.Name, liveRowid, cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", id)], cancellationToken),
             ],
