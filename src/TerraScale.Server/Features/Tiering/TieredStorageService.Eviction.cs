@@ -69,7 +69,7 @@ public sealed partial class TieredStorageService
     public ValueTask<TierEvictOutcome> EvictDatabaseNowAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
         PlatformIdentity.IsSystemDatabase(projectId, databaseName)
             ? ValueTask.FromResult<TierEvictOutcome>(new TierEvictConflict(SystemStore.SystemDb, SystemDatabaseProtectedMessage))
-            : EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, requirePeerCatchUp: false, cancellationToken);
+            : EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, automatic: false, cancellationToken);
 
     public async ValueTask<StorageStatusOutcome> GetStatusAsync(string projectId, string databaseName, CancellationToken cancellationToken)
     {
@@ -152,7 +152,7 @@ public sealed partial class TieredStorageService
                 continue;
             }
 
-            var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, requirePeerCatchUp: true, cancellationToken);
+            var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, automatic: true, cancellationToken);
             var succeeded = outcome switch
             {
                 EvictDatabaseResponse => true,
@@ -222,19 +222,26 @@ public sealed partial class TieredStorageService
         TierStorageFailure failure => failure.Message,
     };
 
-    private async ValueTask<PeerConfirmationOutcome> ConfirmPeersAsync(string databaseKey, bool requirePeerCatchUp, CancellationToken cancellationToken) =>
-        requirePeerCatchUp && Volatile.Read(ref _peerCatchUpChecker) is { } checker
+    private async ValueTask<PeerConfirmationOutcome> ConfirmPeersAsync(string databaseKey, CancellationToken cancellationToken) =>
+        Volatile.Read(ref _peerCatchUpChecker) is { } checker
             ? await checker(databaseKey, cancellationToken)
             : new PeersConfirmed(long.MaxValue);
 
     private static TierEvictConflict PeersBehind(string databaseKey, string reason) =>
         new(databaseKey, $"{PeersBehindMessage} {reason}");
 
+    private static TierEvictConflict PeersBehind(string databaseKey, PeerConfirmationOutcome confirmation) =>
+        PeersBehind(databaseKey, confirmation switch
+        {
+            PeersConfirmed confirmed => $"Peers confirmed seq {confirmed.ThroughSeq}.",
+            PeersUnconfirmed unconfirmed => unconfirmed.Reason,
+        });
+
     private async ValueTask<TierEvictOutcome> EvictKeyAsync(
         string databaseKey,
         string projectId,
         string databaseName,
-        bool requirePeerCatchUp,
+        bool automatic,
         CancellationToken cancellationToken)
     {
         if (!IsEnabled)
@@ -263,17 +270,12 @@ public sealed partial class TieredStorageService
             long value => value,
             TierStorageFailure => 0L,
         };
-        var confirmation = await ConfirmPeersAsync(databaseKey, requirePeerCatchUp, cancellationToken);
-        if (confirmation is PeersUnconfirmed unconfirmed)
+        var confirmation = await ConfirmPeersAsync(databaseKey, cancellationToken);
+        if (confirmation is not PeersConfirmed { ThroughSeq: var confirmedThrough })
         {
-            return PeersBehind(databaseKey, unconfirmed.Reason);
+            return PeersBehind(databaseKey, confirmation);
         }
 
-        var confirmedThrough = confirmation switch
-        {
-            PeersConfirmed confirmed => confirmed.ThroughSeq,
-            PeersUnconfirmed => -1L,
-        };
         EvictDatabaseResponse? response = null;
         TierEvictOutcome? uploadFailure = null;
         var evicted = await _engine.EvictDatabaseAsync(

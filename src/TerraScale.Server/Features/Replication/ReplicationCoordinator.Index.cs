@@ -1,0 +1,131 @@
+using System.Globalization;
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+
+namespace TerraScale.Server.Features.Replication;
+
+public sealed record ChangeIndexQuery(string? Key, long Since, int Limit)
+{
+    public static ChangeIndexQuery ForKey(string databaseKey) => new(databaseKey, 0, 1);
+
+    public static ChangeIndexQuery Page(long since, int limit) => new(null, since, limit);
+
+    public string ToRelativePath() => Key is { } key
+        ? $"internal/replication/index?key={Uri.EscapeDataString(key)}"
+        : string.Create(CultureInfo.InvariantCulture, $"internal/replication/index?since={Since}&limit={Limit}");
+}
+
+public readonly record struct ChangeIndexRecovering(string Node);
+
+public readonly union ChangeIndexKeyOutcome(ChangeIndexPage, ChangeIndexRecovering);
+
+public readonly record struct PeersConfirmed(long ThroughSeq);
+
+public readonly record struct PeersUnconfirmed(string Reason);
+
+public readonly union PeerConfirmationOutcome(PeersConfirmed, PeersUnconfirmed);
+
+public sealed partial class ReplicationCoordinator
+{
+    public ValueTask<ChangeIndexPageOutcome> ReadChangeIndexPageAsync(long since, int limit, CancellationToken cancellationToken) =>
+        _index.ReadPageAsync(_config.NodeId, since, Math.Clamp(limit, 1, MaxIndexPage), cancellationToken);
+
+    public ChangeIndexKeyOutcome ReadChangeIndexRow(string databaseKey)
+    {
+        if (!_index.Ready)
+        {
+            return new ChangeIndexRecovering(_config.NodeId);
+        }
+
+        IReadOnlyList<ChangeIndexRow> rows = _index.Get(databaseKey) is { } row ? [row] : [];
+        return new ChangeIndexPage(_config.NodeId, _index.Incarnation, _index.DurableGeneration, rows, false);
+    }
+
+    public void NoteEvicted(string databaseKey)
+    {
+        ForgetDatabase(databaseKey);
+        _index.NoteResidency(databaseKey, cold: true);
+    }
+
+    public async ValueTask<PeerConfirmationOutcome> ConfirmPeersHoldAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var local = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+        if (local is not DatabaseReplicationSummary summary)
+        {
+            return new PeersUnconfirmed($"The local replication summary of {databaseKey} is unreadable.");
+        }
+
+        _index.NoteSummary(summary, cold: false);
+        if (summary.LastSeq <= 0)
+        {
+            return new PeersConfirmed(summary.LastSeq);
+        }
+
+        var peers = _discovery.GetPeers();
+        var answers = new string?[peers.Count];
+        await Parallel.ForAsync(
+            0,
+            peers.Count,
+            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
+            async (i, token) => answers[i] = _discovery.IsReachable(peers[i].Node)
+                ? await ConfirmPeerAsync(peers[i], summary, token)
+                : null);
+        for (var i = 0; i < answers.Length; i++)
+        {
+            if (answers[i] is { } reason)
+            {
+                return new PeersUnconfirmed(reason);
+            }
+        }
+
+        return new PeersConfirmed(summary.LastSeq);
+    }
+
+    private async ValueTask<string?> ConfirmPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary local, CancellationToken cancellationToken)
+    {
+        var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.ForKey(local.DatabaseKey), cancellationToken);
+        return answered switch
+        {
+            ChangeIndexPage page when string.Equals(page.Node, peer.Node, StringComparison.Ordinal) =>
+                CompareConfirmation(peer.Node, local, page.Rows.Count > 0 ? page.Rows[0] : null),
+            ChangeIndexPage page => $"Peer {peer.Node} answered as {page.Node}.",
+            PeerUnreachable unreachable => SkipUnreachable(peer, unreachable),
+            PeerRejected rejected => ConfirmationRejected(peer, rejected),
+        };
+    }
+
+    private string? SkipUnreachable(PeerDescriptor peer, PeerUnreachable unreachable)
+    {
+        _discovery.Record(peer.Node, unreachable.Reason);
+        return null;
+    }
+
+    private string ConfirmationRejected(PeerDescriptor peer, PeerRejected rejected)
+    {
+        RecordRejected(peer, rejected);
+        return $"Peer {peer.Node} could not confirm: {Describe(rejected)}";
+    }
+
+    private string? CompareConfirmation(string peerNode, DatabaseReplicationSummary local, ChangeIndexRow? remote)
+    {
+        if (remote is null)
+        {
+            return $"Peer {peerNode} does not hold {local.DatabaseKey} yet.";
+        }
+
+        if (remote.Cold)
+        {
+            return null;
+        }
+
+        if (remote.RestoreEpoch != local.RestoreEpoch)
+        {
+            return $"Peer {peerNode} is at restore epoch {remote.RestoreEpoch}, not {local.RestoreEpoch}.";
+        }
+
+        var cursor = remote.CursorFor(_config.NodeId);
+        return cursor >= local.LastSeq
+            ? null
+            : $"Peer {peerNode} holds {local.DatabaseKey} through seq {cursor} of {local.LastSeq}.";
+    }
+}

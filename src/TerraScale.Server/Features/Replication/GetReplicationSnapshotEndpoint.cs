@@ -68,7 +68,7 @@ public sealed class GetReplicationSnapshotEndpoint(
             {
                 SnapshotExported snapshot => Stream(snapshot),
                 SnapshotNotFound missing => Discard(destination, PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", $"Database '{missing.DatabaseKey}' not found.")),
-                StorageFailure failure => Discard(destination, PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail)),
+                StorageFailure failure => Discard(destination, PeerAuth.ErrorResult(StatusCodes.Status409Conflict, "database_unavailable", failure.Detail)),
             };
         }
         catch

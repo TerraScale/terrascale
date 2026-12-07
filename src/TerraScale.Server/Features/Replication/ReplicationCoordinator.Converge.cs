@@ -1,26 +1,44 @@
+using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public readonly record struct FirstAccessReady(string DatabaseKey);
+public readonly record struct RowInSync(string DatabaseKey);
 
-public readonly record struct FirstAccessPending(string DatabaseKey);
+public readonly record struct RowDeferred(string DatabaseKey);
 
-public readonly union FirstAccessOutcome(FirstAccessReady, FirstAccessPending);
+public readonly record struct RowFailed(string DatabaseKey, string Reason);
+
+public readonly union RowSyncOutcome(RowInSync, RowDeferred, RowFailed);
+
+public readonly record struct ColdDatabaseState(string DatabaseKey, long LastSeq, long MaxHlc, long RestoreEpoch);
+
+public readonly union ColdListOutcome(IReadOnlyList<ColdDatabaseState>, StorageFailure);
+
+public sealed record PeerWalkView(string Node, string Region, bool Reachable, bool Supported, bool Complete, long Mark, int Behind, DateTimeOffset? DepartedAt);
+
+public sealed record ConvergenceSummary(bool InitialSyncComplete, bool IndexReady, bool GateArmed, int BehindDatabases, IReadOnlyList<PeerWalkView> Walks);
 
 public sealed partial class ReplicationCoordinator
 {
+    public const int MaxIndexPage = 256;
+
+    public const int ColdListPage = 1000;
+
     public static readonly TimeSpan DepartedPeerRetention = TimeSpan.FromDays(7);
 
-    private const long ReconcileClockMarginMs = 60_000;
+    private const int MaxPagesPerTick = 64;
 
-    private readonly Lock _walkGate = new();
-    private readonly Dictionary<string, PeerWalkRuntime> _walkRuntime = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Task<bool>> _firstAccess = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
+    private readonly Lock _settleLock = new();
     private readonly HashSet<string> _systemSettled = new(StringComparer.Ordinal);
+    private Func<string?, CancellationToken, ValueTask<ColdListOutcome>>? _coldLister;
+    private bool _systemPulled;
+    private int _systemFresh = -1;
     private int _initialSyncComplete;
+    private int _recoveryStarted;
 
     public bool InitialSyncComplete
     {
@@ -32,11 +50,19 @@ public sealed partial class ReplicationCoordinator
             }
 
             var peers = _discovery.GetPeers();
-            lock (_walkGate)
+            if (peers.Count > 0)
             {
-                for (var i = 0; i < peers.Count; i++)
+                lock (_settleLock)
                 {
-                    if (!_systemSettled.Contains(peers[i].Node))
+                    for (var i = 0; i < peers.Count; i++)
+                    {
+                        if (!_systemSettled.Contains(peers[i].Node))
+                        {
+                            return false;
+                        }
+                    }
+
+                    if (_systemFresh != 0 && !_systemPulled)
                     {
                         return false;
                     }
@@ -48,457 +74,373 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    public async Task ConvergenceLoopAsync(CancellationToken cancellationToken)
+    public void SetColdLister(Func<string?, CancellationToken, ValueTask<ColdListOutcome>>? lister) =>
+        Volatile.Write(ref _coldLister, lister);
+
+    public ConvergenceSummary GetConvergence()
     {
-        using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
-        do
+        var known = _index.Peers();
+        var walks = new List<PeerWalkView>(known.Count);
+        for (var i = 0; i < known.Count; i++)
         {
-            await RunConvergenceRoundAsync(cancellationToken);
+            var peer = known[i];
+            var walk = Walk(peer.Node);
+            walks.Add(new PeerWalkView(
+                peer.Node,
+                peer.Region,
+                _discovery.IsReachable(peer.Node),
+                walk.Supported,
+                walk.Complete,
+                peer.Mark,
+                _index.BehindCountFor(peer.Node),
+                peer.DepartedAt));
         }
-        while (await timer.WaitForNextTickAsync(cancellationToken));
+
+        return new ConvergenceSummary(InitialSyncComplete, _index.Ready, GateArmed, _index.BehindCount, walks);
     }
 
-    public bool NeedsFirstAccessSync(string databaseKey) => PeersBehindFor(databaseKey).Count > 0;
+    private PeerWalk Walk(string node) => _walks.GetOrAdd(node, static _ => new PeerWalk());
 
-    public async ValueTask<FirstAccessOutcome> EnsureFirstAccessAsync(string databaseKey, CancellationToken cancellationToken)
+    private void SettleSystem(string node, bool pulled)
     {
-        var behind = PeersBehindFor(databaseKey);
-        if (behind.Count == 0)
-        {
-            return new FirstAccessReady(databaseKey);
-        }
-
-        Task<bool>? running;
-        lock (_walkGate)
-        {
-            if (!_firstAccess.TryGetValue(databaseKey, out running))
-            {
-                running = RunFirstAccessAsync(databaseKey, behind);
-                _firstAccess[databaseKey] = running;
-            }
-        }
-
-        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await Task.WhenAny(running, Task.Delay(_config.BookmarkWaitTimeout, _timeProvider, waitCancellation.Token));
-        await waitCancellation.CancelAsync();
-        return running.IsCompletedSuccessfully && running.Result && PeersBehindFor(databaseKey).Count == 0
-            ? new FirstAccessReady(databaseKey)
-            : new FirstAccessPending(databaseKey);
-    }
-
-    public IReadOnlyList<DepartingPeerState> GetDepartingPeers()
-    {
-        var entries = _ledger.Snapshot();
-        var departing = new List<DepartingPeerState>();
-        for (var i = 0; i < entries.Count; i++)
-        {
-            if (entries[i].DepartedAt is { } departedAt)
-            {
-                departing.Add(new DepartingPeerState(entries[i].Node, entries[i].Region, departedAt, _discovery.IsReachable(entries[i].Node)));
-            }
-        }
-
-        return departing;
-    }
-
-    private void SettleSystem(string node)
-    {
-        lock (_walkGate)
+        lock (_settleLock)
         {
             _systemSettled.Add(node);
+            _systemPulled |= pulled;
         }
     }
 
-    private void MarkPeerFailed(string node)
+    private async ValueTask DetectFreshSystemAsync(CancellationToken cancellationToken)
     {
-        var runtime = Runtime(node);
-        lock (_walkGate)
+        var summary = await _engine.GetReplicationSummaryAsync(SystemStore.SystemDb, cancellationToken);
+        var fresh = summary switch
         {
-            runtime.FailedSinceCompletion = true;
-        }
-    }
-
-    private PeerWalkRuntime Runtime(string node)
-    {
-        lock (_walkGate)
-        {
-            if (!_walkRuntime.TryGetValue(node, out var runtime))
-            {
-                runtime = new PeerWalkRuntime();
-                _walkRuntime[node] = runtime;
-            }
-
-            return runtime;
-        }
-    }
-
-    private List<PeerDescriptor> PeersBehindFor(string databaseKey)
-    {
-        if (!IsReplicableDatabaseKey(databaseKey) || string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
-        {
-            return [];
-        }
-
-        var peers = _discovery.GetPeers();
-        var behind = new List<PeerDescriptor>();
-        for (var i = 0; i < peers.Count; i++)
-        {
-            var peer = peers[i];
-            if (_discovery.IsReachable(peer.Node) && IsBehindPeer(peer.Node, databaseKey))
-            {
-                behind.Add(peer);
-            }
-        }
-
-        return behind;
-    }
-
-    private bool IsBehindPeer(string node, string databaseKey)
-    {
-        var entry = _ledger.Get(node);
-        var pending = entry is not null && entry.Pending.Contains(databaseKey, StringComparer.Ordinal);
-        lock (_walkGate)
-        {
-            if (!_walkRuntime.TryGetValue(node, out var runtime))
-            {
-                return true;
-            }
-
-            if (runtime.Blocked || runtime.Verified.Contains(databaseKey))
-            {
-                return false;
-            }
-
-            if (runtime.CompletedSinceBoot)
-            {
-                return pending;
-            }
-
-            return pending
-                || !runtime.WalkStartedThisBoot
-                || entry?.Walk is not { After: { } after }
-                || string.CompareOrdinal(databaseKey, after) > 0;
-        }
-    }
-
-    private async Task<bool> RunFirstAccessAsync(string databaseKey, List<PeerDescriptor> peers)
-    {
-        await Task.Yield();
-        try
-        {
-            var settled = new bool[peers.Count];
-            await Parallel.ForAsync(
-                0,
-                peers.Count,
-                new ParallelOptions { CancellationToken = _shutdown.Token, MaxDegreeOfParallelism = MaxPeerParallelism },
-                async (i, token) => settled[i] = await FirstAccessFromPeerAsync(peers[i], databaseKey, token));
-            return Array.TrueForAll(settled, static done => done);
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        finally
-        {
-            lock (_walkGate)
-            {
-                _firstAccess.Remove(databaseKey);
-            }
-        }
-    }
-
-    private async ValueTask<bool> FirstAccessFromPeerAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
-    {
-        var answered = await _client.GetInventoryAsync(peer, InventoryQuery.ForKey(databaseKey), cancellationToken);
-        var remote = answered switch
-        {
-            ReplicationInventoryResponse response when string.Equals(response.Node, peer.Node, StringComparison.Ordinal) =>
-                new InventoryAnswer(true, FindSummary(response.Databases, databaseKey)),
-            ReplicationInventoryResponse response => BlockPeer(peer, $"Inventory answered by {response.Node}."),
-            PeerUnreachable unreachable => NoteUnreachableAnswer(peer, unreachable),
-            PeerRejected rejected => BlockPeer(peer, rejected),
+            DatabaseReplicationSummary found => !found.PeerCursors.Any(static cursor => cursor.LastSeq > 0),
+            StorageFailure => true,
         };
-        if (!remote.Answered)
+        lock (_settleLock)
         {
-            return true;
+            _systemFresh = fresh ? 1 : 0;
         }
-
-        var synced = remote.Summary is not { } summary || await SyncDatabaseFromPeerAsync(peer, summary, cancellationToken);
-        if (synced)
-        {
-            var runtime = Runtime(peer.Node);
-            lock (_walkGate)
-            {
-                runtime.Verified.Add(databaseKey);
-            }
-        }
-
-        return synced || !_discovery.IsReachable(peer.Node);
     }
 
-    private async ValueTask RunConvergenceRoundAsync(CancellationToken cancellationToken)
+    private List<PeerDescriptor> CollectSyncTargets(bool probeDeparted)
     {
         var peers = _discovery.GetPeers();
+        var targets = new List<PeerDescriptor>(peers);
         var current = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < peers.Count; i++)
         {
             current.Add(peers[i].Node);
-            _ledger.Track(peers[i]);
+            _index.TrackPeer(peers[i]);
         }
 
         var now = _timeProvider.GetUtcNow();
-        var entries = _ledger.Snapshot();
-        var targets = new List<string>(entries.Count);
-        for (var i = 0; i < entries.Count; i++)
+        foreach (var known in _index.Peers())
         {
-            var entry = entries[i];
-            if (current.Contains(entry.Node))
+            if (current.Contains(known.Node))
             {
-                targets.Add(entry.Node);
                 continue;
             }
 
-            if (entry.DepartedAt is null)
+            if (known.DepartedAt is not { } departedAt)
             {
-                _ledger.Update(entry with { DepartedAt = now, Walk = null });
-                LogPeerDeparting(_logger, entry.Node);
-                targets.Add(entry.Node);
+                _index.DepartPeer(known.Node, now);
+                Walk(known.Node).Complete = false;
+                LogPeerDeparting(_logger, known.Node);
+                targets.Add(known.Descriptor);
             }
-            else if (now - entry.DepartedAt.Value > DepartedPeerRetention)
+            else if (now - departedAt > DepartedPeerRetention)
             {
-                _ledger.Remove(entry.Node);
-                LogDepartingAbandoned(_logger, entry.Node, entry.Pending.Count);
+                LogDepartingAbandoned(_logger, known.Node, _index.BehindCountFor(known.Node));
+                _index.ForgetPeer(known.Node);
+                _walks.TryRemove(known.Node, out _);
             }
-            else
+            else if (probeDeparted || _discovery.IsReachable(known.Node))
             {
-                targets.Add(entry.Node);
+                targets.Add(known.Descriptor);
             }
         }
 
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
-        await Parallel.ForEachAsync(
-            targets,
-            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
-            async (node, token) => await ReconcilePeerAsync(node, token));
+        return targets;
     }
 
-    private async ValueTask ReconcilePeerAsync(string node, CancellationToken cancellationToken)
+    private async ValueTask WalkPeerAsync(PeerDescriptor peer, ChangeIndexMark? remote, CancellationToken cancellationToken)
     {
-        if (_ledger.Get(node) is not { } entry)
+        var walk = Walk(peer.Node);
+        walk.Supported = remote is not null;
+        if (remote is null || !_index.Ready || _index.GetPeer(peer.Node) is not { } known)
         {
             return;
         }
 
-        var peer = entry.Descriptor;
-        var runtime = Runtime(node);
-        entry = await RetryPendingAsync(peer, entry, cancellationToken);
-        var walk = entry.Walk;
-        if (walk is null)
+        var incarnation = known.Incarnation;
+        var since = known.Mark;
+        if (string.Equals(incarnation, remote.Incarnation, StringComparison.Ordinal) && since >= remote.Generation)
         {
-            bool due;
-            lock (_walkGate)
-            {
-                due = entry.ReconciledThroughMs < 0
-                    || entry.DepartedAt is not null
-                    || !runtime.CompletedSinceBoot
-                    || runtime.FailedSinceCompletion
-                    || _timeProvider.GetElapsedTime(runtime.LastCompletedTimestamp) >= _config.ReconcileInterval;
-                if (due)
-                {
-                    runtime.WalkStartedThisBoot = true;
-                }
-            }
+            CompleteWalk(peer.Node, walk, remote.Ready);
+            return;
+        }
 
-            if (!due)
+        for (var pages = 0; pages < MaxPagesPerTick; pages++)
+        {
+            var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.Page(since, MaxIndexPage), cancellationToken);
+            var page = answered switch
+            {
+                ChangeIndexPage found when string.Equals(found.Node, peer.Node, StringComparison.Ordinal) => found,
+                ChangeIndexPage found => NoteWrongNode(peer, found.Node),
+                PeerUnreachable unreachable => NoteUnreachable(peer, unreachable),
+                PeerRejected rejected => NoteRejected(peer, rejected),
+            };
+            if (page is null)
             {
                 return;
             }
 
-            var since = entry.ReconciledThroughMs < 0 ? 0 : Math.Max(0, entry.ReconciledThroughMs - ReconcileClockMarginMs);
-            walk = new PeerWalkState(since, -1, null);
-            entry = entry with { Walk = walk };
-            _ledger.Update(entry);
-        }
-
-        var page = await _client.GetInventoryAsync(peer, InventoryQuery.Page(walk.ModifiedSinceMs, walk.After, MaxInventoryPage), cancellationToken);
-        var response = page switch
-        {
-            ReplicationInventoryResponse found when string.Equals(found.Node, node, StringComparison.Ordinal) => found,
-            ReplicationInventoryResponse found => NoteWalkFailure(peer, runtime, $"Inventory answered by {found.Node}."),
-            PeerUnreachable unreachable => NoteWalkFailure(peer, runtime, unreachable),
-            PeerRejected rejected => NoteWalkFailure(peer, runtime, rejected),
-        };
-        if (response is null)
-        {
-            return;
-        }
-
-        lock (_walkGate)
-        {
-            runtime.Blocked = false;
-        }
-
-        var startedAt = walk.StartedAtMs < 0 ? response.ScannedAtMs : walk.StartedAtMs;
-        var pending = new List<string>(entry.Pending);
-        for (var i = 0; i < response.Databases.Count; i++)
-        {
-            var databaseKey = response.Databases[i].DatabaseKey;
-            var synced = await SyncDatabaseFromPeerAsync(peer, response.Databases[i], cancellationToken);
-            pending.Remove(databaseKey);
-            if (!synced)
+            if (!string.Equals(page.Incarnation, incarnation, StringComparison.Ordinal))
             {
-                pending.Add(databaseKey);
+                incarnation = page.Incarnation;
+                if (since != 0)
+                {
+                    since = 0;
+                    _index.SetPeerMark(peer.Node, incarnation, since);
+                    continue;
+                }
+            }
+
+            for (var i = 0; i < page.Rows.Count; i++)
+            {
+                var outcome = await ReconcileRowAsync(peer, page.Rows[i], cancellationToken);
+                if (outcome is RowFailed failed)
+                {
+                    _index.AddBehind(failed.DatabaseKey, peer.Node);
+                    ArmGate();
+                    LogRowFailed(_logger, failed.DatabaseKey, peer.Node, failed.Reason);
+                }
+            }
+
+            if (page.Rows.Count > 0)
+            {
+                since = page.Rows[^1].Generation;
+            }
+
+            _index.SetPeerMark(peer.Node, incarnation, since);
+            if (!page.More)
+            {
+                CompleteWalk(peer.Node, walk, remote.Ready);
+                return;
             }
         }
-
-        if (response.NextAfter is { } next)
-        {
-            _ledger.Update(entry with { Walk = walk with { StartedAtMs = startedAt, After = next }, Pending = pending });
-            return;
-        }
-
-        CompleteWalk(entry with { Walk = null, ReconciledThroughMs = startedAt, Pending = pending }, runtime);
     }
 
-    private void CompleteWalk(PeerLedgerEntry entry, PeerWalkRuntime runtime)
+    private void CompleteWalk(string node, PeerWalk walk, bool remoteReady)
     {
-        lock (_walkGate)
+        if (!remoteReady)
         {
-            runtime.CompletedSinceBoot = runtime.WalkStartedThisBoot;
-            runtime.FailedSinceCompletion = false;
-            runtime.LastCompletedTimestamp = _timeProvider.GetTimestamp();
-            runtime.Verified.Clear();
-        }
-
-        if (entry.DepartedAt is not null && entry.Pending.Count == 0 && runtime.CompletedSinceBoot)
-        {
-            _ledger.Remove(entry.Node);
-            LogDepartedDrained(_logger, entry.Node);
             return;
         }
 
-        _ledger.Update(entry);
-        LogWalkCompleted(_logger, entry.Node, entry.Pending.Count);
+        if (_index.GetPeer(node) is { DepartedAt: not null } && _index.BehindCountFor(node) == 0)
+        {
+            _index.ForgetPeer(node);
+            _walks.TryRemove(node, out _);
+            LogDepartedDrained(_logger, node);
+            return;
+        }
+
+        if (walk.Complete)
+        {
+            return;
+        }
+
+        walk.Complete = true;
+        foreach (var verified in _verified.Keys)
+        {
+            if (string.Equals(verified.Node, node, StringComparison.Ordinal))
+            {
+                _verified.TryRemove(verified, out _);
+            }
+        }
     }
 
-    private async ValueTask<PeerLedgerEntry> RetryPendingAsync(PeerDescriptor peer, PeerLedgerEntry entry, CancellationToken cancellationToken)
+    private async ValueTask<RowSyncOutcome> ReconcileRowAsync(PeerDescriptor peer, ChangeIndexRow row, CancellationToken cancellationToken)
     {
-        if (entry.Pending.Count == 0 || !_discovery.IsReachable(peer.Node))
+        var databaseKey = row.DatabaseKey;
+        if (!IsTenantKey(databaseKey) || InSyncWith(_index.Get(databaseKey), peer.Node, row))
         {
-            return entry;
+            return new RowInSync(databaseKey);
         }
 
-        var remaining = new List<string>(entry.Pending);
-        var budget = Math.Min(remaining.Count, MaxInventoryPage);
-        for (var i = 0; i < budget; i++)
+        if (_engine.DatabaseExists(databaseKey) || (!row.Cold && _index.Get(databaseKey) is null))
         {
-            var databaseKey = entry.Pending[i];
-            var answered = await _client.GetInventoryAsync(peer, InventoryQuery.ForKey(databaseKey), cancellationToken);
-            if (answered is not ReplicationInventoryResponse response || !string.Equals(response.Node, peer.Node, StringComparison.Ordinal))
-            {
-                break;
-            }
-
-            if (FindSummary(response.Databases, databaseKey) is not { } summary || await SyncDatabaseFromPeerAsync(peer, summary, cancellationToken))
-            {
-                remaining.Remove(databaseKey);
-            }
+            return await SyncDatabaseFromPeerAsync(peer, ToSummary(row), cancellationToken)
+                ? new RowInSync(databaseKey)
+                : new RowFailed(databaseKey, $"Catching up {databaseKey} from {peer.Node} did not complete.");
         }
 
-        if (remaining.Count == entry.Pending.Count)
-        {
-            return entry;
-        }
-
-        var updated = entry with { Pending = remaining };
-        _ledger.Update(updated);
-        return updated;
+        _index.AddBehind(databaseKey, peer.Node);
+        ArmGate();
+        return new RowDeferred(databaseKey);
     }
 
-    private ReplicationInventoryResponse? NoteWalkFailure(PeerDescriptor peer, PeerWalkRuntime runtime, PeerUnreachable unreachable)
+    private static bool InSyncWith(ChangeIndexRow? mine, string node, ChangeIndexRow theirs) =>
+        (theirs.LastSeq <= 0 && theirs.RestoreEpoch <= (mine?.RestoreEpoch ?? 0))
+        || (mine is not null && mine.RestoreEpoch == theirs.RestoreEpoch && mine.CursorFor(node) >= theirs.LastSeq);
+
+    private static DatabaseReplicationSummary ToSummary(ChangeIndexRow row) =>
+        new(row.DatabaseKey, row.LastSeq, row.MaxHlc, []) { RestoreEpoch = row.RestoreEpoch };
+
+    private static bool IsTenantKey(string databaseKey) =>
+        IsReplicableDatabaseKey(databaseKey) && !string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
+
+    private void StartIndexRecovery()
+    {
+        if (Interlocked.Exchange(ref _recoveryStarted, 1) == 0)
+        {
+            _ = RecoverIndexGuardedAsync();
+        }
+    }
+
+    private async Task RecoverIndexGuardedAsync()
+    {
+        try
+        {
+            await RecoverIndexAsync(_shutdown.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Volatile.Write(ref _recoveryStarted, 0);
+            LogRecoveryFailed(_logger, ex);
+        }
+    }
+
+    private async Task RecoverIndexAsync(CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        if (_index.NeedsRecovery)
+        {
+            var held = new HashSet<string>(StringComparer.Ordinal);
+            var unreadable = 0;
+            foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
+            {
+                if (!IsTenantKey(databaseKey) || !held.Add(databaseKey))
+                {
+                    continue;
+                }
+
+                var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+                switch (summary)
+                {
+                    case DatabaseReplicationSummary found:
+                        _index.NoteSummary(found, cold: false);
+                        break;
+                    case StorageFailure failure:
+                        unreadable++;
+                        LogRecoveryReadFailed(_logger, databaseKey, failure.Detail);
+                        break;
+                }
+            }
+
+            var hot = held.Count;
+            var listedCold = await ListColdAsync(held, cancellationToken);
+            var removed = 0;
+            if (listedCold)
+            {
+                foreach (var databaseKey in _index.Keys())
+                {
+                    if (!held.Contains(databaseKey))
+                    {
+                        _index.Remove(databaseKey);
+                        removed++;
+                    }
+                }
+            }
+
+            await _index.FlushAsync(cancellationToken);
+            LogIndexRecovered(_logger, hot, held.Count - hot, removed, unreadable);
+        }
+
+        _index.MarkReady();
+    }
+
+    private async ValueTask<bool> ListColdAsync(HashSet<string> held, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _coldLister) is not { } lister)
+        {
+            return true;
+        }
+
+        string? after = null;
+        while (true)
+        {
+            var listed = await lister(after, cancellationToken);
+            var page = listed switch
+            {
+                IReadOnlyList<ColdDatabaseState> states => states,
+                StorageFailure failure => NoteColdListFailed(failure),
+            };
+            if (page is null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < page.Count; i++)
+            {
+                if (IsTenantKey(page[i].DatabaseKey) && held.Add(page[i].DatabaseKey))
+                {
+                    _index.NoteColdState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch);
+                }
+            }
+
+            if (page.Count < ColdListPage)
+            {
+                return true;
+            }
+
+            after = page[^1].DatabaseKey;
+        }
+    }
+
+    private IReadOnlyList<ColdDatabaseState>? NoteColdListFailed(StorageFailure failure)
+    {
+        LogRecoveryReadFailed(_logger, "cold tier states", failure.Detail);
+        return null;
+    }
+
+    private ChangeIndexPage? NoteWrongNode(PeerDescriptor peer, string answeredBy)
+    {
+        _discovery.RecordLocalIssue(peer.Node, $"Change index answered by {answeredBy}.");
+        return null;
+    }
+
+    private ChangeIndexPage? NoteUnreachable(PeerDescriptor peer, PeerUnreachable unreachable)
     {
         _discovery.Record(peer.Node, unreachable.Reason);
-        lock (_walkGate)
-        {
-            runtime.FailedSinceCompletion = true;
-        }
-
         return null;
     }
 
-    private ReplicationInventoryResponse? NoteWalkFailure(PeerDescriptor peer, PeerWalkRuntime runtime, PeerRejected rejected)
+    private ChangeIndexPage? NoteRejected(PeerDescriptor peer, PeerRejected rejected)
     {
         RecordRejected(peer, rejected);
-        lock (_walkGate)
-        {
-            runtime.FailedSinceCompletion = true;
-            runtime.Blocked = true;
-        }
-
         return null;
     }
 
-    private ReplicationInventoryResponse? NoteWalkFailure(PeerDescriptor peer, PeerWalkRuntime runtime, string reason)
+    private sealed class PeerWalk
     {
-        _discovery.RecordLocalIssue(peer.Node, reason);
-        lock (_walkGate)
+        private int _complete;
+        private int _supported = 1;
+
+        public bool Complete
         {
-            runtime.FailedSinceCompletion = true;
-            runtime.Blocked = true;
+            get => Volatile.Read(ref _complete) == 1;
+            set => Volatile.Write(ref _complete, value ? 1 : 0);
         }
 
-        return null;
-    }
-
-    private InventoryAnswer NoteUnreachableAnswer(PeerDescriptor peer, PeerUnreachable unreachable)
-    {
-        _discovery.Record(peer.Node, unreachable.Reason);
-        return new InventoryAnswer(false, null);
-    }
-
-    private InventoryAnswer BlockPeer(PeerDescriptor peer, PeerRejected rejected)
-    {
-        RecordRejected(peer, rejected);
-        var runtime = Runtime(peer.Node);
-        lock (_walkGate)
+        public bool Supported
         {
-            runtime.Blocked = true;
+            get => Volatile.Read(ref _supported) == 1;
+            set => Volatile.Write(ref _supported, value ? 1 : 0);
         }
-
-        return new InventoryAnswer(false, null);
-    }
-
-    private InventoryAnswer BlockPeer(PeerDescriptor peer, string reason)
-    {
-        _discovery.RecordLocalIssue(peer.Node, reason);
-        var runtime = Runtime(peer.Node);
-        lock (_walkGate)
-        {
-            runtime.Blocked = true;
-        }
-
-        return new InventoryAnswer(false, null);
-    }
-
-    private readonly record struct InventoryAnswer(bool Answered, DatabaseReplicationSummary? Summary);
-
-    private sealed class PeerWalkRuntime
-    {
-        public bool CompletedSinceBoot { get; set; }
-
-        public bool WalkStartedThisBoot { get; set; }
-
-        public bool FailedSinceCompletion { get; set; }
-
-        public bool Blocked { get; set; }
-
-        public long LastCompletedTimestamp { get; set; }
-
-        public HashSet<string> Verified { get; } = new(StringComparer.Ordinal);
     }
 
     [LoggerMessage(EventId = 7112, Level = LogLevel.Information, Message = "Replication peer {Node} left the peer list; draining its outstanding operations before forgetting it")]
@@ -507,9 +449,18 @@ public sealed partial class ReplicationCoordinator
     [LoggerMessage(EventId = 7113, Level = LogLevel.Information, Message = "Replication drained departed peer {Node}")]
     private static partial void LogDepartedDrained(ILogger logger, string node);
 
-    [LoggerMessage(EventId = 7114, Level = LogLevel.Error, Message = "Replication abandoned departed peer {Node} after it stayed undrained past the retention window ({Pending} database(s) still pending)")]
-    private static partial void LogDepartingAbandoned(ILogger logger, string node, int pending);
+    [LoggerMessage(EventId = 7114, Level = LogLevel.Error, Message = "Replication abandoned departed peer {Node} after it stayed undrained past the retention window ({Behind} database(s) still behind it)")]
+    private static partial void LogDepartingAbandoned(ILogger logger, string node, int behind);
 
-    [LoggerMessage(EventId = 7115, Level = LogLevel.Information, Message = "Replication reconciled every database with peer {Node} ({Pending} database(s) pending retry)")]
-    private static partial void LogWalkCompleted(ILogger logger, string node, int pending);
+    [LoggerMessage(EventId = 7115, Level = LogLevel.Warning, Message = "Replication could not catch up {DatabaseKey} from {Node}; it stays pending and the walk continues: {Reason}")]
+    private static partial void LogRowFailed(ILogger logger, string databaseKey, string node, string reason);
+
+    [LoggerMessage(EventId = 7116, Level = LogLevel.Information, Message = "Replication change index rebuilt from local state: {Hot} hot and {Cold} cold database(s), {Removed} stale row(s) removed, {Unreadable} unreadable")]
+    private static partial void LogIndexRecovered(ILogger logger, int hot, int cold, int removed, int unreadable);
+
+    [LoggerMessage(EventId = 7119, Level = LogLevel.Error, Message = "Replication change index recovery failed; it restarts on the next anti-entropy tick")]
+    private static partial void LogRecoveryFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7117, Level = LogLevel.Warning, Message = "Replication change index recovery could not read {Subject}: {Detail}")]
+    private static partial void LogRecoveryReadFailed(ILogger logger, string subject, string detail);
 }

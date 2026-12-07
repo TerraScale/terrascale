@@ -87,7 +87,7 @@ public sealed class PullReplicationOpsEndpoint(
                 RestoreEpoch = batch.RestoreEpoch,
                 Exists = true,
             }),
-            StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
+            StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status409Conflict, "database_unavailable", failure.Detail),
         };
     }
 

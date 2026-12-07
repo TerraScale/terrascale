@@ -20,8 +20,7 @@ public sealed partial class ReplicationBackgroundService(
         LogStarted(logger, peerCount);
         await Task.WhenAll(
             RunGuardedAsync("push", coordinator.PushLoopAsync, stoppingToken),
-            RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken),
-            RunGuardedAsync("convergence", coordinator.ConvergenceLoopAsync, stoppingToken));
+            RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken));
         LogStopped(logger);
     }
 
@@ -30,6 +29,7 @@ public sealed partial class ReplicationBackgroundService(
         var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, cancellationToken);
         LogDrained(logger, drained);
         await base.StopAsync(cancellationToken);
+        await coordinator.CloseIndexAsync(cancellationToken);
     }
 
     private async Task RunGuardedAsync(string loopName, Func<CancellationToken, Task> loop, CancellationToken stoppingToken)

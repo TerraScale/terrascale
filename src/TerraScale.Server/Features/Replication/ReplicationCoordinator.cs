@@ -58,7 +58,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly KeyedGatePool _pullGates = new();
     private readonly KeyedGatePool _bootstrapGates = new();
     private readonly ActiveDatabaseSet _active;
-    private readonly ReplicationSyncLedger _ledger;
+    private readonly ReplicationChangeIndex _index;
     private readonly IDisposable[] _subscriptions;
     private readonly Lock _pushedLock = new();
     private Func<string, CancellationToken, ValueTask<LocalColdOutcome>>? _coldChecker;
@@ -88,7 +88,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
-        _ledger = new ReplicationSyncLedger(config.StateDirectory, logger);
+        _index = new ReplicationChangeIndex(config.StateDirectory, config.TempDirectory, logger);
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =
         [
@@ -96,6 +96,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             engine.AddRemoteApplyListener(OnRemoteApplied),
             engine.AddDatabaseOpenedListener(OnDatabaseOpened),
             engine.AddDatabaseDeletedListener(OnDatabaseDeleted),
+            engine.AddDatabaseRestoredListener(OnDatabaseRestored),
         ];
     }
 
@@ -183,6 +184,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         _shutdown.Cancel();
+        _catchUpSlots.Dispose();
+        _index.Dispose();
         _pullGates.Dispose();
         _bootstrapGates.Dispose();
         _shutdown.Dispose();
@@ -192,11 +195,16 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
         SeedActiveFromRecentFiles();
+        await DetectFreshSystemAsync(cancellationToken);
         var tick = 0L;
         do
         {
-            await RunAntiEntropyRoundAsync(cancellationToken);
+            StartIndexRecovery();
+            await RunAntiEntropyRoundAsync(probeDeparted: tick % BlobHealEveryTicks == 0, cancellationToken);
             await RunCatchUpAsync(cancellationToken);
+            await RetryBehindAsync(cancellationToken);
+            await _index.FlushAsync(cancellationToken);
+            RecomputeGate();
             var healDue = tick % BlobHealEveryTicks == 0;
             if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)
             {
@@ -207,6 +215,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
         while (await timer.WaitForNextTickAsync(cancellationToken));
     }
+
+    public ValueTask CloseIndexAsync(CancellationToken cancellationToken) => _index.CloseAsync(cancellationToken);
 
     public async ValueTask SyncMissingBlobsFromPeersAsync(CancellationToken cancellationToken)
     {
@@ -353,8 +363,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             Waiters = new ReplicationWaiterSummary(PulseCount, PushCursorCount),
             Backlog = BacklogStatus(),
-            Departing = GetDepartingPeers(),
-            InitialSyncComplete = InitialSyncComplete,
+            Index = _index.Mark,
+            Convergence = GetConvergence(),
         };
     }
 
@@ -387,6 +397,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         _active.Touch(batch.DatabaseKey);
+        if (IsTenantKey(batch.DatabaseKey))
+        {
+            _index.NoteChange(batch.DatabaseKey, last.Seq, last.Hlc);
+        }
+
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
         Pulse(batch.DatabaseKey);
         if (!_outbound.Writer.TryWrite(batch) && Volatile.Read(ref _draining) == 0)
@@ -527,9 +542,9 @@ public sealed partial class ReplicationCoordinator : IDisposable
             });
     }
 
-    private async ValueTask RunAntiEntropyRoundAsync(CancellationToken cancellationToken)
+    private async ValueTask RunAntiEntropyRoundAsync(bool probeDeparted, CancellationToken cancellationToken)
     {
-        var peers = _discovery.GetPeers();
+        var peers = CollectSyncTargets(probeDeparted);
         if (peers.Count == 0)
         {
             return;
@@ -544,50 +559,47 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private async ValueTask SyncPeerAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
         var status = await _client.GetStatusAsync(peer, cancellationToken);
-        var databases = status switch
+        var response = status switch
         {
-            ReplicationStatusResponse response => OrderDatabases(response.Databases),
+            ReplicationStatusResponse found => found,
             PeerUnreachable unreachable => RecordFailure(peer, unreachable.Reason),
             PeerRejected rejected => RecordRejectedStatus(peer, rejected),
         };
 
-        if (databases is null)
+        if (response is null)
         {
             _discovery.RecordSystemSyncFinished(peer.Node);
-            SettleSystem(peer.Node);
-            MarkPeerFailed(peer.Node);
+            SettleSystem(peer.Node, pulled: false);
             return;
         }
 
         _discovery.Record(peer.Node, null);
+        var databases = OrderDatabases(response.Databases);
         for (var i = 0; i < databases.Count; i++)
         {
             var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
             if (string.Equals(databases[i].DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 _discovery.RecordSystemSyncFinished(peer.Node);
-                if (converged || !_discovery.IsReachable(peer.Node))
-                {
-                    SettleSystem(peer.Node);
-                }
+                SettleSystem(peer.Node, converged);
             }
         }
 
         _discovery.RecordSystemSyncFinished(peer.Node);
-
+        await WalkPeerAsync(peer, response.Index, cancellationToken);
         if (!await _blobSync.SyncPeerFilesAsync(peer, cancellationToken))
         {
             Volatile.Write(ref _blobHealRequested, 1);
         }
     }
 
-    private List<DatabaseReplicationSummary>? RecordFailure(PeerDescriptor peer, string error)
+    private ReplicationStatusResponse? RecordFailure(PeerDescriptor peer, string error)
     {
         _discovery.Record(peer.Node, error);
         return null;
     }
 
-    private List<DatabaseReplicationSummary>? RecordRejectedStatus(PeerDescriptor peer, PeerRejected rejected)
+    private ReplicationStatusResponse? RecordRejectedStatus(PeerDescriptor peer, PeerRejected rejected)
     {
         RecordRejected(peer, rejected);
         return null;

@@ -218,6 +218,21 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             limit,
             cancellationToken);
 
+    public ValueTask<TierStateListOutcome> ListLocalColdPageAsync(string? afterDatabaseKey, int limit, CancellationToken cancellationToken)
+    {
+        List<FilterNode> clauses =
+        [
+            new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(engine.NodeId)),
+            new FilterNode(FilterOperator.Eq, "tier", SystemDocuments.ToElement(StorageTier.Cold)),
+        ];
+        if (afterDatabaseKey is not null)
+        {
+            clauses.Add(new FilterNode(FilterOperator.Gt, "state_key", SystemDocuments.ToElement(StateKey(engine.NodeId, afterDatabaseKey))));
+        }
+
+        return QueryAsync(new FilterNode(FilterOperator.And, null, null, clauses), limit, cancellationToken, [new SortSpec("state_key")]);
+    }
+
     public ValueTask<TierStateListOutcome> ListAllNodesPageByProjectAsync(string projectId, int limit, CancellationToken cancellationToken) =>
         QueryAsync(new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)), limit, cancellationToken);
 
@@ -236,12 +251,12 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         };
     }
 
-    private async ValueTask<TierStateListOutcome> QueryAsync(FilterNode filter, int limit, CancellationToken cancellationToken)
+    private async ValueTask<TierStateListOutcome> QueryAsync(FilterNode filter, int limit, CancellationToken cancellationToken, IReadOnlyList<SortSpec>? sort = null)
     {
         var page = await engine.QueryAsync(
             SystemStore.SystemDb,
             Collection,
-            new QueryRequest(Where: filter, Limit: Math.Clamp(limit, 1, PageSize)),
+            new QueryRequest(Where: filter, Sort: sort, Limit: Math.Clamp(limit, 1, PageSize), IncludeTotal: false),
             cancellationToken);
         return page switch
         {

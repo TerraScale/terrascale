@@ -98,6 +98,9 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     public ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
         _store.GetLocalColdAsync(databaseKey, cancellationToken);
 
+    public ValueTask<TierStateListOutcome> ListLocalColdPageAsync(string? afterDatabaseKey, int limit, CancellationToken cancellationToken) =>
+        _store.ListLocalColdPageAsync(afterDatabaseKey, limit, cancellationToken);
+
     public ValueTask<TierStateLookupOutcome> GetStateAsync(string databaseKey, CancellationToken cancellationToken) =>
         _store.GetAsync(databaseKey, cancellationToken);
 

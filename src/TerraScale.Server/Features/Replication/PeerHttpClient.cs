@@ -22,7 +22,7 @@ public readonly union FileOpLogPullOutcome(FileOpLogPageResponse, PeerUnreachabl
 
 public readonly union PeerStatusOutcome(ReplicationStatusResponse, PeerUnreachable, PeerRejected);
 
-public readonly union PeerInventoryOutcome(ReplicationInventoryResponse, PeerUnreachable, PeerRejected);
+public readonly union PeerChangeIndexOutcome(ChangeIndexPage, PeerUnreachable, PeerRejected);
 
 public readonly union SnapshotDownloadOutcome(SnapshotDownloaded, PeerUnreachable, PeerRejected);
 
@@ -213,81 +213,55 @@ public sealed class PeerHttpClient : IDisposable
         }
     }
 
-    public async ValueTask<PeerStatusOutcome> GetStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    public ValueTask<PeerStatusOutcome> GetStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken) =>
+        GetJsonAsync<ReplicationStatusResponse, PeerStatusOutcome>(peer, "internal/replication/status", static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+
+    public ValueTask<PeerChangeIndexOutcome> GetChangeIndexAsync(PeerDescriptor peer, ChangeIndexQuery query, CancellationToken cancellationToken) =>
+        GetJsonAsync<ChangeIndexPage, PeerChangeIndexOutcome>(peer, query.ToRelativePath(), static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+
+    private async ValueTask<TOutcome> GetJsonAsync<T, TOutcome>(
+        PeerDescriptor peer,
+        string relativePath,
+        Func<T, TOutcome> found,
+        Func<PeerUnreachable, TOutcome> unreachable,
+        Func<PeerRejected, TOutcome> rejected,
+        CancellationToken cancellationToken)
+        where T : class
     {
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
         try
         {
-            using var message = CreateRequest(HttpMethod.Get, peer, "internal/replication/status");
+            using var message = CreateRequest(HttpMethod.Get, peer, relativePath);
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response);
+                return rejected(Rejected(peer, response));
             }
 
             var decoded = await DecodeAsync(peer, response, token);
             return decoded switch
             {
-                DecodedPayload body => Receive<ReplicationStatusResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
-                PeerRejected rejected => rejected,
+                DecodedPayload body => Receive<T>(body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response)),
+                PeerRejected refused => rejected(refused),
             };
         }
         catch (HttpRequestException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return unreachable(new PeerUnreachable(peer.Node, ex.Message));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, TimeoutReason);
+            return unreachable(new PeerUnreachable(peer.Node, TimeoutReason));
         }
         catch (JsonException ex)
         {
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return rejected(new PeerRejected(peer.Node, 0, ex.Message));
         }
         catch (IOException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
-        }
-    }
-
-    public async ValueTask<PeerInventoryOutcome> GetInventoryAsync(PeerDescriptor peer, InventoryQuery query, CancellationToken cancellationToken)
-    {
-        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var token = linked.Token;
-        try
-        {
-            using var message = CreateRequest(HttpMethod.Get, peer, query.ToRelativePath());
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
-            if (!response.IsSuccessStatusCode)
-            {
-                return Rejected(peer, response);
-            }
-
-            var decoded = await DecodeAsync(peer, response, token);
-            return decoded switch
-            {
-                DecodedPayload body => Receive<ReplicationInventoryResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
-                PeerRejected rejected => rejected,
-            };
-        }
-        catch (HttpRequestException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new PeerUnreachable(peer.Node, TimeoutReason);
-        }
-        catch (JsonException ex)
-        {
-            return new PeerRejected(peer.Node, 0, ex.Message);
-        }
-        catch (IOException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return unreachable(new PeerUnreachable(peer.Node, ex.Message));
         }
     }
 

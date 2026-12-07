@@ -101,9 +101,23 @@ public sealed partial class ReplicationCoordinator
 
     private void OnRemoteApplied(CommittedOpBatch batch)
     {
-        if (IsReplicableDatabaseKey(batch.DatabaseKey))
+        if (!IsReplicableDatabaseKey(batch.DatabaseKey))
         {
-            _active.Touch(batch.DatabaseKey);
+            return;
+        }
+
+        _active.Touch(batch.DatabaseKey);
+        if (batch.Entries.Count > 0 && IsTenantKey(batch.DatabaseKey))
+        {
+            var seq = 0L;
+            var hlc = 0L;
+            for (var i = 0; i < batch.Entries.Count; i++)
+            {
+                seq = Math.Max(seq, batch.Entries[i].Seq);
+                hlc = Math.Max(hlc, batch.Entries[i].Hlc);
+            }
+
+            _index.NoteChange(batch.DatabaseKey, seq, hlc);
         }
     }
 
@@ -116,10 +130,10 @@ public sealed partial class ReplicationCoordinator
 
         if (opened.Hydrated)
         {
-            _ledger.DeleteCold(opened.DatabaseKey);
+            _index.NoteResidency(opened.DatabaseKey, cold: false);
             _active.RequestCatchUp(opened.DatabaseKey);
         }
-        else
+        else if (_index.Ready)
         {
             _active.Touch(opened.DatabaseKey);
         }
@@ -128,9 +142,17 @@ public sealed partial class ReplicationCoordinator
     private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
     {
         ForgetDatabase(deleted.DatabaseKey);
-        _ledger.DeleteCold(deleted.DatabaseKey);
+        _index.Remove(deleted.DatabaseKey);
         ForgetPendingTie(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
+    }
+
+    private void OnDatabaseRestored(DatabaseRestoredEvent restored)
+    {
+        if (IsTenantKey(restored.DatabaseKey))
+        {
+            _index.NoteRestored(restored.DatabaseKey, restored.RestoreEpoch, restored.LastSeq);
+        }
     }
 
     private void SeedActiveFromRecentFiles()
@@ -164,9 +186,10 @@ public sealed partial class ReplicationCoordinator
         {
             for (var p = 0; p < peers.Count; p++)
             {
-                if (_discovery.IsReachable(peers[p].Node))
+                if (_discovery.IsReachable(peers[p].Node)
+                    && (await PullDatabaseAsync(peers[p], keys[k], highWaterHint: -1, cancellationToken)).CaughtUp)
                 {
-                    await PullDatabaseAsync(peers[p], keys[k], highWaterHint: -1, cancellationToken);
+                    _index.RemoveBehind(keys[k], peers[p].Node);
                 }
             }
         }
@@ -207,26 +230,27 @@ public sealed partial class ReplicationCoordinator
         }
         else if (current.LocallyCold)
         {
-            if (!ColdCopyBehind(peer.Node, remote))
-            {
-                return true;
-            }
-
-            if (!await HydrateForCatchUpAsync(peer, databaseKey, cancellationToken))
-            {
-                return false;
-            }
+            DeferColdCatchUp(peer.Node, remote);
+            return true;
         }
 
         var pulled = await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
+        if (pulled.CaughtUp)
+        {
+            _index.RemoveBehind(databaseKey, peer.Node);
+        }
+
         return pulled.CaughtUp;
     }
 
-    private bool ColdCopyBehind(string peerNode, DatabaseReplicationSummary remote) =>
-        remote.LastSeq > 0
-        && (_ledger.ReadCold(remote.DatabaseKey) is not { } cold
-            || cold.RestoreEpoch != remote.RestoreEpoch
-            || CursorFor(cold.PeerCursors, peerNode) < remote.LastSeq);
+    private void DeferColdCatchUp(string peerNode, DatabaseReplicationSummary remote)
+    {
+        var theirs = new ChangeIndexRow(remote.DatabaseKey, 0, remote.LastSeq, remote.MaxHlc, remote.RestoreEpoch, Cold: false);
+        if (IsTenantKey(remote.DatabaseKey) && !InSyncWith(_index.Get(remote.DatabaseKey), peerNode, theirs) && _index.AddBehind(remote.DatabaseKey, peerNode))
+        {
+            ArmGate();
+        }
+    }
 
     private async ValueTask<bool> HydrateForCatchUpAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
     {

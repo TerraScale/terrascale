@@ -36,6 +36,7 @@ public sealed partial class ReplicationCoordinator
 
         if (highWaterHint >= 0 && since >= highWaterHint)
         {
+            _index.NoteCursor(databaseKey, peer.Node, since);
             return new PullResult(true, -1, false);
         }
 
@@ -60,6 +61,11 @@ public sealed partial class ReplicationCoordinator
 
             if (!step.Continue)
             {
+                if (step.CaughtUp)
+                {
+                    _index.NoteCursor(databaseKey, peer.Node, step.NextSince);
+                }
+
                 return new PullResult(step.CaughtUp, step.CaughtUp ? step.OriginMaxHlc : -1, step.CaughtUp && step.Authoritative);
             }
 

@@ -48,7 +48,7 @@ public sealed partial class BackupSchedulerWorker(
         {
             if (IsScheduleOwner())
             {
-                await backups.RunScheduledBackupsAsync(stoppingToken);
+                await backups.RunScheduledBackupsAsync(coordinator is null ? null : coordinator.IsCaughtUp, stoppingToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

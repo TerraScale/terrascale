@@ -73,7 +73,6 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
     TS_REPLICATION_INTERVAL_MS: "250",
-    TS_REPLICATION_ACTIVE_RETENTION_SECONDS: "1",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
@@ -319,12 +318,16 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }
   });
 
-  await step("restarted peer serves a database idle past the active window caught up on first read", async () => {
+  await step("restarted peer serves writes it missed on its first read (change index walk + read gate)", async () => {
     await n2.stop();
     await write(h1, { id: "o_offline", from: "gru-while-fra-down" });
+    const index = expectJson(await new HttpClient(str(n1.internalUrl, "gru-1 internal")).get("/internal/replication/index?since=0", { headers: peerAuth }), 200, "gru-1 change index");
+    ok(arr(index["rows"], "index.rows").some((row) => num(obj(row, "index row")["lastSeq"], "row.lastSeq") > 0), "gru-1 change index lists the written database");
     n2.start();
     await n2.waitReady(30_000);
     equal(await docIds(h2, dbBase, token, ""), ["o_fra", "o_gru", "o_offline"], "fra-1 first read after restart");
+    const status = expectJson(await new HttpClient(str(n2.internalUrl, "fra-1 internal")).get("/internal/replication/status", { headers: peerAuth }), 200, "fra-1 status");
+    equal(obj(status["convergence"], "status.convergence")["initialSyncComplete"], true, "fra-1 reports initial sync complete");
   });
 
   await step("acknowledged write on gru-1 survives SIGKILL and reaches fra-1 after the restart", async () => {

@@ -18,7 +18,7 @@ public sealed partial class BackupService
 
     private static readonly string[] StaleWorkSuffixes = [".tmp", ".fetch.zst", ".restore.sqlite", ".sqlite", ".sqlite.zst", ".tiering-tmp"];
 
-    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(CancellationToken cancellationToken)
+    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<string, bool>? isCaughtUp, CancellationToken cancellationToken)
     {
         var created = 0;
         var skipped = 0;
@@ -28,6 +28,12 @@ public sealed partial class BackupService
         var freshness = _config.ScheduleInterval * 0.9;
         await foreach (var target in EnumerateScheduleTargetsAsync(cancellationToken))
         {
+            if (isCaughtUp is not null && !isCaughtUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName)))
+            {
+                skipped++;
+                continue;
+            }
+
             var listed = await _store.ListAsync(target.ProjectId, target.DatabaseName, cancellationToken);
             if (listed is not BackupListResponse existing)
             {

@@ -37,8 +37,6 @@ public sealed record ReplicationConfig(
 
     public string StateDirectory { get; init; } = string.Empty;
 
-    public TimeSpan ReconcileInterval => ActiveRetention / 2;
-
     public IReadOnlyList<string> StartupWarnings { get; init; } = [];
 
     public static ReplicationConfig Load(ServerConfig config)
@@ -99,6 +97,11 @@ public sealed record ReplicationConfig(
     {
         foreach (var stale in Directory.EnumerateFiles(tempDirectory, "*", SearchOption.TopDirectoryOnly))
         {
+            if (string.Equals(Path.GetFileName(stale), ReplicationChangeIndex.FenceFileName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             try
             {
                 File.Delete(stale);

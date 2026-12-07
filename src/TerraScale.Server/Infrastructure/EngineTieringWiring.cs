@@ -37,8 +37,30 @@ public static class EngineTieringWiring
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
         coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
         coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
-        tiering.SetEvictedListener(coordinator.ForgetDatabase);
+        coordinator.SetColdLister((after, ct) => ListLocalColdAsync(tiering, after, ct));
+        tiering.SetEvictedListener(coordinator.NoteEvicted);
         tiering.SetPeerCatchUpChecker(coordinator.ConfirmPeersHoldAsync);
+    }
+
+    private static async ValueTask<ColdListOutcome> ListLocalColdAsync(TieredStorageService tiering, string? afterDatabaseKey, CancellationToken cancellationToken)
+    {
+        var listed = await tiering.ListLocalColdPageAsync(afterDatabaseKey, ReplicationCoordinator.ColdListPage, cancellationToken);
+        return listed switch
+        {
+            IReadOnlyList<DatabaseStorageState> states => ToColdStates(states),
+            TierStorageFailure failure => new StorageFailure(failure.Message),
+        };
+    }
+
+    private static ColdListOutcome ToColdStates(IReadOnlyList<DatabaseStorageState> states)
+    {
+        var cold = new List<ColdDatabaseState>(states.Count);
+        for (var i = 0; i < states.Count; i++)
+        {
+            cold.Add(new ColdDatabaseState(states[i].DatabaseKey, states[i].LastSeq, states[i].MaxHlc, states[i].RestoreEpoch));
+        }
+
+        return (IReadOnlyList<ColdDatabaseState>)cold;
     }
 
     public static async ValueTask<HydrateDbOutcome> HydrateAsync(
