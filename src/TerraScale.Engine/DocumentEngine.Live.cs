@@ -287,9 +287,10 @@ public sealed partial class DocumentEngine
         var outcome = await ExecuteAggregateAsync(scope, collection, aggregate, schemas, cancellationToken).ConfigureAwait(false);
         return outcome switch
         {
-            AggregateResponse response when response.Rows.Count > limits.MaxAggregateRows => LiveError(
+            AggregateResponse response when response.Rows.Count > limits.MaxAggregateRows => new LiveQueryError(
                 LiveErrorCodes.LimitExceeded,
-                $"Live aggregate produces more than {limits.MaxAggregateRows} rows; narrow the filter or group by fewer fields."),
+                $"Live aggregate produces more than {limits.MaxAggregateRows} rows; it is retried with backoff. Narrow the filter or group by fewer fields.",
+                Retryable: true),
             AggregateResponse response => new LiveQuerySnapshot(LiveCanonical.AggregateDigest(response.Rows), [], null, response.Rows),
             CollectionNotFound nf => LiveCollectionMissing(nf),
             EngineValidationFailure v => LiveError(LiveErrorCodes.InvalidQuery, v.Message),

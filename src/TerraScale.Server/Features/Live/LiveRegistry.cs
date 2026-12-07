@@ -244,9 +244,9 @@ public sealed class LiveRegistry : IDisposable
     {
         foreach (var database in _databases.Values)
         {
-            if (projectId is null || string.Equals(database.ProjectId, projectId, StringComparison.Ordinal))
+            if ((projectId is null || string.Equals(database.ProjectId, projectId, StringComparison.Ordinal)) && database.RetryCapped(scope))
             {
-                database.RetryCapped(scope);
+                return;
             }
         }
     }

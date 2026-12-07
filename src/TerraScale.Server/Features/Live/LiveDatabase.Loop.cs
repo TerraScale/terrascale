@@ -17,6 +17,7 @@ public sealed partial class LiveDatabase
     private long _lightNotBefore;
     private long _heavyNotBefore;
     private long _lastBroadcast;
+    private LiveWatermark? _broadcast;
     private double _lightEwmaMs;
 
     private sealed class LiveTick
@@ -110,7 +111,7 @@ public sealed partial class LiveDatabase
     private bool WatermarkPending => _notifiedSeq > _broadcastSeq;
 
     private long WatermarkDue() => Math.Max(
-        Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _lastBroadcast == 0 ? 0 : _lastBroadcast + Ticks(_config.MaxTickInterval)),
+        Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _lastBroadcast == 0 ? 0 : _lastBroadcast + Ticks(_config.WatermarkInterval)),
         _retryAfter);
 
     private long DueAt(LiveSharedQuery query) => Heavy(query)
@@ -406,17 +407,23 @@ public sealed partial class LiveDatabase
         {
             if (query.Latest is { } latest && (latest.Outcome is LiveQueryError || !query.Dirty || query.MinDirtySeq > watermark.Seq))
             {
+                if (query.CurrentThrough is not { } through || (_broadcast is { } sent && Older(through, sent)))
+                {
+                    notify = SubscribersOf(query, notify);
+                }
+
                 query.CurrentThrough = watermark;
             }
         }
 
-        if (!WatermarkPending || (_lastBroadcast != 0 && now < _lastBroadcast + Ticks(_config.MaxTickInterval)))
+        if (!WatermarkPending || (_lastBroadcast != 0 && now < _lastBroadcast + Ticks(_config.WatermarkInterval)))
         {
             return notify;
         }
 
         _lastBroadcast = now;
         _broadcastSeq = watermark.Seq;
+        _broadcast = watermark;
         if (_streams.Count == 0)
         {
             return notify;

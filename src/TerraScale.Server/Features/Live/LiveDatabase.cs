@@ -342,6 +342,7 @@ public sealed partial class LiveDatabase : IDisposable
         if (force)
         {
             query.RetryAt = 0;
+            query.Backoff = TimeSpan.Zero;
         }
 
         if (seq > query.DirtySeq)
@@ -514,36 +515,34 @@ public sealed partial class LiveDatabase : IDisposable
         }
     }
 
-    public void RetryCapped(string scope)
+    public bool RetryCapped(string scope)
     {
         lock (_lock)
         {
-            if (_deleted)
-            {
-                return;
-            }
-
-            RetryCappedLocked(scope);
+            return !_deleted && RetryCappedLocked(scope);
         }
     }
 
-    private void RetryCappedLocked(string scope)
+    private bool RetryCappedLocked(string scope)
     {
-        var any = false;
+        LiveSharedQuery? next = null;
         foreach (var query in _queries.Values)
         {
-            if (string.Equals(query.CapScope, scope, StringComparison.Ordinal))
+            if (string.Equals(query.CapScope, scope, StringComparison.Ordinal) && (next is null || query.RetryAt < next.RetryAt))
             {
-                query.RetryAt = 0;
-                MarkDirty(query);
-                any = true;
+                next = query;
             }
         }
 
-        if (any)
+        if (next is null)
         {
-            Wake();
+            return false;
         }
+
+        next.RetryAt = 0;
+        MarkDirty(next);
+        Wake();
+        return true;
     }
 
     private static LiveQueryError RetentionExceeded(long limit, string scope) => new(
