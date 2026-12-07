@@ -29,9 +29,11 @@ public sealed partial class DocumentEngine
 
     private static readonly TimeSpan LongParkAge = TimeSpan.FromHours(24);
 
+    private const int RollbackSafeParkAttempts = -1_000_000_000;
+
     private const string ParkDeferredSql = """
         INSERT INTO _ts_deferred_ops (op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, attempts, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key, retries)
-        SELECT @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, 0, @reason, @now, @now, @next, @waitKey, 0
+        SELECT @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @attempts, @reason, @now, @now, @next, @waitKey, 0
         WHERE (SELECT COUNT(*) FROM _ts_deferred_ops) < @max OR EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE op_id = @opId)
         ON CONFLICT(op_id) DO UPDATE SET retries = retries + 1, reason = excluded.reason, last_attempt_at = excluded.last_attempt_at,
             next_attempt_at = excluded.next_attempt_at, wait_key = excluded.wait_key;
@@ -153,6 +155,7 @@ public sealed partial class DocumentEngine
                 ("@docId", entry.DocId),
                 ("@payload", entry.Payload),
                 ("@createdAt", entry.CreatedAt),
+                ("@attempts", RollbackSafeParkAttempts),
                 ("@reason", reason),
                 ("@now", QueryCompiler.FormatTimestamp(now)),
                 ("@next", QueryCompiler.FormatTimestamp(now + ParkBaseBackoff)),
@@ -319,7 +322,10 @@ public sealed partial class DocumentEngine
 
                 break;
             case RemoteOpDuplicate:
-            case RemoteOpSuperseded:
+                round.Settled.Add(op.Entry.OpId);
+                break;
+            case RemoteOpSuperseded superseded:
+                tally.NoteSuperseded(op.Entry, superseded);
                 round.Settled.Add(op.Entry.OpId);
                 break;
             case RemoteOpInvalid invalid:

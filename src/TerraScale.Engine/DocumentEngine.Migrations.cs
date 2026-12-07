@@ -33,6 +33,16 @@ public sealed partial class DocumentEngine
             return indexFailure;
         }
 
+        if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                conn,
+                transaction: null,
+                ReplicationSchema.RollbackSafeParkedAttemptsSql,
+                [("@attempts", RollbackSafeParkAttempts)],
+                cancellationToken).ConfigureAwait(false)) is { } attemptsFailure)
+        {
+            return attemptsFailure;
+        }
+
         if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
         {
             return seedFailure;

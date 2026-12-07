@@ -177,7 +177,11 @@ internal static class ReplicationSchema
     public const string DeferredIndexesSql = """
         CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_due ON _ts_deferred_ops (next_attempt_at);
         CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_wait ON _ts_deferred_ops (wait_key);
+        CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_collection ON _ts_deferred_ops (collection, kind);
+        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_collection ON _ts_dead_letters (collection, kind);
         """;
+
+    public const string RollbackSafeParkedAttemptsSql = "UPDATE _ts_deferred_ops SET attempts = @attempts WHERE attempts >= 0;";
 
     public const string SupersededColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_oplog') WHERE name = 'superseded';";
 

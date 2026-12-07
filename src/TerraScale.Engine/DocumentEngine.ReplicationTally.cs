@@ -54,6 +54,17 @@ public sealed partial class DocumentEngine
 
         public List<PendingDeadLetter> DeadLetters => _deadLetters;
 
+        public Dictionary<string, int>? StaleIncarnations { get; private set; }
+
+        public void NoteSuperseded(OpLogEntry entry, RemoteOpSuperseded superseded)
+        {
+            if (superseded.ByEarlierDrop)
+            {
+                StaleIncarnations ??= new Dictionary<string, int>(StringComparer.Ordinal);
+                StaleIncarnations[entry.Collection] = StaleIncarnations.GetValueOrDefault(entry.Collection) + 1;
+            }
+        }
+
         public List<string> ResolvedOpIds => _resolvedOpIds;
 
         public List<OpLogEntry> AppliedEntries => _appliedEntries;
@@ -208,6 +219,7 @@ public sealed partial class DocumentEngine
         {
             LastOutcome = superseded;
             SupersededCount++;
+            NoteSuperseded(entry, superseded);
             Processed(entry);
             if (!string.IsNullOrWhiteSpace(entry.OpId))
             {

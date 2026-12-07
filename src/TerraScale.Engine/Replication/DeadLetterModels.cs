@@ -24,6 +24,8 @@ public sealed record ParkedOpsDrained(int Applied, int Holds, bool Complete);
 
 public readonly union DrainParkedOutcome(ParkedOpsDrained, StorageFailure);
 
+public sealed record StaleIncarnationSupersedes(string DatabaseKey, string Collection, int Count);
+
 public enum ReplicationStreamDirection
 {
     Pull,

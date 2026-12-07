@@ -43,7 +43,7 @@ public sealed partial class DocumentEngine
                     RemoteOpDuplicate duplicate => tally.Duplicate(entry, duplicate),
                     RemoteOpSuperseded superseded => tally.Superseded(entry, superseded),
                     RemoteOpInvalid invalid => await DeadLetterOrStallAsync(conn, tally, entry, invalid, cancellationToken).ConfigureAwait(false),
-                    RemoteOpDeferred deferred => await ParkOrStallAsync(conn, tally, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false),
+                    RemoteOpDeferred deferred => await ParkOrStallAsync(conn, tally, databaseKey, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false),
                     StorageFailure stopped => tally.Failed(stopped),
                 };
                 tally.AnnounceIfDue();
@@ -83,6 +83,7 @@ public sealed partial class DocumentEngine
 
             var finalized = await FinalizeBatchAsync(conn, tally, sourcePeerNode, cursorSeq, cancellationToken).ConfigureAwait(false);
             failure ??= finalized;
+            RecordStaleIncarnations(databaseKey, tally, finalized);
             await RefreshDatabaseBacklogAsync(conn, databaseKey, tally, backlog, cancellationToken).ConfigureAwait(false);
             var result = tally.ToResult();
             if (failure is not { } failed)
@@ -103,6 +104,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<BatchStep> ParkOrStallAsync(
         SqliteConnection conn,
         RemoteBatchTally tally,
+        string databaseKey,
         OpLogEntry entry,
         string? sourcePeerNode,
         RemoteOpDeferred deferred,
@@ -120,6 +122,7 @@ public sealed partial class DocumentEngine
             string found => found,
             StorageFailure => string.Empty,
         };
+        await RegisterBeforeFirstParkAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var parked = await ParkDeferredAsync(conn, null, entry, sourcePeerNode, deferred.Reason, key, cancellationToken).ConfigureAwait(false);
         return parked switch
         {
@@ -422,7 +425,7 @@ public sealed partial class DocumentEngine
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
         var staged = await OpLogApplier.StageAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
-        return staged switch
+        ApplyRemoteOpOutcome outcome = staged switch
         {
             RemoteOpApplied => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
             RemoteOpSuperseded => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
@@ -431,6 +434,8 @@ public sealed partial class DocumentEngine
             RemoteOpInvalid => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
             StorageFailure => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
         };
+        BumpTombstoneEpoch(entry);
+        return outcome;
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> CommitRemoteAsync(

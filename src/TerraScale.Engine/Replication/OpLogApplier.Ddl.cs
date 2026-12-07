@@ -75,7 +75,7 @@ internal static partial class OpLogApplier
         return created switch
         {
             SqliteScalarValue { Value: long flag } when flag != 0 => null,
-            SqliteScalarValue => await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false),
+            SqliteScalarValue => MarkEarlierDrop(await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false)),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
@@ -83,6 +83,16 @@ internal static partial class OpLogApplier
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
+
+    private static ApplyRemoteOpOutcome MarkEarlierDrop(ApplyRemoteOpOutcome outcome) => outcome switch
+    {
+        RemoteOpSuperseded superseded => superseded with { ByEarlierDrop = true },
+        RemoteOpApplied applied => applied,
+        RemoteOpDuplicate duplicate => duplicate,
+        RemoteOpDeferred deferred => deferred,
+        RemoteOpInvalid invalid => invalid,
+        StorageFailure failure => failure,
+    };
 
     private static async ValueTask<ApplyRemoteOpOutcome?> RecreatedAfterAsync(
         SqliteConnection conn,

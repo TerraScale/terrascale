@@ -23,9 +23,19 @@ public sealed record ReplicationStatusResponse(
     public ReplicationCompressionSummary? Compression { get; init; }
 
     public ReplicationWaiterSummary? Waiters { get; init; }
+
+    public ReplicationBacklogStatus? Backlog { get; init; }
 }
 
 public sealed record ReplicationWaiterSummary(int Pulses, int PushCursors);
+
+public sealed record ReplicationBacklogStatus(
+    int Parked,
+    int DeadLetters,
+    int DatabasesWithBacklog,
+    int PendingDatabaseDeletes,
+    int StoppedStreams,
+    IReadOnlyList<StaleIncarnationSupersedes> StaleIncarnationSupersedes);
 
 public sealed record ReplicationPullResponse(
     string Node,

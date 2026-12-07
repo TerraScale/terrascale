@@ -41,6 +41,8 @@ public sealed partial class DocumentEngine
 
     private readonly ConcurrentDictionary<string, byte> _stoppedStreams = new(StringComparer.Ordinal);
 
+    public ReplicationBacklog LastReplicationBacklog { get; private set; } = ReplicationBacklog.Empty;
+
     private readonly record struct DatabaseBacklog(int Parked, int DeadLetters, string? RetryFailure);
 
     private sealed record RedriveProgress(long Hlc, string LetterId, bool Done);
@@ -89,7 +91,7 @@ public sealed partial class DocumentEngine
         var system = DatabaseExists(SystemDatabaseKey)
             ? await ReadSystemBacklogAsync(cancellationToken).ConfigureAwait(false)
             : new BacklogCounts(0, 0, 0);
-        return system switch
+        ReplicationBacklogOutcome outcome = system switch
         {
             BacklogCounts counts => new ReplicationBacklog(
                 parked + counts.Parked,
@@ -101,6 +103,12 @@ public sealed partial class DocumentEngine
                 Volatile.Read(ref _pendingPassFailure)),
             StorageFailure failure => failure,
         };
+        if (outcome is ReplicationBacklog current)
+        {
+            LastReplicationBacklog = current;
+        }
+
+        return outcome;
     }
 
     private async ValueTask<BacklogCountsOutcome> ReadSystemBacklogAsync(CancellationToken cancellationToken)
@@ -171,6 +179,7 @@ public sealed partial class DocumentEngine
     {
         _databaseBacklogs.TryRemove(databaseKey, out _);
         _invalidRedrive.TryRemove(databaseKey, out _);
+        ForgetStaleIncarnations(databaseKey);
     }
 
     private async ValueTask<IReadOnlyList<OpLogEntry>> RedriveInvalidLettersAsync(
@@ -239,7 +248,10 @@ public sealed partial class DocumentEngine
                 applied.Add(letter.Op);
                 return true;
             case RemoteOpDuplicate:
-            case RemoteOpSuperseded:
+                tally.Resolve(letter.LetterId);
+                return true;
+            case RemoteOpSuperseded superseded:
+                tally.NoteSuperseded(letter.Op, superseded);
                 tally.Resolve(letter.LetterId);
                 return true;
             case RemoteOpInvalid:

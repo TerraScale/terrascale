@@ -103,12 +103,14 @@ public sealed partial class DocumentEngine
         BumpTombstoneEpoch(databaseKey);
         await using var lease = await _gates.AcquireAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenAndBootstrapLockedAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        PeerCursorOutcome recorded = openOutcome switch
         {
             SqliteConnection conn => await WriteTombstoneOpAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure($"Recording the deletion tombstone for '{databaseKey}' failed: {b.Detail}"),
             SqliteStorageFailure f => new StorageFailure($"Recording the deletion tombstone for '{databaseKey}' failed: {f.Detail}"),
         };
+        BumpTombstoneEpoch(databaseKey);
+        return recorded;
     }
 
     private async ValueTask<PeerCursorOutcome> WriteTombstoneOpAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)

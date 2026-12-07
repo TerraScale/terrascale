@@ -137,7 +137,10 @@ public readonly record struct RemoteOpApplied(string OpId, long LocalSeq, long H
 
 public readonly record struct RemoteOpDuplicate(string OpId);
 
-public readonly record struct RemoteOpSuperseded(string OpId, long LocalSeq, long ExistingHlc, string ExistingOrigin);
+public readonly record struct RemoteOpSuperseded(string OpId, long LocalSeq, long ExistingHlc, string ExistingOrigin)
+{
+    public bool ByEarlierDrop { get; init; }
+}
 
 public readonly record struct RemoteOpDeferred(string OpId, string Reason);
 

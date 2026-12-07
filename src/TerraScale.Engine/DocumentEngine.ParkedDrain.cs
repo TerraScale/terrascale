@@ -183,7 +183,9 @@ public sealed partial class DocumentEngine
     private async ValueTask SyncBacklogRegistryAsync(string databaseKey, CancellationToken cancellationToken)
     {
         var present = _databaseBacklogs.TryGetValue(databaseKey, out var backlog) && backlog.Parked + backlog.DeadLetters > 0;
-        if (present == _persistedBacklogs.ContainsKey(databaseKey) || !DatabaseExists(SystemDatabaseKey))
+        var persisted = _persistedBacklogs.TryGetValue(databaseKey, out var stored);
+        var parkedSinceStored = present && persisted && stored.Parked == 0 && backlog.Parked > 0;
+        if ((present == persisted && !parkedSinceStored) || !DatabaseExists(SystemDatabaseKey))
         {
             return;
         }
@@ -191,6 +193,20 @@ public sealed partial class DocumentEngine
         List<(string Key, int Parked, int DeadLetters)> upserts = present ? [(databaseKey, backlog.Parked, backlog.DeadLetters)] : [];
         List<string> deletes = present ? [] : [databaseKey];
         await WithSystemConnectionAsync(conn => WriteBacklogRegistryAsync(conn, upserts, deletes, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask RegisterBeforeFirstParkAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_persistedBacklogs.ContainsKey(databaseKey)
+            || string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+            || !DatabaseExists(SystemDatabaseKey))
+        {
+            return;
+        }
+
+        var letters = _databaseBacklogs.TryGetValue(databaseKey, out var backlog) ? backlog.DeadLetters : 0;
+        List<(string Key, int Parked, int DeadLetters)> upserts = [(databaseKey, 1, letters)];
+        await WithSystemConnectionAsync(conn => WriteBacklogRegistryAsync(conn, upserts, [], cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<StorageFailure?> LoadBacklogRegistryAsync(SqliteConnection conn, CancellationToken cancellationToken)
@@ -216,10 +232,8 @@ public sealed partial class DocumentEngine
         {
             var (key, parked, letters) = rows[i];
             _persistedBacklogs.TryAdd(key, (parked, letters));
-            if (_databaseBacklogs.TryAdd(key, new DatabaseBacklog(parked, letters, null)) && parked > 0)
-            {
-                RequestParkedDrain(key);
-            }
+            _databaseBacklogs.TryAdd(key, new DatabaseBacklog(parked, letters, null));
+            RequestParkedDrain(key);
         }
 
         return null;
@@ -235,7 +249,7 @@ public sealed partial class DocumentEngine
 
     private HydrateDbOutcome RequestDrainAfterHydrate(string databaseKey, HydrateDbOutcome outcome)
     {
-        if (outcome is DbHydrated && _databaseBacklogs.TryGetValue(databaseKey, out var backlog) && backlog.Parked > 0)
+        if (outcome is DbHydrated && _databaseBacklogs.ContainsKey(databaseKey))
         {
             RequestParkedDrain(databaseKey);
         }
@@ -310,6 +324,7 @@ public sealed partial class DocumentEngine
             {
                 var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, HoldRetryOps, cancellationToken).ConfigureAwait(false);
                 var finalized = await FinalizeBatchAsync(conn, tally, null, 0, cancellationToken).ConfigureAwait(false);
+                RecordStaleIncarnations(databaseKey, tally, finalized);
                 await RefreshDatabaseBacklogAsync(conn, databaseKey, tally, backlog, cancellationToken).ConfigureAwait(false);
                 return (finalized ?? tally.RetryFailure) is { } failure ? failure : new DrainHold(tally.AppliedEntries.Count, tally.MoreDue);
             }

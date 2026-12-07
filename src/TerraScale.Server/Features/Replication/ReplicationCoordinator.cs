@@ -349,7 +349,20 @@ public sealed partial class ReplicationCoordinator : IDisposable
             summaries)
         {
             Waiters = new ReplicationWaiterSummary(PulseCount, PushCursorCount),
+            Backlog = BacklogStatus(),
         };
+    }
+
+    private ReplicationBacklogStatus BacklogStatus()
+    {
+        var backlog = _engine.LastReplicationBacklog;
+        return new ReplicationBacklogStatus(
+            backlog.Parked,
+            backlog.DeadLetters,
+            backlog.DatabasesWithBacklog,
+            backlog.PendingDatabaseDeletes,
+            backlog.StoppedStreams,
+            _engine.GetStaleIncarnationSupersedes());
     }
 
     private void OnLocalCommit(CommittedOpBatch batch)

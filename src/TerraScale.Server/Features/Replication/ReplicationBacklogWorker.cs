@@ -75,6 +75,7 @@ public sealed partial class ReplicationBacklogWorker(
 
             ReportDrain(await engine.DrainParkedBacklogAsync(cancellationToken), "all databases with parked ops");
             ReportPersist(await engine.PersistReplicationBacklogAsync(cancellationToken));
+            ReportStaleIncarnations(engine.TakeUnreportedStaleIncarnations());
             var backlog = await engine.GetReplicationBacklogAsync(cancellationToken);
             switch (backlog)
             {
@@ -108,6 +109,27 @@ public sealed partial class ReplicationBacklogWorker(
                 break;
             case StorageFailure:
                 break;
+        }
+    }
+
+    private void ReportStaleIncarnations(IReadOnlyList<StaleIncarnationSupersedes> counts)
+    {
+        var start = 0;
+        while (start < counts.Count)
+        {
+            var databaseKey = counts[start].DatabaseKey;
+            var end = start;
+            var total = 0;
+            var collections = new List<string>();
+            while (end < counts.Count && string.Equals(counts[end].DatabaseKey, databaseKey, StringComparison.Ordinal))
+            {
+                total += counts[end].Count;
+                collections.Add($"{counts[end].Collection}={counts[end].Count}");
+                end++;
+            }
+
+            LogStaleIncarnations(logger, total, databaseKey, string.Join(", ", collections));
+            start = end;
         }
     }
 
@@ -172,6 +194,9 @@ public sealed partial class ReplicationBacklogWorker(
 
     [LoggerMessage(EventId = 7150, Level = LogLevel.Error, Message = "Retrying parked ops of {DatabaseKey} failed")]
     private static partial void LogDrainCrashed(ILogger logger, string databaseKey, Exception exception);
+
+    [LoggerMessage(EventId = 7152, Level = LogLevel.Warning, Message = "{Count} remote op(s) of {DatabaseKey} were superseded because their collection was dropped before them and no later create was seen here; nodes can disagree on them until ops carry their collection incarnation: {Collections}")]
+    private static partial void LogStaleIncarnations(ILogger logger, int count, string databaseKey, string collections);
 
     [LoggerMessage(EventId = 7151, Level = LogLevel.Warning, Message = "Replication backlog registry could not be saved: {Reason}")]
     private static partial void LogPersistFailed(ILogger logger, string reason);
