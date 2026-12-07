@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::watch;
 
@@ -30,7 +31,8 @@ struct TypedSink<T> {
 }
 
 fn decode_row<T: DeserializeOwned>(row: &RawRow) -> Result<LiveRow<T>, SdkError> {
-    T::deserialize(&row.data)
+    catch_unwind(AssertUnwindSafe(|| T::deserialize(&row.data)))
+        .unwrap_or_else(|_| Err(serde::de::Error::custom("the Deserialize implementation panicked")))
         .map(|data| LiveRow {
             id: row.id.clone(),
             created_at: row.created_at.clone(),

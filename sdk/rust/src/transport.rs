@@ -1,15 +1,17 @@
 use bytes::Bytes;
+use futures_util::future::{select, Either};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::pin::pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::bookmark::{BookmarkTracker, BOOKMARK_HEADER};
 use crate::error::{SdkError, SdkResult};
-use crate::handler::{Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
+use crate::handler::{contained, Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
 use crate::models::{Page, PageEnvelope};
 use crate::pagination::PageOptions;
@@ -481,7 +483,7 @@ impl Transport {
                     Payload::Stream(_) => return Err(SdkError::invalid_request("Custom HTTP handlers require buffered request bodies.")),
                 };
                 let request = HttpRequest { method: prepared.method.clone(), url: prepared.url.clone(), headers, body };
-                Reply::Custom(handler.send(request).await?)
+                Reply::Custom(contained(handler, request).await?)
             }
         };
         if let Some(progress) = progress {
@@ -516,11 +518,12 @@ impl Transport {
         let work = async {
             let attempt = self.attempt(prepared, mode, progress.as_ref());
             match (progress.as_deref(), plan.idle) {
-                (Some(progress), Some(idle)) => tokio::select! {
-                    biased;
-                    result = attempt => result,
-                    error = stalled(progress, idle) => Err(error),
-                },
+                (Some(progress), Some(idle)) => {
+                    match select(pin!(attempt), pin!(stalled(progress, idle))).await {
+                        Either::Left((result, _)) => result,
+                        Either::Right((error, _)) => Err(error),
+                    }
+                }
                 _ => attempt.await,
             }
         };

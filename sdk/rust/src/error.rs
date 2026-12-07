@@ -254,6 +254,10 @@ impl SdkError {
         Self::new(ErrorKind::Network, TOKEN_UNAVAILABLE, format!("The token provider failed: {cause}"), None)
     }
 
+    pub(crate) fn callback_panicked(what: &str) -> Self {
+        Self::new(ErrorKind::Network, "callback_panicked", format!("The {what} panicked."), None)
+    }
+
     pub fn event_too_large(limit_bytes: usize) -> Self {
         Self::new(
             ErrorKind::Parse,

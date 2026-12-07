@@ -1,13 +1,15 @@
 use bytes::BytesMut;
 use futures_core::Stream;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use reqwest::Response;
 use std::fmt;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::error::{SdkError, SdkResult};
+use crate::redact::Headers;
 
 pub use bytes::Bytes;
 pub use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -16,12 +18,23 @@ pub use reqwest::{Method, StatusCode};
 pub type ResponseBody = Pin<Box<dyn Stream<Item = SdkResult<Bytes>> + Send>>;
 pub type HandlerFuture = Pin<Box<dyn Future<Output = SdkResult<HttpResponse>> + Send>>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
     pub method: Method,
     pub url: String,
     pub headers: HeaderMap,
     pub body: Bytes,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &Headers(&self.headers))
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpRequest {
@@ -41,7 +54,7 @@ pub struct HttpResponse {
 
 impl fmt::Debug for HttpResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HttpResponse").field("status", &self.status).field("headers", &self.headers).finish_non_exhaustive()
+        f.debug_struct("HttpResponse").field("status", &self.status).field("headers", &Headers(&self.headers)).finish_non_exhaustive()
     }
 }
 
@@ -73,6 +86,18 @@ where
     }
 }
 
+pub(crate) async fn contained(handler: &Arc<dyn HttpHandler>, request: HttpRequest) -> SdkResult<HttpResponse> {
+    let response = match AssertUnwindSafe(async { handler.send(request).await }).catch_unwind().await {
+        Ok(response) => response?,
+        Err(_) => return Err(SdkError::callback_panicked("custom HTTP handler")),
+    };
+    let body = AssertUnwindSafe(response.body).catch_unwind().map(|chunk| match chunk {
+        Ok(chunk) => chunk,
+        Err(_) => Err(SdkError::callback_panicked("custom HTTP handler response body")),
+    });
+    Ok(HttpResponse { status: response.status, headers: response.headers, body: Box::pin(body) })
+}
+
 #[derive(Clone)]
 pub(crate) enum Backend {
     Reqwest(reqwest::Client),
@@ -95,10 +120,7 @@ pub(crate) enum Reply {
 
 impl fmt::Debug for Reply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Http(response) => response.fmt(f),
-            Self::Custom(response) => response.fmt(f),
-        }
+        f.debug_struct("Reply").field("status", &self.status()).field("headers", &Headers(self.headers())).finish_non_exhaustive()
     }
 }
 

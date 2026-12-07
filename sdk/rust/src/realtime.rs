@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::enums::RealtimeDocumentEvent;
 use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
 use crate::handler::ResponseBody;
+use crate::redact::headers_debug;
 use crate::transport::{Call, RequestOptions, Transport, EVENT_STREAM_MEDIA_TYPE};
 use crate::sse::{ServerSentEvent, SseParser, MAX_SSE_BYTES};
 use crate::text::Loose;
@@ -20,7 +21,7 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 pub const LAST_EVENT_ID_HEADER: &str = "last-event-id";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SubscribeOptions {
     pub last_event_id: Option<String>,
     pub after_seq: Option<u64>,
@@ -48,6 +49,10 @@ pub enum SubscriptionEvent<T> {
     Resync { reason: String },
     Overflow { reason: String },
 }
+
+headers_debug!(SubscribeOptions {
+    last_event_id, after_seq, events, document_id, reconnect, reconnect_delay, max_reconnect_attempts, idle_timeout, on_overflow
+} headers { headers });
 
 impl Default for SubscribeOptions {
     fn default() -> Self {

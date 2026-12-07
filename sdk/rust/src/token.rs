@@ -1,6 +1,7 @@
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use std::fmt;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -107,9 +108,11 @@ impl TokenSource {
         let provider = self.provider.clone();
         let state = self.state.clone();
         async move {
-            let token = match provider.token(TokenRequest { refresh }).await {
-                Ok(token) => token.filter(|t| !t.is_empty()).map(Arc::<str>::from),
-                Err(error) => return Err(SdkError::token_unavailable(&error)),
+            let outcome = AssertUnwindSafe(async { provider.token(TokenRequest { refresh }).await }).catch_unwind().await;
+            let token = match outcome {
+                Ok(Ok(token)) => token.filter(|t| !t.is_empty()).map(Arc::<str>::from),
+                Ok(Err(error)) => return Err(SdkError::token_unavailable(&error)),
+                Err(_) => return Err(SdkError::token_unavailable(&SdkError::callback_panicked("token provider"))),
             };
             state.lock().unwrap_or_else(PoisonError::into_inner).last.clone_from(&token);
             Ok(token)

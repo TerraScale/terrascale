@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::filter::FilterNode;
 use crate::models::{AggregateRequest, IncludeSpec, SearchRequest, SortSpec};
+use crate::redact::headers_debug;
 
 pub use cache::{CachedLiveQuery, LiveQueryCache, RetainGuard, DEFAULT_LIVE_CACHE_GRACE, DEFAULT_MAX_QUERIES_PER_SESSION};
 pub use cache::{canonical_key, InvalidateGuard, LiveCacheOptions};
@@ -44,7 +45,7 @@ pub enum LiveQueryKind {
     Search,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LiveSessionOptions {
     pub headers: HeaderMap,
     pub debounce: Duration,
@@ -56,6 +57,10 @@ pub struct LiveSessionOptions {
     pub settle_timeout: Duration,
     pub max_queries: usize,
 }
+
+headers_debug!(LiveSessionOptions {
+    debounce, reconnect_delay, max_reconnect_delay, max_reconnect_attempts, idle_timeout, verify_digests, settle_timeout, max_queries
+} headers { headers });
 
 impl Default for LiveSessionOptions {
     fn default() -> Self {

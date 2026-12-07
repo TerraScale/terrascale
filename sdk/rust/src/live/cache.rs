@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 use tokio::runtime::Handle;
@@ -477,7 +478,7 @@ impl LiveQueryCache {
             session.resync();
         }
         for listener in listeners {
-            listener();
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| listener()));
         }
     }
 

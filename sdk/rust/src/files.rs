@@ -8,6 +8,7 @@ use crate::handler::{Reply, ResponseBody};
 use crate::models::{BucketInfo, DeletedResponse, ObjectInfo, Page};
 use crate::pagination::PageOptions;
 use crate::path::{key_path, scoped_path};
+use crate::redact::headers_debug;
 use crate::transport::{Call, RequestOptions, Transport};
 
 pub const SHA256_HEADER: &str = "x-terrascale-sha256";
@@ -57,7 +58,7 @@ pub struct ListObjectsOptions {
     pub request: RequestOptions,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ObjectMetadata {
     pub key: String,
     pub status: u16,
@@ -70,7 +71,6 @@ pub struct ObjectMetadata {
     pub headers: HeaderMap,
 }
 
-#[derive(Debug)]
 pub struct DownloadedObject {
     pub key: String,
     pub status: u16,
@@ -85,6 +85,14 @@ pub struct DownloadedObject {
     pub headers: HeaderMap,
     response: Option<Reply>,
 }
+
+headers_debug!(ObjectMetadata {
+    key, status, not_modified, content_type, content_length, etag, last_modified, sha256
+} headers { headers });
+
+headers_debug!(DownloadedObject {
+    key, status, not_modified, partial, content_type, content_length, content_range, etag, last_modified, sha256
+} headers { headers });
 
 fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned)

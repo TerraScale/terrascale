@@ -262,6 +262,20 @@ if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
   step "sdk/rust test & clippy"
   (cd sdk/rust && cargo test --jobs "$(nproc)" && cargo clippy --all-targets -- -D warnings)
   echo "ok"
+
+  step "sdk/rust rustdoc"
+  (cd sdk/rust && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib --locked)
+  echo "ok"
+
+  if command -v rustup >/dev/null 2>&1; then
+    rust_msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' sdk/rust/Cargo.toml)"
+    step "sdk/rust check on rust $rust_msrv"
+    if ! grep -q "^$rust_msrv-" <<< "$(rustup toolchain list)"; then
+      rustup toolchain install "$rust_msrv" --profile minimal --no-self-update
+    fi
+    (cd sdk/rust && cargo "+$rust_msrv" check --lib --locked)
+    echo "ok"
+  fi
 fi
 
 if [[ -f e2e/package.json ]]; then

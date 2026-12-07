@@ -30,4 +30,18 @@ macro_rules! redacted_debug {
     };
 }
 
+macro_rules! headers_debug {
+    ($name:ident { $($field:ident),* } headers { $($headers:ident),* }) => {
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name))
+                    $(.field(stringify!($field), &self.$field))*
+                    $(.field(stringify!($headers), &crate::redact::Headers(&self.$headers)))*
+                    .finish()
+            }
+        }
+    };
+}
+
+pub(crate) use headers_debug;
 pub(crate) use redacted_debug;
