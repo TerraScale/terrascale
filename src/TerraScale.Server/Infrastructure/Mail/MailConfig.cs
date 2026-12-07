@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace TerraScale.Server.Infrastructure.Mail;
 
@@ -20,6 +21,18 @@ public sealed record SmtpTransportConfig(
         Host.EndsWith(".oraclecloud.com", StringComparison.OrdinalIgnoreCase)
             ? "oci-smtp"
             : "smtp";
+
+    public override string ToString()
+    {
+        var builder = new StringBuilder(nameof(SmtpTransportConfig));
+        builder.Append(" { Host = ").Append(Host);
+        builder.Append(", Port = ").Append(Port.ToString(CultureInfo.InvariantCulture));
+        builder.Append(", Username = ").Append(Username);
+        builder.Append(", Password = [redacted]");
+        builder.Append(", StartTls = ").Append(StartTls);
+        builder.Append(" }");
+        return builder.ToString();
+    }
 }
 
 public sealed record CloudflareMailConfig(
@@ -30,6 +43,9 @@ public sealed record CloudflareMailConfig(
     public const string DefaultBaseUrl = "https://api.cloudflare.com";
 
     public bool Enabled => AccountId.Length > 0 && ApiToken.Length > 0;
+
+    public override string ToString() =>
+        $"{nameof(CloudflareMailConfig)} {{ AccountId = {AccountId}, ApiToken = [redacted], BaseUrl = {BaseUrl} }}";
 }
 
 public sealed record MailConfig(
@@ -48,7 +64,7 @@ public sealed record MailConfig(
     public const string DefaultFrom = "no-reply@terrascale.tech";
     public const string DefaultFromName = "TerraScale";
     public const int DefaultMaxConcurrency = 4;
-    public const int DefaultMaxAttempts = 5;
+    public const int DefaultMaxAttempts = 8;
     public const int DefaultTimeoutSeconds = 10;
 
     public bool HasLiveProvider => Cloudflare.Enabled || Smtp.Enabled;
@@ -59,22 +75,22 @@ public sealed record MailConfig(
 
     public static MailConfig FromEnvironment()
     {
-        var from = Read("TS_MAIL_FROM") ?? Read("TS_SMTP_FROM") ?? DefaultFrom;
-        var fromName = Read("TS_MAIL_FROM_NAME") ?? Read("TS_SMTP_FROM_NAME") ?? DefaultFromName;
-        var replyTo = Read("TS_MAIL_REPLY_TO") ?? Read("TS_SMTP_REPLY_TO");
-        if (MailHeaders.ValidateAddress(from) is { } fromProblem)
+        var from = ReadFirst("TS_MAIL_FROM", "TS_SMTP_FROM") ?? new Setting("TS_MAIL_FROM", DefaultFrom);
+        if (MailHeaders.ValidateAddress(from.Value) is { } fromProblem)
         {
-            throw new InvalidOperationException($"TS_SMTP_FROM is invalid: {fromProblem}");
+            throw new InvalidOperationException($"{from.Name} is invalid: {fromProblem}");
         }
 
-        if (MailHeaders.ValidateText(fromName) is { } nameProblem)
+        var fromName = ReadFirst("TS_MAIL_FROM_NAME", "TS_SMTP_FROM_NAME") ?? new Setting("TS_MAIL_FROM_NAME", DefaultFromName);
+        if (MailHeaders.ValidateText(fromName.Value) is { } nameProblem)
         {
-            throw new InvalidOperationException($"TS_SMTP_FROM_NAME is invalid: {nameProblem}");
+            throw new InvalidOperationException($"{fromName.Name} is invalid: {nameProblem}");
         }
 
-        if (replyTo is not null && MailHeaders.ValidateAddress(replyTo) is { } replyProblem)
+        var replyTo = ReadFirst("TS_MAIL_REPLY_TO", "TS_SMTP_REPLY_TO");
+        if (replyTo is { } reply && MailHeaders.ValidateAddress(reply.Value) is { } replyProblem)
         {
-            throw new InvalidOperationException($"TS_MAIL_REPLY_TO is invalid: {replyProblem}");
+            throw new InvalidOperationException($"{reply.Name} is invalid: {replyProblem}");
         }
 
         var host = Read("TS_SMTP_HOST") ?? string.Empty;
@@ -108,13 +124,18 @@ public sealed record MailConfig(
             throw new InvalidOperationException($"TS_CF_API_BASE_URL '{cfBaseUrl}' must be an absolute HTTP or HTTPS URL.");
         }
 
+        if (parsedBase.Scheme != Uri.UriSchemeHttps && !MailHeaders.IsLoopbackHost(parsedBase.Host))
+        {
+            throw new InvalidOperationException("TS_CF_API_BASE_URL must use HTTPS unless it points at a loopback host.");
+        }
+
         var cloudflare = new CloudflareMailConfig(cfAccountId, cfApiToken, cfBaseUrl.TrimEnd('/'));
         var captureDir = Read("TS_MAIL_CAPTURE_DIR") ?? Read("TS_SMTP_CAPTURE_DIR");
 
         return new MailConfig(
-            from,
-            fromName,
-            replyTo,
+            from.Value,
+            fromName.Value,
+            replyTo?.Value,
             smtp,
             cloudflare,
             captureDir,
@@ -123,6 +144,23 @@ public sealed record MailConfig(
             ReadInt("TS_MAIL_MAX_CONCURRENCY", DefaultMaxConcurrency, 1, 32),
             ReadInt("TS_MAIL_MAX_ATTEMPTS", DefaultMaxAttempts, 1, 20),
             TimeSpan.FromSeconds(ReadInt("TS_MAIL_TIMEOUT_SECONDS", DefaultTimeoutSeconds, 1, 120)));
+    }
+
+    public override string ToString() =>
+        $"{nameof(MailConfig)} {{ From = {From}, FromName = {FromName}, ReplyTo = {ReplyTo}, Smtp = {Smtp}, Cloudflare = {Cloudflare}, "
+        + $"CaptureDirectory = {CaptureDirectory}, Strategy = {Strategy}, PrimaryProvider = {PrimaryProvider}, MaxConcurrency = {MaxConcurrency}, "
+        + $"MaxAttempts = {MaxAttempts}, StepTimeout = {StepTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s }}";
+
+    private readonly record struct Setting(string Name, string Value);
+
+    private static Setting? ReadFirst(string primary, string legacy)
+    {
+        if (Read(primary) is { } primaryValue)
+        {
+            return new Setting(primary, primaryValue);
+        }
+
+        return Read(legacy) is { } legacyValue ? new Setting(legacy, legacyValue) : null;
     }
 
     private static string? Read(string name) =>

@@ -4,7 +4,7 @@ import path from "node:path";
 import { equal, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
-import { waitForMail, type CapturedMail } from "../mail.ts";
+import { linkToken, waitForMail, type CapturedMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { serverLimits } from "../server.ts";
 
@@ -152,6 +152,9 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const project = str(expectJson(await http.post("/projects", { name: "seats" }, { token: owner.token }), 201, "seats project")["id"], "seats.id");
     const invite = (email: string) => http.post(`/projects/${project}/members/invite`, { email, role: "member" }, { token: owner.token });
     const invited = ["a", "b", "c"].map((name) => `seat-${name}-${randomUUID().slice(0, 8)}@example.com`);
+    equal(expectJson(await invite(invited[0] ?? ""), 403, "invite unverified")["code"], "email_unverified", "invite guard");
+    const verifyToken = linkToken(await waitForMail(ctx.mailDir, owner.email, "Verify", seen), "/verify-email");
+    expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: owner.token }), 200, "verify seats owner email");
     for (const email of invited) {
       expectJson(await invite(email), 201, `invite ${email}`);
     }

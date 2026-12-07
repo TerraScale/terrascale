@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 
 namespace TerraScale.Server.Infrastructure.Mail;
@@ -99,6 +100,28 @@ public static class MailHeaders
     {
         var at = address.LastIndexOf('@');
         return at >= 0 && at < address.Length - 1 ? address[(at + 1)..] : "localhost";
+    }
+
+    public static bool IsLoopbackHost(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || (IPAddress.TryParse(host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
+
+    public static string Sanitize(string text, string? secret)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var builder = new StringBuilder(text.Length);
+        foreach (var ch in text)
+        {
+            if (!char.IsControl(ch))
+            {
+                builder.Append(ch);
+            }
+        }
+
+        var cleaned = builder.ToString().Trim();
+        return secret is { Length: > 0 }
+            ? cleaned.Replace(secret, "[redacted]", StringComparison.OrdinalIgnoreCase)
+            : cleaned;
     }
 
     private static string EncodedWord(string text) => $"=?utf-8?B?{Convert.ToBase64String(Encoding.UTF8.GetBytes(text))}?=";

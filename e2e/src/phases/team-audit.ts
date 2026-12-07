@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { arr, equal, field, isObject, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
+import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { createTenant, type Tenant } from "../tenant.ts";
+import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
 type Person = {
   readonly email: string;
@@ -29,7 +30,12 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
   let base = "";
 
   await step("invite viewer, reject wrong account, accept and list shared project", async () => {
+    const seen = new Set<string>();
     owner = await createTenant(http, "team_owner", "teamdb");
+    const verifyToken = linkToken(await waitForMail(ctx.mailDir, owner.email, "Verify", seen), "/verify-email");
+    expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: owner.userToken }), 200, "verify team owner email");
+    const verifiedKey = await createKey(http, owner, "team_owner-verified-key");
+    owner = { ...owner, key: verifiedKey.secret };
     viewer = await register(http, "team-viewer");
     const intruder = await register(http, "team-intruder");
     base = `/projects/${owner.projectId}`;

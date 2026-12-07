@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text;
@@ -38,15 +37,16 @@ public sealed partial class SmtpMailTransport(
     private async ValueTask<MailSendOutcome> DeliverAsync(OutgoingMail mail, CancellationToken cancellationToken)
     {
         var smtp = config.Smtp;
-        using var timeout = new CancellationTokenSource(config.StepTimeout, timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        using var overallTimeout = new CancellationTokenSource(config.StepTimeout, timeProvider);
+        using var stepTimeout = new CancellationTokenSource(config.StepTimeout, timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimeout.Token, stepTimeout.Token);
         try
         {
             await using var session = await SmtpSession.ConnectAsync(
                 smtp.Host,
                 smtp.Port,
                 smtp.ImplicitTls,
-                timeout,
+                stepTimeout,
                 config.StepTimeout,
                 linked.Token);
             return await ConverseAsync(session, mail, linked.Token);
@@ -111,7 +111,7 @@ public sealed partial class SmtpMailTransport(
     private async ValueTask<MailSendOutcome?> AuthenticateAsync(SmtpSession session, SmtpReply hello, CancellationToken cancellationToken)
     {
         var smtp = config.Smtp;
-        if (!session.IsEncrypted && !IsLoopbackHost(smtp.Host))
+        if (!session.IsEncrypted && !MailHeaders.IsLoopbackHost(smtp.Host))
         {
             const string reason = "Refusing to send SMTP credentials over an unencrypted connection.";
             LogProviderMisconfigured(logger, Name, reason);
@@ -154,7 +154,9 @@ public sealed partial class SmtpMailTransport(
         var international = !MailHeaders.IsAscii(mail.To) || !MailHeaders.IsAscii(config.From);
         if (international && !hello.Advertises("SMTPUTF8"))
         {
-            return new MailRejected("SMTP server does not support internationalized addresses.", ProviderSide: false);
+            const string reason = "SMTP server does not advertise SMTPUTF8 for an internationalized address.";
+            LogProviderMisconfigured(logger, Name, reason);
+            return new MailRejected(reason, ProviderSide: true);
         }
 
         var from = await session.CommandAsync($"MAIL FROM:<{config.From}>{(international ? " SMTPUTF8" : string.Empty)}", cancellationToken);
@@ -172,22 +174,27 @@ public sealed partial class SmtpMailTransport(
         var data = await session.CommandAsync("DATA", cancellationToken);
         if (data.Code != 354)
         {
-            return ClassifyReply("DATA", data, providerSide: false, mail.To);
+            return ClassifyReply("DATA", data, providerSide: false, mail.To, dataStage: true);
         }
 
         var accepted = await session.SendDataAsync(MailMime.Compose(mail, config, timeProvider.GetUtcNow()), cancellationToken);
         if (accepted.Code != 250)
         {
-            return ClassifyReply("DATA", accepted, providerSide: false, mail.To);
+            return ClassifyReply("DATA", accepted, providerSide: false, mail.To, dataStage: true);
         }
 
         await QuitQuietlyAsync(session, cancellationToken);
         return new MailSent(mail.To, Name);
     }
 
-    private MailSendOutcome ClassifyReply(string stage, SmtpReply reply, bool providerSide, string? recipientToRedact = null)
+    private MailSendOutcome ClassifyReply(
+        string stage,
+        SmtpReply reply,
+        bool providerSide,
+        string? recipientToRedact = null,
+        bool dataStage = false)
     {
-        var summary = SanitizeSummary(reply.Summary, recipientToRedact);
+        var summary = MailHeaders.Sanitize(reply.Summary, recipientToRedact);
         if (reply.Code == 0 || reply.Code is >= 400 and < 500)
         {
             LogTransientReply(logger, Name, stage, reply.Code);
@@ -196,7 +203,7 @@ public sealed partial class SmtpMailTransport(
 
         if (reply.Code is >= 500 and < 600)
         {
-            var isProviderSide = providerSide || reply.Code == 552;
+            var isProviderSide = providerSide || (dataStage && reply.Code == 552);
             if (isProviderSide)
             {
                 LogProviderRejected(logger, Name, stage, reply.Code);
@@ -213,11 +220,6 @@ public sealed partial class SmtpMailTransport(
         return new MailTransientFailure($"SMTP {stage} unexpected reply: {summary}");
     }
 
-    private static string SanitizeSummary(string summary, string? recipient) =>
-        recipient is { Length: > 0 }
-            ? summary.Replace(recipient, "[redacted]", StringComparison.OrdinalIgnoreCase)
-            : summary;
-
     private static async Task QuitQuietlyAsync(SmtpSession session, CancellationToken cancellationToken)
     {
         try
@@ -230,10 +232,6 @@ public sealed partial class SmtpMailTransport(
     }
 
     private static string Base64(string value) => Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
-
-    private static bool IsLoopbackHost(string host) =>
-        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-        || (IPAddress.TryParse(host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "SMTP transport '{Provider}' timed out")]
     private static partial void LogTimedOut(ILogger logger, string provider);

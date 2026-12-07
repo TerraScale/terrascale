@@ -9,6 +9,7 @@ namespace TerraScale.Server.Features.Projects.Members;
 
 public sealed class InviteProjectMemberEndpoint(
     RequestAuth auth,
+    AuthStore authStore,
     ProjectTeamStore team,
     BillingStore billingStore,
     AuditStore audit,
@@ -27,7 +28,7 @@ public sealed class InviteProjectMemberEndpoint(
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Invite project member");
-        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. Requires the user session of the project owner or an admin; only the owner can invite admins. Re-inviting an email replaces its pending invite. Members plus pending invites are capped by the project owner's plan (maxMembersPerProject); a full project returns 402 plan_limit_exceeded.");
+        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. Requires the user session of the project owner or an admin; only the owner can invite admins. When transactional email is enabled, the inviter must have a verified email address. Re-inviting an email replaces its pending invite. Members plus pending invites are capped by the project owner's plan (maxMembersPerProject); a full project returns 402 plan_limit_exceeded.");
         Produces<CreatedProjectInviteResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -56,6 +57,25 @@ public sealed class InviteProjectMemberEndpoint(
             return AuthHttp.Throttled(HttpContext, inviterLimited.RetryAfter);
         }
 
+        if (mailOutbox.IsConfigured)
+        {
+            var claims = await authStore.GetUserClaimsAsync(granted.User.UserId, cancellationToken);
+            var blocked = claims switch
+            {
+                OidcUserClaims { EmailVerified: true } => null,
+                OidcUserClaims => RequestAuth.ErrorResult(
+                    StatusCodes.Status403Forbidden,
+                    "email_unverified",
+                    "Verify your email address before inviting project members."),
+                UserNotFound => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Session user no longer exists."),
+                SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+            };
+            if (blocked is not null)
+            {
+                return blocked;
+            }
+        }
+
         var role = ProjectRoles.ParseAssignable(request.Role);
         if (role == ProjectRole.None)
         {
@@ -72,7 +92,7 @@ public sealed class InviteProjectMemberEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "A valid email address is required.");
         }
 
-        if (limiter.Acquire($"invite-rcpt:{granted.Project.Id}:{normalizedEmail}", PerRecipientLimitPerMinute) is RateLimitExceeded recipientLimited)
+        if (limiter.Acquire($"invite-rcpt:{normalizedEmail}", PerRecipientLimitPerMinute) is RateLimitExceeded recipientLimited)
         {
             return AuthHttp.Throttled(HttpContext, recipientLimited.RetryAfter);
         }

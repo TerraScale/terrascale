@@ -185,8 +185,9 @@ export class ServerProcess {
 
   start(): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
+    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_"];
     for (const key of Object.keys(env)) {
-      if (key.startsWith("TS_S3_") || key.startsWith("TS_TIERED_") || key.startsWith("TS_WEBHOOKS_") || key.startsWith("TS_METRICS_") || key.startsWith("TS_SMTP_")) {
+      if (scrubbedPrefixes.some((prefix) => key.startsWith(prefix))) {
         delete env[key];
       }
     }

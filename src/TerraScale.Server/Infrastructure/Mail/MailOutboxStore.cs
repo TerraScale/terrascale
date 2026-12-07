@@ -174,30 +174,10 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
         };
     }
 
-    public async ValueTask<MailOutboxRecordOutcome> GetAsync(string id, CancellationToken cancellationToken)
-    {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new MailOutboxNotFound(id ?? string.Empty);
-        }
-
-        var found = await engine.GetDocumentAsync(
-            SystemStore.SystemDb,
-            CollectionName,
-            id,
-            cancellationToken: cancellationToken);
-        return found switch
-        {
-            StoredDocument document => ToRecord(document),
-            DocumentNotFound => new MailOutboxNotFound(id),
-            CollectionNotFound => new MailOutboxNotFound(id),
-            EngineValidationFailure => new MailOutboxNotFound(id),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
-    }
-
     public async ValueTask<MailOutboxRecordsOutcome> ListDueAsync(
         DateTimeOffset now,
+        string nodeId,
+        DateTimeOffset graceCutoff,
         int limit,
         CancellationToken cancellationToken)
     {
@@ -212,6 +192,13 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
                         new[] { MailOutboxStatus.Pending, MailOutboxStatus.Retrying },
                         ServerJson.Options)),
                 new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now))),
+                new FilterNode(
+                    FilterOperator.Or,
+                    Children:
+                    [
+                        new FilterNode(FilterOperator.Eq, "origin_node", SystemDocuments.ToElement(nodeId)),
+                        new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(graceCutoff))),
+                    ]),
             ]);
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
@@ -264,25 +251,6 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
 
     public ValueTask<MailOutboxRecordOutcome> MarkSentAsync(
         string id,
-        string provider,
-        DateTimeOffset sentAt,
-        CancellationToken cancellationToken) =>
-        UpdateStatusAsync(
-            id,
-            new Dictionary<string, object?>
-            {
-                ["status"] = MailOutboxStatus.Sent,
-                ["provider"] = provider,
-                ["sent_at"] = FormatTimestamp(sentAt),
-                ["next_attempt_at"] = null,
-                ["lease_owner"] = null,
-                ["lease_until"] = null,
-                ["last_error"] = null,
-            },
-            cancellationToken);
-
-    public ValueTask<MailOutboxRecordOutcome> MarkSentAsync(
-        string id,
         int attemptCount,
         string provider,
         DateTimeOffset sentAt,
@@ -299,6 +267,8 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
                 ["lease_owner"] = null,
                 ["lease_until"] = null,
                 ["last_error"] = null,
+                ["text_body"] = string.Empty,
+                ["html_body"] = string.Empty,
             },
             cancellationToken);
 
@@ -336,6 +306,8 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
                 ["last_error"] = TruncateError(error),
                 ["lease_owner"] = null,
                 ["lease_until"] = null,
+                ["text_body"] = string.Empty,
+                ["html_body"] = string.Empty,
             },
             cancellationToken);
 

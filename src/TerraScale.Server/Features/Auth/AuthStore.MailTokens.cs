@@ -56,10 +56,10 @@ public sealed partial class AuthStore
     }
 
     public ValueTask<MailTokenIssueOutcome> IssueEmailVerificationTokenAsync(UserInfo user, CancellationToken cancellationToken) =>
-        IssueMailTokenAsync(EmailVerificationTokensCol, user, EmailVerificationLifetime, cancellationToken);
+        IssueMailTokenAsync(EmailVerificationTokensCol, user, EmailVerificationLifetime, revokePrevious: true, cancellationToken);
 
     public ValueTask<MailTokenIssueOutcome> IssuePasswordResetTokenAsync(UserInfo user, CancellationToken cancellationToken) =>
-        IssueMailTokenAsync(PasswordResetTokensCol, user, PasswordResetLifetime, cancellationToken);
+        IssueMailTokenAsync(PasswordResetTokensCol, user, PasswordResetLifetime, revokePrevious: false, cancellationToken);
 
     public async ValueTask<EmailVerifyOutcome> VerifyEmailAsync(string? token, CancellationToken cancellationToken)
     {
@@ -154,12 +154,20 @@ public sealed partial class AuthStore
         SystemStorageError s => s,
     };
 
-    private async ValueTask<MailTokenIssueOutcome> IssueMailTokenAsync(string collection, UserInfo user, TimeSpan lifetime, CancellationToken cancellationToken)
+    private async ValueTask<MailTokenIssueOutcome> IssueMailTokenAsync(
+        string collection,
+        UserInfo user,
+        TimeSpan lifetime,
+        bool revokePrevious,
+        CancellationToken cancellationToken)
     {
-        var revoked = await RevokeUnusedMailTokensAsync(collection, user.Id, cancellationToken);
-        if (revoked is SystemStorageError revokeFailure)
+        if (revokePrevious)
         {
-            return revokeFailure;
+            var revoked = await RevokeUnusedMailTokensAsync(collection, user.Id, cancellationToken);
+            if (revoked is SystemStorageError revokeFailure)
+            {
+                return revokeFailure;
+            }
         }
 
         var token = crypto.GenerateUrlSafeToken(MailTokenBytes);

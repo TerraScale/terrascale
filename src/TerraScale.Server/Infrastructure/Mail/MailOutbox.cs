@@ -7,6 +7,8 @@ public sealed partial class MailOutbox : BackgroundService
 {
     public const int MaxBatch = 128;
 
+    public const int Capacity = 4096;
+
     public const int BulkLimit = 768;
 
     public const int PruneBatch = 500;
@@ -25,7 +27,11 @@ public sealed partial class MailOutbox : BackgroundService
 
     public static readonly TimeSpan DrainBudget = TimeSpan.FromSeconds(5);
 
-    private static readonly int[] RetryScheduleSeconds = [10, 30, 120, 600, 1800];
+    public static readonly TimeSpan CountsRefreshInterval = TimeSpan.FromSeconds(30);
+
+    private const string QueueUnavailableReason = "The email queue is temporarily unavailable. Retry shortly.";
+
+    private static readonly int[] RetryScheduleSeconds = [10, 30, 120, 600, 1800, 7200, 21600, 43200];
 
     private readonly MailOutboxStore _store;
     private readonly IMailTransport _transport;
@@ -46,6 +52,7 @@ public sealed partial class MailOutbox : BackgroundService
     private readonly HashSet<Task> _dispatches = [];
     private int _closed;
     private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextCountsRefreshAt = DateTimeOffset.MinValue;
 
     public MailOutbox(
         MailOutboxStore store,
@@ -71,8 +78,6 @@ public sealed partial class MailOutbox : BackgroundService
     }
 
     public bool IsConfigured => _transport.IsConfigured;
-
-    public string NodeId => _engine.NodeId;
 
     public TimeSpan LeaseDuration => _config.StepTimeout + _config.StepTimeout + TimeSpan.FromSeconds(30);
 
@@ -109,6 +114,11 @@ public sealed partial class MailOutbox : BackgroundService
     public async ValueTask<MailEnqueueOutcome> EnqueueAsync(OutgoingMail mail, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(mail);
+        if (!IsConfigured)
+        {
+            return new MailQueueUnavailable("Email delivery is not configured.");
+        }
+
         if (Volatile.Read(ref _closed) != 0)
         {
             LogQueueClosed(_logger);
@@ -116,7 +126,14 @@ public sealed partial class MailOutbox : BackgroundService
         }
 
         var counts = _store.CachedCounts;
-        if (mail.Priority == MailPriority.Bulk && counts.Pending + counts.Retrying >= BulkLimit)
+        var open = counts.Pending + counts.Retrying;
+        if (open >= Capacity)
+        {
+            LogQueueBackpressure(_logger, Capacity);
+            return new MailQueueUnavailable("Mail queue backlog limit reached.");
+        }
+
+        if (mail.Priority == MailPriority.Bulk && open >= BulkLimit)
         {
             LogBulkBackpressure(_logger, BulkLimit);
             return new MailQueueUnavailable("Bulk mail backlog limit reached.");
@@ -126,7 +143,7 @@ public sealed partial class MailOutbox : BackgroundService
         return inserted switch
         {
             MailOutboxRecord record => OnEnqueued(record.Id),
-            MailOutboxNotFound missing => new MailQueueUnavailable($"Mail outbox entry '{missing.Id}' could not be persisted."),
+            MailOutboxNotFound missing => OnEnqueueFailed(new MailOutboxStorageFailure($"Mail outbox entry '{missing.Id}' vanished during insert.")),
             MailOutboxStorageFailure failure => OnEnqueueFailed(failure),
         };
     }
@@ -134,7 +151,7 @@ public sealed partial class MailOutbox : BackgroundService
     public bool CanTake(MailOutboxRecord record, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
-        if (!MailOutboxStatus.IsOpen(record.Status) || record.NextAttemptAt is { } next && next > now)
+        if (!IsConfigured || !MailOutboxStatus.IsOpen(record.Status) || record.NextAttemptAt is { } next && next > now)
         {
             return false;
         }
@@ -241,6 +258,12 @@ public sealed partial class MailOutbox : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!IsConfigured)
+        {
+            LogSkipped(_logger, _engine.NodeId);
+            return;
+        }
+
         LogStarted(_logger, _engine.NodeId, _config.MaxConcurrency, _transport.Name);
         Task<bool>? wake = null;
         while (!stoppingToken.IsCancellationRequested)
@@ -249,6 +272,7 @@ public sealed partial class MailOutbox : BackgroundService
             {
                 await PumpAsync(stoppingToken);
                 await PruneIfDueAsync(stoppingToken);
+                await RefreshCountsIfDueAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -278,7 +302,7 @@ public sealed partial class MailOutbox : BackgroundService
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
         var now = _time.GetUtcNow();
-        var due = await _store.ListDueAsync(now, MaxBatch, stoppingToken);
+        var due = await _store.ListDueAsync(now, _engine.NodeId, now - TakeoverGrace, MaxBatch, stoppingToken);
         var records = due switch
         {
             IReadOnlyList<MailOutboxRecord> list => list,
@@ -291,14 +315,10 @@ public sealed partial class MailOutbox : BackgroundService
                 continue;
             }
 
-            try
-            {
-                await _concurrency.WaitAsync(stoppingToken);
-            }
-            catch
+            if (!_concurrency.Wait(0, stoppingToken))
             {
                 EndFlight(record.Id);
-                throw;
+                break;
             }
 
             var token = _deliveryCancellation.Token;
@@ -323,6 +343,7 @@ public sealed partial class MailOutbox : BackgroundService
         {
             _concurrency.Release();
             EndFlight(record.Id);
+            Nudge();
         }
     }
 
@@ -363,7 +384,7 @@ public sealed partial class MailOutbox : BackgroundService
             record.TextBody,
             record.HtmlBody,
             record.Priority,
-            record.IdempotencyKey);
+            record.IdempotencyKey ?? record.Id);
         var attempt = record.AttemptCount + 1;
         MailSendOutcome outcome;
         try
@@ -384,7 +405,7 @@ public sealed partial class MailOutbox : BackgroundService
         var updated = outcome switch
         {
             MailSent sent => await HandleSentAsync(record.Id, attempt, sent, now),
-            MailDisabled disabled => await HandleDisabledAsync(record.Id, attempt, disabled),
+            MailDisabled disabled => await HandleDisabledAsync(record, attempt, disabled, now),
             MailRejected rejected => await HandleRejectedAsync(record.Id, attempt, rejected),
             MailTransientFailure transient => await HandleTransientFailureAsync(record, attempt, transient, now),
         };
@@ -412,13 +433,15 @@ public sealed partial class MailOutbox : BackgroundService
     }
 
     private async ValueTask<MailOutboxRecordOutcome> HandleDisabledAsync(
-        string id,
+        MailOutboxRecord record,
         int attempt,
-        MailDisabled disabled)
+        MailDisabled disabled,
+        DateTimeOffset now)
     {
-        var updated = await _store.MarkFailedAsync(id, attempt, disabled.Reason, CancellationToken.None);
-        LogDisabled(_logger, id, disabled.Reason);
-        return updated;
+        var delay = BackoffFor(attempt);
+        var released = await _store.MarkRetryAsync(record.Id, record.AttemptCount, now + delay, disabled.Reason, CancellationToken.None);
+        LogDisabled(_logger, record.Id, Math.Round(delay.TotalSeconds, 1));
+        return released;
     }
 
     private async ValueTask<MailOutboxRecordOutcome> HandleRejectedAsync(
@@ -475,6 +498,26 @@ public sealed partial class MailOutbox : BackgroundService
         }
     }
 
+    private async Task RefreshCountsIfDueAsync(CancellationToken cancellationToken)
+    {
+        var now = _time.GetUtcNow();
+        if (now < _nextCountsRefreshAt)
+        {
+            return;
+        }
+
+        _nextCountsRefreshAt = now + CountsRefreshInterval;
+        var failure = await _store.GetCountsAsync(cancellationToken) switch
+        {
+            MailOutboxCounts => null,
+            MailOutboxStorageFailure storage => storage.Message,
+        };
+        if (failure is not null)
+        {
+            LogStorageFailed(_logger, failure);
+        }
+    }
+
     private MailEnqueueOutcome OnEnqueued(string id)
     {
         Nudge();
@@ -484,7 +527,7 @@ public sealed partial class MailOutbox : BackgroundService
     private MailEnqueueOutcome OnEnqueueFailed(MailOutboxStorageFailure failure)
     {
         LogStorageFailed(_logger, failure.Message);
-        return new MailQueueUnavailable(failure.Message);
+        return new MailQueueUnavailable(QueueUnavailableReason);
     }
 
     private MailOutboxRecord[] LogListFailure(MailOutboxStorageFailure failure)
@@ -535,11 +578,14 @@ public sealed partial class MailOutbox : BackgroundService
     [LoggerMessage(Level = LogLevel.Information, Message = "Mail outbox started on node {NodeId} with concurrency {Concurrency} via {Transport}")]
     private static partial void LogStarted(ILogger logger, string nodeId, int concurrency, string transport);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Mail outbox idle on node {NodeId}; email delivery is not configured on this node")]
+    private static partial void LogSkipped(ILogger logger, string nodeId);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Mail {MailId} delivered via {Provider} on attempt {Attempt}")]
     private static partial void LogSent(ILogger logger, string mailId, string provider, int attempt);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} marked failed because transport is disabled: {Reason}")]
-    private static partial void LogDisabled(ILogger logger, string mailId, string reason);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} deferred because the transport is disabled on this node; retrying in {DelaySeconds}s")]
+    private static partial void LogDisabled(ILogger logger, string mailId, double delaySeconds);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} permanently rejected (providerSide: {ProviderSide}): {Reason}")]
     private static partial void LogRejected(ILogger logger, string mailId, bool providerSide, string reason);
@@ -552,6 +598,9 @@ public sealed partial class MailOutbox : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Mail outbox closed for shutdown; message not enqueued")]
     private static partial void LogQueueClosed(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail outbox backlog limit ({Limit}) reached; message not enqueued")]
+    private static partial void LogQueueBackpressure(ILogger logger, int limit);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Mail outbox bulk backlog limit ({Limit}) reached; message not enqueued")]
     private static partial void LogBulkBackpressure(ILogger logger, int limit);

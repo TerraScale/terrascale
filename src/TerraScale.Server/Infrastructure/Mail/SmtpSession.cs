@@ -204,5 +204,9 @@ public sealed class SmtpSession : IAsyncDisposable
         }
     }
 
-    private static string Truncate(string line) => line.Length > 120 ? line[..120] : line;
+    private static string Truncate(string line)
+    {
+        var sanitized = MailHeaders.Sanitize(line, null);
+        return sanitized.Length > 120 ? sanitized[..120] : sanitized;
+    }
 }
