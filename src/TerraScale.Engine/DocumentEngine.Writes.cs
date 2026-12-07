@@ -48,37 +48,32 @@ public sealed partial class DocumentEngine
 
     private static bool HasUnpairedSurrogateEscape(ReadOnlySpan<byte> json)
     {
-        for (var i = 0; i < json.Length; i++)
+        var i = json.IndexOf((byte)'\\');
+        while (i >= 0)
         {
-            if (json[i] != (byte)'\\')
+            var next = i + 2;
+            if (json[i + 1] == (byte)'u')
             {
-                continue;
+                var unit = ReadHex4(json.Slice(i + 2, 4));
+                next = i + 6;
+                if (unit is >= 0xDC00 and <= 0xDFFF)
+                {
+                    return true;
+                }
+
+                if (unit is >= 0xD800 and <= 0xDBFF)
+                {
+                    if (next + 6 > json.Length || json[next] != (byte)'\\' || json[next + 1] != (byte)'u' || ReadHex4(json.Slice(next + 2, 4)) is < 0xDC00 or > 0xDFFF)
+                    {
+                        return true;
+                    }
+
+                    next += 6;
+                }
             }
 
-            i++;
-            if (json[i] != (byte)'u')
-            {
-                continue;
-            }
-
-            var unit = ReadHex4(json.Slice(i + 1, 4));
-            i += 4;
-            if (unit is >= 0xDC00 and <= 0xDFFF)
-            {
-                return true;
-            }
-
-            if (unit is < 0xD800 or > 0xDBFF)
-            {
-                continue;
-            }
-
-            if (i + 6 >= json.Length || json[i + 1] != (byte)'\\' || json[i + 2] != (byte)'u' || ReadHex4(json.Slice(i + 3, 4)) is < 0xDC00 or > 0xDFFF)
-            {
-                return true;
-            }
-
-            i += 6;
+            var rest = json[next..].IndexOf((byte)'\\');
+            i = rest < 0 ? -1 : next + rest;
         }
 
         return false;
@@ -361,13 +356,32 @@ public sealed partial class DocumentEngine
         if (released.Row is { Groups.Count: > 0 } previous)
         {
             var reinstated = await OpLogApplier.ReinstateReleasedAsync(conn, tx, schema, previous, prepared.Id, now, cancellationToken).ConfigureAwait(false);
-            if (reinstated is StorageFailure reinstateFailure)
+            WriteDocumentOutcome settled = reinstated switch
             {
-                return reinstateFailure;
-            }
+                StorageFailure reinstateFailure => reinstateFailure,
+                RowsReinstated { Count: > 0 } => await ReadWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false),
+                RowsReinstated => rows[0],
+            };
+            return settled;
         }
 
         return rows[0];
+    }
+
+    private static async ValueTask<WriteDocumentOutcome> ReadWrittenAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var fetched = await FetchExistingAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        return fetched switch
+        {
+            ExistingRow row => row.Document,
+            DocumentNotFound nf => nf,
+            StorageFailure f => f,
+        };
     }
 
     private static async ValueTask<FetchExistingOutcome> FetchExistingAsync(
