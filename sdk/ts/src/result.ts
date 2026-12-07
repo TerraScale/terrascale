@@ -109,6 +109,9 @@ export type KnownErrorCode =
   | 'signature_expired'
   | 'signature_mismatch'
   | 'crypto_unavailable'
+  | 'missing_secret'
+  | 'empty_token'
+  | 'token_unavailable'
   | 'not_found'
   | 'bad_request'
   | 'server_error'
@@ -135,12 +138,16 @@ export interface SdkError {
   readonly message: string;
   readonly requestId?: string;
   readonly retryAfterSeconds?: number;
+  readonly retryable?: boolean;
+  readonly outcomeUnknown?: boolean;
   readonly cause?: unknown;
 }
 
 export interface SdkErrorDetails {
   readonly requestId?: string | undefined;
   readonly retryAfterSeconds?: number | undefined;
+  readonly retryable?: boolean | undefined;
+  readonly outcomeUnknown?: boolean | undefined;
 }
 
 export interface SdkSuccess<T> {
@@ -236,16 +243,20 @@ const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 export function isRetryable(error: SdkError): boolean {
-  if (NON_RETRYABLE_CODES.has(error.code)) {
+  if (error.retryable !== undefined) {
+    return error.retryable;
+  }
+  if (error.outcomeUnknown === true || NON_RETRYABLE_CODES.has(error.code)) {
     return false;
   }
   switch (error.category) {
     case 'rate_limited':
     case 'service_unavailable':
-    case 'server':
     case 'network':
     case 'timeout':
       return true;
+    case 'server':
+      return error.status === 502 || error.status === 504;
     case 'validation':
     case 'unauthorized':
     case 'plan_limit_exceeded':
@@ -278,7 +289,13 @@ export function createSdkError(
     ...(cause === undefined ? {} : { cause }),
     ...(details?.requestId === undefined ? {} : { requestId: details.requestId }),
     ...(details?.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: details.retryAfterSeconds }),
+    ...(details?.retryable === undefined ? {} : { retryable: details.retryable }),
+    ...(details?.outcomeUnknown === undefined ? {} : { outcomeUnknown: details.outcomeUnknown }),
   };
+}
+
+export function withRetryInfo(error: SdkError, retryable: boolean, outcomeUnknown: boolean): SdkError {
+  return { ...error, retryable, ...(outcomeUnknown ? { outcomeUnknown: true } : {}) };
 }
 
 export function isSdkError(value: unknown): value is SdkError {

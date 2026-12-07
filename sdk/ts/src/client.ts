@@ -5,7 +5,7 @@ import { DatabaseClient } from './database.js';
 import { DatabasesClient } from './databases.js';
 import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
-import { Transport, type FetchLike, type TransportConfig } from './http.js';
+import { tokenSource, Transport, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
 import { WebhooksClient } from './webhooks.js';
@@ -14,10 +14,13 @@ export interface ClientOptions {
   readonly url: string;
   readonly token?: string | null | undefined;
   readonly apiKey?: string | null | undefined;
+  readonly getToken?: TokenProvider | undefined;
   readonly fetch?: FetchLike;
   readonly headers?: HeadersInit;
   readonly credentials?: RequestCredentials;
   readonly timeoutMs?: number | null;
+  readonly progressTimeoutMs?: number | null;
+  readonly maxAttempts?: number;
   readonly bookmark?: string | null;
   readonly forwardBookmarks?: boolean;
 }
@@ -101,9 +104,17 @@ export function createClient(options: ClientOptions): TerraScaleClient {
     headers: options.headers,
     credentials: options.credentials,
     timeoutMs: options.timeoutMs,
+    progressTimeoutMs: options.progressTimeoutMs,
+    maxAttempts: options.maxAttempts,
     forwardBookmarks: options.forwardBookmarks,
   };
+  const source = tokenSource(options.getToken);
   return new TerraScaleClient(
-    new Transport(config, { token: options.token ?? null, apiKey: options.apiKey ?? null, bookmark: options.bookmark ?? null }),
+    new Transport(config, {
+      token: options.token ?? null,
+      apiKey: options.apiKey ?? null,
+      bookmark: options.bookmark ?? null,
+      ...(source === undefined ? {} : { source }),
+    }),
   );
 }

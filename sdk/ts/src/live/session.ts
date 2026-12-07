@@ -91,6 +91,7 @@ export class LiveSession {
   #detach: (() => void) | undefined;
   #unwatch: (() => void) | undefined;
   #activeAt = 0;
+  #frames = 0;
 
   constructor(transport: Transport, path: (...rest: readonly string[]) => RequestPath, options: LiveSessionOptions = {}) {
     this.#transport = transport;
@@ -454,16 +455,18 @@ export class LiveSession {
     let baseDelay = nonNegative(this.#options.reconnectDelayMs, 1000);
     let attempts = 0;
     let resyncs = 0;
+    let reauthed = false;
     while (!signal.aborted && !this.#closed) {
       const sent = this.#request();
       if (sent === null) {
         return;
       }
       const headers = this.#options.headers;
-      const options: RequestOptions = headers === undefined ? { signal } : { signal, headers };
+      const options: RequestOptions = headers === undefined ? { signal, maxAttempts: 1 } : { signal, headers, maxAttempts: 1 };
       const opened = await this.#transport.stream({
         method: 'POST',
         path: this.#path('live'),
+        idempotent: true,
         json: sent.body,
         accept: 'text/event-stream',
         options,
@@ -485,6 +488,7 @@ export class LiveSession {
         continue;
       }
       this.#opened(sent.resumed);
+      const frames = this.#frames;
       const idleMs = this.#options.idleTimeoutMs === undefined ? DEFAULT_IDLE_TIMEOUT_MS : this.#options.idleTimeoutMs;
       this.#activeAt = Date.now();
       const outcome = await consumeLiveStream(
@@ -500,8 +504,14 @@ export class LiveSession {
         return;
       }
       if (outcome.kind === 'terminal') {
-        this.#broadcast(outcome.status, outcome.error);
-        return;
+        reauthed &&= this.#frames === frames;
+        if (outcome.error.status !== 401 || reauthed || !(await this.#transport.refreshToken()) || signal.aborted) {
+          this.#broadcast(outcome.status, outcome.error);
+          return;
+        }
+        reauthed = true;
+        this.#broadcast('reconnecting', outcome.error);
+        continue;
       }
       if (outcome.delivered) {
         attempts = 0;
@@ -626,6 +636,7 @@ export class LiveSession {
   }
 
   #apply(frame: LiveWireFrame): readonly string[] {
+    this.#frames++;
     this.#watermark = frame.w;
     this.#status = 'live';
     this.#error = null;

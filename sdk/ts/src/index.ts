@@ -197,6 +197,8 @@ export {
 export {
   BOOKMARK_HEADER,
   BOOKMARK_STATUS_HEADER,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_PROGRESS_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
   REQUEST_ID_HEADER,
   isNewerBookmark,
@@ -206,6 +208,8 @@ export {
   type JsonWithHeaders,
   type ParsedBookmark,
   type RequestOptions,
+  type TokenProvider,
+  type TokenRequest,
   type UploadBody,
 } from './http.js';
 export type * from './types.js';

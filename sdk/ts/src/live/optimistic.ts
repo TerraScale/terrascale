@@ -179,6 +179,8 @@ class PendingMutation<T> implements LiveMutation<T> {
   parsed: ParsedBookmark | null = null;
   result: SdkResult<T> | null = null;
   timer: ReturnType<typeof setTimeout> | undefined;
+  expired = false;
+  readonly controller = new AbortController();
   #resolveWritten!: (result: SdkResult<T>) => void;
   #resolveSettled!: (result: SdkResult<T>) => void;
 
@@ -214,7 +216,7 @@ class PendingMutation<T> implements LiveMutation<T> {
     this.#resolveWritten(result);
   }
 
-  finish(status: 'settled' | 'failed', result: SdkResult<T>): void {
+  finish(status: 'settled' | 'stale' | 'failed', result: SdkResult<T>): void {
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -290,7 +292,7 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
   delete(collection: LiveCollectionRef, id: string, options?: RequestOptions): LiveMutation<DeletedResponse> {
     const name = collectionName(collection);
     const mutation = new PendingMutation<DeletedResponse>('delete', name, id, {});
-    return this.#start(mutation, { method: 'DELETE', path: this.#host.path('collections', name, 'documents', id), options });
+    return this.#start(mutation, { method: 'DELETE', idempotent: true, path: this.#host.path('collections', name, 'documents', id), options });
   }
 
   fold<T, K extends string>(store: LiveStore<T, K>, server: readonly LiveRow<T>[]): OverlayResult<T> {
@@ -406,24 +408,49 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     const tracked = mutation as unknown as AnyMutation;
     this.#pending.push(tracked);
     this.#host.refresh(new Set([mutation.collection]));
-    mutation.timer = setTimeout(() => {
-      mutation.timer = undefined;
-      if (mutation.status === 'pending' || mutation.status === 'written') {
-        mutation.status = 'stale';
-      }
-    }, this.#host.settleTimeoutMs);
+    mutation.timer = setTimeout(() => this.#expire(mutation), this.#host.settleTimeoutMs);
     const timer = mutation.timer as { unref?: () => void };
     timer.unref?.();
-    void writeWithBookmark<T>(this.#host.transport, spec).then((outcome) => this.#written(mutation, outcome));
+    const caller = spec.options?.signal;
+    const onAbort = (): void => mutation.controller.abort(caller?.reason);
+    if (caller?.aborted === true) {
+      onAbort();
+    } else {
+      caller?.addEventListener('abort', onAbort, { once: true });
+    }
+    const guarded: CallSpec = { ...spec, options: { ...spec.options, signal: mutation.controller.signal } };
+    void writeWithBookmark<T>(this.#host.transport, guarded).then((outcome) => {
+      caller?.removeEventListener('abort', onAbort);
+      this.#written(mutation, outcome);
+    });
     return mutation;
   }
 
-  #written<T>(mutation: PendingMutation<T>, outcome: WriteOutcome<T>): void {
+  #expire<T>(mutation: PendingMutation<T>): void {
+    mutation.timer = undefined;
+    if (mutation.status !== 'pending' && mutation.status !== 'written') {
+      return;
+    }
+    const result = mutation.result;
+    if (result === null) {
+      mutation.expired = true;
+      mutation.controller.abort();
+      return;
+    }
+    if (result.ok) {
+      this.#remove(mutation as unknown as AnyMutation);
+      mutation.finish('stale', result);
+      this.#host.refresh(new Set([mutation.collection]));
+    }
+  }
+
+  #written<T>(mutation: PendingMutation<T>, written: WriteOutcome<T>): void {
+    const outcome = mutation.expired && !written.result.ok && written.result.error.kind === 'aborted' ? this.#unsettled(mutation, written) : written;
     mutation.result = outcome.result;
     mutation.bookmark = outcome.bookmark;
     mutation.parsed = parseBookmark(outcome.bookmark);
     mutation.resolveWritten(outcome.result);
-    if (mutation.status === 'failed' || mutation.status === 'settled') {
+    if (mutation.status === 'failed' || mutation.status === 'settled' || mutation.status === 'stale') {
       return;
     }
     const tracked = mutation as unknown as AnyMutation;
@@ -443,6 +470,20 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
       mutation.finish('settled', outcome.result);
       this.#host.refresh(new Set([mutation.collection]));
     }
+  }
+
+  #unsettled<T>(mutation: PendingMutation<T>, written: WriteOutcome<T>): WriteOutcome<T> {
+    const deletion = mutation.kind === 'delete';
+    const cause = written.result.ok ? undefined : written.result.error;
+    const error = createSdkError(
+      'timeout',
+      'timeout',
+      `The live ${mutation.kind} did not complete within ${this.#host.settleTimeoutMs}ms.`,
+      null,
+      cause,
+      { retryable: deletion, outcomeUnknown: !deletion },
+    );
+    return { result: fail(error), bookmark: null };
   }
 
   #covered(mutation: AnyMutation, watermark: LiveWatermark): boolean {

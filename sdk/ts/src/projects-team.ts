@@ -134,7 +134,7 @@ export function removeMember(
   options?: RemoveMemberOptions,
 ): Promise<SdkResult<RemovedMemberResponse>> {
   return transport.json<RemovedMemberResponse>({
-    method: 'DELETE',
+    method: 'DELETE', idempotent: true,
     path: pathOf('projects', projectId, 'members', userId),
     query: options?.revokeCreated === true ? { revokeCreated: 'true' } : undefined,
     options,
@@ -142,7 +142,7 @@ export function removeMember(
 }
 
 export function revokeInvite(transport: Transport, projectId: string, inviteId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-  return transport.json<DeletedResponse>({ method: 'DELETE', path: pathOf('projects', projectId, 'invites', inviteId), options });
+  return transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: pathOf('projects', projectId, 'invites', inviteId), options });
 }
 
 export function listAuditLogs(transport: Transport, projectId: string, options?: ListAuditLogsOptions): Promise<SdkResult<Page<AuditLogEntry>>> {

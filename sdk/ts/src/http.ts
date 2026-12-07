@@ -1,17 +1,38 @@
 import { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
-import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
+import {
+  abortedError,
+  describe,
+  emptyTokenError,
+  httpError,
+  isRecord,
+  networkError,
+  parseJson,
+  stalledError,
+  timeoutError,
+} from './http-errors.js';
+import { Stall, watchResponse, watchUpload } from './progress.js';
+import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
+import { judge, pause, resolveAttempts, retryDelay } from './retry.js';
+import { TokenSource, type TokenProvider } from './token.js';
 
 export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
+export { describe, isRecord, REQUEST_ID_HEADER } from './http-errors.js';
+export { DEFAULT_MAX_ATTEMPTS } from './retry.js';
+export type { TokenProvider, TokenRequest } from './token.js';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface RequestOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number | null;
+  readonly progressTimeoutMs?: number | null;
+  readonly maxAttempts?: number;
   readonly headers?: HeadersInit;
 }
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
+
+export const DEFAULT_PROGRESS_TIMEOUT_MS = 60_000;
 
 export type UploadBody = Uint8Array | ArrayBuffer | Blob | string | ReadableStream<Uint8Array>;
 
@@ -25,6 +46,8 @@ export interface TransportConfig {
   readonly headers: HeadersInit | undefined;
   readonly credentials: RequestCredentials | undefined;
   readonly timeoutMs: number | null | undefined;
+  readonly progressTimeoutMs?: number | null | undefined;
+  readonly maxAttempts?: number | undefined;
   readonly forwardBookmarks?: boolean | undefined;
 }
 
@@ -33,6 +56,8 @@ export interface SessionState {
   readonly apiKey: string | null;
   bookmark: string | null;
   parsedBookmark?: ParsedBookmark | null;
+  readonly exclusive?: boolean;
+  readonly source?: TokenSource | undefined;
 }
 
 export type AuthState = SessionState;
@@ -40,8 +65,6 @@ export type AuthState = SessionState;
 export const BOOKMARK_HEADER = 'x-terrascale-bookmark';
 
 export const BOOKMARK_STATUS_HEADER = 'x-terrascale-bookmark-status';
-
-export const REQUEST_ID_HEADER = 'x-request-id';
 
 export interface InvalidPath {
   readonly invalid: SdkError;
@@ -58,6 +81,8 @@ export interface CallSpec {
   readonly contentType?: string | undefined;
   readonly accept?: string | undefined;
   readonly allowStatus?: readonly number[] | undefined;
+  readonly idempotent?: boolean | undefined;
+  readonly transfer?: boolean | undefined;
   readonly options?: RequestOptions | undefined;
 }
 
@@ -78,13 +103,21 @@ export interface OpenResponse {
 type PreparedRequest = {
   readonly url: string;
   readonly init: RequestInit & { duplex?: 'half' };
+  readonly headers: Headers;
+  readonly stream: ReadableStream<Uint8Array> | null;
+  readonly buffered: boolean;
+  readonly authOverride: boolean;
 };
 
 type OpenedResponse = OpenResponse & { readonly stopTimer: () => void };
 
-type HeaderEntry = readonly [string, string];
+type Consume<T> = (opened: OpenedResponse) => Promise<SdkResult<T>>;
 
-const MAX_MESSAGE_LENGTH = 500;
+type Bearer = { readonly token: string | null; readonly provided: boolean };
+
+type Limits = { readonly deadline: number | null; readonly timeoutMs: number | null; readonly progressMs: number | null };
+
+type HeaderEntry = readonly [string, string];
 
 const ANY_MEDIA_TYPE = ['*', '*'].join('/');
 
@@ -92,7 +125,13 @@ const JSON_MEDIA_TYPE = 'application/json';
 
 const NOOP = (): void => undefined;
 
+const NO_BEARER: Bearer = { token: null, provided: false };
+
 const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
+
+export function tokenSource(provider: TokenProvider | undefined): TokenSource | undefined {
+  return provider === undefined ? undefined : new TokenSource(provider);
+}
 
 export class Transport {
   readonly #config: TransportConfig;
@@ -103,6 +142,7 @@ export class Transport {
   readonly #headerError: SdkError | null;
   readonly #defaultAccept: boolean;
   readonly #defaultBookmark: boolean;
+  readonly #defaultAuth: string | null;
   #bookmarkSource: string | null;
 
   constructor(config: TransportConfig, auth: SessionState) {
@@ -123,6 +163,7 @@ export class Transport {
     this.#headerError = headerError;
     this.#defaultAccept = entries.some(([name]) => name === 'accept');
     this.#defaultBookmark = entries.some(([name]) => name === BOOKMARK_HEADER);
+    this.#defaultAuth = entries.find(([name]) => name === 'authorization')?.[1] ?? null;
     const parsed = parseBookmark(auth.bookmark);
     const bookmark = parsed === null ? null : (auth.bookmark?.trim() ?? null);
     auth.bookmark = bookmark;
@@ -175,12 +216,26 @@ export class Transport {
     return this.#auth.token;
   }
 
+  get refreshable(): boolean {
+    return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined;
+  }
+
   setToken(token: string | null): void {
     this.#auth.token = token;
   }
 
+  async refreshToken(): Promise<boolean> {
+    const source = this.refreshable ? this.#auth.source : undefined;
+    if (source === undefined) {
+      return false;
+    }
+    const previous = source.last;
+    const refreshed = await source.refresh();
+    return refreshed.ok && refreshed.data !== null && refreshed.data !== previous;
+  }
+
   withToken(token: string | null): Transport {
-    return new Transport(this.#config, { token, apiKey: this.#auth.apiKey, bookmark: this.#auth.bookmark });
+    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true });
   }
 
   withHeaders(headers: HeadersInit): Transport {
@@ -188,89 +243,68 @@ export class Transport {
     new Headers(headers).forEach((value, key) => {
       merged.set(key, value);
     });
+    const auth = this.#auth;
     return new Transport(
       { ...this.#config, headers: merged },
-      { token: this.#auth.token, apiKey: this.#auth.apiKey, bookmark: this.#auth.bookmark },
+      {
+        token: auth.token,
+        apiKey: auth.apiKey,
+        bookmark: auth.bookmark,
+        ...(auth.exclusive === true ? { exclusive: true } : {}),
+        ...(auth.source === undefined ? {} : { source: auth.source }),
+      },
     );
   }
 
-  async json<T>(spec: CallSpec): Promise<SdkResult<T>> {
-    const opened = await this.#open(spec, JSON_MEDIA_TYPE);
-    if (!opened.ok) {
-      return opened;
-    }
-    const { response, classify, release } = opened.data;
-    let text: SdkResult<string>;
-    try {
-      text = await readText(response, classify);
-    } finally {
-      release();
-    }
-    if (!text.ok) {
-      return text;
-    }
-    if (!response.ok) {
-      return fail(httpError(response, text.data));
-    }
-    return parseJson<T>(text.data, response.status);
+  json<T>(spec: CallSpec): Promise<SdkResult<T>> {
+    return this.#call(spec, JSON_MEDIA_TYPE, async (opened) => {
+      const text = await readAll(opened);
+      if (!text.ok) {
+        return text;
+      }
+      const response = opened.response;
+      return response.ok ? parseJson<T>(text.data, response.status) : fail(httpError(response, text.data));
+    });
   }
 
-  async text(spec: CallSpec): Promise<SdkResult<string>> {
-    const opened = await this.#open(spec, spec.accept ?? ANY_MEDIA_TYPE);
-    if (!opened.ok) {
-      return opened;
-    }
-    const { response, classify, release } = opened.data;
-    let text: SdkResult<string>;
-    try {
-      text = await readText(response, classify);
-    } finally {
-      release();
-    }
-    if (!text.ok) {
-      return text;
-    }
-    return response.ok ? text : fail(httpError(response, text.data));
+  text(spec: CallSpec): Promise<SdkResult<string>> {
+    return this.#call(spec, spec.accept ?? ANY_MEDIA_TYPE, async (opened) => {
+      const text = await readAll(opened);
+      if (!text.ok) {
+        return text;
+      }
+      return opened.response.ok ? text : fail(httpError(opened.response, text.data));
+    });
   }
 
-  async jsonWithHeaders<T>(method: HttpMethod, path: RequestPath, options?: JsonRequestOptions): Promise<SdkResult<JsonWithHeaders<T>>> {
-    const opened = await this.#open({ ...options, method, path }, JSON_MEDIA_TYPE);
-    if (!opened.ok) {
-      return opened;
-    }
-    const { response, classify, release } = opened.data;
-    let text: SdkResult<string>;
-    try {
-      text = await readText(response, classify);
-    } finally {
-      release();
-    }
-    if (!text.ok) {
-      return text;
-    }
-    if (!response.ok) {
-      return fail(httpError(response, text.data));
-    }
-    const parsed = parseJson<T>(text.data, response.status);
-    return parsed.ok ? ok({ data: parsed.data, headers: response.headers, status: response.status }) : parsed;
+  jsonWithHeaders<T>(method: HttpMethod, path: RequestPath, options?: JsonRequestOptions): Promise<SdkResult<JsonWithHeaders<T>>> {
+    return this.#call({ ...options, method, path }, JSON_MEDIA_TYPE, async (opened) => {
+      const text = await readAll(opened);
+      if (!text.ok) {
+        return text;
+      }
+      const response = opened.response;
+      if (!response.ok) {
+        return fail(httpError(response, text.data));
+      }
+      const parsed = parseJson<T>(text.data, response.status);
+      return parsed.ok ? ok({ data: parsed.data, headers: response.headers, status: response.status }) : parsed;
+    });
   }
 
-  async stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> {
-    const opened = await this.#open(spec, spec.accept ?? ANY_MEDIA_TYPE);
-    if (!opened.ok) {
-      return opened;
-    }
-    const { response, classify, release, stopTimer } = opened.data;
-    if (response.ok || spec.allowStatus?.includes(response.status) === true) {
-      stopTimer();
-      return opened;
-    }
-    const text = await readText(response, classify);
-    release();
-    return text.ok ? fail(httpError(response, text.data)) : text;
+  stream(spec: CallSpec): Promise<SdkResult<OpenResponse>> {
+    return this.#call(spec, spec.accept ?? ANY_MEDIA_TYPE, async (opened) => {
+      const response = opened.response;
+      if (response.ok || spec.allowStatus?.includes(response.status) === true) {
+        opened.stopTimer();
+        return ok(opened);
+      }
+      const text = await readAll(opened);
+      return text.ok ? fail(httpError(response, text.data)) : text;
+    });
   }
 
-  async #open(spec: CallSpec, accept: string): Promise<SdkResult<OpenedResponse>> {
+  async #call<T>(spec: CallSpec, accept: string, consume: Consume<T>): Promise<SdkResult<T>> {
     const external = spec.options?.signal;
     if (external?.aborted === true) {
       return fail(abortedError(external.reason));
@@ -279,15 +313,113 @@ export class Transport {
     if (!prepared.ok) {
       return prepared;
     }
-    const { url, init } = prepared.data;
-    const timeoutMs = resolveTimeout(spec.options?.timeoutMs, this.#config.timeoutMs);
-    if (timeoutMs === null) {
+    const request = prepared.data;
+    const replayable = request.stream === null;
+    const idempotent = spec.idempotent ?? (spec.method === 'GET' || spec.method === 'HEAD');
+    const maxAttempts = replayable ? resolveAttempts(spec.options?.maxAttempts, this.#config.maxAttempts) : 1;
+    const limits = this.#limits(spec);
+    let refreshed = false;
+    let renewed: Bearer | null = null;
+    for (let attempt = 1; ; attempt++) {
+      const bearer: SdkResult<Bearer> = renewed === null ? await this.#bearer() : ok(renewed);
+      if (!bearer.ok) {
+        return bearer;
+      }
+      const result = await this.#attempt(request, bearer.data.token, limits, external, consume);
+      if (result.ok) {
+        return result;
+      }
+      const error = result.error;
+      if (error.status === 401 && bearer.data.provided && !request.authOverride && replayable && !refreshed) {
+        refreshed = true;
+        const source = this.#auth.source;
+        const latest = source?.last ?? null;
+        const next: SdkResult<string | null> | undefined = latest !== null && latest !== bearer.data.token ? ok(latest) : await source?.refresh();
+        if (next !== undefined && next.ok && next.data !== null && next.data !== bearer.data.token) {
+          renewed = { token: next.data, provided: true };
+          attempt--;
+          continue;
+        }
+      }
+      if (error.kind !== 'http' && error.kind !== 'network' && error.kind !== 'timeout') {
+        return result;
+      }
+      const verdict = judge(error, idempotent);
+      const annotated = fail(withRetryInfo(error, verdict.retry, verdict.outcomeUnknown));
+      if (!verdict.retry || attempt >= maxAttempts) {
+        return annotated;
+      }
+      const delay = retryDelay(error, attempt);
+      if (delay === null || (limits.deadline !== null && Date.now() + delay >= limits.deadline)) {
+        return annotated;
+      }
+      if (!(await pause(delay, external))) {
+        return fail(abortedError(external?.reason));
+      }
+    }
+  }
+
+  #limits(spec: CallSpec): Limits {
+    const requested = spec.options?.timeoutMs;
+    if (spec.transfer === true) {
+      const timeoutMs = requested === undefined ? null : resolveTimeout(requested, null);
+      const progress = spec.options?.progressTimeoutMs;
+      const configured = this.#config.progressTimeoutMs;
+      const progressMs = resolveTimeout(
+        progress !== undefined ? progress : configured === undefined ? DEFAULT_PROGRESS_TIMEOUT_MS : configured,
+        null,
+      );
+      return { deadline: timeoutMs === null ? null : Date.now() + timeoutMs, timeoutMs, progressMs };
+    }
+    const timeoutMs = resolveTimeout(requested, this.#config.timeoutMs);
+    return { deadline: timeoutMs === null ? null : Date.now() + timeoutMs, timeoutMs, progressMs: null };
+  }
+
+  async #bearer(): Promise<SdkResult<Bearer>> {
+    const auth = this.#auth;
+    const token = auth.token;
+    if (auth.exclusive === true) {
+      return token === null || token === '' ? fail(emptyTokenError()) : ok({ token, provided: false });
+    }
+    if (token !== null) {
+      if (token !== '') {
+        return ok({ token, provided: false });
+      }
+      return auth.apiKey !== null && auth.apiKey !== '' ? fail(emptyTokenError()) : ok(NO_BEARER);
+    }
+    const source = auth.source;
+    if (source !== undefined) {
+      const provided = await source.get();
+      return provided.ok ? ok({ token: provided.data, provided: true }) : provided;
+    }
+    return ok(auth.apiKey !== null && auth.apiKey !== '' ? { token: auth.apiKey, provided: false } : NO_BEARER);
+  }
+
+  async #attempt<T>(
+    request: PreparedRequest,
+    bearer: string | null,
+    limits: Limits,
+    external: AbortSignal | undefined,
+    consume: Consume<T>,
+  ): Promise<SdkResult<T>> {
+    const { url, init, headers } = request;
+    if (!request.authOverride) {
+      const authorization = bearer === null ? this.#defaultAuth : `Bearer ${bearer}`;
+      if (authorization === null) {
+        headers.delete('authorization');
+      } else {
+        headers.set('authorization', authorization);
+      }
+    }
+    const remaining = limits.deadline === null ? null : Math.max(1, limits.deadline - Date.now());
+    const progressMs = limits.progressMs;
+    if (remaining === null && progressMs === null) {
       if (external === undefined) {
-        return this.#send(url, init, accept, networkError, NOOP, NOOP);
+        return this.#send(url, init, networkError, NOOP, NOOP, null, consume);
       }
       init.signal = external;
       const classifyExternal = (cause: unknown): SdkError => (external.aborted ? abortedError(external.reason ?? cause) : networkError(cause));
-      return this.#send(url, init, accept, classifyExternal, NOOP, NOOP);
+      return this.#send(url, init, classifyExternal, NOOP, NOOP, null, consume);
     }
     const controller = new AbortController();
     let timedOut = false;
@@ -295,10 +427,14 @@ export class Transport {
       controller.abort(external?.reason);
     };
     external?.addEventListener('abort', onAbort, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined =
+      remaining === null
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, remaining);
+    const stall = progressMs === null ? null : new Stall(progressMs, () => controller.abort());
     const stopTimer = (): void => {
       if (timer !== undefined) {
         clearTimeout(timer);
@@ -308,6 +444,7 @@ export class Transport {
     let released = false;
     const release = (): void => {
       stopTimer();
+      stall?.disarm();
       if (!released) {
         released = true;
         external?.removeEventListener('abort', onAbort);
@@ -315,7 +452,10 @@ export class Transport {
     };
     const classify = (cause: unknown): SdkError => {
       if (timedOut) {
-        return timeoutError(timeoutMs, cause);
+        return timeoutError(limits.timeoutMs ?? remaining ?? 0, cause);
+      }
+      if (stall?.stalled === true) {
+        return stalledError(progressMs ?? 0, cause);
       }
       if (controller.signal.aborted) {
         return abortedError(external?.reason ?? cause);
@@ -323,28 +463,35 @@ export class Transport {
       return networkError(cause);
     };
     init.signal = controller.signal;
-    return this.#send(url, init, accept, classify, release, stopTimer);
+    if (stall !== null) {
+      if (request.stream !== null) {
+        init.body = watchUpload(request.stream, stall);
+        stall.arm();
+      } else if (!request.buffered) {
+        stall.arm();
+      }
+    }
+    return this.#send(url, init, classify, release, stopTimer, stall, consume);
   }
 
-  async #send(
+  async #send<T>(
     url: string,
     init: RequestInit,
-    accept: string,
     classify: (cause: unknown) => SdkError,
     release: () => void,
     stopTimer: () => void,
-  ): Promise<SdkResult<OpenedResponse>> {
+    stall: Stall | null,
+    consume: Consume<T>,
+  ): Promise<SdkResult<T>> {
+    let response: Response;
     try {
-      const response = await this.#fetch(url, init);
-      this.observeBookmark(response.headers.get(BOOKMARK_HEADER));
-      if (response.ok && accept !== JSON_MEDIA_TYPE) {
-        stopTimer();
-      }
-      return ok({ response, classify, release, stopTimer });
+      response = await this.#fetch(url, init);
     } catch (cause) {
       release();
       return fail(classify(cause));
     }
+    this.observeBookmark(response.headers.get(BOOKMARK_HEADER));
+    return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
   }
 
   #prepare(spec: CallSpec, accept: string): SdkResult<PreparedRequest> {
@@ -363,18 +510,15 @@ export class Transport {
       if (!this.#defaultAccept) {
         headers.set('accept', accept);
       }
-      const token = this.#auth.token;
-      const bearer = token !== null && token !== '' ? token : this.#auth.apiKey;
-      if (bearer !== null && bearer !== '') {
-        headers.set('authorization', `Bearer ${bearer}`);
-      }
       const bookmark = this.#auth.bookmark;
       if (this.#config.forwardBookmarks !== false && bookmark !== null && !this.#defaultBookmark) {
         headers.set(BOOKMARK_HEADER, bookmark);
       }
+      let authOverride = false;
       if (spec.options?.headers !== undefined) {
         new Headers(spec.options.headers).forEach((value, key) => {
           headers.set(key, value);
+          authOverride ||= key === 'authorization';
         });
       }
       if (spec.accept !== undefined) {
@@ -384,17 +528,20 @@ export class Transport {
       if (this.#config.credentials !== undefined) {
         init.credentials = this.#config.credentials;
       }
+      let stream: ReadableStream<Uint8Array> | null = null;
       if (spec.json !== undefined) {
         init.body = JSON.stringify(spec.json);
         headers.set('content-type', JSON_MEDIA_TYPE);
       } else if (spec.body !== undefined) {
-        init.body = spec.body as BodyInit;
         headers.set('content-type', spec.contentType ?? inferContentType(spec.body));
         if (isReadableStream(spec.body)) {
+          stream = spec.body;
           init.duplex = 'half';
         }
+        init.body = spec.body as BodyInit;
       }
-      return ok({ url: appendQuery(`${this.#root}${path}`, spec.query), init });
+      const buffered = spec.json === undefined && spec.body !== undefined && stream === null;
+      return ok({ url: appendQuery(`${this.#root}${path}`, spec.query), init, headers, stream, buffered, authOverride });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }
@@ -535,10 +682,6 @@ function formEncode(value: string): string {
   return encoded.replace(FORM_UNSAFE, formEscape);
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export function unwrapItems<T>(result: SdkResult<unknown>): SdkResult<T[]> {
   if (!result.ok) {
     return result;
@@ -557,13 +700,6 @@ export function unwrapItemsOrArray<T>(result: SdkResult<unknown>): SdkResult<T[]
   return unwrapItems<T>(result);
 }
 
-export function describe(cause: unknown): string {
-  if (cause instanceof Error) {
-    return cause.message;
-  }
-  return typeof cause === 'string' ? cause : String(cause);
-}
-
 function isReadableStream(body: UploadBody): body is ReadableStream<Uint8Array> {
   return typeof ReadableStream !== 'undefined' && body instanceof ReadableStream;
 }
@@ -578,159 +714,12 @@ function inferContentType(body: UploadBody): string {
   return 'application/octet-stream';
 }
 
-async function readText(response: Response, classify: (cause: unknown) => SdkError): Promise<SdkResult<string>> {
+async function readAll(opened: OpenedResponse): Promise<SdkResult<string>> {
   try {
-    return ok(await response.text());
+    return ok(await opened.response.text());
   } catch (cause) {
-    return fail(classify(cause));
+    return fail(opened.classify(cause));
+  } finally {
+    opened.release();
   }
-}
-
-function isBlank(text: string): boolean {
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code > 32 && !isUnicodeSpace(code)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isUnicodeSpace(code: number): boolean {
-  if (code < 0xa0) {
-    return false;
-  }
-  return (
-    code === 0xa0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  );
-}
-
-function parseJson<T>(text: string, status: number): SdkResult<T> {
-  if (isBlank(text)) {
-    return fail(createSdkError('parse', 'empty_response', 'Expected a JSON response body but the body was empty.', status));
-  }
-  try {
-    return ok(JSON.parse(text) as T);
-  } catch (cause) {
-    return fail(createSdkError('parse', 'invalid_json', `Failed to parse JSON response: ${describe(cause)}`, status, cause));
-  }
-}
-
-function tryParse(text: string): unknown {
-  if (isBlank(text)) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
-}
-
-function fallbackCode(status: number): string {
-  switch (status) {
-    case 400:
-      return 'bad_request';
-    case 401:
-      return 'unauthorized';
-    case 402:
-      return 'plan_limit_exceeded';
-    case 403:
-      return 'forbidden';
-    case 404:
-      return 'not_found';
-    case 409:
-      return 'conflict';
-    case 412:
-      return 'precondition_failed';
-    case 413:
-      return 'payload_too_large';
-    case 416:
-      return 'invalid_range';
-    case 429:
-      return 'rate_limited';
-    case 503:
-      return 'service_unavailable';
-    default:
-      return status >= 500 ? 'server_error' : 'http_error';
-  }
-}
-
-function retryAfterSeconds(response: Response): number | undefined {
-  const raw = response.headers.get('retry-after');
-  if (raw === null || raw.trim() === '') {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (/^[0-9]+$/.test(trimmed)) {
-    return Number(trimmed);
-  }
-  const date = Date.parse(trimmed);
-  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - Date.now()) / 1000));
-}
-
-function pickString(body: Record<string, unknown> | null, ...keys: readonly string[]): string | undefined {
-  if (body === null) {
-    return undefined;
-  }
-  for (const key of keys) {
-    const value = body[key];
-    if (typeof value === 'string' && value !== '') {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-function httpError(response: Response, text: string): SdkError {
-  const parsed = tryParse(text);
-  const body = isRecord(parsed) ? parsed : null;
-  const code = pickString(body, 'code', 'error') ?? fallbackCode(response.status);
-  const message =
-    pickString(body, 'message', 'error_description', 'detail', 'title') ??
-    (body === null ? plainMessage(response, text) : undefined) ??
-    statusMessage(response);
-  const requestId = pickString(body, 'requestId') ?? response.headers.get(REQUEST_ID_HEADER) ?? undefined;
-  return createSdkError('http', code, message, response.status, parsed, {
-    requestId,
-    retryAfterSeconds: retryAfterSeconds(response),
-  });
-}
-
-function statusMessage(response: Response): string {
-  return response.statusText !== '' ? response.statusText : `Request failed with status ${response.status}.`;
-}
-
-function plainMessage(response: Response, text: string): string | undefined {
-  const trimmed = text.trim();
-  if (trimmed === '') {
-    return undefined;
-  }
-  const contentType = response.headers.get('content-type') ?? '';
-  if (/html|xml/i.test(contentType) || trimmed.startsWith('<')) {
-    const title = /<title[^>]*>([^<]*)<\/title>/i.exec(trimmed)?.[1]?.replace(/\s+/g, ' ').trim() ?? '';
-    const summary = title !== '' ? title : statusMessage(response);
-    return `Upstream returned an HTML error page (HTTP ${response.status}): ${summary.slice(0, 200)}`;
-  }
-  return trimmed.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, MAX_MESSAGE_LENGTH);
-}
-
-function timeoutError(timeoutMs: number, cause: unknown): SdkError {
-  return createSdkError('timeout', 'timeout', `Request timed out after ${timeoutMs}ms.`, null, cause);
-}
-
-function abortedError(cause: unknown): SdkError {
-  return createSdkError('aborted', 'aborted', 'Request was aborted.', null, cause);
-}
-
-function networkError(cause: unknown): SdkError {
-  return createSdkError('network', 'network_error', `Network request failed: ${describe(cause)}`, null, cause);
 }

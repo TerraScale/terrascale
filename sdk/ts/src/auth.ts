@@ -59,7 +59,7 @@ export class AuthClient {
       json: { email: input.email, password: input.password, name: input.name },
       options,
     });
-    if (result.ok && options?.persistToken !== false) {
+    if (result.ok && options?.persistToken === true) {
       this.#transport.setToken(result.data.token);
     }
     return result;
@@ -72,7 +72,7 @@ export class AuthClient {
       json: { email: input.email, password: input.password },
       options,
     });
-    if (result.ok && !isMfaChallenge(result.data) && options?.persistToken !== false) {
+    if (result.ok && !isMfaChallenge(result.data) && options?.persistToken === true) {
       this.#transport.setToken(result.data.token);
     }
     return result;
@@ -80,7 +80,7 @@ export class AuthClient {
 
   async completeMfaChallenge(input: MfaChallengeInput, options?: SessionOptions): Promise<SdkResult<AuthResponse>> {
     const result = await completeMfaChallenge(this.#transport, input, options);
-    if (result.ok && options?.persistToken !== false) {
+    if (result.ok && options?.persistToken === true) {
       this.#transport.setToken(result.data.token);
     }
     return result;

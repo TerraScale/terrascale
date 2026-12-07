@@ -34,7 +34,7 @@ export class DatabasesClient {
   }
 
   delete(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: pathOf('databases', name), options });
+    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: pathOf('databases', name), options });
   }
 
   db(name: string): DatabaseClient {

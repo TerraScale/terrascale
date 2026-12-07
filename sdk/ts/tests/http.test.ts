@@ -97,10 +97,14 @@ describe('bookmarks', () => {
 });
 
 describe('transport', () => {
-  test('an empty token falls back to the API key', async () => {
+  test('an empty token never falls back to the API key', async () => {
     const fake = recorder();
     const client = createClient({ url: 'http://sdk.invalid/', token: '', apiKey: 'tsk_live', fetch: fake.fetch });
-    await client.db('p', 'd').collection('posts').get('a');
+    const empty = await client.db('p', 'd').collection('posts').get('a');
+    const scoped = await createClient({ url: 'http://sdk.invalid/', apiKey: 'tsk_live', fetch: fake.fetch }).withToken('').db('p', 'd').collection('posts').get('a');
+    expect(empty.ok || scoped.ok).toBe(false);
+    expect(fake.calls.length).toBe(0);
+    await createClient({ url: 'http://sdk.invalid/', apiKey: 'tsk_live', fetch: fake.fetch }).db('p', 'd').collection('posts').get('a');
     expect(headerOf(fake.calls[0], 'authorization')).toBe('Bearer tsk_live');
     expect(fake.calls[0]?.url).toBe('http://sdk.invalid/projects/p/databases/d/collections/posts/documents/a');
   });

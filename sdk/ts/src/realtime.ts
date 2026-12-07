@@ -165,14 +165,15 @@ export function subscribeTo<T>(
       path,
       query: { afterSeq, events, documentId },
       accept: 'text/event-stream',
-      options: { signal, headers },
+      options: { signal, headers, maxAttempts: 1 },
     });
-  }, options);
+  }, options, () => transport.refreshToken());
 }
 
 export class CollectionSubscription<T = Record<string, unknown>> implements AsyncIterable<CollectionChangeEvent<T>> {
   readonly #open: SubscriptionOpener;
   readonly #options: SubscribeOptions;
+  readonly #reauth: (() => Promise<boolean>) | undefined;
   readonly #controller = new AbortController();
   #lastEventId: string | undefined;
   #error: SdkError | null = null;
@@ -180,9 +181,10 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   #started = false;
   #detach: (() => void) | undefined;
 
-  constructor(open: SubscriptionOpener, options: SubscribeOptions = {}) {
+  constructor(open: SubscriptionOpener, options: SubscribeOptions = {}, reauth?: () => Promise<boolean>) {
     this.#open = open;
     this.#options = options;
+    this.#reauth = reauth;
     this.#lastEventId = options.lastEventId;
     if (options.signal !== undefined) {
       if (options.signal.aborted) {
@@ -236,6 +238,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     let delayMs = validDelay(this.#options.reconnectDelayMs);
     let attempts = 0;
     let connectedAt = 0;
+    let reauthed = false;
     try {
       while (!signal.aborted) {
         const opened = await this.#open(this.#lastEventId, signal);
@@ -332,6 +335,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
                 break;
               }
               attempts = 0;
+              reauthed = false;
               yield change;
             }
             if (parser.overflowed && !terminal) {
@@ -353,7 +357,11 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         }
         if (terminal) {
           this.#error = dropError;
-          break;
+          if (dropError?.status !== 401 || reauthed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
+            break;
+          }
+          reauthed = true;
+          continue;
         }
         this.#error = dropError ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
         if (Date.now() - connectedAt >= MAX_BACKOFF_MS) {

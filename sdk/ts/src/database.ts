@@ -114,7 +114,7 @@ export class DatabaseClient {
   }
 
   dropCollection(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: this.#path('collections', name), options });
+    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path('collections', name), options });
   }
 
   addField(collection: string, name: string, spec: FieldSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
@@ -137,7 +137,7 @@ export class DatabaseClient {
 
   dropField(collection: string, field: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
     return this.#transport.json<CollectionDefinition>({
-      method: 'DELETE',
+      method: 'DELETE', idempotent: true,
       path: this.#path('collections', collection, 'fields', field),
       options,
     });
@@ -145,7 +145,7 @@ export class DatabaseClient {
 
   dropRelation(collection: string, relation: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
     return this.#transport.json<CollectionDefinition>({
-      method: 'DELETE',
+      method: 'DELETE', idempotent: true,
       path: this.#path('collections', collection, 'relations', relation),
       options,
     });
@@ -173,7 +173,7 @@ export class DatabaseClient {
 
   dropIndex(collection: string, index: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({
-      method: 'DELETE',
+      method: 'DELETE', idempotent: true,
       path: this.#path('collections', collection, 'indexes', index),
       options,
     });
@@ -184,17 +184,18 @@ export class DatabaseClient {
   }
 
   evict(options?: RequestOptions): Promise<SdkResult<EvictDatabaseResponse>> {
-    return this.#transport.json<EvictDatabaseResponse>({ method: 'POST', path: this.#path('evict'), options });
+    return this.#transport.json<EvictDatabaseResponse>({ method: 'POST', path: this.#path('evict'), transfer: true, options });
   }
 
   hydrate(options?: RequestOptions): Promise<SdkResult<HydrateDatabaseResponse>> {
-    return this.#transport.json<HydrateDatabaseResponse>({ method: 'POST', path: this.#path('hydrate'), options });
+    return this.#transport.json<HydrateDatabaseResponse>({ method: 'POST', path: this.#path('hydrate'), transfer: true, options });
   }
 
   createBackup(options?: CreateBackupOptions): Promise<SdkResult<BackupInfo>> {
     return this.#transport.json<BackupInfo>({
       method: 'POST',
       path: this.#path('backups'),
+      transfer: true,
       json: options?.label === undefined ? {} : { label: options.label },
       options,
     });
@@ -211,7 +212,7 @@ export class DatabaseClient {
   }
 
   async downloadBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<DownloadedBackup>> {
-    const opened = await this.#transport.stream({ method: 'GET', path: this.#path('backups', backupId, 'download'), options });
+    const opened = await this.#transport.stream({ method: 'GET', path: this.#path('backups', backupId, 'download'), transfer: true, options });
     if (!opened.ok) {
       return opened;
     }
@@ -228,12 +229,13 @@ export class DatabaseClient {
     return this.#transport.json<RestoreBackupResponse>({
       method: 'POST',
       path: this.#path('backups', backupId, 'restore'),
+      transfer: true,
       options,
     });
   }
 
   deleteBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<BackupDeletedResponse>> {
-    return this.#transport.json<BackupDeletedResponse>({ method: 'DELETE', path: this.#path('backups', backupId), options });
+    return this.#transport.json<BackupDeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path('backups', backupId), options });
   }
 
   beginTransaction(): TransactionBuilder {

@@ -71,7 +71,7 @@ export class ProjectsClient {
   }
 
   delete(projectId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: pathOf('projects', projectId), options });
+    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: pathOf('projects', projectId), options });
   }
 
   subscribe<T = Record<string, unknown>>(projectId: string, options: ProjectSubscribeOptions = {}): CollectionSubscription<T> {
@@ -114,7 +114,7 @@ export class ProjectsClient {
 
   deleteKey(projectId: string, keyId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({
-      method: 'DELETE',
+      method: 'DELETE', idempotent: true,
       path: pathOf('projects', projectId, 'keys', keyId),
       options,
     });
@@ -155,7 +155,7 @@ export class ProjectsClient {
 
   deleteDatabase(projectId: string, database: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({
-      method: 'DELETE',
+      method: 'DELETE', idempotent: true,
       path: pathOf('projects', projectId, 'databases', database),
       options,
     });

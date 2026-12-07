@@ -80,7 +80,7 @@ export function invalidInput(message: string): SdkError {
 }
 
 export function wireError(error: LiveWireError): SdkError {
-  return createSdkError('http', error.code, error.message, null, error);
+  return createSdkError('http', error.code, error.message, null, error, { retryable: error.retryable });
 }
 
 export function rejectExecution(): Promise<SdkFailure> {

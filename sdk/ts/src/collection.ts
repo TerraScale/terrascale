@@ -188,7 +188,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   drop(options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', path: this.#path(), options });
+    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path(), options });
   }
 
   addField(name: string, spec: FieldSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
@@ -210,11 +210,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   dropField(field: TShape['field'], options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', path: this.#path('fields', field), options });
+    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', idempotent: true, path: this.#path('fields', field), options });
   }
 
   dropRelation(relation: TShape['relation'], options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', path: this.#path('relations', relation), options });
+    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', idempotent: true, path: this.#path('relations', relation), options });
   }
 
   listIndexes(options?: RequestOptions): Promise<SdkResult<IndexInfo[]>> {
@@ -241,7 +241,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   dropIndex(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', path: this.#path('indexes', name), options });
+    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path('indexes', name), options });
   }
 
   insert(data: TShape['insert'], options?: RequestOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
@@ -303,6 +303,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     return this.#ctx.transport.text({
       method: 'GET',
       path: this.#path('export'),
+      transfer: true,
       accept: format === 'json' ? 'application/json' : 'application/x-ndjson',
       query: {
         format,
@@ -412,6 +413,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     }
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PUT',
+      idempotent: true,
       path: this.#path('documents', id),
       query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
       json: data,
@@ -421,7 +423,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
 
   delete(id: string, options?: WriteConditionOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#ctx.transport.json<DeletedResponse>({
-      method: 'DELETE',
+      method: 'DELETE', idempotent: true,
       path: this.#path('documents', id),
       query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
       options,
@@ -436,6 +438,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
       path: this.#path('query'),
+      idempotent: true,
       json: request,
       options,
     });
@@ -454,6 +457,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     return this.#ctx.transport.json<AggregateResponse<TGroup | TAs>>({
       method: 'POST',
       path: this.#path('aggregate'),
+      idempotent: true,
       json: this.toAggregateRequest(input),
       options,
     });
@@ -475,6 +479,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
       path: this.#path('search'),
+      idempotent: true,
       json: request,
       options,
     });

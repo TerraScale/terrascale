@@ -80,7 +80,7 @@ export class WebhooksClient {
   }
 
   delete(webhookId: string, options?: RequestOptions): Promise<SdkResult<WebhookDeletedResponse>> {
-    return this.#transport.json<WebhookDeletedResponse>({ method: 'DELETE', path: this.#path(webhookId), options });
+    return this.#transport.json<WebhookDeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path(webhookId), options });
   }
 
   test(webhookId: string, options?: RequestOptions): Promise<SdkResult<WebhookDeliveryInfo>> {
