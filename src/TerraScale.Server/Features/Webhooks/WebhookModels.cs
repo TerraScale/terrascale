@@ -176,7 +176,15 @@ public sealed record WebhookRecord(
 
     public string? CreatedBy { get; init; }
 
+    public IReadOnlyDictionary<string, DateTimeOffset>? SubscribedAt { get; init; }
+
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
+
+    public DateTimeOffset ListeningSince(string eventType) => SubscribedAt switch
+    {
+        null => CreatedAt,
+        { } map => map.TryGetValue(eventType, out var since) ? since : UpdatedAt,
+    };
 
     public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);
 }

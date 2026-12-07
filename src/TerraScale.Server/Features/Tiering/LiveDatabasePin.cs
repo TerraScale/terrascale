@@ -5,6 +5,8 @@ public sealed class LiveDatabasePin
     private readonly Lock _lock = new();
     private readonly Dictionary<string, int> _references = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _projects = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _held = new(StringComparer.Ordinal);
+    private bool _holdAll;
 
     public LiveDatabasePin(TieredStorageConfig config)
     {
@@ -83,12 +85,42 @@ public sealed class LiveDatabasePin
         }
     }
 
+    public void HoldAll(bool hold)
+    {
+        lock (_lock)
+        {
+            _holdAll = hold;
+        }
+    }
+
+    public void Hold(string databaseKey)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(databaseKey);
+        lock (_lock)
+        {
+            _held.Add(databaseKey);
+        }
+    }
+
+    public void Release(string databaseKey, Func<string, bool> stillNeeded)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(databaseKey);
+        ArgumentNullException.ThrowIfNull(stillNeeded);
+        lock (_lock)
+        {
+            if (!stillNeeded(databaseKey))
+            {
+                _held.Remove(databaseKey);
+            }
+        }
+    }
+
     public bool IsPinned(string databaseKey)
     {
         ArgumentNullException.ThrowIfNull(databaseKey);
         lock (_lock)
         {
-            return _references.ContainsKey(databaseKey);
+            return _holdAll || _held.Contains(databaseKey) || _references.ContainsKey(databaseKey);
         }
     }
 }

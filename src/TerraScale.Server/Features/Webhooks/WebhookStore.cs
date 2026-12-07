@@ -19,6 +19,8 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
         };
     public const string WebhooksCollection = "webhooks";
 
+    public const string SubscribedAtField = "subscribed_at";
+
     public const string DeliveriesCollection = "webhook_deliveries";
 
     public const int MaxUrlLength = WebhookSsrfGuard.MaxUrlLength;
@@ -118,6 +120,7 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
         bool enabled,
         string? description,
         string? createdBy,
+        IReadOnlyDictionary<string, DateTimeOffset> subscribedAt,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(secret);
@@ -129,6 +132,7 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
             ["secret_prefix"] = secret.Prefix,
             ["events"] = events,
             ["enabled"] = enabled,
+            [SubscribedAtField] = SubscribedAtValue(subscribedAt),
         };
         if (!string.IsNullOrEmpty(description))
         {
@@ -381,6 +385,7 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
             new FieldDefinition("previous_secret_enc", FieldType.Text),
             new FieldDefinition("previous_secret_expires_at", FieldType.DateTime),
             new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
+            new FieldDefinition(SubscribedAtField, FieldType.Json),
         ],
         [
             new IndexDefinition("webhooks_project", ["project_id"]),
@@ -444,7 +449,47 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
         PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
         PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
         CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),
+        SubscribedAt = ReadSubscribedAt(document),
     };
+
+    public static Dictionary<string, string> SubscribedAtValue(IReadOnlyDictionary<string, DateTimeOffset> subscribedAt) =>
+        subscribedAt.ToDictionary(static pair => pair.Key, static pair => FormatTimestamp(pair.Value), StringComparer.Ordinal);
+
+    private static Dictionary<string, DateTimeOffset>? ReadSubscribedAt(StoredDocument document)
+    {
+        if (!document.Data.TryGetValue(SubscribedAtField, out var element))
+        {
+            return null;
+        }
+
+        if (element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } raw)
+        {
+            using var parsed = JsonDocument.Parse(raw);
+            return ReadTimestampMap(parsed.RootElement);
+        }
+
+        return ReadTimestampMap(element);
+    }
+
+    private static Dictionary<string, DateTimeOffset>? ReadTimestampMap(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(property.Value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var since))
+            {
+                map[property.Name] = since;
+            }
+        }
+
+        return map;
+    }
 
     private static string[] ReadEvents(StoredDocument document)
     {

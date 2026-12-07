@@ -25,6 +25,8 @@ public sealed partial class TieredStorageService
 
     private const string PeersBehindMessage = "Peers have not caught up with this database yet; eviction deferred.";
 
+    private const string PinnedMessage = "The database was pinned while eviction started; eviction deferred.";
+
     public static bool TryParseDatabaseKey(string databaseKey, out string projectId, out string databaseName)
     {
         projectId = string.Empty;
@@ -264,6 +266,12 @@ public sealed partial class TieredStorageService
             databaseKey,
             async (rawPath, meta, ct) =>
             {
+                if (requirePeerCatchUp && _livePins.IsPinned(databaseKey))
+                {
+                    uploadFailure = new TierEvictConflict(databaseKey, PinnedMessage);
+                    return new StorageFailure(PinnedMessage);
+                }
+
                 if (requirePeerCatchUp && !PeersCaughtUp(databaseKey, meta.LastSeq))
                 {
                     uploadFailure = new TierEvictConflict(databaseKey, PeersBehindMessage);

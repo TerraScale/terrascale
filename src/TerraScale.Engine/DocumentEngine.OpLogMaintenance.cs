@@ -15,6 +15,8 @@ public readonly union LocalOpLogStartOutcome(OpLogStart, DatabaseNotLocal, Stora
 
 public sealed partial class DocumentEngine
 {
+    public const long MaxPullBatchPayloadBytes = 8L * 1024 * 1024;
+
     private const int CompactBatchSize = 2000;
 
     private const int CompactMaxBatches = 500;
@@ -209,12 +211,18 @@ public sealed partial class DocumentEngine
             tx,
             """
             SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
-            FROM _ts_oplog
-            WHERE seq > @after
-            ORDER BY seq ASC
-            LIMIT @limit;
+            FROM (
+                SELECT *, SUM(bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) - bytes AS bytes_before
+                FROM (
+                    SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, LENGTH(CAST(payload AS BLOB)) AS bytes
+                    FROM _ts_oplog
+                    WHERE seq > @after
+                    ORDER BY seq ASC
+                    LIMIT @limit))
+            WHERE bytes_before < @maxBytes
+            ORDER BY seq ASC;
             """,
-            [("@after", afterSeq), ("@limit", limit)],
+            [("@after", afterSeq), ("@limit", limit), ("@maxBytes", MaxPullBatchPayloadBytes)],
             ReadOpLogEntry,
             cancellationToken).ConfigureAwait(false);
         var readFailure = rows switch

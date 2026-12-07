@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using DatabaseDeletedEvent = TerraScale.Server.Infrastructure.DatabaseDeletedEvent;
 
@@ -24,6 +25,7 @@ public sealed partial class WebhookEventBridge(
     WebhookStore store,
     WebhookDispatcher dispatcher,
     WebhookConfig config,
+    LiveDatabasePin pins,
     TimeProvider time,
     ILogger<WebhookEventBridge> logger) : BackgroundService
 {
@@ -56,7 +58,6 @@ public sealed partial class WebhookEventBridge(
                 _bridgeStartedAt = time.GetUtcNow();
                 _subscriptions.Add(engine.AddLocalCommitListener(OnLocalCommit));
                 _subscriptions.Add(engine.AddRemoteApplyListener(OnRemoteApply));
-                _subscriptions.Add(engine.AddDatabaseDeletedListener(OnDatabaseDeleted));
                 _subscriptions.Add(engine.AddDatabaseOpenedListener(OnDatabaseOpened));
                 _subscriptions.Add(bus.Subscribe(OnPlatformEvent));
             }

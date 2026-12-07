@@ -243,6 +243,7 @@ public sealed class WebhookService(
             enabled,
             description.Length == 0 ? null : description,
             createdBy,
+            ListeningMap(null, events, time.GetUtcNow()),
             cancellationToken);
         return inserted switch
         {
@@ -269,12 +270,13 @@ public sealed class WebhookService(
         CancellationToken cancellationToken)
     {
         var changes = new Dictionary<string, object?>();
+        IReadOnlyList<string> subscribed = record.Events;
         if (request.Events is not null)
         {
             var events = NormalizeEvents(request.Events);
             var invalidEvents = events switch
             {
-                string[] types => Record(changes, "events", types),
+                string[] types => Record(changes, "events", subscribed = types),
                 WebhookInvalid invalid => invalid.Message,
             };
             if (invalidEvents is not null)
@@ -324,6 +326,12 @@ public sealed class WebhookService(
         if (changes.Count == 0)
         {
             return record.ToInfo();
+        }
+
+        if (request.Events is not null || (request.Enabled is true && !record.Enabled))
+        {
+            changes[WebhookStore.SubscribedAtField] = WebhookStore.SubscribedAtValue(
+                ListeningMap(request.Enabled is true && !record.Enabled ? null : record, subscribed, time.GetUtcNow()));
         }
 
         var updated = await store.UpdateWebhookAsync(record.ProjectId, record.Id, changes, cancellationToken);
@@ -384,6 +392,12 @@ public sealed class WebhookService(
             WebhookStorageFailure failure => failure,
         };
     }
+
+    private static Dictionary<string, DateTimeOffset> ListeningMap(WebhookRecord? kept, IReadOnlyList<string> events, DateTimeOffset now) =>
+        events.Distinct(StringComparer.Ordinal).ToDictionary(
+            static type => type,
+            type => kept is not null && kept.Events.Contains(type, StringComparer.Ordinal) ? kept.ListeningSince(type) : now,
+            StringComparer.Ordinal);
 
     private static string? Record(Dictionary<string, object?> changes, string field, object? value)
     {

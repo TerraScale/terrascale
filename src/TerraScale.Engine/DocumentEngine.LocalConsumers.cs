@@ -22,6 +22,10 @@ public readonly record struct LocalConsumerAdvanced(string DatabaseKey, string C
 
 public readonly record struct LocalConsumerMoved(string DatabaseKey, string Consumer);
 
+public readonly record struct LocalConsumerRetired(string DatabaseKey, string Consumer);
+
+public readonly union LocalConsumerRetireOutcome(LocalConsumerRetired, DatabaseNotLocal, StorageFailure);
+
 public readonly union LocalConsumerReadOutcome(LocalConsumerPosition, DatabaseNotLocal, StorageFailure);
 
 public readonly union LocalConsumerAdvanceOutcome(LocalConsumerAdvanced, LocalConsumerMoved, DatabaseNotLocal, StorageFailure);
@@ -32,6 +36,8 @@ public sealed partial class DocumentEngine
 
     private const string ReadLocalConsumerSql =
         "SELECT seq, restore_epoch, state, started_at FROM _ts_local_consumers WHERE consumer = @consumer AND node_id = @node;";
+
+    private const string RetireLocalConsumerSql = "DELETE FROM _ts_local_consumers WHERE consumer = @consumer;";
 
     private const string ForgetForeignConsumersSql = "DELETE FROM _ts_local_consumers WHERE node_id <> @node;";
 
@@ -73,6 +79,28 @@ public sealed partial class DocumentEngine
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    public async ValueTask<LocalConsumerRetireOutcome> RetireLocalConsumerAsync(string databaseKey, string consumer, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(consumer);
+        var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await RunRetireLocalConsumerAsync(conn, databaseKey, consumer, cancellationToken).ConfigureAwait(false),
+            DatabaseNotLocal notLocal => notLocal,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<LocalConsumerRetireOutcome> RunRetireLocalConsumerAsync(SqliteConnection conn, string databaseKey, string consumer, CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var deleted = await SqliteAdapter.ExecuteAsync(conn, null, RetireLocalConsumerSql, [("@consumer", consumer)], cancellationToken).ConfigureAwait(false);
+            return MapReplicationWriteFailure(deleted) is { } failure ? failure : new LocalConsumerRetired(databaseKey, consumer);
+        }
     }
 
     private async ValueTask<LocalConsumerReadOutcome> RunReadLocalConsumerAsync(SqliteConnection conn, string databaseKey, string consumer, CancellationToken cancellationToken)

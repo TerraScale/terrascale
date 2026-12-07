@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -9,6 +10,10 @@ namespace TerraScale.Server.Features.Webhooks;
 public sealed partial class WebhookStore
 {
     public const int MaxDeliveriesPerTransaction = DocumentEngine.MaxTransactionOperations;
+
+    public const int MaxDeliveriesPerInsert = 32;
+
+    public const int MaxDeliveryBytesPerInsert = 512 * 1024;
 
     public const int MaxDueRowsScanned = 256;
 
@@ -22,9 +27,8 @@ public sealed partial class WebhookStore
     {
         ArgumentNullException.ThrowIfNull(deliveries);
         var total = new WebhookDeliveriesInserted(0, 0, null);
-        for (var offset = 0; offset < deliveries.Count; offset += MaxDeliveriesPerTransaction)
+        foreach (var chunk in InsertChunks(deliveries))
         {
-            var chunk = deliveries.Skip(offset).Take(MaxDeliveriesPerTransaction).ToArray();
             var committed = await engine.ExecuteTransactionAsync(
                 SystemStore.SystemDb,
                 new TransactionRequest([.. chunk.Select(static delivery => new TransactionOperation(TransactionOpKind.Create, DeliveriesCollection, delivery.Id, DeliveryJson(delivery)))]),
@@ -39,17 +43,48 @@ public sealed partial class WebhookStore
                 CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
                 StorageFailure s => (WebhookInsertOutcome)new WebhookStorageFailure(s.Detail),
             };
-            switch (outcome)
+            var failed = outcome switch
             {
-                case WebhookDeliveriesInserted inserted:
-                    total = new WebhookDeliveriesInserted(total.Inserted + inserted.Inserted, total.Rejected + inserted.Rejected, total.Rejection ?? inserted.Rejection);
-                    break;
-                case WebhookStorageFailure failure:
-                    return failure;
+                WebhookDeliveriesInserted inserted => Accumulate(ref total, inserted),
+                WebhookStorageFailure storageFailure => storageFailure,
+            };
+            if (failed is { } failure)
+            {
+                return failure;
             }
         }
 
         return total;
+    }
+
+    private static IEnumerable<NewWebhookDelivery[]> InsertChunks(IReadOnlyList<NewWebhookDelivery> deliveries)
+    {
+        var chunk = new List<NewWebhookDelivery>(MaxDeliveriesPerInsert);
+        var bytes = 0;
+        foreach (var delivery in deliveries)
+        {
+            var size = Encoding.UTF8.GetByteCount(delivery.Payload);
+            if (chunk.Count > 0 && (chunk.Count >= MaxDeliveriesPerInsert || bytes + size > MaxDeliveryBytesPerInsert))
+            {
+                yield return [.. chunk];
+                chunk.Clear();
+                bytes = 0;
+            }
+
+            chunk.Add(delivery);
+            bytes += size;
+        }
+
+        if (chunk.Count > 0)
+        {
+            yield return [.. chunk];
+        }
+    }
+
+    private static WebhookStorageFailure? Accumulate(ref WebhookDeliveriesInserted total, WebhookDeliveriesInserted inserted)
+    {
+        total = new WebhookDeliveriesInserted(total.Inserted + inserted.Inserted, total.Rejected + inserted.Rejected, total.Rejection ?? inserted.Rejection);
+        return null;
     }
 
     public async ValueTask<WebhookDueHooksOutcome> ListDueHooksAsync(string originNode, DateTimeOffset now, CancellationToken cancellationToken)
@@ -146,7 +181,11 @@ public sealed partial class WebhookStore
                     new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(
                         new[] { WebhookDeliveryStatus.Pending, WebhookDeliveryStatus.Retrying },
                         ServerJson.Options)),
-                    new FilterNode(FilterOperator.IsNull, "lease_owner"),
+                    new FilterNode(FilterOperator.Or, Children:
+                    [
+                        new FilterNode(FilterOperator.IsNull, "lease_owner"),
+                        new FilterNode(FilterOperator.Lt, "lease_until", SystemDocuments.ToElement(FormatTimestamp(OwnerLeaseUntil))),
+                    ]),
                 ]),
                 Select: ["id"],
                 Limit: MaxDeliveriesPerTransaction,
@@ -238,27 +277,36 @@ public sealed partial class WebhookStore
         foreach (var delivery in deliveries)
         {
             var created = await engine.InsertDocumentAsync(SystemStore.SystemDb, DeliveriesCollection, DeliveryJson(delivery), delivery.Id, cancellationToken);
-            switch (created)
+            var failed = created switch
             {
-                case StoredDocument:
-                    inserted++;
-                    break;
-                case UniqueConstraintFailure:
-                case ForeignKeyFailure:
-                case DocumentNotFound:
-                    break;
-                case EngineValidationFailure v:
-                    rejected++;
-                    rejection ??= $"Delivery {delivery.Id} ({delivery.EventType}) rejected: {v.Message}";
-                    break;
-                case CollectionNotFound nf:
-                    return new WebhookStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first.");
-                case StorageFailure s:
-                    return new WebhookStorageFailure(s.Detail);
+                StoredDocument => Count(ref inserted),
+                UniqueConstraintFailure => null,
+                ForeignKeyFailure => null,
+                DocumentNotFound => null,
+                EngineValidationFailure v => Reject(ref rejected, ref rejection, $"Delivery {delivery.Id} ({delivery.EventType}) rejected: {v.Message}"),
+                CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
+                StorageFailure s => (WebhookStorageFailure?)new WebhookStorageFailure(s.Detail),
+            };
+            if (failed is { } failure)
+            {
+                return failure;
             }
         }
 
         return new WebhookDeliveriesInserted(inserted, rejected, rejection);
+    }
+
+    private static WebhookStorageFailure? Count(ref int counter)
+    {
+        counter++;
+        return null;
+    }
+
+    private static WebhookStorageFailure? Reject(ref int rejected, ref string? rejection, string reason)
+    {
+        rejected++;
+        rejection ??= reason;
+        return null;
     }
 
     private async ValueTask<WebhookDueHooksOutcome> ListDueHooksFromRowsAsync(string originNode, DateTimeOffset now, CancellationToken cancellationToken)
