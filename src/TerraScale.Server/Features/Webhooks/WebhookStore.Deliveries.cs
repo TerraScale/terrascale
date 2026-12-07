@@ -100,6 +100,7 @@ public sealed partial class WebhookStore
     public async ValueTask<WebhookDeliveryOutcome> RecordAttemptAsync(
         string deliveryId,
         DateTimeOffset expectedUpdatedAt,
+        string owner,
         WebhookAttemptUpdate update,
         CancellationToken cancellationToken)
     {
@@ -113,6 +114,8 @@ public sealed partial class WebhookStore
             ["last_duration_ms"] = update.DurationMs,
             ["next_attempt_at"] = update.NextAttemptAt is { } next ? FormatTimestamp(next) : null,
             ["delivered_at"] = update.DeliveredAt is { } delivered ? FormatTimestamp(delivered) : null,
+            ["lease_owner"] = owner,
+            ["lease_until"] = FormatTimestamp(OwnerLeaseUntil),
         };
         return await UpdateDeliveryAsync(deliveryId, expectedUpdatedAt, values, cancellationToken);
     }
@@ -176,6 +179,8 @@ public sealed partial class WebhookStore
         return deleted;
     }
 
+    public static readonly DateTimeOffset OwnerLeaseUntil = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
+
     private static JsonElement DeliveryJson(NewWebhookDelivery delivery) =>
         SystemDocuments.BuildJson(new Dictionary<string, object?>
         {
@@ -189,6 +194,8 @@ public sealed partial class WebhookStore
             ["attempt_count"] = 0,
             ["max_attempts"] = delivery.MaxAttempts,
             ["next_attempt_at"] = FormatTimestamp(delivery.NextAttemptAt),
+            ["lease_owner"] = delivery.OriginNode,
+            ["lease_until"] = FormatTimestamp(OwnerLeaseUntil),
         });
 
     private static WebhookDeliveryRecord ToDelivery(StoredDocument document) => new(
@@ -209,6 +216,8 @@ public sealed partial class WebhookStore
         SystemDocuments.ReadTimestamp(document, "delivered_at"),
         document.CreatedAt)
     {
+        LeaseOwner = SystemDocuments.ReadString(document, "lease_owner"),
+        LeaseUntil = SystemDocuments.ReadTimestamp(document, "lease_until"),
         UpdatedAt = document.UpdatedAt,
     };
 }

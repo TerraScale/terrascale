@@ -35,6 +35,19 @@ public sealed partial class WebhookEventBridge
     {
         projectId = string.Empty;
         database = string.Empty;
+        if (!TryGetProjectId(databaseKey, out var project))
+        {
+            return false;
+        }
+
+        projectId = project.ToString();
+        database = databaseKey[(ProjectDatabasePrefix.Length + project.Length + 1)..];
+        return true;
+    }
+
+    private static bool TryGetProjectId(string databaseKey, out ReadOnlySpan<char> projectId)
+    {
+        projectId = default;
         if (!databaseKey.StartsWith(ProjectDatabasePrefix, StringComparison.Ordinal))
         {
             return false;
@@ -47,8 +60,7 @@ public sealed partial class WebhookEventBridge
             return false;
         }
 
-        projectId = rest[..separator].ToString();
-        database = rest[(separator + 1)..].ToString();
+        projectId = rest[..separator];
         return true;
     }
 

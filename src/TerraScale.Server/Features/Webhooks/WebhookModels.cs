@@ -199,6 +199,10 @@ public sealed record WebhookDeliveryRecord(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset CreatedAt)
 {
+    public string? LeaseOwner { get; init; }
+
+    public DateTimeOffset? LeaseUntil { get; init; }
+
     public DateTimeOffset UpdatedAt { get; init; }
 
     public WebhookDeliveryInfo ToInfo() => new(

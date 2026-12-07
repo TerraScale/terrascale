@@ -10,6 +10,10 @@ public sealed partial class WebhookDispatcher
 
     private List<WebhookDueHook> _dueHooks = [];
 
+    private bool _ownerLeasesStamped;
+
+    private DateTimeOffset _dueListedAt = DateTimeOffset.MinValue;
+
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
         if (FreeDeliverySlots() == 0)
@@ -18,17 +22,17 @@ public sealed partial class WebhookDispatcher
         }
 
         var now = _time.GetUtcNow();
-        if (Interlocked.Exchange(ref _refreshDue, 0) == 1)
+        if (Interlocked.Exchange(ref _refreshDue, 0) == 1 || now - _dueListedAt >= _config.PollInterval)
         {
             var listed = await _store.ListDueHooksAsync(NodeId, now, stoppingToken);
-            switch (listed)
+            var refreshed = listed switch
             {
-                case IReadOnlyList<WebhookDueHook> due:
-                    _dueHooks = [.. due];
-                    break;
-                case WebhookStorageFailure failure:
-                    LogStorageFailed(_logger, failure.Message);
-                    return;
+                IReadOnlyList<WebhookDueHook> due => Refreshed(due, now),
+                WebhookStorageFailure failure => LogRefreshFailure(failure),
+            };
+            if (!refreshed)
+            {
+                return;
             }
         }
 
@@ -71,6 +75,19 @@ public sealed partial class WebhookDispatcher
         {
             _dueHooks.RemoveAll(hook => exhausted.Contains(hook.WebhookId));
         }
+    }
+
+    private bool Refreshed(IReadOnlyList<WebhookDueHook> due, DateTimeOffset now)
+    {
+        _dueHooks = [.. due];
+        _dueListedAt = now;
+        return true;
+    }
+
+    private bool LogRefreshFailure(WebhookStorageFailure failure)
+    {
+        LogStorageFailed(_logger, failure.Message);
+        return false;
     }
 
     private int FreeDeliverySlots()
@@ -155,6 +172,27 @@ public sealed partial class WebhookDispatcher
     {
         LogStorageFailed(_logger, failure.Message);
         return [];
+    }
+
+    private async Task<bool> StampOwnerLeasesOnceAsync(CancellationToken cancellationToken)
+    {
+        while (!_ownerLeasesStamped)
+        {
+            var stamped = await _store.StampOwnerLeasesAsync(NodeId, cancellationToken);
+            var (count, failed) = stamped switch
+            {
+                int moved => (moved, false),
+                WebhookStorageFailure failure => (LogAdoptFailure(failure), true),
+            };
+            if (failed)
+            {
+                return false;
+            }
+
+            _ownerLeasesStamped = count < WebhookStore.MaxDeliveriesPerTransaction;
+        }
+
+        return true;
     }
 
     private async Task AdoptIfDueAsync(CancellationToken cancellationToken)

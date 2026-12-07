@@ -95,8 +95,6 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     public string NodeId => _engine.NodeId;
 
-    public TimeSpan SlowResponseThreshold => _config.Timeout / 2;
-
     public int InFlightCount
     {
         get
@@ -244,7 +242,11 @@ public sealed partial class WebhookDispatcher : BackgroundService
         {
             try
             {
-                await PumpAsync(stoppingToken);
+                if (await StampOwnerLeasesOnceAsync(stoppingToken))
+                {
+                    await PumpAsync(stoppingToken);
+                }
+
                 await PruneIfDueAsync(stoppingToken);
                 await AdoptIfDueAsync(stoppingToken);
             }

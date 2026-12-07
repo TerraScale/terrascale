@@ -55,10 +55,12 @@ public sealed partial class WebhookEventBridge(
         {
             if (_subscriptions.Count == 0)
             {
+                _bridgeStartedAt = time.GetUtcNow();
                 _subscriptions.Add(engine.AddLocalCommitListener(OnLocalCommit));
                 _subscriptions.Add(engine.AddRemoteApplyListener(OnRemoteApply));
                 _subscriptions.Add(engine.AddDatabaseDeletedListener(OnDatabaseDeleted));
                 _subscriptions.Add(engine.AddDatabaseRestoredListener(OnDatabaseRestored));
+                _subscriptions.Add(engine.AddDatabaseOpenedListener(OnDatabaseOpened));
                 _subscriptions.Add(bus.Subscribe(OnPlatformEvent));
             }
         }
@@ -136,10 +138,7 @@ public sealed partial class WebhookEventBridge(
                 return;
             }
 
-            if (TryParseDatabaseKey(batch.DatabaseKey, out _, out _))
-            {
-                MarkDirty(batch.DatabaseKey);
-            }
+            MarkCommitted(batch.DatabaseKey);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -186,10 +185,16 @@ public sealed partial class WebhookEventBridge(
     {
         foreach (var entry in batch.Entries)
         {
-            if (entry.Collection is WebhookStore.WebhooksCollection or "projects")
+            if (entry.Collection is WebhookStore.WebhooksCollection)
             {
                 store.InvalidateAll();
+                MarkHooksChanged();
                 return;
+            }
+
+            if (entry.Collection is "projects")
+            {
+                store.InvalidateAll();
             }
         }
     }
@@ -387,22 +392,27 @@ public sealed partial class WebhookEventBridge(
             return new WebhookDeliveriesInserted(0, 0, null);
         }
 
-        var outcome = await store.InsertDeliveriesAsync(deliveries, cancellationToken);
-        if (outcome is WebhookDeliveriesInserted inserted)
+        return await store.InsertDeliveriesAsync(deliveries, cancellationToken) switch
         {
-            if (inserted.Rejection is { } rejection)
-            {
-                LogDeliveriesRejected(logger, inserted.Rejected, rejection);
-            }
+            WebhookDeliveriesInserted inserted => Inserted(inserted),
+            WebhookStorageFailure failure => failure,
+        };
+    }
 
-            if (inserted.Inserted > 0)
-            {
-                Interlocked.Add(ref _queued, inserted.Inserted);
-                dispatcher.Nudge();
-            }
+    private WebhookDeliveriesInserted Inserted(WebhookDeliveriesInserted inserted)
+    {
+        if (inserted.Rejection is { } rejection)
+        {
+            LogDeliveriesRejected(logger, inserted.Rejected, rejection);
         }
 
-        return outcome;
+        if (inserted.Inserted > 0)
+        {
+            Interlocked.Add(ref _queued, inserted.Inserted);
+            dispatcher.Nudge();
+        }
+
+        return inserted;
     }
 
     private int LogQueueFailure(WebhookStorageFailure failure)

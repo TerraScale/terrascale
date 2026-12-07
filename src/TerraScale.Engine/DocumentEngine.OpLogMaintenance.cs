@@ -5,13 +5,129 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
+public sealed record DatabaseNotLocal(string DatabaseKey);
+
+public sealed record OpLogStart(string DatabaseKey, long AfterSeq, long RestoreEpoch);
+
+public readonly union LocalOpLogBatchOutcome(OpLogBatch, DatabaseNotLocal, StorageFailure);
+
+public readonly union LocalOpLogStartOutcome(OpLogStart, DatabaseNotLocal, StorageFailure);
+
 public sealed partial class DocumentEngine
 {
     private const int CompactBatchSize = 2000;
 
     private const int CompactMaxBatches = 500;
 
+    private const int HlcLogicalBits = 16;
+
     private readonly union TombstoneCheckOutcome(bool, StorageFailure);
+
+    private readonly union LocalOpenOutcome(SqliteConnection, DatabaseNotLocal, SqliteBusy, SqliteStorageFailure);
+
+    public async ValueTask<LocalOpLogBatchOutcome> PullLocalOpLogBatchAsync(
+        string databaseKey,
+        long afterSeq,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await RunPullOpLogBatchAsync(conn, databaseKey, afterSeq, Math.Max(1, limit), cancellationToken).ConfigureAwait(false) switch
+            {
+                OpLogBatch batch => batch,
+                StorageFailure failure => failure,
+            },
+            DatabaseNotLocal notLocal => notLocal,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    public async ValueTask<LocalOpLogStartOutcome> FindOriginOpLogStartAsync(
+        string databaseKey,
+        string originNode,
+        DateTimeOffset since,
+        CancellationToken cancellationToken = default)
+    {
+        var minHlc = Math.Max(0, since.ToUnixTimeMilliseconds()) << HlcLogicalBits;
+        var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await RunFindOriginStartAsync(conn, databaseKey, originNode, minHlc, cancellationToken).ConfigureAwait(false),
+            DatabaseNotLocal notLocal => notLocal,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<LocalOpenOutcome> OpenLocalAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return InvalidDatabaseKey(databaseKey);
+        }
+
+        if (_hot.TryEnterReader(databaseKey) is { } slot)
+        {
+            return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false) switch
+            {
+                SqliteConnection conn => conn,
+                SqliteBusy b => b,
+                SqliteStorageFailure f => f,
+            };
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!DatabaseExists(databaseKey))
+        {
+            return new DatabaseNotLocal(databaseKey);
+        }
+
+        return await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false) switch
+        {
+            SqliteConnection conn => conn,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<LocalOpLogStartOutcome> RunFindOriginStartAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string originNode,
+        long minHlc,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction(deferred: true);
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                tx,
+                """
+                SELECT (SELECT MIN(seq) FROM _ts_oplog WHERE origin_node = @origin AND hlc >= @hlc),
+                       (SELECT COALESCE(MAX(seq), 0) FROM _ts_oplog);
+                """,
+                [("@origin", originNode), ("@hlc", minHlc)],
+                static reader => reader.IsDBNull(0) ? reader.GetInt64(1) : reader.GetInt64(0) - 1,
+                cancellationToken).ConfigureAwait(false);
+            var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return rows switch
+            {
+                IReadOnlyList<long> found when found.Count > 0 => epoch switch
+                {
+                    long restoreEpoch => new OpLogStart(databaseKey, found[0], restoreEpoch),
+                    StorageFailure failure => failure,
+                },
+                IReadOnlyList<long> => new StorageFailure($"Op log of '{databaseKey}' returned no start position."),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+    }
 
     public async ValueTask<PullOpLogBatchOutcome> PullOpLogBatchAsync(
         string databaseKey,
