@@ -40,6 +40,7 @@ public sealed class LiveRegistry : IDisposable
     private readonly Dictionary<string, long> _retainedByProject = new(StringComparer.Ordinal);
     private readonly HashSet<string> _cappedProjects = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, LiveDatabase> _databases = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, LiveStreamSession> _streams = new(StringComparer.Ordinal);
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
     private readonly IDisposable _restoredListener;
@@ -48,6 +49,7 @@ public sealed class LiveRegistry : IDisposable
     private bool _nodeCapped;
     private int _sharedQueries;
     private int _activeStreams;
+    private int _capTurn;
     private int _disposed;
 
     public LiveRegistry(
@@ -109,6 +111,7 @@ public sealed class LiveRegistry : IDisposable
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(shared);
         Interlocked.Decrement(ref _activeStreams);
+        _streams.TryRemove(new KeyValuePair<string, LiveStreamSession>(stream.Id, stream));
         lock (_lock)
         {
             if (database.Detach(stream, shared) > 0)
@@ -123,6 +126,16 @@ public sealed class LiveRegistry : IDisposable
         }
 
         database.Dispose();
+    }
+
+    public void RequestWatermark(string streamId, string caller)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        ArgumentNullException.ThrowIfNull(caller);
+        if (_streams.TryGetValue(streamId, out var stream) && string.Equals(stream.Owner, caller, StringComparison.Ordinal))
+        {
+            stream.RequestWatermark();
+        }
     }
 
     public void Unpin(string projectId, string databaseKey) => _pins?.Unpin(projectId, databaseKey);
@@ -242,8 +255,16 @@ public sealed class LiveRegistry : IDisposable
 
     private void RetryCapped(string? projectId, string scope)
     {
-        foreach (var database in _databases.Values)
+        var databases = _databases.Values.ToArray();
+        if (databases.Length == 0)
         {
+            return;
+        }
+
+        var start = (int)((uint)Interlocked.Increment(ref _capTurn) % (uint)databases.Length);
+        for (var i = 0; i < databases.Length; i++)
+        {
+            var database = databases[(start + i) % databases.Length];
             if ((projectId is null || string.Equals(database.ProjectId, projectId, StringComparison.Ordinal)) && database.RetryCapped(scope))
             {
                 return;
@@ -300,7 +321,8 @@ public sealed class LiveRegistry : IDisposable
     {
         var pinned = _pins?.TryPin(request.ProjectId, request.DatabaseKey) ?? false;
         Interlocked.Increment(ref _activeStreams);
-        stream.Bind(lease, database, attached.Queries, pinned);
+        stream.Bind(lease, database, attached.Queries, attached.Seq, pinned);
+        _streams[stream.Id] = stream;
         stream.Signal();
         return stream;
     }

@@ -25,6 +25,7 @@ export const serverFeatures = {
   tieredEnabled: "true",
   metricsFlushIntervalSeconds: 1,
   webhooksAllowLoopback: "true",
+  liveWatermarkIntervalMs: 250,
 } as const;
 
 export class LogBuffer {
@@ -251,6 +252,7 @@ export class ServerProcess {
       TS_TIERED_ENABLED: serverFeatures.tieredEnabled,
       TS_METRICS_FLUSH_INTERVAL_SECONDS: String(serverFeatures.metricsFlushIntervalSeconds),
       TS_WEBHOOKS_ALLOW_LOOPBACK: serverFeatures.webhooksAllowLoopback,
+      TS_LIVE_WATERMARK_INTERVAL_MS: String(serverFeatures.liveWatermarkIntervalMs),
       TS_SMTP_CAPTURE_DIR: this.mailDir,
       TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
       DOTNET_NOLOGO: "1",

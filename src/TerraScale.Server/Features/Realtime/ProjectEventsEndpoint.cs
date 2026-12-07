@@ -39,6 +39,11 @@ public sealed class ProjectEventsEndpoint(
             return DatabaseAccessResults.FeatureUnavailable("Realtime");
         }
 
+        if (RealtimeEndpointSupport.ParseMaxEventBytes(request.MaxEventBytes) is ApiBadRequest badLimit)
+        {
+            return badLimit;
+        }
+
         return RealtimeEndpointSupport.ParseFilter(request.Events, request.DocumentId) switch
         {
             ApiBadRequest invalid => invalid,
@@ -81,7 +86,7 @@ public sealed class ProjectEventsEndpoint(
             engine,
             changes,
             subscription,
-            new RealtimeStreamScope(null, null, filter),
+            new RealtimeStreamScope(null, null, filter, RealtimeEndpointSupport.EventLimit(HttpContext)),
             null,
             ct => ReauthorizeAsync(context, projectId, ct),
             timeProvider);

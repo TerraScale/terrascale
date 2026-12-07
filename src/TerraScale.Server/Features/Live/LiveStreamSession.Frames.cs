@@ -12,6 +12,11 @@ public sealed partial class LiveStreamSession
         var slots = _slots;
         if (initial)
         {
+            if (!view.Settled)
+            {
+                return null;
+            }
+
             for (var i = 0; i < view.States.Count; i++)
             {
                 if (view.States[i] is null)
@@ -81,6 +86,7 @@ public sealed partial class LiveStreamSession
             ? LiveOrderDiffer.ComputeDelta(null, snapshot, slot.Resume)
             : slot.Shared.DeltaFrom(previousState, previous, state, snapshot);
         var cleared = slot.Error is not null;
+        slot.Cleared = slot.Error;
         slot.Snapshot = snapshot;
         slot.Error = null;
         slot.Rows = state.Rows;
@@ -100,6 +106,7 @@ public sealed partial class LiveStreamSession
             || !string.Equals(current.Message, error.Message, StringComparison.Ordinal);
         slot.Snapshot = null;
         slot.Error = error;
+        slot.Through = null;
         slot.Rows = 0;
         slot.Bytes = 0;
         if (transitioned)

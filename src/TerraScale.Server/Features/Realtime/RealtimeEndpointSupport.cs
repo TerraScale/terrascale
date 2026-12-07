@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Infrastructure;
@@ -9,14 +10,20 @@ public readonly union RealtimeFilterOutcome(RealtimeStreamFilter, ApiBadRequest)
 
 public readonly union RealtimeOpenFailure(ApiBadRequest, ApiServiceUnavailable);
 
+public readonly record struct RealtimeEventLimit(long? Bytes);
+
+public readonly union RealtimeEventLimitOutcome(RealtimeEventLimit, ApiBadRequest);
+
 public sealed record ProjectEventsRequest(
     [property: Description(RealtimeEndpointSupport.EventsDescription)] IReadOnlyList<string>? Events = null,
-    [property: Description(RealtimeEndpointSupport.DocumentIdDescription)] string? DocumentId = null);
+    [property: Description(RealtimeEndpointSupport.DocumentIdDescription)] string? DocumentId = null,
+    [property: Description(RealtimeEndpointSupport.MaxEventBytesDescription)] string? MaxEventBytes = null);
 
 public sealed record ChangeStreamRequest(
     [property: Description(RealtimeEndpointSupport.EventsDescription)] IReadOnlyList<string>? Events = null,
     [property: Description(RealtimeEndpointSupport.DocumentIdDescription)] string? DocumentId = null,
-    [property: Description("Replay changes after this op-log sequence number. A Last-Event-ID header takes precedence.")] string? AfterSeq = null);
+    [property: Description("Replay changes after this op-log sequence number. A Last-Event-ID header takes precedence.")] string? AfterSeq = null,
+    [property: Description(RealtimeEndpointSupport.MaxEventBytesDescription)] string? MaxEventBytes = null);
 
 public static class RealtimeEndpointSupport
 {
@@ -25,6 +32,38 @@ public static class RealtimeEndpointSupport
     public const string EventsDescription = "Only stream these document events: insert, update, delete (repeat the parameter or separate with commas).";
 
     public const string DocumentIdDescription = "Only stream changes to this document id.";
+
+    public const string MaxEventBytesDescription = "Largest SSE event, in UTF-8 bytes including field names and line breaks, that the client accepts (at least 65536). A change whose event would be larger is sent without its document and with documentOmitted: event_too_large.";
+
+    public const long MinEventBytes = 65_536;
+
+    public const string DocumentOmittedTooLarge = "event_too_large";
+
+    public static RealtimeEventLimitOutcome ParseMaxEventBytes(string? raw)
+    {
+        if (raw is not { Length: > 0 } text)
+        {
+            return new RealtimeEventLimit(null);
+        }
+
+        return long.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var bytes)
+            ? ValidateMaxEventBytes(bytes)
+            : new ApiBadRequest($"maxEventBytes must be an integer of at least {MinEventBytes}.", "validation_error");
+    }
+
+    public static long? EventLimit(HttpContext context) =>
+        ParseMaxEventBytes(context.Request.Query["maxEventBytes"].ToString()) switch
+        {
+            RealtimeEventLimit limit => limit.Bytes,
+            ApiBadRequest => null,
+        };
+
+    public static RealtimeEventLimitOutcome ValidateMaxEventBytes(long? bytes) => bytes switch
+    {
+        null => new RealtimeEventLimit(null),
+        < MinEventBytes => new ApiBadRequest($"maxEventBytes must be at least {MinEventBytes}.", "validation_error"),
+        long value => new RealtimeEventLimit(value),
+    };
 
     public static RealtimeCursorOutcome ParseCursor(HttpContext context, string? afterSeq) =>
         RealtimeCursorParser.Parse(context.Request.Headers[LastEventIdHeader].ToString(), afterSeq);

@@ -5,13 +5,14 @@ using TerraScale.Engine;
 using TerraScale.Engine.Live;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Live;
 
 public sealed record LivePlannedQuery(string Alias, LiveQuerySpec Spec, LiveResumeState? Resume);
 
-public sealed record LivePlan(IReadOnlyList<LivePlannedQuery> Queries);
+public sealed record LivePlan(IReadOnlyList<LivePlannedQuery> Queries, long? MaxEventBytes = null);
 
 public readonly union LivePlanOutcome(LivePlan, ApiBadRequest);
 
@@ -93,10 +94,14 @@ public static class LiveRequestParser
         }
 
         var alias = Single(query, "alias") ?? DefaultAlias(Single(query, "signal"), collection);
-        return BuildQuery(query, collection) switch
+        return RealtimeEndpointSupport.ParseMaxEventBytes(Single(query, "maxEventBytes")) switch
         {
-            LiveQueryBody body => Plan(new LiveRequestBody(new Dictionary<string, LiveQueryBody?>(StringComparer.Ordinal) { [alias] = body }), config),
             ApiBadRequest invalid => invalid,
+            RealtimeEventLimit limit => BuildQuery(query, collection) switch
+            {
+                LiveQueryBody body => Plan(new LiveRequestBody(new Dictionary<string, LiveQueryBody?>(StringComparer.Ordinal) { [alias] = body }, MaxEventBytes: limit.Bytes), config),
+                ApiBadRequest invalid => invalid,
+            },
         };
     }
 
@@ -114,6 +119,11 @@ public static class LiveRequestParser
             return Invalid($"A live stream may subscribe to at most {config.MaxQueriesPerStream} queries.");
         }
 
+        if (RealtimeEndpointSupport.ValidateMaxEventBytes(body.MaxEventBytes) is ApiBadRequest rejected)
+        {
+            return rejected;
+        }
+
         var planned = new List<LivePlannedQuery>(queries.Count);
         foreach (var (alias, query) in queries)
         {
@@ -128,18 +138,18 @@ public static class LiveRequestParser
             }
         }
 
-        return AttachResume(planned, body.Resume, config);
+        return AttachResume(planned, body.Resume, body.MaxEventBytes, config);
     }
 
     private readonly union SpecOutcome(LiveQuerySpec, ApiBadRequest);
 
     private readonly union QueryBodyOutcome(LiveQueryBody, ApiBadRequest);
 
-    private static LivePlanOutcome AttachResume(List<LivePlannedQuery> planned, IReadOnlyDictionary<string, LiveResumeBody?>? resume, LiveConfig config)
+    private static LivePlanOutcome AttachResume(List<LivePlannedQuery> planned, IReadOnlyDictionary<string, LiveResumeBody?>? resume, long? maxEventBytes, LiveConfig config)
     {
         if (resume is null || resume.Count == 0)
         {
-            return new LivePlan(planned);
+            return new LivePlan(planned, maxEventBytes);
         }
 
         var byAlias = new Dictionary<string, int>(planned.Count, StringComparer.Ordinal);
@@ -168,7 +178,7 @@ public static class LiveRequestParser
             planned[index] = planned[index] with { Resume = new LiveResumeState(state.Digest, state.Rows) };
         }
 
-        return new LivePlan(planned);
+        return new LivePlan(planned, maxEventBytes);
     }
 
     private static SpecOutcome BuildSpec(string alias, LiveQueryBody? query, LiveConfig config)

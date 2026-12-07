@@ -56,6 +56,11 @@ public sealed class CollectionEventsEndpoint(
             return DatabaseAccessResults.FeatureUnavailable("Realtime");
         }
 
+        if (RealtimeEndpointSupport.ParseMaxEventBytes(request.MaxEventBytes) is ApiBadRequest badLimit)
+        {
+            return badLimit;
+        }
+
         return RealtimeEndpointSupport.ParseFilter(request.Events, request.DocumentId) switch
         {
             ApiBadRequest invalid => invalid,
@@ -120,7 +125,7 @@ public sealed class CollectionEventsEndpoint(
                 await RealtimeEndpointSupport.IdentifyAsync(auth, HttpContext, database.Project.Id, database.Database.Id, cancellationToken)) switch
             {
                 RealtimeCapacityExceeded full => RealtimeEndpointSupport.CapacityExceeded(full),
-                RealtimeSubscription subscription => Stream(changes, subscription, new RealtimeStreamScope(databaseKey, collection, filter), afterSeq),
+                RealtimeSubscription subscription => Stream(changes, subscription, new RealtimeStreamScope(databaseKey, collection, filter, RealtimeEndpointSupport.EventLimit(HttpContext)), afterSeq),
             },
         };
     }

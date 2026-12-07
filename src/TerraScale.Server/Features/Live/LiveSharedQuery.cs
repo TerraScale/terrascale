@@ -42,6 +42,8 @@ public sealed class LiveSharedQuery
 
     public long MinDirtySeq { get; set; }
 
+    public long DirtyOrder { get; set; }
+
     public LiveWatermark? CurrentThrough { get; set; }
 
     public double CostMs { get; set; }

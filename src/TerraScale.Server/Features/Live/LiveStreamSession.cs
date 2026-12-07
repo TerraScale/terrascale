@@ -1,3 +1,5 @@
+using System.Buffers.Text;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Datastar;
@@ -31,6 +33,7 @@ public sealed partial class LiveStreamSession : IDisposable
     private Slot[] _slots = [];
     private bool _pinned;
     private bool _initialSent;
+    private long _openedAt;
     private LiveWatermark? _sentWatermark;
     private int _disposed;
 
@@ -40,9 +43,18 @@ public sealed partial class LiveStreamSession : IDisposable
         _request = request;
         _config = registry.Config;
         _timeProvider = registry.TimeProvider;
+        Id = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
     }
 
+    public string Id { get; }
+
+    internal string? Owner => _request.Identity.Caller;
+
+    internal IReadOnlyList<LiveSharedQuery> Shared => _shared;
+
     public void Signal() => _pending.Writer.TryWrite(true);
+
+    public void RequestWatermark() => _database?.RequestWatermark(this);
 
     public void RequestReauthorization() => _reauthorize.Writer.TryWrite(true);
 
@@ -114,7 +126,7 @@ public sealed partial class LiveStreamSession : IDisposable
         }
     }
 
-    internal void Bind(RealtimeLease lease, LiveDatabase database, IReadOnlyList<LiveSharedQuery> shared, bool pinned)
+    internal void Bind(RealtimeLease lease, LiveDatabase database, IReadOnlyList<LiveSharedQuery> shared, long openedAt, bool pinned)
     {
         var plan = _request.Plan.Queries;
         var slots = new Slot[plan.Count];
@@ -124,6 +136,7 @@ public sealed partial class LiveStreamSession : IDisposable
         }
 
         _lease = lease;
+        _openedAt = openedAt;
         _database = database;
         _shared = shared;
         _slots = slots;
@@ -177,123 +190,6 @@ public sealed partial class LiveStreamSession : IDisposable
         }
     }
 
-    private async ValueTask<bool> PublishAsync(SseClient sse, LiveDatastarFormatter? datastar, CancellationToken cancellationToken)
-    {
-        if (_database is not { } database)
-        {
-            return true;
-        }
-
-        var view = database.Read(_shared);
-        var initial = !_initialSent;
-        var updates = Compute(view, initial);
-        if (updates is null)
-        {
-            return true;
-        }
-
-        _initialSent = true;
-        var watermark = view.Watermark ?? _registry.EmptyWatermark;
-        var eventId = LiveWire.EventId(watermark);
-        return datastar is null
-            ? await PublishJsonAsync(sse, watermark, eventId, updates, initial, cancellationToken)
-            : await PublishDatastarAsync(sse, datastar, eventId, updates, cancellationToken);
-    }
-
-    private async ValueTask<bool> PublishJsonAsync(
-        SseClient sse,
-        LiveWatermark watermark,
-        string eventId,
-        List<LiveQueryUpdate> updates,
-        bool initial,
-        CancellationToken cancellationToken)
-    {
-        var frame = new List<LiveFrameQuery>(updates.Count);
-        foreach (var update in updates)
-        {
-            if (update.Delta is { } delta)
-            {
-                frame.Add(new LiveFrameQuery(update.Alias, delta));
-            }
-        }
-
-        foreach (var update in updates)
-        {
-            if (update.Error is { } error && !await SendAsync(sse, LiveEvents.Error, LiveWire.Error(update.Alias, error), null, countFrame: true, cancellationToken))
-            {
-                return false;
-            }
-        }
-
-        var changed = initial || frame.Count > 0;
-        if (changed || !LiveWire.SameWatermark(_sentWatermark, watermark))
-        {
-            if (!await SendAsync(sse, LiveEvents.Live, LiveWire.LiveFrame(watermark, frame), eventId, countFrame: changed, cancellationToken))
-            {
-                return false;
-            }
-
-            _sentWatermark = watermark;
-        }
-
-        return true;
-    }
-
-    private async ValueTask<bool> PublishDatastarAsync(SseClient sse, LiveDatastarFormatter datastar, string eventId, List<LiveQueryUpdate> updates, CancellationToken cancellationToken)
-    {
-        if (datastar.Build(updates) is not { } signals)
-        {
-            return true;
-        }
-
-        var lines = signals.ReplaceLineEndings("\n").Split('\n');
-        var payload = new string[lines.Length];
-        for (var i = 0; i < lines.Length; i++)
-        {
-            payload[i] = "signals " + lines[i];
-        }
-
-        using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        try
-        {
-            await sse.SendEventAsync(DatastarWriter.PatchSignalsEvent, payload, eventId, cancellationToken: linked.Token);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-
-        _request.Options.Usage.AddFrame(LiveWire.FrameBytes(DatastarWriter.PatchSignalsEvent, eventId, "signals " + signals));
-        return !sse.IsClosed;
-    }
-
-    private async ValueTask<bool> SendAsync(SseClient sse, string eventType, string data, string? eventId, bool countFrame, CancellationToken cancellationToken)
-    {
-        using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        try
-        {
-            await sse.SendEventAsync(eventType, [data], eventId, cancellationToken: linked.Token);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-
-        var bytes = LiveWire.FrameBytes(eventType, eventId, data);
-        if (countFrame)
-        {
-            _request.Options.Usage.AddFrame(bytes);
-        }
-        else
-        {
-            _request.Options.Usage.AddBytes(bytes);
-        }
-
-        return !sse.IsClosed;
-    }
-
     private async ValueTask SendTerminalAsync(SseClient sse, RealtimeTermination termination, CancellationToken cancellationToken)
     {
         var data = LiveWire.Termination(termination.Reason);
@@ -325,6 +221,12 @@ public sealed partial class LiveStreamSession : IDisposable
         public LiveQuerySnapshot? Snapshot { get; set; }
 
         public LiveQueryError? Error { get; set; }
+
+        public LiveQueryError? Cleared { get; set; }
+
+        public LiveWatermark? Through { get; set; }
+
+        public LiveWatermark? Advertised { get; set; }
 
         public int Rows { get; set; }
 

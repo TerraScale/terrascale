@@ -421,6 +421,7 @@ public static class ServicesExtension
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
+            app.UseMiddleware<LiveWriterMiddleware>();
             app.UseResponseCompression();
             return app;
         }

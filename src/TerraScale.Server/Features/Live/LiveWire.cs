@@ -11,7 +11,8 @@ namespace TerraScale.Server.Features.Live;
 
 public sealed record LiveRequestBody(
     IReadOnlyDictionary<string, LiveQueryBody?>? Queries = null,
-    IReadOnlyDictionary<string, LiveResumeBody?>? Resume = null);
+    IReadOnlyDictionary<string, LiveResumeBody?>? Resume = null,
+    long? MaxEventBytes = null);
 
 public sealed record LiveQueryBody(
     string? Collection = null,
@@ -33,6 +34,15 @@ public sealed record LiveResumeBody(
     IReadOnlyDictionary<string, string>? Rows = null);
 
 public readonly record struct LiveFrameQuery(string Alias, LiveQueryDelta Delta);
+
+public readonly record struct LiveCut(string Alias, LiveWatermark Through);
+
+public readonly record struct LiveFrameEntry(string Alias, ReadOnlyMemory<byte> Value);
+
+public sealed record LiveFrameBuild(ArrayBufferWriter<byte> Buffer, LiveFrameEntry[] Entries)
+{
+    public string Text => Encoding.UTF8.GetString(Buffer.WrittenSpan);
+}
 
 public static class LiveEvents
 {
@@ -56,6 +66,11 @@ public static class LiveReasons
     public const string DatabaseDeleted = "database_deleted";
 
     public const string QuotaExceeded = "quota_exceeded";
+}
+
+public static class LiveStreamCodes
+{
+    public const string EventTooLarge = "event_too_large";
 }
 
 public static class LiveWire
@@ -108,22 +123,47 @@ public static class LiveWire
         return true;
     }
 
-    public static string LiveFrame(LiveWatermark watermark, IReadOnlyList<LiveFrameQuery> queries)
+    public static string LiveFrame(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId, IReadOnlyList<LiveFrameQuery> queries)
     {
         ArgumentNullException.ThrowIfNull(watermark);
+        ArgumentNullException.ThrowIfNull(cuts);
         ArgumentNullException.ThrowIfNull(queries);
+        var buffer = new ArrayBufferWriter<byte>(256);
+        WriteFrame(buffer, watermark, cuts, streamId, queries, null);
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    public static LiveFrameBuild BuildFrame(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId, IReadOnlyList<LiveFrameQuery> queries)
+    {
+        ArgumentNullException.ThrowIfNull(watermark);
+        ArgumentNullException.ThrowIfNull(cuts);
+        ArgumentNullException.ThrowIfNull(queries);
+        var buffer = new ArrayBufferWriter<byte>(256);
+        var ranges = new (int Start, int End)[queries.Count];
+        WriteFrame(buffer, watermark, cuts, streamId, queries, ranges);
+        var memory = buffer.WrittenMemory;
+        var entries = new LiveFrameEntry[queries.Count];
+        for (var i = 0; i < queries.Count; i++)
+        {
+            entries[i] = new LiveFrameEntry(queries[i].Alias, memory[ranges[i].Start..ranges[i].End]);
+        }
+
+        return new LiveFrameBuild(buffer, entries);
+    }
+
+    public static string AssembleFrame(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId, IReadOnlyList<LiveFrameEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(watermark);
+        ArgumentNullException.ThrowIfNull(cuts);
+        ArgumentNullException.ThrowIfNull(entries);
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
         {
-            writer.WriteStartObject();
-            writer.WritePropertyName("w");
-            WriteWatermark(writer, watermark);
-            writer.WritePropertyName("q");
-            writer.WriteStartObject();
-            for (var i = 0; i < queries.Count; i++)
+            WriteHead(writer, watermark, cuts, streamId);
+            for (var i = 0; i < entries.Count; i++)
             {
-                writer.WritePropertyName(queries[i].Alias);
-                WriteDelta(writer, queries[i].Delta);
+                writer.WritePropertyName(entries[i].Alias);
+                writer.WriteRawValue(entries[i].Value.Span, skipInputValidation: true);
             }
 
             writer.WriteEndObject();
@@ -131,6 +171,56 @@ public static class LiveWire
         }
 
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    public static long EmptyFrameBytes(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId)
+    {
+        ArgumentNullException.ThrowIfNull(watermark);
+        ArgumentNullException.ThrowIfNull(cuts);
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        {
+            WriteHead(writer, watermark, cuts, streamId);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenCount;
+    }
+
+    public static long EntryBytes(LiveFrameEntry entry, bool first) => (first ? 0 : 1) + entry.Alias.Length + 3 + entry.Value.Length;
+
+    public static bool Older(LiveWatermark candidate, LiveWatermark than)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(than);
+        return candidate.RestoreEpoch < than.RestoreEpoch || (candidate.RestoreEpoch == than.RestoreEpoch && candidate.Seq < than.Seq);
+    }
+
+    public static LiveWatermark Lowest(LiveWatermark lowest, IReadOnlyList<LiveWatermark?> cuts)
+    {
+        ArgumentNullException.ThrowIfNull(lowest);
+        ArgumentNullException.ThrowIfNull(cuts);
+        Dictionary<string, long>? vector = null;
+        for (var i = 0; i < cuts.Count; i++)
+        {
+            if (cuts[i] is not { } cut || ReferenceEquals(cut, lowest))
+            {
+                continue;
+            }
+
+            foreach (var (node, seq) in lowest.VersionVector)
+            {
+                var reached = cut.VersionVector.TryGetValue(node, out var value) ? value : 0;
+                if (reached < (vector is null ? seq : vector[node]))
+                {
+                    vector ??= new Dictionary<string, long>(lowest.VersionVector, StringComparer.Ordinal);
+                    vector[node] = reached;
+                }
+            }
+        }
+
+        return vector is null ? lowest : lowest with { VersionVector = vector };
     }
 
     public static string Error(string alias, LiveQueryError error)
@@ -150,6 +240,11 @@ public static class LiveWire
 
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
+
+    public static LiveQueryError EventTooLarge(long limit) => new(
+        LiveStreamCodes.EventTooLarge,
+        $"This live query's result does not fit in one event of {limit} bytes, the maxEventBytes this stream announced; it is retried when the result changes. Narrow the query or raise maxEventBytes.",
+        Retryable: true);
 
     public static string Termination(string reason)
     {
@@ -178,9 +273,12 @@ public static class LiveWire
     }
 
     public static long FrameBytes(string eventType, string? eventId, string data) =>
+        EventBytes(eventType, eventId, Encoding.UTF8.GetByteCount(data));
+
+    public static long EventBytes(string eventType, string? eventId, long dataBytes) =>
         7 + Encoding.UTF8.GetByteCount(eventType) + 1
         + (eventId is null ? 0 : 4 + Encoding.UTF8.GetByteCount(eventId) + 1)
-        + 6 + Encoding.UTF8.GetByteCount(data) + 2;
+        + 6 + dataBytes + 2;
 
     public static void WriteRow(Utf8JsonWriter writer, LiveRowSnapshot row)
     {
@@ -233,6 +331,107 @@ public static class LiveWire
         }
 
         value.WriteTo(writer);
+    }
+
+    private static void WriteFrame(
+        ArrayBufferWriter<byte> buffer,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        string? streamId,
+        IReadOnlyList<LiveFrameQuery> queries,
+        (int Start, int End)[]? ranges)
+    {
+        using var writer = new Utf8JsonWriter(buffer, WriterOptions);
+        WriteHead(writer, watermark, cuts, streamId);
+        for (var i = 0; i < queries.Count; i++)
+        {
+            writer.WritePropertyName(queries[i].Alias);
+            var start = (int)(writer.BytesCommitted + writer.BytesPending);
+            WriteDelta(writer, queries[i].Delta);
+            if (ranges is not null)
+            {
+                ranges[i] = (start, (int)(writer.BytesCommitted + writer.BytesPending));
+            }
+        }
+
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteHead(Utf8JsonWriter writer, LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId)
+    {
+        writer.WriteStartObject();
+        writer.WritePropertyName("w");
+        WriteWatermark(writer, watermark);
+        if (cuts.Count > 0)
+        {
+            writer.WritePropertyName("c");
+            writer.WriteStartObject();
+            for (var i = 0; i < cuts.Count; i++)
+            {
+                writer.WritePropertyName(cuts[i].Alias);
+                WriteCut(writer, watermark, cuts[i].Through);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        if (streamId is not null)
+        {
+            writer.WriteString("sid", streamId);
+        }
+
+        writer.WritePropertyName("q");
+        writer.WriteStartObject();
+    }
+
+    private static void WriteCut(Utf8JsonWriter writer, LiveWatermark watermark, LiveWatermark cut)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("s", cut.Seq);
+        if (cut.RestoreEpoch != watermark.RestoreEpoch)
+        {
+            writer.WriteNumber("e", cut.RestoreEpoch);
+        }
+
+        var open = false;
+        foreach (var (node, seq) in cut.VersionVector)
+        {
+            if (string.Equals(node, watermark.NodeId, StringComparison.Ordinal)
+                || (watermark.VersionVector.TryGetValue(node, out var known) && known == seq))
+            {
+                continue;
+            }
+
+            OpenVector(writer, ref open);
+            writer.WriteNumber(node, seq);
+        }
+
+        foreach (var node in watermark.VersionVector.Keys)
+        {
+            if (!string.Equals(node, watermark.NodeId, StringComparison.Ordinal) && !cut.VersionVector.ContainsKey(node))
+            {
+                OpenVector(writer, ref open);
+                writer.WriteNumber(node, 0);
+            }
+        }
+
+        if (open)
+        {
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void OpenVector(Utf8JsonWriter writer, ref bool open)
+    {
+        if (!open)
+        {
+            writer.WritePropertyName("vv");
+            writer.WriteStartObject();
+            open = true;
+        }
     }
 
     private static void WriteWatermark(Utf8JsonWriter writer, LiveWatermark watermark)

@@ -1,10 +1,11 @@
 import { createClient, parseBookmark, vectorCovers, type LiveQueryHandle, type LiveSession, type SdkResult } from "../../../sdk/ts/dist/index.js";
-import { equal, field, ok } from "../assert.ts";
+import { equal, field, ok, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
-import { changedIds, delta, follow, hasOp, Mirror, nextFrame, type WireDelta, type WireFrame } from "../live-wire.ts";
+import { changedIds, delta, follow, hasOp, Mirror, nextFrame, parseFrame, type WireDelta, type WireFrame } from "../live-wire.ts";
 import type { Step } from "../runner.ts";
 import { SseStream } from "../sse.ts";
+import { serverFeatures } from "../server.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
 const db = "realtimedb";
@@ -210,25 +211,54 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       const only = quiet.doc("customers", "c1");
       await until("SDK live doc", () => only.get().status === "live");
       const unseen = quiet.mutate.update("customers", "c3", { name: "Cyrus" });
-      const outcome = await within("update outside every watched result", unseen.settled);
+      const outcome = await within("update outside every watched result (throttled watermark, two intervals)", unseen.settled, 2 * serverFeatures.liveWatermarkIntervalMs);
       ok(outcome.ok && unseen.status === "settled", `a write no watched result reflects must settle on a watermark frame: ${unseen.status}`);
     } finally {
       quiet.close();
     }
     const idle = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: { queries: { customers: queries.customers } } });
     try {
-      await nextFrame(idle, "idle stream initial");
-      const write = await http.send("PATCH", `${docs("orders")}/o1`, { token, json: { amount: 11 } });
+      const opened = await idle.json("idle stream initial", "live");
+      const sid = opened["sid"];
+      ok(typeof sid === "string" && sid.length > 0, `the first live frame must name the stream: ${JSON.stringify(opened).slice(0, 200)}`);
+      const write = await http.send("PATCH", `${docs("orders")}/o1`, { token, json: { amount: 11 }, headers: { "x-terrascale-live-stream": sid } });
       expectStatus(write, 200, "PATCH orders/o1");
       const mark = parseBookmark(write.headers.get("x-terrascale-bookmark"));
       ok(mark !== null, "write to an unwatched collection returns a bookmark");
-      const covering = await nextFrame(idle, "watermark frame after a write to an unwatched collection", 2_000);
+      const covering = await nextFrame(idle, "prompt watermark frame for the writer's own stream after a write to an unwatched collection", 500);
       ok(
         Object.keys(covering.q).length === 0 && BigInt(covering.vv[mark.originNode] ?? 0) >= mark.seq,
         `a stream that watches none of the written collections must still receive a covering watermark: ${JSON.stringify(covering)}`,
       );
     } finally {
       idle.close();
+    }
+  });
+
+  await step("maxEventBytes: an over-limit query gets a retryable event_too_large error, the other query stays live on the same stream", async () => {
+    const limit = 65_536;
+    expectJson(await http.post(`/databases/${db}/collections`, { name: "blobs", mode: "Schemaless" }, { token }), 201, "POST blobs");
+    const pad = "x".repeat(40_000);
+    expectJson(await http.post(`/databases/${db}/collections/blobs/bulk/insert`, { documents: [{ id: "b1", pad }, { id: "b2", pad }] }, { token }), 201, "bulk insert blobs");
+    const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, {
+      token,
+      json: { maxEventBytes: limit, queries: { small: { collection: "customers", id: "c1" }, big: { collection: "blobs" } } },
+    });
+    try {
+      const sized = (event: { data: string }) => {
+        ok(Buffer.byteLength(event.data) < limit, `no event may exceed the announced ${limit} bytes (got ${Buffer.byteLength(event.data)})`);
+        return true;
+      };
+      const error = await stream.json("over-limit query error", "error");
+      ok(error["q"] === "big" && error["code"] === "event_too_large" && error["retryable"] === true, `over-limit query must fail alone with a retryable event_too_large: ${JSON.stringify(error)}`);
+      const first = await stream.next("initial frame without the over-limit query", (event) => event.event === "live" && sized(event));
+      const initial = parseFrame(JSON.parse(first.data) as JsonObject, "initial frame");
+      ok(initial.q["small"] !== undefined && initial.q["big"] === undefined, `initial frame carries only the small query: ${Object.keys(initial.q).join(",")}`);
+      await patch("customers", "c1", { name: "Ada Byron" });
+      const update = await stream.next("small query keeps updating", (event) => event.event === "live" && sized(event) && (JSON.parse(event.data) as { q?: Record<string, unknown> }).q?.["small"] !== undefined);
+      ok(update.data.includes("Ada Byron"), "small query delta delivered on the same stream");
+    } finally {
+      stream.close();
     }
   });
 }

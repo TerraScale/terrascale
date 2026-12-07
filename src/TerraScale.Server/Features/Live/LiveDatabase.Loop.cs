@@ -9,6 +9,7 @@ public sealed partial class LiveDatabase
     private const double EwmaWeight = 0.25;
     private const double IntervalFactor = 4;
     private const double BackoffFactor = 4;
+    private const double UnknownCostMs = 1;
 
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
 
@@ -19,6 +20,9 @@ public sealed partial class LiveDatabase
     private long _lastBroadcast;
     private LiveWatermark? _broadcast;
     private double _lightEwmaMs;
+    private double _lightRoundMs;
+    private long _round;
+    private bool _heavyTurn;
 
     private sealed class LiveTick
     {
@@ -28,7 +32,13 @@ public sealed partial class LiveDatabase
 
         public List<LiveSharedQuery> Unresolved { get; } = [];
 
+        public HashSet<LiveStreamSession>? Prompt { get; set; }
+
         public bool Light { get; set; }
+
+        public bool Carried { get; set; }
+
+        public bool RoundOpen { get; set; }
 
         public bool All { get; set; }
 
@@ -93,6 +103,11 @@ public sealed partial class LiveDatabase
             }
 
             long? due = WatermarkPending ? WatermarkDue() : null;
+            if (_prompt.Count > 0 && PromptDue() is var prompt && (due is null || prompt < due))
+            {
+                due = prompt;
+            }
+
             if (_dirty > 0)
             {
                 foreach (var query in _queries.Values)
@@ -113,6 +128,8 @@ public sealed partial class LiveDatabase
     private long WatermarkDue() => Math.Max(
         Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _lastBroadcast == 0 ? 0 : _lastBroadcast + Ticks(_config.WatermarkInterval)),
         _retryAfter);
+
+    private long PromptDue() => Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _retryAfter);
 
     private long DueAt(LiveSharedQuery query) => Heavy(query)
         ? Math.Max(Math.Max(query.NextDue, _heavyNotBefore), query.RetryAt)
@@ -140,7 +157,7 @@ public sealed partial class LiveDatabase
             var outcome = await _engine.ExecuteLiveBatchAsync(
                 DatabaseKey,
                 current.Batch,
-                current.Light ? _config.Limits with { TickSlice = null } : _config.Limits,
+                _config.Limits,
                 (seq, token) => WaitForNotifiedSeqAsync(current, seq, token),
                 cancellationToken);
             var failure = outcome switch
@@ -172,10 +189,17 @@ public sealed partial class LiveDatabase
     {
         var tick = new LiveTick();
         var heavy = new List<LiveSharedQuery>();
+        var light = new List<LiveSharedQuery>();
         lock (_lock)
         {
             var now = _timeProvider.GetTimestamp();
             tick.RestoreGen = _restoreGen;
+            if (_prompt.Count > 0)
+            {
+                tick.Prompt = _prompt;
+                _prompt = new HashSet<LiveStreamSession>(ReferenceEqualityComparer.Instance);
+            }
+
             var stale = _dependenciesStale;
             _dependenciesStale = false;
             var lightDue = now >= _lightNotBefore;
@@ -197,11 +221,16 @@ public sealed partial class LiveDatabase
                 }
                 else if (lightDue)
                 {
-                    tick.Batch[query.Key] = query.Spec;
-                    tick.Members.Add(query);
+                    light.Add(query);
                 }
             }
 
+            if (!_heavyTurn || heavy.Count == 0)
+            {
+                CollectLight(tick, light);
+            }
+
+            _heavyTurn = false;
             tick.Light = tick.Members.Count > 0;
             if (!tick.Light)
             {
@@ -209,8 +238,7 @@ public sealed partial class LiveDatabase
                 foreach (var query in heavy)
                 {
                     query.Deferred = false;
-                    tick.Batch[query.Key] = query.Spec;
-                    tick.Members.Add(query);
+                    Add(tick, query);
                 }
             }
 
@@ -219,6 +247,98 @@ public sealed partial class LiveDatabase
 
         return tick;
     }
+
+    private void CollectLight(LiveTick tick, List<LiveSharedQuery> due)
+    {
+        if (due.Count == 0)
+        {
+            return;
+        }
+
+        var round = _round == 0 ? _dirtyOrder : _round;
+        var light = due.FindAll(query => query.Latest is null || query.DirtyOrder <= round);
+        if (light.Count == 0)
+        {
+            round = _dirtyOrder;
+            light = due;
+        }
+
+        _round = round;
+        tick.Carried = light.Count < due.Count;
+        var budget = _config.TickSlice.TotalMilliseconds;
+        var total = 0.0;
+        foreach (var query in light)
+        {
+            total += Estimate(query);
+        }
+
+        if (total <= budget)
+        {
+            foreach (var query in light)
+            {
+                Add(tick, query);
+            }
+
+            return;
+        }
+
+        light.Sort(static (a, b) => (a.Latest is null) != (b.Latest is null) ? (a.Latest is null ? -1 : 1) : a.DirtyOrder.CompareTo(b.DirtyOrder));
+        var waiting = new HashSet<LiveSharedQuery>(light, ReferenceEqualityComparer.Instance);
+        var spent = 0.0;
+        foreach (var query in light)
+        {
+            if (spent >= budget)
+            {
+                break;
+            }
+
+            if (!waiting.Contains(query) || (tick.Members.Count > 0 && spent + Estimate(query) > budget))
+            {
+                continue;
+            }
+
+            spent += Take(tick, waiting, query);
+            if (!_subscribers.TryGetValue(query, out var streams))
+            {
+                continue;
+            }
+
+            foreach (var stream in streams)
+            {
+                var siblings = stream.Shared;
+                for (var i = 0; i < siblings.Count && spent < budget; i++)
+                {
+                    if (waiting.Contains(siblings[i]) && spent + Estimate(siblings[i]) <= budget)
+                    {
+                        spent += Take(tick, waiting, siblings[i]);
+                    }
+                }
+
+                if (spent >= budget)
+                {
+                    break;
+                }
+            }
+        }
+
+        tick.RoundOpen = waiting.Count > 0;
+        tick.Carried |= tick.RoundOpen;
+    }
+
+    private static double Take(LiveTick tick, HashSet<LiveSharedQuery> waiting, LiveSharedQuery query)
+    {
+        waiting.Remove(query);
+        Add(tick, query);
+        return Estimate(query);
+    }
+
+    private static void Add(LiveTick tick, LiveSharedQuery query)
+    {
+        tick.Batch[query.Key] = query.Spec;
+        tick.Members.Add(query);
+    }
+
+    private static double Estimate(LiveSharedQuery query) => query.CostMs > 0 ? query.CostMs : UnknownCostMs;
 
     private async ValueTask ResolveDependenciesAsync(List<LiveSharedQuery> queries, CancellationToken cancellationToken)
     {
@@ -300,7 +420,7 @@ public sealed partial class LiveDatabase
 
     private void TopUp(LiveTick tick)
     {
-        if (!tick.Light || _dirty == 0)
+        if (!tick.Light || tick.Carried || _dirty == 0)
         {
             return;
         }
@@ -323,11 +443,13 @@ public sealed partial class LiveDatabase
         {
             if (_restoreGen != tick.RestoreGen)
             {
+                Requeue(tick);
                 return null;
             }
 
             var now = _timeProvider.GetTimestamp();
             var spent = 0.0;
+            var roundOpen = tick.RoundOpen;
             foreach (var query in tick.Members)
             {
                 if (!IsCurrent(query))
@@ -338,6 +460,7 @@ public sealed partial class LiveDatabase
                 if (!result.Results.TryGetValue(query.Key, out var outcome))
                 {
                     query.Deferred = true;
+                    roundOpen = true;
                     continue;
                 }
 
@@ -364,19 +487,34 @@ public sealed partial class LiveDatabase
 
             if (tick.Light)
             {
-                _lightEwmaMs = _lightEwmaMs == 0 ? spent : (EwmaWeight * spent) + ((1 - EwmaWeight) * _lightEwmaMs);
-                _lightNotBefore = now + Ticks(Pace(_lightEwmaMs));
+                PaceLight(spent, roundOpen, now);
             }
             else if (spent > 0)
             {
                 _heavyNotBefore = now + Ticks(Pace(spent));
             }
 
-            notify = Advance(watermark, now, notify);
+            notify = Advance(tick, watermark, now, notify);
         }
 
         Notify(notify);
         return null;
+    }
+
+    private void PaceLight(double spent, bool roundOpen, long now)
+    {
+        _lightRoundMs += spent;
+        if (roundOpen)
+        {
+            _heavyTurn = true;
+            _lightNotBefore = now + Ticks(_config.MinTickInterval);
+            return;
+        }
+
+        _round = 0;
+        _lightEwmaMs = _lightEwmaMs == 0 ? _lightRoundMs : (EwmaWeight * _lightRoundMs) + ((1 - EwmaWeight) * _lightEwmaMs);
+        _lightRoundMs = 0;
+        _lightNotBefore = now + Ticks(Pace(_lightEwmaMs));
     }
 
     private void Settle(LiveSharedQuery query, long now, long retrySeq)
@@ -400,9 +538,28 @@ public sealed partial class LiveDatabase
         _config.MinTickInterval.TotalMilliseconds,
         _config.MaxTickInterval.TotalMilliseconds));
 
-    private HashSet<LiveStreamSession>? Advance(LiveWatermark watermark, long now, HashSet<LiveStreamSession>? notify)
+    private HashSet<LiveStreamSession>? Advance(LiveTick tick, LiveWatermark watermark, long now, HashSet<LiveStreamSession>? notify)
     {
         _watermark = watermark;
+        if (_opening.Count > 0)
+        {
+            notify ??= new HashSet<LiveStreamSession>(ReferenceEqualityComparer.Instance);
+            notify.UnionWith(_opening);
+        }
+
+        if (tick.Prompt is { } prompt)
+        {
+            prompt.IntersectWith(_streams);
+            if (notify is null)
+            {
+                notify = prompt;
+            }
+            else
+            {
+                notify.UnionWith(prompt);
+            }
+        }
+
         foreach (var query in _queries.Values)
         {
             if (query.Latest is { } latest && (latest.Outcome is LiveQueryError || !query.Dirty || query.MinDirtySeq > watermark.Seq))
@@ -441,6 +598,7 @@ public sealed partial class LiveDatabase
         {
             if (_restoreGen != tick.RestoreGen)
             {
+                Requeue(tick);
                 return null;
             }
 
@@ -461,7 +619,7 @@ public sealed partial class LiveDatabase
                 Settle(query, now, 0);
             }
 
-            notify = Advance(_watermark ?? _registry.EmptyWatermark, now, notify);
+            notify = Advance(tick, _watermark ?? _registry.EmptyWatermark, now, notify);
         }
 
         Notify(notify);
@@ -475,6 +633,8 @@ public sealed partial class LiveDatabase
         {
             var retryAt = _timeProvider.GetTimestamp() + Ticks(_config.MaxTickInterval);
             _retryAfter = retryAt;
+            Requeue(tick);
+
             foreach (var query in tick.Members)
             {
                 if (!IsCurrent(query))
@@ -493,6 +653,15 @@ public sealed partial class LiveDatabase
 
         Notify(notify);
         return detail;
+    }
+
+    private void Requeue(LiveTick tick)
+    {
+        if (tick.Prompt is { } prompt)
+        {
+            prompt.IntersectWith(_streams);
+            _prompt.UnionWith(prompt);
+        }
     }
 
     private bool IsCurrent(LiveSharedQuery query) =>

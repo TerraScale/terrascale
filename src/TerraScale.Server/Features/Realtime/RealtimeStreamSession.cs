@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
@@ -6,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
 
-public sealed record RealtimeStreamScope(string? DatabaseKey, string? Collection, RealtimeStreamFilter Filter);
+public sealed record RealtimeStreamScope(string? DatabaseKey, string? Collection, RealtimeStreamFilter Filter, long? MaxEventBytes = null);
 
 public sealed class RealtimeStreamSession(
     DocumentEngine engine,
@@ -176,9 +177,17 @@ public sealed class RealtimeStreamSession(
     {
         var json = JsonSerializer.Serialize(payload, ServerJson.Options);
         var eventId = FormatId(payload.Seq, payload.Hlc);
+        if (scope.MaxEventBytes is { } limit && EventBytes(payload.EventType, eventId, json) > limit)
+        {
+            json = JsonSerializer.Serialize(payload with { Document = null, DocumentOmitted = RealtimeEndpointSupport.DocumentOmittedTooLarge }, ServerJson.Options);
+        }
+
         await sse.SendEventAsync(payload.EventType, [json], eventId, cancellationToken: cancellationToken);
         _lastEventId = eventId;
     }
+
+    private static long EventBytes(string eventType, string eventId, string json) =>
+        7 + Encoding.UTF8.GetByteCount(eventType) + 1 + 4 + Encoding.UTF8.GetByteCount(eventId) + 1 + 6 + Encoding.UTF8.GetByteCount(json) + 2;
 
     private async ValueTask SendOverflowAsync(SseClient sse, string reason, CancellationToken cancellationToken)
     {

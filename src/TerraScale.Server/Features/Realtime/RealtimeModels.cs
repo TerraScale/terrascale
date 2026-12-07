@@ -20,6 +20,8 @@ public sealed record RealtimeChangePayload(
     [JsonIgnore]
     public SystemChangeScope? SystemScope { get; init; }
 
+    public string? DocumentOmitted { get; init; }
+
     public static string FormatEventId(string nodeId, long restoreEpoch, long seq, long hlc) =>
         string.Create(CultureInfo.InvariantCulture, $"{nodeId}:{restoreEpoch}:{seq}:{hlc}");
 }

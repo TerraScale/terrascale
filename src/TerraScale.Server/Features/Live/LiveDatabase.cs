@@ -5,13 +5,13 @@ using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Live;
 
-public sealed record LiveView(LiveWatermark? Watermark, IReadOnlyList<LiveQueryState?> States);
+public sealed record LiveView(IReadOnlyList<LiveQueryState?> States, IReadOnlyList<LiveWatermark?> Through, bool Settled);
 
 public readonly record struct LiveSharedCapacityExceeded(int Limit, string Scope);
 
 public readonly record struct LiveDatabaseGone;
 
-public sealed record LiveAttached(IReadOnlyList<LiveSharedQuery> Queries);
+public sealed record LiveAttached(IReadOnlyList<LiveSharedQuery> Queries, long Seq);
 
 public readonly union LiveAttachOutcome(LiveAttached, LiveSharedCapacityExceeded, LiveDatabaseGone);
 
@@ -28,6 +28,8 @@ public sealed partial class LiveDatabase : IDisposable
     private readonly Dictionary<string, List<LiveSharedQuery>> _byReplicatedCollection = new(StringComparer.Ordinal);
     private readonly Dictionary<LiveSharedQuery, List<LiveStreamSession>> _subscribers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<LiveStreamSession> _streams = new(ReferenceEqualityComparer.Instance);
+    private HashSet<LiveStreamSession> _prompt = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<LiveStreamSession> _opening = new(ReferenceEqualityComparer.Instance);
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
@@ -45,6 +47,7 @@ public sealed partial class LiveDatabase : IDisposable
     private long _retainedBytes;
     private bool _databaseCapped;
     private int _dirty;
+    private long _dirtyOrder;
     private long _broadcastSeq;
     private bool _dependenciesStale;
     private bool _deleted;
@@ -92,6 +95,7 @@ public sealed partial class LiveDatabase : IDisposable
         }
 
         var attached = new LiveSharedQuery[plan.Count];
+        long seq;
         lock (_lock)
         {
             if (_deleted)
@@ -135,10 +139,12 @@ public sealed partial class LiveDatabase : IDisposable
             }
 
             _streams.Add(stream);
+            _opening.Add(stream);
+            seq = _notifiedSeq;
         }
 
         Wake();
-        return new LiveAttached(attached);
+        return new LiveAttached(attached, seq);
     }
 
     public int Detach(LiveStreamSession stream, IReadOnlyList<LiveSharedQuery> shared)
@@ -150,6 +156,8 @@ public sealed partial class LiveDatabase : IDisposable
         lock (_lock)
         {
             _streams.Remove(stream);
+            _prompt.Remove(stream);
+            _opening.Remove(stream);
             for (var i = 0; i < shared.Count; i++)
             {
                 var query = shared[i];
@@ -183,28 +191,63 @@ public sealed partial class LiveDatabase : IDisposable
         return remaining;
     }
 
-    public LiveView Read(IReadOnlyList<LiveSharedQuery> shared)
+    public LiveView Read(IReadOnlyList<LiveSharedQuery> shared, long? openedAt)
     {
         ArgumentNullException.ThrowIfNull(shared);
         var states = new LiveQueryState?[shared.Count];
-        LiveWatermark? watermark = null;
+        var through = new LiveWatermark?[shared.Count];
+        var settled = true;
         lock (_lock)
         {
             for (var i = 0; i < shared.Count; i++)
             {
-                states[i] = shared[i].Latest;
-                if (shared[i].CurrentThrough is not { } through)
+                var query = shared[i];
+                states[i] = query.Latest;
+                through[i] = query.CurrentThrough;
+                if (openedAt is { } seq && query.Dirty && query.MinDirtySeq <= seq && !Heavy(query) && query.Latest is { Outcome: LiveQuerySnapshot })
                 {
-                    return new LiveView(null, states);
-                }
-
-                if (watermark is null || Older(through, watermark))
-                {
-                    watermark = through;
+                    settled = false;
                 }
             }
+        }
 
-            return new LiveView(watermark, states);
+        return new LiveView(states, through, settled);
+    }
+
+    public void Opened(LiveStreamSession stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        lock (_lock)
+        {
+            _opening.Remove(stream);
+        }
+    }
+
+    public void RequestWatermark(LiveStreamSession stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        bool current;
+        lock (_lock)
+        {
+            if (_deleted || !_streams.Contains(stream))
+            {
+                return;
+            }
+
+            current = _watermark is { } cut && cut.Seq >= _notifiedSeq && _broadcastSeq >= 0;
+            if (!current)
+            {
+                _prompt.Add(stream);
+            }
+        }
+
+        if (current)
+        {
+            stream.Signal();
+        }
+        else
+        {
+            Wake();
         }
     }
 
@@ -354,6 +397,7 @@ public sealed partial class LiveDatabase : IDisposable
         {
             query.Dirty = true;
             query.MinDirtySeq = seq;
+            query.DirtyOrder = ++_dirtyOrder;
             _dirty++;
         }
         else if (seq < query.MinDirtySeq)
@@ -439,8 +483,7 @@ public sealed partial class LiveDatabase : IDisposable
         Index(query);
     }
 
-    private static bool Older(LiveWatermark candidate, LiveWatermark than) =>
-        candidate.RestoreEpoch < than.RestoreEpoch || (candidate.RestoreEpoch == than.RestoreEpoch && candidate.Seq < than.Seq);
+    private static bool Older(LiveWatermark candidate, LiveWatermark than) => LiveWire.Older(candidate, than);
 
     private bool Store(LiveSharedQuery query, LiveQueryItemOutcome outcome)
     {
