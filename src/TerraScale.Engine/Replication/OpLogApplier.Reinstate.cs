@@ -11,6 +11,10 @@ internal sealed record DisplacedRow(string Id, IReadOnlyList<DisplacedGroup> Gro
 
 internal readonly union DisplacedReadOutcome(DisplacedRow, StorageFailure);
 
+internal readonly record struct RowsReinstated(int Count);
+
+internal readonly union ReinstateOutcome(RowsReinstated, StorageFailure);
+
 internal static partial class OpLogApplier
 {
     private const int MaxReinstateDepth = 4;
@@ -73,25 +77,34 @@ internal static partial class OpLogApplier
         OpLogEntry entry,
         string incomingId,
         List<DisplacedRow>? displaced,
+        bool evicted,
         int replayDepth,
         string now,
         CancellationToken cancellationToken)
     {
+        var reinstated = 0;
         if (displaced is { Count: > 0 } rows && replayDepth < MaxReinstateDepth)
         {
-            var reinstated = await ReinstateDisplacedAsync(conn, tx, schemas, schema, incomingId, rows, replayDepth + 1, now, cancellationToken).ConfigureAwait(false);
-            if (reinstated is { } failure)
+            switch (await ReinstateDisplacedAsync(conn, tx, schemas, schema, incomingId, rows, replayDepth + 1, now, cancellationToken).ConfigureAwait(false))
             {
-                return failure;
+                case StorageFailure failure:
+                    return failure;
+                case RowsReinstated replayed:
+                    reinstated = replayed.Count;
+                    break;
             }
         }
 
+        var changedOtherRows = evicted || reinstated > 0;
         return replayDepth > 0
-            ? new RemoteOpApplied(entry.OpId, entry.Seq, entry.Hlc)
-            : await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            ? new RemoteOpApplied(entry.OpId, entry.Seq, entry.Hlc) { ChangedOtherRows = changedOtherRows }
+            : MarkOtherRowsChanged(await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false), changedOtherRows);
     }
 
-    private static async ValueTask<StorageFailure?> ReinstateDisplacedAsync(
+    private static ApplyRemoteOpOutcome MarkOtherRowsChanged(ApplyRemoteOpOutcome outcome, bool changed) =>
+        changed && outcome is RemoteOpApplied applied ? applied with { ChangedOtherRows = true } : outcome;
+
+    private static async ValueTask<ReinstateOutcome> ReinstateDisplacedAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
@@ -102,6 +115,7 @@ internal static partial class OpLogApplier
         string now,
         CancellationToken cancellationToken)
     {
+        var reinstated = 0;
         for (var i = 0; i < displaced.Count; i++)
         {
             var row = displaced[i];
@@ -111,22 +125,26 @@ internal static partial class OpLogApplier
             }
 
             var candidates = await FindDisplacedCandidatesAsync(conn, tx, schema, incomingId, row, cancellationToken).ConfigureAwait(false);
-            var failure = candidates switch
+            var replayed = candidates switch
             {
                 IReadOnlyList<OpLogEntry> found => await ReplayCandidatesAsync(conn, tx, schemas, schema, found, replayDepth, now, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
-            if (failure is { } failed)
+            switch (replayed)
             {
-                return failed;
+                case StorageFailure failed:
+                    return failed;
+                case RowsReinstated rows:
+                    reinstated += rows.Count;
+                    break;
             }
         }
 
-        return null;
+        return new RowsReinstated(reinstated);
     }
 
-    private static async ValueTask<StorageFailure?> ReplayCandidatesAsync(
+    private static async ValueTask<ReinstateOutcome> ReplayCandidatesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
@@ -136,6 +154,7 @@ internal static partial class OpLogApplier
         string now,
         CancellationToken cancellationToken)
     {
+        var reinstated = 0;
         for (var i = 0; i < candidates.Count; i++)
         {
             var candidate = candidates[i];
@@ -159,6 +178,8 @@ internal static partial class OpLogApplier
                 {
                     return new StorageFailure($"Reinstated op '{candidate.OpId}' could not be un-superseded.");
                 }
+
+                reinstated++;
             }
 
             var failure = outcome switch
@@ -176,7 +197,7 @@ internal static partial class OpLogApplier
             }
         }
 
-        return null;
+        return new RowsReinstated(reinstated);
     }
 
     private static async ValueTask<SqliteQueryOutcome<OpLogEntry>> FindDisplacedCandidatesAsync(

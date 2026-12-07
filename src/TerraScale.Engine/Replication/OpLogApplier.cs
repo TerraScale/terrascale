@@ -587,10 +587,13 @@ internal static partial class OpLogApplier
         return await CompleteAsync(
             entry,
             deleted,
-            async () => captured is DisplacedRow { Groups.Count: > 0 } previous
-                && await ReinstateReleasedAsync(conn, tx, schema, previous, docId, now, cancellationToken).ConfigureAwait(false) is { } failure
-                    ? failure
-                    : await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
+            async () => (captured is DisplacedRow { Groups.Count: > 0 } previous
+                ? await ReinstateReleasedAsync(conn, tx, schema, previous, docId, now, cancellationToken).ConfigureAwait(false)
+                : new RowsReinstated(0)) switch
+            {
+                StorageFailure failure => failure,
+                RowsReinstated rows => MarkOtherRowsChanged(await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false), rows.Count > 0),
+            }).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageMissingCollectionAsync(

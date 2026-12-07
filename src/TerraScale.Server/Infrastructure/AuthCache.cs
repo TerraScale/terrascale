@@ -20,7 +20,7 @@ public readonly record struct UnknownSession(string Reason);
 
 public readonly record struct CredentialNotCached;
 
-public readonly record struct AuthCacheEpoch(long All, long Sessions, long UnknownSessions);
+public readonly record struct AuthCacheEpoch(long All, long Sessions, long UnknownSessions, long UnknownKeys);
 
 public readonly union KnownCredential(CachedApiKey, CachedSession);
 
@@ -50,6 +50,7 @@ public sealed partial class AuthCache : IDisposable
     private long _generation;
     private long _sessionGeneration;
     private long _unknownSessionGeneration;
+    private long _unknownKeyGeneration;
 
     public AuthCache(DocumentEngine engine, TimeProvider timeProvider)
     {
@@ -69,7 +70,8 @@ public sealed partial class AuthCache : IDisposable
     public AuthCacheEpoch Epoch => new(
         Volatile.Read(ref _generation),
         Volatile.Read(ref _sessionGeneration),
-        Volatile.Read(ref _unknownSessionGeneration));
+        Volatile.Read(ref _unknownSessionGeneration),
+        Volatile.Read(ref _unknownKeyGeneration));
 
     public CredentialProbe FindCredential(string tokenHash)
     {
@@ -125,7 +127,15 @@ public sealed partial class AuthCache : IDisposable
 
     public UnknownApiKey RememberCredential(string tokenHash, UnknownApiKey unknown, AuthCacheEpoch epoch)
     {
-        Remember(_unknownKeys, tokenHash, unknown, epoch);
+        var now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            if (epoch.All == _generation && epoch.UnknownKeys == _unknownKeyGeneration)
+            {
+                _unknownKeys.Set(tokenHash, unknown, now);
+            }
+        }
+
         return unknown;
     }
 

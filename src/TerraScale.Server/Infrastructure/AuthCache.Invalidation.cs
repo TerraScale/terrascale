@@ -9,6 +9,10 @@ public sealed partial class AuthCache
     private const string UsersCollection = "users";
     private const string SessionsCollection = "sessions";
     private const string ApiKeyLedgerCollection = "api_key_ledger";
+    private const string ApiKeysCollection = "api_keys";
+    private const string ProjectsCollection = "projects";
+    private const string DatabasesCollection = "databases";
+    private const string ProjectMembersCollection = "project_members";
     private const string KeyUsageEntryPrefix = "used_";
 
     private static readonly HashSet<string> UnrelatedCollections = new(StringComparer.Ordinal)
@@ -47,13 +51,20 @@ public sealed partial class AuthCache
 
     private readonly record struct FlushEverything;
 
+    private readonly record struct UnknownKeysStale;
+
     private readonly record struct SessionAdded(string SessionId, string? TokenHash);
 
     private readonly record struct SessionChanged(string SessionId, bool MayCreate);
 
     private readonly record struct UserProfileWritten(string UserId, string? Email, string? Name);
 
-    private readonly union Invalidation(Unaffected, FlushEverything, SessionAdded, SessionChanged, UserProfileWritten);
+    private readonly union Invalidation(Unaffected, FlushEverything, UnknownKeysStale, SessionAdded, SessionChanged, UserProfileWritten);
+
+    private readonly record struct CacheDrop(bool Everything, bool UnknownKeys, bool UnknownSessions, bool Sessions, IReadOnlyList<string> Credentials)
+    {
+        public static readonly CacheDrop Nothing = new(false, false, false, false, []);
+    }
 
     private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
@@ -65,21 +76,23 @@ public sealed partial class AuthCache
         var invalidations = new Invalidation[batch.Entries.Count];
         for (var i = 0; i < invalidations.Length; i++)
         {
-            invalidations[i] = Classify(batch.Entries[i], remote);
+            var entry = batch.Entries[i];
+            invalidations[i] = batch.SeqsChangingOtherRows.Contains(entry.Seq) ? new FlushEverything() : Classify(entry, remote);
         }
 
         lock (_gate)
         {
             foreach (var invalidation in invalidations)
             {
-                _ = invalidation switch
+                Drop(invalidation switch
                 {
-                    Unaffected => 0,
-                    FlushEverything => ClearEverything(),
-                    SessionAdded added => ApplySessionAdded(added),
-                    SessionChanged changed => ApplySessionChanged(changed),
-                    UserProfileWritten written => ApplyUserProfileWritten(written),
-                };
+                    Unaffected => CacheDrop.Nothing,
+                    FlushEverything => CacheDrop.Nothing with { Everything = true },
+                    UnknownKeysStale => CacheDrop.Nothing with { UnknownKeys = true },
+                    SessionAdded added => CacheDrop.Nothing with { UnknownSessions = true, Credentials = SessionCredentials(added.SessionId, added.TokenHash) },
+                    SessionChanged changed => new CacheDrop(false, false, changed.MayCreate, true, SessionCredentials(changed.SessionId, null)),
+                    UserProfileWritten written => CacheDrop.Nothing with { Sessions = true, Credentials = StaleProfileCredentials(written) },
+                });
             }
         }
     }
@@ -108,69 +121,78 @@ public sealed partial class AuthCache
         }
     }
 
-    private int ApplySessionAdded(SessionAdded added)
+    private void Drop(CacheDrop drop)
     {
-        _unknownSessions.Clear();
-        _unknownSessionGeneration++;
-        if (_sessionHashes.TryGetValue(added.SessionId, out var cachedHash))
+        if (drop.Everything)
         {
-            _credentials.Remove(cachedHash);
+            ClearEverything();
+            return;
         }
 
-        if (added.TokenHash is { } tokenHash)
+        foreach (var tokenHash in drop.Credentials)
         {
             _credentials.Remove(tokenHash);
         }
 
-        return 0;
-    }
+        if (drop.UnknownKeys)
+        {
+            _unknownKeys.Clear();
+            _unknownKeyGeneration++;
+        }
 
-    private int ApplySessionChanged(SessionChanged changed)
-    {
-        if (changed.MayCreate)
+        if (drop.UnknownSessions)
         {
             _unknownSessions.Clear();
             _unknownSessionGeneration++;
         }
 
-        if (_sessionHashes.TryGetValue(changed.SessionId, out var tokenHash))
+        if (drop.Sessions)
         {
-            _credentials.Remove(tokenHash);
+            _sessionGeneration++;
         }
-
-        _sessionGeneration++;
-        return 0;
     }
 
-    private int ApplyUserProfileWritten(UserProfileWritten written)
+    private List<string> SessionCredentials(string sessionId, string? tokenHash)
     {
-        if (_userSessionHashes.TryGetValue(written.UserId, out var hashes))
+        var credentials = new List<string>(2);
+        if (_sessionHashes.TryGetValue(sessionId, out var cachedHash))
         {
-            var stale = new List<string>(hashes.Count);
-            foreach (var tokenHash in hashes)
-            {
-                if (!_credentials.TryPeek(tokenHash, out var credential)
-                    || credential is not CachedSession session
-                    || written.Email is not { } email
-                    || written.Name is not { } name
-                    || !string.Equals(session.Email, email, StringComparison.Ordinal)
-                    || !string.Equals(session.Name, name, StringComparison.Ordinal))
-                {
-                    stale.Add(tokenHash);
-                }
-            }
+            credentials.Add(cachedHash);
+        }
 
-            foreach (var tokenHash in stale)
+        if (tokenHash is not null)
+        {
+            credentials.Add(tokenHash);
+        }
+
+        return credentials;
+    }
+
+    private List<string> StaleProfileCredentials(UserProfileWritten written)
+    {
+        if (!_userSessionHashes.TryGetValue(written.UserId, out var hashes))
+        {
+            return [];
+        }
+
+        var stale = new List<string>(hashes.Count);
+        foreach (var tokenHash in hashes)
+        {
+            if (!_credentials.TryPeek(tokenHash, out var credential)
+                || credential is not CachedSession session
+                || written.Email is not { } email
+                || written.Name is not { } name
+                || !string.Equals(session.Email, email, StringComparison.Ordinal)
+                || !string.Equals(session.Name, name, StringComparison.Ordinal))
             {
-                _credentials.Remove(tokenHash);
+                stale.Add(tokenHash);
             }
         }
 
-        _sessionGeneration++;
-        return 0;
+        return stale;
     }
 
-    private int ClearEverything()
+    private void ClearEverything()
     {
         _credentials.Clear();
         _sessionHashes.Clear();
@@ -181,7 +203,6 @@ public sealed partial class AuthCache
         _databases.Clear();
         _memberships.Clear();
         _generation++;
-        return 0;
     }
 
     private static Invalidation Classify(OpLogEntry entry, bool remote)
@@ -197,38 +218,23 @@ public sealed partial class AuthCache
             return new Unaffected();
         }
 
-        if (string.Equals(entry.Collection, ApiKeyLedgerCollection, StringComparison.Ordinal))
+        var freshInsert = !remote && entry.Kind == OpLogKinds.DocumentInsert;
+        var delete = entry.Kind == OpLogKinds.DocumentDelete;
+        return entry.Collection switch
         {
-            return docId.StartsWith(KeyUsageEntryPrefix, StringComparison.Ordinal) ? new Unaffected() : new FlushEverything();
-        }
-
-        if (string.Equals(entry.Collection, SessionsCollection, StringComparison.Ordinal))
-        {
-            return entry.Kind == OpLogKinds.DocumentInsert
-                ? new SessionAdded(docId, ReadDataStrings(entry.Payload, "token_hash", null).First)
-                : new SessionChanged(docId, entry.Kind != OpLogKinds.DocumentDelete);
-        }
-
-        if (string.Equals(entry.Collection, UsersCollection, StringComparison.Ordinal))
-        {
-            return ClassifyUserWrite(entry, docId, remote);
-        }
-
-        return new FlushEverything();
+            ApiKeyLedgerCollection when docId.StartsWith(KeyUsageEntryPrefix, StringComparison.Ordinal) => new Unaffected(),
+            SessionsCollection when freshInsert => new SessionAdded(docId, ReadDataStrings(entry.Payload, "token_hash", null).First),
+            SessionsCollection => new SessionChanged(docId, !delete),
+            UsersCollection when freshInsert => new Unaffected(),
+            UsersCollection when !delete => ReadUserProfile(entry, docId),
+            ApiKeysCollection when freshInsert => new UnknownKeysStale(),
+            ProjectsCollection or DatabasesCollection or ProjectMembersCollection when freshInsert => new Unaffected(),
+            _ => new FlushEverything(),
+        };
     }
 
-    private static Invalidation ClassifyUserWrite(OpLogEntry entry, string userId, bool remote)
+    private static UserProfileWritten ReadUserProfile(OpLogEntry entry, string userId)
     {
-        if (entry.Kind == OpLogKinds.DocumentDelete || (remote && entry.Kind == OpLogKinds.DocumentInsert))
-        {
-            return new FlushEverything();
-        }
-
-        if (entry.Kind == OpLogKinds.DocumentInsert)
-        {
-            return new Unaffected();
-        }
-
         var (email, name) = ReadDataStrings(entry.Payload, "email", "name");
         return new UserProfileWritten(userId, email, name);
     }

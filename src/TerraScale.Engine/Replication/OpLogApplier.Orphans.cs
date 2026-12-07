@@ -22,12 +22,13 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken)
     {
         var current = snapshot;
+        var resurrected = false;
         for (var attempt = 0; attempt <= schema.Fields.Count; attempt++)
         {
             var written = await WriteSnapshotAsync(conn, tx, schemas, schema, entry, current, now, 0, cancellationToken).ConfigureAwait(false);
             if (written is not RemoteOpDeferred)
             {
-                return written;
+                return MarkOtherRowsChanged(written, resurrected);
             }
 
             var settled = await SettleOrphanAsync(conn, tx, schemas, schema, entry, current, now, cancellationToken).ConfigureAwait(false);
@@ -35,6 +36,10 @@ internal static partial class OpLogApplier
             {
                 case DocumentSnapshotPayload retry:
                     current = retry;
+                    continue;
+                case ParentResurrected parent:
+                    current = parent.Child;
+                    resurrected = true;
                     continue;
                 case ApplyRemoteOpOutcome outcome when outcome is RemoteOpDeferred:
                     return written;
@@ -46,7 +51,9 @@ internal static partial class OpLogApplier
         return new RemoteOpDeferred(entry.OpId, "Foreign key references could not be settled.");
     }
 
-    private readonly union OrphanSettlement(DocumentSnapshotPayload, ApplyRemoteOpOutcome);
+    private readonly record struct ParentResurrected(DocumentSnapshotPayload Child);
+
+    private readonly union OrphanSettlement(DocumentSnapshotPayload, ParentResurrected, ApplyRemoteOpOutcome);
 
     private static async ValueTask<OrphanSettlement> SettleOrphanAsync(
         SqliteConnection conn,
@@ -244,7 +251,7 @@ internal static partial class OpLogApplier
             [("@collection", parentSchema.Name), ("@docId", parentId), ("@delete", OpLogKinds.DocumentDelete)],
             cancellationToken).ConfigureAwait(false);
         return superseded is int
-            ? childSnapshot
+            ? new ParentResurrected(childSnapshot)
             : (ApplyRemoteOpOutcome)new StorageFailure("Restored parent delete op could not be superseded.");
     }
 

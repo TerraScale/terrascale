@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
@@ -20,11 +21,17 @@ public sealed partial class DocumentEngine
     {
         private readonly List<OpLogEntry> _appliedEntries = [];
 
-        private Action<IReadOnlyList<OpLogEntry>>? _announce;
+        private readonly List<long> _seqsChangingOtherRows = [];
+
+        private Action<IReadOnlyList<OpLogEntry>, IReadOnlySet<long>>? _announce;
 
         private TimeProvider? _clock;
 
+        private TimeSpan _announceInterval;
+
         private int _announcedCount;
+
+        private int _announcedChangingCount;
 
         private long _pendingSince;
 
@@ -54,15 +61,16 @@ public sealed partial class DocumentEngine
             return step;
         }
 
-        public void AnnounceTo(Action<IReadOnlyList<OpLogEntry>> announce, TimeProvider clock)
+        public void AnnounceTo(Action<IReadOnlyList<OpLogEntry>, IReadOnlySet<long>> announce, TimeProvider clock, TimeSpan interval)
         {
             _announce = announce;
             _clock = clock;
+            _announceInterval = interval;
         }
 
         public void AnnounceIfDue()
         {
-            if (_clock is { } clock && _announcedCount < _appliedEntries.Count && clock.GetElapsedTime(_pendingSince) >= RemoteAnnounceInterval)
+            if (_clock is { } clock && _announcedCount < _appliedEntries.Count && clock.GetElapsedTime(_pendingSince) >= _announceInterval)
             {
                 Announce(final: false);
             }
@@ -80,8 +88,12 @@ public sealed partial class DocumentEngine
             IReadOnlyList<OpLogEntry> pending = final && _announcedCount == 0
                 ? _appliedEntries
                 : _appliedEntries.GetRange(_announcedCount, _appliedEntries.Count - _announcedCount);
+            IReadOnlySet<long> changing = _announcedChangingCount == _seqsChangingOtherRows.Count
+                ? FrozenSet<long>.Empty
+                : _seqsChangingOtherRows.GetRange(_announcedChangingCount, _seqsChangingOtherRows.Count - _announcedChangingCount).ToFrozenSet();
             _announcedCount = _appliedEntries.Count;
-            announce(pending);
+            _announcedChangingCount = _seqsChangingOtherRows.Count;
+            announce(pending, changing);
         }
 
         private BatchStep Dispatch(OpLogEntry entry, ApplyRemoteOpOutcome outcome) => outcome switch
@@ -120,12 +132,12 @@ public sealed partial class DocumentEngine
         {
             AppliedCount++;
             ParkedCount = Math.Max(0, ParkedCount - 1);
-            AddApplied(entry with { Seq = applied.LocalSeq });
+            AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
             AnnounceIfDue();
             return true;
         }
 
-        private void AddApplied(OpLogEntry entry)
+        private void AddApplied(OpLogEntry entry, bool changedOtherRows)
         {
             if (_announcedCount == _appliedEntries.Count && _clock is { } clock)
             {
@@ -133,6 +145,10 @@ public sealed partial class DocumentEngine
             }
 
             _appliedEntries.Add(entry);
+            if (changedOtherRows)
+            {
+                _seqsChangingOtherRows.Add(entry.Seq);
+            }
         }
 
         private BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
@@ -140,7 +156,7 @@ public sealed partial class DocumentEngine
             AppliedCount++;
             ProcessedCount++;
             LastProcessedSourceSeq = entry.Seq;
-            AddApplied(entry with { Seq = applied.LocalSeq });
+            AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
             return BatchStep.Continue;
         }
 

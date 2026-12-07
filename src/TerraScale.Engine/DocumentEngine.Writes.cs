@@ -206,7 +206,7 @@ public sealed partial class DocumentEngine
         if (released.Row is { Groups.Count: > 0 } previous)
         {
             var reinstated = await OpLogApplier.ReinstateReleasedAsync(conn, tx, schema, previous, prepared.Id, now, cancellationToken).ConfigureAwait(false);
-            if (reinstated is { } reinstateFailure)
+            if (reinstated is StorageFailure reinstateFailure)
             {
                 return reinstateFailure;
             }
@@ -308,7 +308,7 @@ public sealed partial class DocumentEngine
         {
             var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
             var reinstated = await OpLogApplier.ReinstateReleasedAsync(conn, tx, schema, previous, id, now, cancellationToken).ConfigureAwait(false);
-            if (reinstated is { } reinstateFailure)
+            if (reinstated is StorageFailure reinstateFailure)
             {
                 return reinstateFailure;
             }

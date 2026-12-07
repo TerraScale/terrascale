@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
@@ -17,7 +18,8 @@ public sealed partial class SystemStore
     private static readonly TimeSpan KeyUsageInterval = TimeSpan.FromMinutes(1);
 
     private readonly Lock _keyUsageGate = new();
-    private readonly Dictionary<string, DateTimeOffset> _keyUsage = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _keyUsage = new(StringComparer.Ordinal);
+    private DateTimeOffset _keyUsageSweepAt;
 
     private static FieldDefinition[] ApiKeyLifecycleFields =>
     [
@@ -377,30 +379,52 @@ public sealed partial class SystemStore
             return;
         }
 
+        if (_keyUsage.TryGetValue(keyId, out var seen) && now - seen < KeyUsageInterval)
+        {
+            return;
+        }
+
         lock (_keyUsageGate)
         {
-            if (_keyUsage.TryGetValue(keyId, out var recorded) && now - recorded < KeyUsageInterval)
+            var tracked = _keyUsage.TryGetValue(keyId, out var recorded);
+            if (tracked && now - recorded < KeyUsageInterval)
             {
                 return;
             }
 
-            if (_keyUsage.Count >= MaxTrackedKeyUsage)
+            if (!tracked && _keyUsage.Count >= MaxTrackedKeyUsage && !SweepKeyUsage(now))
             {
-                foreach (var stale in _keyUsage.Where(entry => now - entry.Value >= KeyUsageInterval).Select(static entry => entry.Key).ToArray())
-                {
-                    _keyUsage.Remove(stale);
-                }
-
-                if (_keyUsage.Count >= MaxTrackedKeyUsage)
-                {
-                    return;
-                }
+                return;
             }
 
             _keyUsage[keyId] = now;
         }
 
         _ = RecordKeyUsageAsync(keyId, now);
+    }
+
+    private bool SweepKeyUsage(DateTimeOffset now)
+    {
+        if (now < _keyUsageSweepAt)
+        {
+            return false;
+        }
+
+        var oldest = now;
+        foreach (var (keyId, usedAt) in _keyUsage)
+        {
+            if (now - usedAt >= KeyUsageInterval)
+            {
+                _keyUsage.TryRemove(keyId, out _);
+            }
+            else if (usedAt < oldest)
+            {
+                oldest = usedAt;
+            }
+        }
+
+        _keyUsageSweepAt = oldest + KeyUsageInterval;
+        return _keyUsage.Count < MaxTrackedKeyUsage;
     }
 
     public void ForgetApiKeyUsage(IReadOnlyList<ApiKeyInfo> keys)
@@ -410,7 +434,7 @@ public sealed partial class SystemStore
         {
             foreach (var key in keys)
             {
-                _keyUsage.Remove(key.Id);
+                _keyUsage.TryRemove(key.Id, out _);
             }
         }
     }
@@ -419,7 +443,7 @@ public sealed partial class SystemStore
     {
         lock (_keyUsageGate)
         {
-            _keyUsage.Remove(keyId);
+            _keyUsage.TryRemove(keyId, out _);
         }
     }
 

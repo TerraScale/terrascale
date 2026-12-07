@@ -130,11 +130,11 @@ public sealed partial class DocumentEngine
         return rows;
     }
 
-    private void RaiseRemoteApplied(string databaseKey, IReadOnlyList<OpLogEntry> applied)
+    private void RaiseRemoteApplied(string databaseKey, IReadOnlyList<OpLogEntry> applied, IReadOnlySet<long> seqsChangingOtherRows)
     {
         if (applied.Count > 0)
         {
-            Raise(Volatile.Read(ref _remoteApplyListeners), new CommittedOpBatch(databaseKey, applied));
+            Raise(Volatile.Read(ref _remoteApplyListeners), new CommittedOpBatch(databaseKey, applied) { SeqsChangingOtherRows = seqsChangingOtherRows });
         }
     }
 

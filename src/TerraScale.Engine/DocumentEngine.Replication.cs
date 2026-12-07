@@ -102,7 +102,10 @@ public sealed partial class DocumentEngine
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var tally = new RemoteBatchTally();
-        tally.AnnounceTo(applied => RaiseRemoteApplied(databaseKey, applied), timeProvider);
+        tally.AnnounceTo(
+            (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
+            timeProvider,
+            string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal) ? TimeSpan.Zero : RemoteAnnounceInterval);
         try
         {
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);

@@ -16,7 +16,7 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken) =>
         ReadDisplacedAsync(conn, tx, schema, id, cancellationToken);
 
-    internal static async ValueTask<StorageFailure?> ReinstateReleasedAsync(
+    internal static async ValueTask<ReinstateOutcome> ReinstateReleasedAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
@@ -36,13 +36,13 @@ internal static partial class OpLogApplier
             return released switch
             {
                 StorageFailure f => f,
-                DisplacedRow => null,
+                DisplacedRow => new RowsReinstated(0),
             };
         }
 
         if (row.Groups.Count == 0)
         {
-            return null;
+            return new RowsReinstated(0);
         }
 
         var loaded = await DocumentEngine.LoadSchemasAsync(conn, tx, cancellationToken).ConfigureAwait(false);
@@ -125,6 +125,7 @@ internal static partial class OpLogApplier
         string now,
         CancellationToken cancellationToken)
     {
+        var evicted = displaced is { Count: > 0 };
         if (previous is { Groups.Count: > 0 } before)
         {
             var released = await ReleasedGroupsAsync(conn, tx, schema, before, cancellationToken).ConfigureAwait(false);
@@ -140,6 +141,6 @@ internal static partial class OpLogApplier
             }
         }
 
-        return await FinishUpsertAsync(conn, tx, schemas, schema, entry, incomingId, displaced, replayDepth, now, cancellationToken).ConfigureAwait(false);
+        return await FinishUpsertAsync(conn, tx, schemas, schema, entry, incomingId, displaced, evicted, replayDepth, now, cancellationToken).ConfigureAwait(false);
     }
 }

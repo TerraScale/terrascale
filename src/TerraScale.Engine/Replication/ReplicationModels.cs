@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine.Schema;
@@ -35,7 +36,10 @@ public sealed record OpLogEntry(
 
 public sealed record CommittedOpBatch(
     string DatabaseKey,
-    IReadOnlyList<OpLogEntry> Entries);
+    IReadOnlyList<OpLogEntry> Entries)
+{
+    public IReadOnlySet<long> SeqsChangingOtherRows { get; init; } = FrozenSet<long>.Empty;
+}
 
 public sealed record PeerCursor(
     string PeerNode,
@@ -126,7 +130,10 @@ public readonly record struct CausalBookmark(string OriginNode, long Seq, long H
     }
 }
 
-public readonly record struct RemoteOpApplied(string OpId, long LocalSeq, long Hlc);
+public readonly record struct RemoteOpApplied(string OpId, long LocalSeq, long Hlc)
+{
+    public bool ChangedOtherRows { get; init; }
+}
 
 public readonly record struct RemoteOpDuplicate(string OpId);
 
