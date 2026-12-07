@@ -32,11 +32,15 @@ internal readonly union ChangeParseOutcome(CollectionChangeEvent, ChangeParseFai
 
 internal sealed class ServerSentEventReader : IDisposable
 {
+    public const int MaxEventBytes = 8 * 1024 * 1024;
+
     private const byte LineFeed = (byte)'\n';
 
     private const byte CarriageReturn = (byte)'\r';
 
     private const string DefaultEventType = "message";
+
+    private const string TooLargeMessage = "event stream line or event too large";
 
     private const int InitialBufferSize = 16 * 1024;
 
@@ -56,6 +60,7 @@ internal sealed class ServerSentEventReader : IDisposable
     private bool _completed;
     private bool _disposed;
     private bool _lineSeen;
+    private bool _overflow;
     private int? _retry;
     private string? _lastEventId;
 
@@ -91,6 +96,7 @@ internal sealed class ServerSentEventReader : IDisposable
         _eventType = null;
         _data.Clear();
         _hasData = false;
+        _overflow = false;
         if (cancellationToken.IsCancellationRequested)
         {
             return new(new SseStreamEnded("cancelled"));
@@ -106,7 +112,10 @@ internal sealed class ServerSentEventReader : IDisposable
             {
                 return new SseStreamEnded("cancelled");
             }
-            PrepareSpace();
+            if (!PrepareSpace())
+            {
+                return new TransportFailure(TooLargeMessage);
+            }
             int read;
             try
             {
@@ -155,7 +164,7 @@ internal sealed class ServerSentEventReader : IDisposable
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private void PrepareSpace()
+    private bool PrepareSpace()
     {
         if (_start == _end)
         {
@@ -165,23 +174,28 @@ internal sealed class ServerSentEventReader : IDisposable
         }
         if (_buffer.Length - _end >= MinimumReadSize)
         {
-            return;
+            return true;
         }
         var pending = _end - _start;
+        if (pending + MinimumReadSize > MaxEventBytes)
+        {
+            return false;
+        }
         var target = _buffer;
         if (pending + MinimumReadSize > _buffer.Length)
         {
-            target = new byte[Math.Max(_buffer.Length * 2, pending + MinimumReadSize)];
+            target = new byte[Math.Min(Math.Max(_buffer.Length * 2, pending + MinimumReadSize), MaxEventBytes)];
         }
         _buffer.AsSpan(_start, pending).CopyTo(target);
         _scanned = Math.Max(_scanned - _start, 0);
         _buffer = target;
         _start = 0;
         _end = pending;
+        return true;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private ServerSentEvent? DrainBuffered()
+    private SseReadOutcome? DrainBuffered()
     {
         _lineSeen = false;
         var ready = DrainLines();
@@ -193,7 +207,7 @@ internal sealed class ServerSentEventReader : IDisposable
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private ServerSentEvent? DrainLines()
+    private SseReadOutcome? DrainLines()
     {
         if (!_bomChecked && !CheckByteOrderMark())
         {
@@ -236,7 +250,11 @@ internal sealed class ServerSentEventReader : IDisposable
             _lineSeen = true;
             if (ProcessLine(line) is { } dispatched)
             {
-                return dispatched;
+                return (SseReadOutcome?)dispatched;
+            }
+            if (_overflow)
+            {
+                return (SseReadOutcome?)new TransportFailure(TooLargeMessage);
             }
         }
         return null;
@@ -288,6 +306,12 @@ internal sealed class ServerSentEventReader : IDisposable
         }
         if (name.SequenceEqual("data"u8))
         {
+            var separator = _hasData ? 1 : 0;
+            if (_data.WrittenCount + separator + value.Length > MaxEventBytes)
+            {
+                _overflow = true;
+                return null;
+            }
             if (_hasData)
             {
                 _data.Write(LineFeed);

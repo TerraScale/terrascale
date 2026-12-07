@@ -67,8 +67,17 @@ public sealed partial class MfaStore
                         return validated;
                     }
 
+                    var enrollment = await FindOneAsync(UserMfaCol, Eq("user_id", grant.UserId), cancellationToken);
+                    switch (enrollment)
+                    {
+                        case SystemStorageError lockFailure:
+                            return lockFailure;
+                        case StoredDocument record when LockRetryAt(record) is { } retryAt:
+                            return new MfaLocked(grant.UserId, retryAt);
+                    }
+
                     var reserved = await CompareAndSetAsync(ChallengesCol, grant.ChallengeId, grant.UpdatedAt, Payload(writer =>
-                        writer.WriteNumber("failed_attempts", grant.FailedAttempts + 1)), cancellationToken);
+                        writer.WriteNumber(FailedAttemptsField, grant.FailedAttempts + 1)), cancellationToken);
                     switch (reserved)
                     {
                         case StoredDocument updated:

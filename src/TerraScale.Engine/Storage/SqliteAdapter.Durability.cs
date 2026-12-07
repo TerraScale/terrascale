@@ -72,7 +72,13 @@ internal static partial class SqliteAdapter
 
     private static async ValueTask<SqliteRestoreOutcome?> DrainTargetWalAsync(string targetDbPath, CancellationToken cancellationToken)
     {
-        if (!File.Exists(targetDbPath) || !File.Exists($"{targetDbPath}-wal"))
+        if (!File.Exists(targetDbPath))
+        {
+            DeleteSidecars(targetDbPath);
+            return null;
+        }
+
+        if (!File.Exists($"{targetDbPath}-wal"))
         {
             return null;
         }
@@ -93,7 +99,7 @@ internal static partial class SqliteAdapter
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
-            return null;
+            return new SqliteStorageFailure($"The live database WAL could not be checkpointed before restore: {ex.Message}");
         }
     }
 

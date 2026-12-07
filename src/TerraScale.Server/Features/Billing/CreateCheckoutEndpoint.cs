@@ -20,7 +20,7 @@ public sealed class CreateCheckoutEndpoint(
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Create checkout session");
-        Description("Starts a Stripe Checkout session for a plan and returns its URL. Requires a user session. When the node delivers transactional email, the account email must be verified first so receipts and payment alerts reach the user.");
+        Description("Starts a Stripe Checkout session for a plan and returns its URL. Requires a user session. The account email must be verified first so receipts and payment alerts reach the user; only a non-production node without any mail transport skips the check.");
         Produces<CheckoutSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -45,7 +45,7 @@ public sealed class CreateCheckoutEndpoint(
 
     private async ValueTask<IResult> RequireVerifiedEmailAsync(AuthenticatedUser user, CreateCheckoutRequest request, CancellationToken cancellationToken)
     {
-        if (!mailOutbox.IsConfigured)
+        if (!config.IsProduction && !mailOutbox.IsConfigured)
         {
             return await ValidateAsync(user, request, cancellationToken);
         }

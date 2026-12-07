@@ -251,24 +251,37 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            var stamped = await WriteMetaAsync(conn, RestoreEpochMetaKey, restoreEpoch.ToString(CultureInfo.InvariantCulture), cancellationToken).ConfigureAwait(false);
+            await using var tx = conn.BeginTransaction();
+            var stamped = await WriteMetaAsync(
+                conn,
+                tx,
+                RestoreEpochMetaKey,
+                restoreEpoch.ToString(CultureInfo.InvariantCulture),
+                cancellationToken).ConfigureAwait(false);
             if (MapReplicationWriteFailure(stamped) is { } stampFailure)
             {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return stampFailure;
             }
 
             var cleared = await SqliteAdapter.ExecuteAsync(
                 conn,
-                transaction: null,
+                tx,
                 "DELETE FROM _ts_peer_cursors; DELETE FROM _ts_deferred_ops;",
                 [],
                 cancellationToken).ConfigureAwait(false);
             if (MapReplicationWriteFailure(cleared) is { } clearFailure)
             {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return clearFailure;
             }
 
-            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
+            {
+                return commitFailure;
+            }
+
+            var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
                 OpLogStats s => CompleteRestore(databaseKey, restoreEpoch, s),

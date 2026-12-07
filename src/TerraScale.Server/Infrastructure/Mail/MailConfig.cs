@@ -86,12 +86,12 @@ public sealed record MailConfig(
         var smtp = new SmtpTransportConfig(
             host,
             ReadInt("TS_SMTP_PORT", SmtpTransportConfig.DefaultPort, 1, 65535),
-            ServerConfig.ReadSecret(["TS_SMTP_USERNAME"], ["TS_SMTP_USERNAME_FILE"]),
-            ServerConfig.ReadSecret(["TS_SMTP_PASSWORD"], ["TS_SMTP_PASSWORD_FILE"]),
+            ServerConfig.ReadSecret(["TS_SMTP_USERNAME"], ["TS_SMTP_USERNAME_FILE"], allowEmpty: true),
+            ServerConfig.ReadSecret(["TS_SMTP_PASSWORD"], ["TS_SMTP_PASSWORD_FILE"], allowEmpty: true),
             ReadBool("TS_SMTP_STARTTLS", fallback: true));
 
         var cfAccountId = Read("TS_CF_ACCOUNT_ID") ?? string.Empty;
-        var cfApiToken = ServerConfig.ReadSecret(["TS_CF_API_TOKEN"], ["TS_CF_API_TOKEN_FILE"]);
+        var cfApiToken = ServerConfig.ReadSecret(["TS_CF_API_TOKEN"], ["TS_CF_API_TOKEN_FILE"], allowEmpty: true);
         if ((cfAccountId.Length > 0) != (cfApiToken.Length > 0))
         {
             throw new InvalidOperationException("TS_CF_ACCOUNT_ID and TS_CF_API_TOKEN must both be set to enable Cloudflare Email Service.");

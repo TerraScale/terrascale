@@ -201,6 +201,8 @@ public sealed record WebhookDeliveryRecord(
 
     public DateTimeOffset? LeaseUntil { get; init; }
 
+    public DateTimeOffset UpdatedAt { get; init; }
+
     public WebhookDeliveryInfo ToInfo() => new(
         Id,
         WebhookId,
@@ -245,6 +247,8 @@ public readonly record struct WebhookNotFound(string Message);
 public readonly record struct WebhookLimitExceeded(string Message);
 
 public readonly record struct WebhookStorageFailure(string Message);
+
+public readonly record struct WebhookLeaseLost(string DeliveryId);
 
 public readonly record struct WebhookStoreReady(int Collections);
 
@@ -298,7 +302,7 @@ public readonly union WebhookRecordsOutcome(IReadOnlyList<WebhookRecord>, Webhoo
 
 public readonly union WebhookCountOutcome(long, WebhookStorageFailure);
 
-public readonly union WebhookDeliveryOutcome(WebhookDeliveryRecord, WebhookNotFound, WebhookStorageFailure);
+public readonly union WebhookDeliveryOutcome(WebhookDeliveryRecord, WebhookLeaseLost, WebhookNotFound, WebhookStorageFailure);
 
 public readonly union WebhookDeliveriesOutcome(IReadOnlyList<WebhookDeliveryRecord>, WebhookStorageFailure);
 

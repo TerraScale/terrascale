@@ -3,7 +3,12 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class VerifyEmailEndpoint(AuthStore authStore, PlatformBootstrap platformBootstrap) : Endpoint<VerifyEmailRequest, IResult>
+public sealed class VerifyEmailEndpoint(
+    AuthStore authStore,
+    RequestAuth auth,
+    AccountTakeoverRecovery recovery,
+    PlatformBootstrap platformBootstrap)
+    : Endpoint<VerifyEmailRequest, IResult>
 {
     public override void Configure()
     {
@@ -11,7 +16,7 @@ public sealed class VerifyEmailEndpoint(AuthStore authStore, PlatformBootstrap p
         AllowAnonymous();
         Tags("Auth");
         Summary("Verify email address");
-        Description("Consumes the single-use token from a verification email and marks the account's email address as verified, which also lets the account link Google or GitHub sign-in for the same address. Tokens expire after 24 hours. Rate limited.");
+        Description("Consumes the single-use token from a verification email and marks the account's email address as verified, which also lets the account link Google or GitHub sign-in for the same address. The first verification signs out every session except the caller's own (every session when the caller is anonymous) and revokes the API keys, OAuth clients and webhooks that were created while the address was unverified, so nobody who registered the address earlier keeps access. Tokens expire after 24 hours. Rate limited.");
         Produces<EmailVerifiedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
@@ -24,10 +29,26 @@ public sealed class VerifyEmailEndpoint(AuthStore authStore, PlatformBootstrap p
         var outcome = await authStore.VerifyEmailAsync(request.Token, cancellationToken);
         return outcome switch
         {
+            EmailVerificationConsumed { FirstVerification: true } consumed => await RecoverAndBootstrapAsync(consumed.UserId, cancellationToken),
             EmailVerificationConsumed consumed => await VerifiedAsync(consumed.UserId, cancellationToken),
             MailTokenInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_token", invalid.Reason),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
+    }
+
+    private async ValueTask<IResult> RecoverAndBootstrapAsync(string userId, CancellationToken cancellationToken)
+    {
+        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        var keepToken = caller is AuthenticatedUser session && string.Equals(session.UserId, userId, StringComparison.Ordinal)
+            ? RequestAuth.ExtractToken(HttpContext)
+            : null;
+        var recovered = await recovery.RecoverAsync(HttpContext, userId, keepToken, cancellationToken);
+        if (recovered is SystemStorageError failure)
+        {
+            return AccountAccess.StorageFailure(failure);
+        }
+
+        return await VerifiedAsync(userId, cancellationToken);
     }
 
     private async ValueTask<IResult> VerifiedAsync(string userId, CancellationToken cancellationToken)

@@ -42,12 +42,16 @@ func (p *ProjectsClient) UpdateMemberRole(ctx context.Context, projectID, userID
 	return fetchJSON[ProjectMemberRoleResponse](ctx, p.t, &call{method: http.MethodPatch, path: path, json: body})
 }
 
-func (p *ProjectsClient) RemoveMember(ctx context.Context, projectID, userID string) (*DeletedResponse, error) {
+func (p *ProjectsClient) RemoveMember(ctx context.Context, projectID, userID string, opts *RemoveMemberOptions) (*RemovedProjectMemberResponse, error) {
 	path, err := pathOf("projects", projectID, "members", userID)
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path, idem: true})
+	cl := &call{method: http.MethodDelete, path: path, idem: true}
+	if opts != nil && opts.RevokeCreated {
+		cl.query = &queryParams{pairs: []string{"revokeCreated", "true"}}
+	}
+	return fetchJSON[RemovedProjectMemberResponse](ctx, p.t, cl)
 }
 
 func (p *ProjectsClient) RevokeInvite(ctx context.Context, projectID, inviteID string) (*DeletedResponse, error) {

@@ -118,6 +118,17 @@ public sealed partial class SystemStore
         };
     }
 
+    public TransactionOperation CreateKeyRevocationLedgerOperation(string keyId) =>
+        new(
+            TransactionOpKind.Upsert,
+            ApiKeyLedgerCol,
+            RevokedEntryId(keyId),
+            BuildJson(new Dictionary<string, object?>
+            {
+                [LedgerKeyIdField] = keyId,
+                [LedgerRevokedAtField] = FormatInstant(timeProvider.GetUtcNow()),
+            }));
+
     private async ValueTask<SystemStorageError?> RecordKeyRevocationAsync(string entryId, string keyId, CancellationToken cancellationToken)
     {
         var entry = BuildJson(new Dictionary<string, object?>

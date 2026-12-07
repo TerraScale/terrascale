@@ -1,12 +1,17 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Members;
 
-public sealed partial class ProjectTeamStore(DocumentEngine engine, CryptoService crypto, TimeProvider timeProvider) : IServerInitializer
+public sealed partial class ProjectTeamStore(
+    DocumentEngine engine,
+    CryptoService crypto,
+    TimeProvider timeProvider,
+    BillingStore billingStore) : IServerInitializer
 {
     public const string MembersCollection = "project_members";
 

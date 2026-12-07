@@ -142,20 +142,22 @@ public sealed record ServerConfig(
             TimeSpan.FromDays(30),
             TimeSpan.FromMinutes(10));
         var google = new SocialProviderConfig(
-            ReadSecret(["TS_GOOGLE_CLIENT_ID", "TS_OAUTH_GOOGLE_CLIENT_ID"], ["TS_GOOGLE_CLIENT_ID_FILE", "TS_OAUTH_GOOGLE_CLIENT_ID_FILE"]),
+            ReadSecret(["TS_GOOGLE_CLIENT_ID", "TS_OAUTH_GOOGLE_CLIENT_ID"], ["TS_GOOGLE_CLIENT_ID_FILE", "TS_OAUTH_GOOGLE_CLIENT_ID_FILE"], allowEmpty: true),
             ReadSecret(
                 ["TS_GOOGLE_CLIENT_SECRET", "TS_OAUTH_GOOGLE_CLIENT_SECRET"],
-                ["TS_GOOGLE_CLIENT_SECRET_FILE", "TS_OAUTH_GOOGLE_CLIENT_SECRET_FILE"]));
+                ["TS_GOOGLE_CLIENT_SECRET_FILE", "TS_OAUTH_GOOGLE_CLIENT_SECRET_FILE"],
+                allowEmpty: true));
         var gitHub = new SocialProviderConfig(
-            ReadSecret(["TS_GITHUB_CLIENT_ID", "TS_OAUTH_GITHUB_CLIENT_ID"], ["TS_GITHUB_CLIENT_ID_FILE", "TS_OAUTH_GITHUB_CLIENT_ID_FILE"]),
+            ReadSecret(["TS_GITHUB_CLIENT_ID", "TS_OAUTH_GITHUB_CLIENT_ID"], ["TS_GITHUB_CLIENT_ID_FILE", "TS_OAUTH_GITHUB_CLIENT_ID_FILE"], allowEmpty: true),
             ReadSecret(
                 ["TS_GITHUB_CLIENT_SECRET", "TS_OAUTH_GITHUB_CLIENT_SECRET"],
-                ["TS_GITHUB_CLIENT_SECRET_FILE", "TS_OAUTH_GITHUB_CLIENT_SECRET_FILE"]));
+                ["TS_GITHUB_CLIENT_SECRET_FILE", "TS_OAUTH_GITHUB_CLIENT_SECRET_FILE"],
+                allowEmpty: true));
         var stripe = new StripeConfig(
-            ReadSecret(["TS_STRIPE_SECRET_KEY", "STRIPE_SECRET_KEY"], ["TS_STRIPE_SECRET_KEY_FILE", "STRIPE_SECRET_KEY_FILE"]),
-            ReadSecret(["TS_STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET"], ["TS_STRIPE_WEBHOOK_SECRET_FILE", "STRIPE_WEBHOOK_SECRET_FILE"]),
-            ReadSecret(["TS_STRIPE_PRICE_PRO", "STRIPE_PRICE_PRO"], ["TS_STRIPE_PRICE_PRO_FILE", "STRIPE_PRICE_PRO_FILE"]),
-            ReadSecret(["TS_STRIPE_PRICE_SCALE", "STRIPE_PRICE_SCALE"], ["TS_STRIPE_PRICE_SCALE_FILE", "STRIPE_PRICE_SCALE_FILE"]));
+            ReadSecret(["TS_STRIPE_SECRET_KEY", "STRIPE_SECRET_KEY"], ["TS_STRIPE_SECRET_KEY_FILE", "STRIPE_SECRET_KEY_FILE"], allowEmpty: true),
+            ReadSecret(["TS_STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET"], ["TS_STRIPE_WEBHOOK_SECRET_FILE", "STRIPE_WEBHOOK_SECRET_FILE"], allowEmpty: true),
+            ReadSecret(["TS_STRIPE_PRICE_PRO", "STRIPE_PRICE_PRO"], ["TS_STRIPE_PRICE_PRO_FILE", "STRIPE_PRICE_PRO_FILE"], allowEmpty: true),
+            ReadSecret(["TS_STRIPE_PRICE_SCALE", "STRIPE_PRICE_SCALE"], ["TS_STRIPE_PRICE_SCALE_FILE", "STRIPE_PRICE_SCALE_FILE"], allowEmpty: true));
 
         var internalBind = Environment.GetEnvironmentVariable("TS_INTERNAL_BIND") is { Length: > 0 } bind ? bind.Trim() : null;
         var internalPortRaw = Environment.GetEnvironmentVariable("TS_INTERNAL_PORT");
@@ -198,7 +200,22 @@ public sealed record ServerConfig(
             ? email.ToLowerInvariant()
             : string.Empty;
 
-    public static string ReadSecret(IReadOnlyList<string> envNames, IReadOnlyList<string> fileEnvNames)
+    private static readonly Lock EmptySecretGate = new();
+
+    private static readonly List<string> EmptySecretWarnings = [];
+
+    public static IReadOnlyList<string> IgnoredEmptySecretWarnings
+    {
+        get
+        {
+            lock (EmptySecretGate)
+            {
+                return [.. EmptySecretWarnings];
+            }
+        }
+    }
+
+    public static string ReadSecret(IReadOnlyList<string> envNames, IReadOnlyList<string> fileEnvNames, bool allowEmpty = false)
     {
         ArgumentNullException.ThrowIfNull(envNames);
         ArgumentNullException.ThrowIfNull(fileEnvNames);
@@ -219,7 +236,17 @@ public sealed record ServerConfig(
             var content = File.ReadAllText(path).Trim();
             if (content.Length == 0)
             {
-                throw new InvalidOperationException($"{fileEnvName} points to '{path}', which is empty.");
+                if (!allowEmpty)
+                {
+                    throw new InvalidOperationException($"{fileEnvName} points to '{path}', which is empty.");
+                }
+
+                lock (EmptySecretGate)
+                {
+                    EmptySecretWarnings.Add($"{fileEnvName} points to '{path}', which is empty; the optional secret is treated as unset.");
+                }
+
+                continue;
             }
 
             fromFile ??= content;

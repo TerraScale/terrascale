@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { isNewerBookmark, parseBookmark, type ParsedBookmark } from '../src/bookmark.js';
 import { createClient } from '../src/client.js';
-import { buildUrl, pathOf } from '../src/http.js';
+import { buildUrl, keyPath, pathOf } from '../src/http.js';
 
 interface Captured {
   readonly url: string;
@@ -162,5 +162,19 @@ describe('transport', () => {
     expect(typeof pathOf('..')).toBe('object');
     expect(typeof pathOf('ok', '')).toBe('object');
     expect(buildUrl('http://x///', '/p', { a: '1 2', b: undefined, c: "it's" })).toBe("http://x/p?a=1+2&c=it%27s");
+  });
+
+  test('path helpers reject lone UTF-16 surrogates instead of throwing', () => {
+    for (const segment of ['\ud800', '\udfff', 'a\ud800', 'a\ud83db', '\udc00a', 'ab\udbff', '\ud83d\ud83d']) {
+      const path = pathOf('ok', segment);
+      expect(typeof path).toBe('object');
+      expect(typeof path === 'object' ? path.invalid.code : null).toBe('validation_error');
+      expect(typeof path === 'object' ? path.invalid.message : '').toBe(`Invalid path segment ${JSON.stringify(segment)}: lone UTF-16 surrogates are not allowed.`);
+      const key = keyPath(`folder/${segment}`);
+      expect(typeof key === 'object' ? key.invalid.code : null).toBe('validation_error');
+      expect(typeof key === 'object' ? key.invalid.message : '').toBe(`Invalid object key ${JSON.stringify(`folder/${segment}`)}: lone UTF-16 surrogates are not allowed.`);
+    }
+    expect(pathOf('a\ud83d\ude00b', '\ud83d\ude00', '\ud800\udc00', '\udbff\udfff')).toBe('/a%F0%9F%98%80b/%F0%9F%98%80/%F0%90%80%80/%F4%8F%BF%BF');
+    expect(keyPath('\ud83d\ude00/\udbff\udfff')).toBe('%F0%9F%98%80/%F4%8F%BF%BF');
   });
 });

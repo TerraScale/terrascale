@@ -27,7 +27,7 @@ public sealed partial class SystemStore(
     private const string UsersCol = "users";
     private const string SessionsCol = "sessions";
     private const string ProjectsCol = "projects";
-    private const string ApiKeysCol = "api_keys";
+    public const string ApiKeysCol = "api_keys";
     private const string DatabasesCol = "databases";
     private const string EmailVerifiedField = "email_verified";
 
@@ -46,8 +46,10 @@ public sealed partial class SystemStore(
                 new FieldDefinition("name", FieldType.Text, Required: true),
                 new FieldDefinition("password_hash", FieldType.Text, Required: true),
                 new FieldDefinition(EmailVerifiedField, FieldType.Bool),
+                new FieldDefinition(FailedLoginAttemptsField, FieldType.Whole),
+                new FieldDefinition(LoginLockedUntilField, FieldType.DateTime),
             ]), cancellationToken);
-        await EnsureUserEmailVerifiedFieldAsync(cancellationToken);
+        await EnsureUserAccountFieldsAsync(cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             SessionsCol,
@@ -291,31 +293,42 @@ public sealed partial class SystemStore(
         return await AuthenticateSessionTokenAsync(token, cancellationToken);
     }
 
-    private async ValueTask EnsureUserEmailVerifiedFieldAsync(CancellationToken cancellationToken)
+    private async ValueTask EnsureUserAccountFieldsAsync(CancellationToken cancellationToken)
     {
         var existing = await engine.GetCollectionAsync(SystemDb, UsersCol, cancellationToken);
-        var hasField = existing switch
+        var present = existing switch
         {
-            CollectionDefinition definition => definition.Fields.Any(static field => field.Name == EmailVerifiedField),
+            CollectionDefinition definition => definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal),
             CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
             StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
         };
-        if (hasField)
-        {
-            return;
-        }
 
-        var added = await engine.AddFieldAsync(SystemDb, UsersCol, new FieldDefinition(EmailVerifiedField, FieldType.Bool), cancellationToken);
-        _ = added switch
+        foreach (var field in AccountFields())
         {
-            CollectionDefinition => 0,
-            CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
-            EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
-            UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
-            ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
-            StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
-        };
+            if (present.Contains(field.Name))
+            {
+                continue;
+            }
+
+            var added = await engine.AddFieldAsync(SystemDb, UsersCol, field, cancellationToken);
+            _ = added switch
+            {
+                CollectionDefinition => 0,
+                CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
+                UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
+                ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
+                StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+            };
+        }
     }
+
+    private static FieldDefinition[] AccountFields() =>
+    [
+        new(EmailVerifiedField, FieldType.Bool),
+        new(FailedLoginAttemptsField, FieldType.Whole),
+        new(LoginLockedUntilField, FieldType.DateTime),
+    ];
 
     private async ValueTask EnsureIntegrityAsync(CancellationToken cancellationToken)
     {
@@ -366,12 +379,17 @@ public sealed partial class SystemStore(
 
     private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
     {
+        if (LoginLockRetryAt(userDoc) is { } retryAt)
+        {
+            return new AccountLocked(retryAt);
+        }
+
         var hash = GetOptionalString(userDoc, "password_hash") ?? string.Empty;
         var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
         return verified switch
         {
-            bool matched when matched => ToUserInfo(userDoc),
-            bool => new SystemValidation("Invalid email or password."),
+            bool matched when matched => await ClearLoginFailuresAsync(userDoc, cancellationToken),
+            bool => await RegisterLoginFailureAsync(userDoc, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }

@@ -70,7 +70,7 @@ pub(crate) fn joined(values: &[String]) -> Option<String> {
     }
 }
 
-fn filter_json(filter: Option<&FilterNode>) -> SdkResult<Option<String>> {
+pub(crate) fn filter_json(filter: Option<&FilterNode>) -> SdkResult<Option<String>> {
     match filter {
         None => Ok(None),
         Some(node) => serde_json::to_string(node)
@@ -126,6 +126,10 @@ impl<T> Collection<T> {
 
     pub fn project_id(&self) -> Option<&str> {
         self.ctx.project_id.as_deref()
+    }
+
+    pub(crate) fn transport(&self) -> &Transport {
+        &self.ctx.transport
     }
 
     pub fn typed<U>(&self) -> Collection<U> {

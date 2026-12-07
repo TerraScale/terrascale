@@ -9,7 +9,7 @@ use crate::files::Files;
 use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page, PageEnvelope};
 use crate::models_account::{
     AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse,
-    ProjectInfo, ProjectMemberRoleResponse, ProjectMembersResponse,
+    ProjectInfo, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
 };
 use crate::pagination::PageOptions;
 use crate::path::path_of;
@@ -29,6 +29,12 @@ pub struct ListAuditLogsOptions {
     pub limit: Option<u32>,
     pub cursor: Option<String>,
     pub action: Option<String>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RemoveMemberOptions {
+    pub revoke_created: bool,
     pub request: RequestOptions,
 }
 
@@ -153,8 +159,11 @@ impl Projects {
         self.transport.json(call).await
     }
 
-    pub async fn remove_member(&self, project_id: &str, user_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.transport.json(Call::delete(path_of(&["projects", project_id, "members", user_id])?, options)).await
+    pub async fn remove_member(&self, project_id: &str, user_id: &str, options: Option<&RemoveMemberOptions>) -> SdkResult<RemovedProjectMemberResponse> {
+        let revoke_created = options.map(|o| o.revoke_created) == Some(true);
+        let call = Call::delete(path_of(&["projects", project_id, "members", user_id])?, options.map(|o| &o.request))
+            .query("revokeCreated", revoke_created.then(|| String::from("true")));
+        self.transport.json(call).await
     }
 
     pub async fn revoke_invite(&self, project_id: &str, invite_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {

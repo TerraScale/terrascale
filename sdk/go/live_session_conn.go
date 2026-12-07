@@ -341,10 +341,11 @@ func liveApplyWire(store *LiveStore, raw json.RawMessage, w *deltaWire, at *Live
 	if w == nil {
 		var ok bool
 		if w, ok = decodeDeltaWire(raw); !ok {
-			return store.resync(), ""
+			store.Invalidate()
+			return LiveDeltaResync, ""
 		}
 	}
-	return store.apply(w, at), string(w.D)
+	return store.applyWire(w, at), string(w.D)
 }
 
 func liveContains(list []string, s string) bool {

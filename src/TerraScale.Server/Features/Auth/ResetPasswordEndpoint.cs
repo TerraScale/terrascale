@@ -1,10 +1,10 @@
 using TerraScale.Endpoints;
-using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore systemStore, MfaStore mfaStore) : Endpoint<ResetPasswordRequest, IResult>
+public sealed class ResetPasswordEndpoint(AuthStore authStore, AccountTakeoverRecovery recovery)
+    : Endpoint<ResetPasswordRequest, IResult>
 {
     public override void Configure()
     {
@@ -12,7 +12,7 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore syste
         AllowAnonymous();
         Tags("Auth");
         Summary("Reset password");
-        Description("Consumes the single-use token from a password reset email, sets a new password, marks the email address as verified, and signs out every session and OAuth refresh token of the account. Rate limited.");
+        Description("Consumes the single-use token from a password reset email, sets a new password, marks the email address as verified, clears the account's failed-sign-in lockout and signs out every session and OAuth refresh token of the account. When this is the first time the address is verified, the API keys, OAuth clients and webhooks created while it was unverified are revoked as well. Rate limited.");
         Produces<PasswordResetResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
@@ -26,7 +26,7 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore syste
         var outcome = await authStore.ResetPasswordAsync(request.Token, request.NewPassword, cancellationToken);
         return outcome switch
         {
-            PasswordResetConsumed reset => await RevokeSessionsAsync(reset.UserId, cancellationToken),
+            PasswordResetConsumed reset => await RecoverAsync(reset, cancellationToken),
             MailTokenInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_token", invalid.Reason),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             AuthBusy busy => AuthHttp.Busy(HttpContext, busy.RetryAfter),
@@ -34,24 +34,14 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore syste
         };
     }
 
-    private async ValueTask<IResult> RevokeSessionsAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> RecoverAsync(PasswordResetConsumed reset, CancellationToken cancellationToken)
     {
-        var sessions = await systemStore.RevokeAllSessionsAsync(userId, keepToken: null, cancellationToken);
-        if (sessions is SystemStorageError sessionFailure)
+        var recovered = reset.FirstVerification
+            ? await recovery.RecoverAsync(HttpContext, reset.UserId, keepToken: null, cancellationToken)
+            : await recovery.RevokeSessionsAsync(reset.UserId, keepToken: null, cancellationToken);
+        if (recovered is SystemStorageError failure)
         {
-            return AccountAccess.StorageFailure(sessionFailure);
-        }
-
-        var refresh = await authStore.RevokeUserRefreshTokensAsync(userId, cancellationToken);
-        if (refresh is SystemStorageError refreshFailure)
-        {
-            return AccountAccess.StorageFailure(refreshFailure);
-        }
-
-        var challenges = await mfaStore.RevokeChallengesForUserAsync(userId, cancellationToken);
-        if (challenges is SystemStorageError challengeFailure)
-        {
-            return AccountAccess.StorageFailure(challengeFailure);
+            return AccountAccess.StorageFailure(failure);
         }
 
         if (AuthHttp.SessionCookie(HttpContext) is not null)
@@ -59,6 +49,8 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, SystemStore syste
             AuthHttp.DeleteSessionCookie(HttpContext);
         }
 
-        return Results.Json(new PasswordResetResponse(true, sessions is int revoked ? revoked : 0), ServerJson.Options);
+        return Results.Json(
+            new PasswordResetResponse(true, recovered is AccountRecovered done ? done.RevokedSessions : 0),
+            ServerJson.Options);
     }
 }

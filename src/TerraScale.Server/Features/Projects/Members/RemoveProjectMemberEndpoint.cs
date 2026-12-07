@@ -11,13 +11,15 @@ public sealed class RemoveProjectMemberEndpoint(
     AuditStore audit,
     MemberCredentialOffboarding offboarding) : EndpointWithoutRequest<IResult>
 {
+    private static readonly MemberCredentials NoCredentials = new([], [], [], []);
+
     public override void Configure()
     {
         Delete("/projects/{projectId}/members/{userId}");
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Remove project member");
-        Description("Removes a member from the project. The owner or an admin can remove members, only the owner can remove admins, and any member can remove themselves to leave the project. The owner cannot be removed. The response counts the API keys, webhooks and OAuth clients the member created; pass ?revokeCreated=true to also revoke those API keys and disable those webhooks.");
+        Description("Removes a member from the project. The owner or an admin can remove members, only the owner can remove admins, and any member can remove themselves to leave the project. The owner cannot be removed. The response counts the API keys, webhooks and OAuth clients the member created; pass ?revokeCreated=true to also revoke those API keys, disable those webhooks and delete those OAuth clients together with their grants. Pending invites the member created are always revoked. The membership and the credential removals commit together; repeating the call with ?revokeCreated=true finishes an interrupted removal and returns 404 only once nothing is left to revoke.");
         Produces<RemovedProjectMemberResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -60,74 +62,104 @@ public sealed class RemoveProjectMemberEndpoint(
             ProjectMembership member when !leaving && member.Role == ProjectRole.Admin && granted.Role != ProjectRole.Owner =>
                 ProjectTeamHttp.InsufficientRole("Only the project owner can remove admins."),
             ProjectMembership member => await OffboardAsync(member, leaving, revokeCreated, cancellationToken),
-            ProjectNonMember => ProjectTeamHttp.MemberNotFound(userId),
+            ProjectNonMember => revokeCreated ? await ResumeAsync(granted, userId, cancellationToken) : ProjectTeamHttp.MemberNotFound(userId),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
     private async ValueTask<IResult> OffboardAsync(ProjectMembership member, bool leaving, bool revokeCreated, CancellationToken cancellationToken)
     {
-        var removed = await team.RemoveAsync(member, cancellationToken);
-        return removed switch
-        {
-            bool => await FinalizeCredentialsAsync(member, leaving, revokeCreated, cancellationToken),
-            SystemNotFound => ProjectTeamHttp.MemberNotFound(member.UserId),
-            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
-        };
-    }
-
-    private async ValueTask<IResult> FinalizeCredentialsAsync(
-        ProjectMembership member,
-        bool leaving,
-        bool revokeCreated,
-        CancellationToken cancellationToken)
-    {
         var found = await offboarding.FindAsync(member.ProjectId, member.UserId, cancellationToken);
-        return found switch
+        if (found is SystemStorageError findFailure)
         {
-            MemberCredentials credentials => await MaybeRevokeAsync(member, leaving, revokeCreated, credentials, cancellationToken),
+            return RequestAuth.StorageErrorResult(findFailure.Message);
+        }
+
+        var credentials = found is MemberCredentials located ? located : NoCredentials;
+        var committed = await offboarding.CommitAsync(HttpContext, member, credentials, revokeCreated, cancellationToken);
+        return committed switch
+        {
+            MemberOffboardingApplied applied => await CompleteAsync(member.ProjectId, member.UserId, ProjectRoles.Name(member.Role), leaving, credentials.Counts, applied, resumed: false),
+            OffboardingDeferred => await SequentialAsync(member, leaving, revokeCreated, credentials, cancellationToken),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
-    private async ValueTask<IResult> MaybeRevokeAsync(
+    private async ValueTask<IResult> SequentialAsync(
         ProjectMembership member,
         bool leaving,
         bool revokeCreated,
         MemberCredentials credentials,
         CancellationToken cancellationToken)
     {
-        if (!revokeCreated)
+        var removed = await team.RemoveAsync(member, cancellationToken);
+        if (removed is SystemStorageError removeFailure)
         {
-            return await CompleteAsync(member, leaving, credentials.Counts, new MemberRevokedCredentials(0, 0));
+            return RequestAuth.StorageErrorResult(removeFailure.Message);
         }
 
-        var revoked = await offboarding.RevokeAsync(HttpContext, member.ProjectId, member.UserId, credentials, cancellationToken);
+        var revoked = await offboarding.RevokeAsync(HttpContext, member.ProjectId, member.UserId, credentials, revokeCreated, cancellationToken);
         return revoked switch
         {
-            MemberRevokedCredentials counts => await CompleteAsync(member, leaving, credentials.Counts, counts),
+            MemberOffboardingApplied applied => await CompleteAsync(
+                member.ProjectId,
+                member.UserId,
+                ProjectRoles.Name(member.Role),
+                leaving,
+                credentials.Counts,
+                applied,
+                resumed: removed is SystemNotFound),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> ResumeAsync(ProjectRoleGranted granted, string userId, CancellationToken cancellationToken)
+    {
+        var found = await offboarding.FindAsync(granted.Project.Id, userId, cancellationToken);
+        if (found is SystemStorageError findFailure)
+        {
+            return RequestAuth.StorageErrorResult(findFailure.Message);
+        }
+
+        var credentials = found is MemberCredentials remaining ? remaining : NoCredentials;
+        if (credentials.IsEmpty)
+        {
+            return ProjectTeamHttp.MemberNotFound(userId);
+        }
+
+        var revoked = await offboarding.RevokeAsync(HttpContext, granted.Project.Id, userId, credentials, revokeCreated: true, cancellationToken);
+        return revoked switch
+        {
+            MemberOffboardingApplied applied => await CompleteAsync(granted.Project.Id, userId, null, leaving: false, credentials.Counts, applied, resumed: true),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
 
     private async ValueTask<IResult> CompleteAsync(
-        ProjectMembership member,
+        string projectId,
+        string userId,
+        string? role,
         bool leaving,
         MemberCreatedCredentials created,
-        MemberRevokedCredentials revoked)
+        MemberOffboardingApplied applied,
+        bool resumed)
     {
+        var revoked = applied.Revoked;
         await audit.RecordAsync(
             HttpContext,
-            member.ProjectId,
+            projectId,
             AuditActions.MemberRemoved,
             AuditTargets.Member,
-            member.UserId,
+            userId,
             AuditStore.Details(
-                ("role", ProjectRoles.Name(member.Role)),
+                ("role", role),
                 ("left", leaving ? "true" : null),
+                ("resumed", resumed ? "true" : null),
                 ("revoked_api_keys", revoked.ApiKeys > 0 ? Count(revoked.ApiKeys) : null),
-                ("disabled_webhooks", revoked.Webhooks > 0 ? Count(revoked.Webhooks) : null)));
-        return ProjectTeamHttp.Json(new RemovedProjectMemberResponse(true, member.UserId, created, revoked));
+                ("disabled_webhooks", revoked.Webhooks > 0 ? Count(revoked.Webhooks) : null),
+                ("deleted_oauth_clients", revoked.OAuthClients > 0 ? Count(revoked.OAuthClients) : null),
+                ("revoked_invites", applied.RevokedInvites > 0 ? Count(applied.RevokedInvites) : null)));
+        return ProjectTeamHttp.Json(new RemovedProjectMemberResponse(true, userId, created, revoked));
     }
 
     private static bool? ParseRevokeCreated(string raw) => raw switch

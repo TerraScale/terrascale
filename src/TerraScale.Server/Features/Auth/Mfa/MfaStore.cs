@@ -49,6 +49,8 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
                     new FieldDefinition("recovery_hashes_json", FieldType.Text, Required: true),
                     new FieldDefinition("enabled_at", FieldType.DateTime),
                     new FieldDefinition("updated_at", FieldType.DateTime, Required: true),
+                    new FieldDefinition(FailedAttemptsField, FieldType.Whole),
+                    new FieldDefinition(LockedUntilField, FieldType.DateTime),
                 ]),
             new(
                 ChallengesCol,
@@ -79,7 +81,47 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             }
         }
 
+        foreach (var field in LockoutFields())
+        {
+            if (await EnsureFieldAsync(UserMfaCol, field, cancellationToken) is { } fieldFailure)
+            {
+                return new AuthInitializeFailed(nameof(MfaStore), fieldFailure);
+            }
+        }
+
         return new AuthReady(nameof(MfaStore));
+    }
+
+    private static FieldDefinition[] LockoutFields() =>
+    [
+        new(FailedAttemptsField, FieldType.Whole),
+        new(LockedUntilField, FieldType.DateTime),
+    ];
+
+    private async ValueTask<string?> EnsureFieldAsync(string collection, FieldDefinition field, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemDb, collection, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Any(candidate => candidate.Name == field.Name),
+            CollectionNotFound => false,
+            StorageFailure => false,
+        };
+        if (present)
+        {
+            return null;
+        }
+
+        var added = await engine.AddFieldAsync(SystemDb, collection, field, cancellationToken);
+        return added switch
+        {
+            CollectionDefinition => null,
+            CollectionNotFound nf => $"Collection '{nf.Name}' is missing.",
+            EngineValidationFailure v => $"Field '{collection}.{field.Name}' is invalid: {v.Message}",
+            UniqueConstraintFailure u => $"Field '{collection}.{field.Name}' is invalid: {u.Detail}",
+            ForeignKeyFailure fk => $"Field '{collection}.{field.Name}' is invalid: {fk.Detail}",
+            StorageFailure s => $"Field '{collection}.{field.Name}' storage failed: {s.Detail}",
+        };
     }
 
     public async ValueTask<MfaEnabledOutcome> IsEnabledAsync(string userId, CancellationToken cancellationToken)
@@ -149,6 +191,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             writer.WriteBoolean("enabled", false);
             writer.WriteNumber("last_used_step", 0L);
             writer.WriteString("recovery_hashes_json", JsonSerializer.Serialize(hashes, ServerJson.Options));
+            writer.WriteNumber(FailedAttemptsField, 0L);
             writer.WriteString("updated_at", now);
         });
         var written = existing is { } doc

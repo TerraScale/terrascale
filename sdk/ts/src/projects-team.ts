@@ -72,6 +72,7 @@ export interface MemberCreatedCredentials {
 export interface MemberRevokedCredentials {
   readonly apiKeys: number;
   readonly webhooks: number;
+  readonly oauthClients: number;
 }
 
 export interface RemovedMemberResponse {

@@ -139,6 +139,7 @@ public sealed partial class WebhookStore
 
     public async ValueTask<WebhookDeliveryOutcome> RecordAttemptAsync(
         string deliveryId,
+        DateTimeOffset expectedUpdatedAt,
         WebhookAttemptUpdate update,
         CancellationToken cancellationToken)
     {
@@ -155,12 +156,18 @@ public sealed partial class WebhookStore
             ["lease_owner"] = null,
             ["lease_until"] = null,
         };
-        return await UpdateDeliveryAsync(deliveryId, values, cancellationToken);
+        return await UpdateDeliveryAsync(deliveryId, expectedUpdatedAt, values, cancellationToken);
     }
 
-    public ValueTask<WebhookDeliveryOutcome> ClaimDeliveryAsync(string deliveryId, string owner, DateTimeOffset leaseUntil, CancellationToken cancellationToken) =>
+    public ValueTask<WebhookDeliveryOutcome> ClaimDeliveryAsync(
+        string deliveryId,
+        string owner,
+        DateTimeOffset leaseUntil,
+        DateTimeOffset expectedUpdatedAt,
+        CancellationToken cancellationToken) =>
         UpdateDeliveryAsync(
             deliveryId,
+            expectedUpdatedAt,
             new Dictionary<string, object?>
             {
                 ["lease_owner"] = owner,
@@ -168,18 +175,24 @@ public sealed partial class WebhookStore
             },
             cancellationToken);
 
-    private async ValueTask<WebhookDeliveryOutcome> UpdateDeliveryAsync(string deliveryId, Dictionary<string, object?> values, CancellationToken cancellationToken)
+    private async ValueTask<WebhookDeliveryOutcome> UpdateDeliveryAsync(
+        string deliveryId,
+        DateTimeOffset expectedUpdatedAt,
+        Dictionary<string, object?> values,
+        CancellationToken cancellationToken)
     {
-        var updated = await engine.UpdateDocumentAsync(
+        var updated = await engine.UpdateDocumentConditionalAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
             deliveryId,
             SystemDocuments.BuildJson(values),
             partial: true,
+            FormatTimestamp(expectedUpdatedAt),
             cancellationToken: cancellationToken);
         return updated switch
         {
             StoredDocument document => ToDelivery(document),
+            PreconditionFailed => new WebhookLeaseLost(deliveryId),
             DocumentNotFound => new WebhookNotFound($"Delivery '{deliveryId}' not found."),
             CollectionNotFound => new WebhookNotFound($"Delivery '{deliveryId}' not found."),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
@@ -241,5 +254,6 @@ public sealed partial class WebhookStore
     {
         LeaseOwner = SystemDocuments.ReadString(document, "lease_owner"),
         LeaseUntil = SystemDocuments.ReadTimestamp(document, "lease_until"),
+        UpdatedAt = document.UpdatedAt,
     };
 }

@@ -384,6 +384,18 @@ public sealed partial class SystemStore
         _ = RecordKeyUsageAsync(keyId, now);
     }
 
+    public void ForgetApiKeyUsage(IReadOnlyList<ApiKeyInfo> keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        lock (_keyUsageGate)
+        {
+            foreach (var key in keys)
+            {
+                _keyUsage.Remove(key.Id);
+            }
+        }
+    }
+
     private void ForgetKeyUsage(string keyId)
     {
         lock (_keyUsageGate)

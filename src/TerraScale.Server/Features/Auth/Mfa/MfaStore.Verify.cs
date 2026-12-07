@@ -19,6 +19,7 @@ public sealed partial class MfaStore
         return found switch
         {
             StoredDocument doc when !GetBool(doc, "enabled") => new MfaNotEnabled(userId),
+            StoredDocument doc when LockRetryAt(doc) is { } retryAt => new MfaLocked(userId, retryAt),
             StoredDocument doc when TotpCodec.IsTotpShape(trimmed) => await VerifyTotpAsync(doc, userId, trimmed, cancellationToken),
             StoredDocument doc => await VerifyRecoveryAsync(doc, userId, trimmed, cancellationToken),
             NoMatch => new MfaNotEnabled(userId),
@@ -52,12 +53,13 @@ public sealed partial class MfaStore
         var now = timeProvider.GetUtcNow();
         if (TotpCodec.MatchStep(secret, code, TotpCodec.TimeStep(now), GetLong(doc, "last_used_step")) is not { } step)
         {
-            return new MfaCodeRejected("The authenticator code is invalid, expired or already used.");
+            return await RegisterFailureAsync(userId, doc, cancellationToken);
         }
 
         var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
         {
             writer.WriteNumber("last_used_step", step);
+            WriteClearedLockout(writer);
             writer.WriteString("updated_at", FormatTimestamp(now));
         }), cancellationToken);
         return updated switch
@@ -72,7 +74,7 @@ public sealed partial class MfaStore
     {
         if (TotpCodec.NormalizeRecoveryCode(code) is not { } normalized)
         {
-            return new MfaCodeRejected("The code is not a valid authenticator or recovery code.");
+            return await RegisterFailureAsync(userId, doc, cancellationToken);
         }
 
         var hash = HashRecoveryCode(normalized);
@@ -80,13 +82,14 @@ public sealed partial class MfaStore
         var index = hashes.FindIndex(candidate => CryptoEquals(candidate, hash));
         if (index < 0)
         {
-            return new MfaCodeRejected("The recovery code is invalid or already used.");
+            return await RegisterFailureAsync(userId, doc, cancellationToken);
         }
 
         hashes.RemoveAt(index);
         var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
         {
             writer.WriteString("recovery_hashes_json", JsonSerializer.Serialize(hashes, ServerJson.Options));
+            WriteClearedLockout(writer);
             writer.WriteString("updated_at", FormatTimestamp(timeProvider.GetUtcNow()));
         }), cancellationToken);
         return updated switch

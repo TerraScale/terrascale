@@ -518,6 +518,7 @@ func fastAggregates(p *fastJSON, agg *deltaAggregates, store *LiveStore) bool {
 	var prevBuf []byte
 	var prevSpans [][2]int
 	if store != nil {
+		store.mu.Lock()
 		prev = store.aggregates
 		if store.aggRaw {
 			prevBuf, prevSpans = store.aggBuf, store.aggSpans
@@ -564,6 +565,9 @@ func fastAggregates(p *fastJSON, agg *deltaAggregates, store *LiveStore) bool {
 		spans = append(spans, [2]int{start, p.i})
 		return true
 	})
+	if store != nil {
+		store.mu.Unlock()
+	}
 	if !ok {
 		return false
 	}
@@ -579,7 +583,7 @@ func jsonDelimiter(c byte) bool {
 	return false
 }
 
-func (s *LiveStore) applyAggregates(agg *deltaAggregates) {
+func (s *LiveStore) applyAggregatesLocked(agg *deltaAggregates) {
 	if !agg.fast {
 		s.aggRaw = false
 		if next, changed := shareAggregates(s.aggregates, agg.v); changed {

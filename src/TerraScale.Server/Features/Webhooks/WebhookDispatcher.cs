@@ -31,6 +31,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     public static readonly TimeSpan TakeoverGrace = TimeSpan.FromMinutes(2);
 
+    public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
+
     public static readonly TimeSpan BreakerBaseCooldown = TimeSpan.FromSeconds(30);
 
     public static readonly TimeSpan BreakerMaxCooldown = TimeSpan.FromMinutes(10);
@@ -189,11 +191,18 @@ public sealed partial class WebhookDispatcher : BackgroundService
             pending = [.. _dispatches];
         }
 
+        if (pending.Length == 0)
+        {
+            return;
+        }
+
+        using var budget = new CancellationTokenSource(DrainTimeout, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
         try
         {
-            await Task.WhenAll(pending).WaitAsync(cancellationToken);
+            await Task.WhenAll(pending).WaitAsync(linked.Token);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
             LogStopTimedOut(_logger, PendingDispatchCount);
             await _deliveryCancellation.CancelAsync();

@@ -207,10 +207,15 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static ValueTask<SqliteWriteOutcome> WriteMetaAsync(SqliteConnection conn, string key, string value, CancellationToken cancellationToken) =>
+    private static ValueTask<SqliteWriteOutcome> WriteMetaAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        string key,
+        string value,
+        CancellationToken cancellationToken) =>
         SqliteAdapter.ExecuteAsync(
             conn,
-            transaction: null,
+            transaction,
             "INSERT INTO _ts_meta (key, value) VALUES (@key, @value) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
             [("@key", key), ("@value", value)],
             cancellationToken);

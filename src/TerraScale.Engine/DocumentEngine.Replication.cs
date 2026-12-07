@@ -275,6 +275,7 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var tombstoned = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken).ConfigureAwait(false);
         var tombstoneVerdict = tombstoned switch
         {
@@ -286,7 +287,6 @@ public sealed partial class DocumentEngine
             return rejected;
         }
 
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var local = await ReadLocalLastSeqAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return local switch
         {

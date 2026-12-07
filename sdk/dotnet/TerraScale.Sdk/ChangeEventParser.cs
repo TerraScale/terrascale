@@ -4,18 +4,46 @@ namespace TerraScale.Sdk;
 
 internal sealed class ChangeEventParser
 {
-    private const int SeqBit = 1 << 0;
-    private const int HlcBit = 1 << 1;
-    private const int OpIdBit = 1 << 2;
-    private const int OriginNodeBit = 1 << 3;
-    private const int EventTypeBit = 1 << 4;
-    private const int DatabaseBit = 1 << 5;
-    private const int CollectionBit = 1 << 6;
-    private const int DocumentIdBit = 1 << 7;
-    private const int DocumentBit = 1 << 8;
-    private const int TimestampBit = 1 << 9;
-    private const int ReasonBit = 1 << 10;
-    private const int LastEventIdBit = 1 << 11;
+    private readonly record struct UnknownField;
+
+    private readonly record struct SeqField;
+
+    private readonly record struct HlcField;
+
+    private readonly record struct OpIdField;
+
+    private readonly record struct OriginNodeField;
+
+    private readonly record struct EventTypeField;
+
+    private readonly record struct DatabaseField;
+
+    private readonly record struct CollectionField;
+
+    private readonly record struct DocumentIdField;
+
+    private readonly record struct DocumentField;
+
+    private readonly record struct TimestampField;
+
+    private readonly record struct ReasonField;
+
+    private readonly record struct LastEventIdField;
+
+    private readonly union WireField(
+        UnknownField,
+        SeqField,
+        HlcField,
+        OpIdField,
+        OriginNodeField,
+        EventTypeField,
+        DatabaseField,
+        CollectionField,
+        DocumentIdField,
+        DocumentField,
+        TimestampField,
+        ReasonField,
+        LastEventIdField);
 
     private RecentString _originNode;
     private RecentString _eventType;
@@ -69,27 +97,28 @@ internal sealed class ChangeEventParser
                 {
                     return false;
                 }
-                var bit = PropertyBit(reader.ValueSpan);
-                if (!reader.Read() || (seen & bit) != 0)
+                var field = PropertyField(reader.ValueSpan);
+                var flag = FieldFlag(field);
+                if (!reader.Read() || (seen & flag) != 0)
                 {
                     return false;
                 }
-                seen |= bit;
-                var ok = bit switch
+                seen |= flag;
+                var ok = field switch
                 {
-                    0 => Skip(ref reader),
-                    SeqBit => TryInt64(ref reader, out seq),
-                    HlcBit => TryInt64(ref reader, out hlc),
-                    OpIdBit => TryString(ref reader, out opId),
-                    OriginNodeBit => _originNode.TryRead(ref reader, out originNode),
-                    EventTypeBit => _eventType.TryRead(ref reader, out eventType),
-                    DatabaseBit => _database.TryRead(ref reader, out database),
-                    CollectionBit => _collection.TryRead(ref reader, out collection),
-                    DocumentIdBit => TryString(ref reader, out documentId),
-                    DocumentBit => TryDocument(ref reader, out document),
-                    TimestampBit => TryTimestamp(ref reader, out timestamp),
-                    ReasonBit => TryString(ref reader, out reason),
-                    _ => TryString(ref reader, out lastEventId),
+                    UnknownField => Skip(ref reader),
+                    SeqField => TryInt64(ref reader, out seq),
+                    HlcField => TryInt64(ref reader, out hlc),
+                    OpIdField => TryString(ref reader, out opId),
+                    OriginNodeField => _originNode.TryRead(ref reader, out originNode),
+                    EventTypeField => _eventType.TryRead(ref reader, out eventType),
+                    DatabaseField => _database.TryRead(ref reader, out database),
+                    CollectionField => _collection.TryRead(ref reader, out collection),
+                    DocumentIdField => TryString(ref reader, out documentId),
+                    DocumentField => TryDocument(ref reader, out document),
+                    TimestampField => TryTimestamp(ref reader, out timestamp),
+                    ReasonField => TryString(ref reader, out reason),
+                    LastEventIdField => TryString(ref reader, out lastEventId),
                 };
                 if (!ok)
                 {
@@ -110,21 +139,38 @@ internal sealed class ChangeEventParser
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-    private static int PropertyBit(ReadOnlySpan<byte> name) => name.Length switch
+    private static WireField PropertyField(ReadOnlySpan<byte> name) => name.Length switch
     {
-        3 when name.SequenceEqual("seq"u8) => SeqBit,
-        3 when name.SequenceEqual("hlc"u8) => HlcBit,
-        4 when name.SequenceEqual("opId"u8) => OpIdBit,
-        6 when name.SequenceEqual("reason"u8) => ReasonBit,
-        8 when name.SequenceEqual("database"u8) => DatabaseBit,
-        8 when name.SequenceEqual("document"u8) => DocumentBit,
-        9 when name.SequenceEqual("eventType"u8) => EventTypeBit,
-        9 when name.SequenceEqual("timestamp"u8) => TimestampBit,
-        10 when name.SequenceEqual("originNode"u8) => OriginNodeBit,
-        10 when name.SequenceEqual("collection"u8) => CollectionBit,
-        10 when name.SequenceEqual("documentId"u8) => DocumentIdBit,
-        11 when name.SequenceEqual("lastEventId"u8) => LastEventIdBit,
-        _ => 0,
+        3 when name.SequenceEqual("seq"u8) => new SeqField(),
+        3 when name.SequenceEqual("hlc"u8) => new HlcField(),
+        4 when name.SequenceEqual("opId"u8) => new OpIdField(),
+        6 when name.SequenceEqual("reason"u8) => new ReasonField(),
+        8 when name.SequenceEqual("database"u8) => new DatabaseField(),
+        8 when name.SequenceEqual("document"u8) => new DocumentField(),
+        9 when name.SequenceEqual("eventType"u8) => new EventTypeField(),
+        9 when name.SequenceEqual("timestamp"u8) => new TimestampField(),
+        10 when name.SequenceEqual("originNode"u8) => new OriginNodeField(),
+        10 when name.SequenceEqual("collection"u8) => new CollectionField(),
+        10 when name.SequenceEqual("documentId"u8) => new DocumentIdField(),
+        11 when name.SequenceEqual("lastEventId"u8) => new LastEventIdField(),
+        _ => new UnknownField(),
+    };
+
+    private static int FieldFlag(WireField field) => field switch
+    {
+        UnknownField => 0,
+        SeqField => 1 << 0,
+        HlcField => 1 << 1,
+        OpIdField => 1 << 2,
+        OriginNodeField => 1 << 3,
+        EventTypeField => 1 << 4,
+        DatabaseField => 1 << 5,
+        CollectionField => 1 << 6,
+        DocumentIdField => 1 << 7,
+        DocumentField => 1 << 8,
+        TimestampField => 1 << 9,
+        ReasonField => 1 << 10,
+        LastEventIdField => 1 << 11,
     };
 
     private static bool Skip(ref Utf8JsonReader reader)

@@ -13,6 +13,8 @@ public sealed partial class BillingStore : IServerInitializer
         return new StartupReady();
     }
     private const string LastEventCreatedField = "last_stripe_event_created";
+    private const string LastEventIdField = "last_stripe_event_id";
+    private const string LastEventTypeField = "last_stripe_event_type";
     private const string CompactedField = "compacted";
     private const string MaxMembersField = "max_members_per_project";
 
@@ -54,8 +56,12 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("current_period_end", FieldType.DateTime),
                 new FieldDefinition("cancel_at_period_end", FieldType.Bool, Required: true),
                 new FieldDefinition(LastEventCreatedField, FieldType.Whole),
+                new FieldDefinition(LastEventIdField, FieldType.Text),
+                new FieldDefinition(LastEventTypeField, FieldType.Text),
             ]), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventCreatedField, FieldType.Whole), cancellationToken);
+        await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventIdField, FieldType.Text), cancellationToken);
+        await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventTypeField, FieldType.Text), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             BillingEventsCol,

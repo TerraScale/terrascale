@@ -3,7 +3,8 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore, MfaStore mfaStore) : Endpoint<MfaDisableRequest, IResult>
+public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore, MfaStore mfaStore, TimeProvider timeProvider)
+    : Endpoint<MfaDisableRequest, IResult>
 {
     public override void Configure()
     {
@@ -11,10 +12,11 @@ public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Disable two-factor authentication");
-        Description("Disables two-factor authentication after verifying the account password (accounts without a password skip it) and a current TOTP or single-use recovery code. Pending sign-in challenges are revoked. Requires a user session. Rate limited.");
+        Description("Disables two-factor authentication after verifying the account password (accounts without a password skip it) and a current TOTP or single-use recovery code. Pending sign-in challenges are revoked. Too many invalid codes lock two-factor sign-in (429 mfa_locked). Requires a user session. Rate limited.");
         Produces<MfaDisabledResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
@@ -43,6 +45,7 @@ public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore
             MfaVerified => await DisableAsync(user, cancellationToken),
             MfaNotEnabled => await DisableAsync(user, cancellationToken),
             MfaCodeRejected rejected => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "invalid_mfa_code", rejected.Reason),
+            MfaLocked locked => AuthHttp.MfaLocked(HttpContext, locked.RetryAt - timeProvider.GetUtcNow()),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

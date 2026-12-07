@@ -177,6 +177,7 @@ public static class ServicesExtension
             services.AddServerInitializer<AuthStore>();
             services.AddServerInitializer<MfaStore>();
             services.AddSingleton<AccountExportBuilder>();
+            services.AddSingleton<AccountTakeoverRecovery>();
             services.AddSingleton<MemberCredentialOffboarding>();
             services.AddServerInitializer<OidcKeyService>();
             services.AddServerInitializer<PlatformBootstrap>();
@@ -257,6 +258,7 @@ public static class ServicesExtension
         public IServiceCollection AddTerraScaleSecurity()
         {
             services.AddSingleton<LocalRateLimiter>();
+            services.AddSingleton<ShutdownDrainMiddleware>();
             services.AddSingleton<CookieCsrfMiddleware>();
             services.AddSingleton<HttpHardeningMiddleware>();
             services.AddSingleton<OAuthConsentTokens>();
@@ -398,6 +400,7 @@ public static class ServicesExtension
             app.UseForwardedHeaders();
             app.UseTerraScaleRequestIdentity(() => Ulid.NewUlid(timeProvider.GetUtcNow()).ToString(), null);
             app.UseMiddleware<CrashBarrier>();
+            app.UseMiddleware<ShutdownDrainMiddleware>();
             app.UseMiddleware<TelemetryScopeMiddleware>();
             app.UseMiddleware<HttpHardeningMiddleware>();
             if (config.AllowedOrigins.Count > 0)

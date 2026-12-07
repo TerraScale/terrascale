@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class LogoutAllEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class LogoutAllEndpoint(RequestAuth auth, AccountTakeoverRecovery recovery) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -11,7 +11,7 @@ public sealed class LogoutAllEndpoint(RequestAuth auth, SystemStore systemStore)
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Log out everywhere");
-        Description("Revokes every session of the signed-in user and clears the session cookie. Requires a user session.");
+        Description("Revokes every session, OAuth refresh token and pending two-factor challenge of the signed-in user and clears the session cookie. Requires a user session.");
         Produces<SessionsRevokedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -22,10 +22,10 @@ public sealed class LogoutAllEndpoint(RequestAuth auth, SystemStore systemStore)
 
     private async ValueTask<IResult> RevokeAllAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
-        var revoked = await systemStore.RevokeAllSessionsAsync(user.UserId, keepToken: null, cancellationToken);
+        var revoked = await recovery.RevokeSessionsAsync(user.UserId, keepToken: null, cancellationToken);
         return revoked switch
         {
-            int count => SignedOut(count),
+            AccountRecovered recovered => SignedOut(recovered.RevokedSessions),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

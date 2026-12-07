@@ -13,6 +13,41 @@ public sealed partial class SystemStore
 
     private readonly union AccountProjectsOutcome(int, SystemConflict, SystemBusy, SystemStorageError);
 
+    public readonly union OwnedProjectIdsOutcome(string[], SystemStorageError);
+
+    public async ValueTask<OwnedProjectIdsOutcome> ListOwnedProjectIdsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var ids = new List<string>();
+        var filter = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId));
+        for (var page = 0; page < MaxAccountProjectPages; page++)
+        {
+            var found = await engine.QueryAsync(
+                SystemDb,
+                ProjectsCol,
+                new QueryRequest(Where: filter, Select: ["id"], Limit: AccountProjectPageSize, Offset: ids.Count, IncludeTotal: false),
+                cancellationToken);
+            switch (found)
+            {
+                case QueryResponse response:
+                    ids.AddRange(response.Items.Select(static doc => doc.Id));
+                    if (response.Items.Count < AccountProjectPageSize)
+                    {
+                        return ids.ToArray();
+                    }
+
+                    break;
+                case CollectionNotFound nf:
+                    return new SystemStorageError(nf.Name);
+                case EngineValidationFailure v:
+                    return new SystemStorageError(v.Message);
+                case StorageFailure s:
+                    return new SystemStorageError(s.Detail);
+            }
+        }
+
+        return ids.ToArray();
+    }
+
     public async ValueTask<PasswordChangeOutcome> ChangePasswordAsync(
         string userId,
         string? currentToken,
@@ -133,7 +168,12 @@ public sealed partial class SystemStore
             SystemDb,
             UsersCol,
             userId,
-            BuildJson(new Dictionary<string, object?> { ["password_hash"] = hash }),
+            BuildJson(new Dictionary<string, object?>
+            {
+                ["password_hash"] = hash,
+                [FailedLoginAttemptsField] = 0L,
+                [LoginLockedUntilField] = null,
+            }),
             partial: true,
             cancellationToken: cancellationToken);
         return updated switch

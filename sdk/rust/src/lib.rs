@@ -6,6 +6,7 @@ pub mod database;
 mod encode;
 pub mod enums;
 pub mod error;
+pub mod export;
 pub mod files;
 pub mod filter;
 pub mod handler;
@@ -39,6 +40,7 @@ pub use collection::{Collection, GetOptions, ListOptions, SearchOptions, UpdateO
 pub use database::Database;
 pub use enums::*;
 pub use error::{ErrorCategory, ErrorKind, SdkError, SdkResult, CONNECTION_FAILED, EVENT_TOO_LARGE};
+pub use export::{CollectionExportFormat, CollectionExportOptions, DownloadedExport, COLLECTION_EXPORT_MAX_LIMIT, NDJSON_MEDIA_TYPE};
 pub use filter::{FieldName, Filter, FilterNode};
 pub use handler::{HandlerFuture, HttpHandler, HttpRequest, HttpResponse, ResponseBody};
 pub use live::{LiveQuery, LiveQueryCache, LiveSession, LiveSessionOptions, LiveSnapshot, LiveStatus};

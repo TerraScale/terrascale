@@ -170,6 +170,8 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
   if (handle === null && cache === null) {
     throw missingDatabaseError('useMutation()');
   }
+  const handleRef = useRef(handle);
+  handleRef.current = handle;
   const optimistic = options?.optimistic !== false && cache !== null && sameDatabase(target, database);
   const mounted = useMounted();
   const [state, setState] = useState<MutationState>(IDLE_MUTATION);
@@ -210,13 +212,14 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
         if (optimistic && cache !== null) {
           return cache.mutate.insert<Record<string, unknown>>(name, data, insertOptions).written;
         }
-        if (handle === null) {
+        const current = handleRef.current;
+        if (current === null) {
           return noDatabase<StoredDocument<unknown>>();
         }
         const body = insertOptions?.id === undefined ? data : { ...data, id: insertOptions.id };
-        return direct(handle.insert(body, insertOptions));
+        return direct(current.insert(body, insertOptions));
       }),
-    [track, direct, optimistic, cache, name, handle],
+    [track, direct, optimistic, cache, name],
   );
   const update = useCallback(
     (id: string, patch: Record<string, unknown>, updateOptions?: UpdateDocumentOptions) =>
@@ -224,9 +227,10 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
         if (optimistic && cache !== null && updateOptions?.expectedUpdatedAt === undefined) {
           return cache.mutate.update<Record<string, unknown>>(name, id, patch, updateOptions).written;
         }
-        return handle === null ? noDatabase<StoredDocument<unknown>>() : direct(handle.update(id, patch, updateOptions));
+        const current = handleRef.current;
+        return current === null ? noDatabase<StoredDocument<unknown>>() : direct(current.update(id, patch, updateOptions));
       }),
-    [track, direct, optimistic, cache, name, handle],
+    [track, direct, optimistic, cache, name],
   );
   const remove = useCallback(
     (id: string, removeOptions?: WriteConditionOptions) =>
@@ -234,9 +238,10 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
         if (optimistic && cache !== null && removeOptions?.expectedUpdatedAt === undefined) {
           return cache.mutate.delete(name, id, removeOptions).written;
         }
-        return handle === null ? noDatabase<DeletedResponse>() : direct(handle.delete(id, removeOptions));
+        const current = handleRef.current;
+        return current === null ? noDatabase<DeletedResponse>() : direct(current.delete(id, removeOptions));
       }),
-    [track, direct, optimistic, cache, name, handle],
+    [track, direct, optimistic, cache, name],
   );
   const reset = useCallback(() => {
     setState((current) => (current.error === null ? current : { pendingCount: current.pendingCount, error: null }));
@@ -327,6 +332,7 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
   const cache = resolveLiveCache(context, options?.cache, options?.database);
   const name = hookTargetName(target);
   const handle = useMemo(() => handleFor(target, database), [target, database]);
+  const scope = handle === null ? null : `${handle.projectId}/${handle.database}/${name}`;
   const enabled = options?.enabled !== false;
   if (enabled && handle === null) {
     throw missingDatabaseError('useQuery()');
@@ -412,7 +418,7 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
   );
 
   useEffect(() => {
-    if (!enabled || handle === null) {
+    if (!enabled || scope === null) {
       return undefined;
     }
     const current = viewRef.current;
@@ -424,7 +430,7 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
       controllerRef.current = null;
       controller?.abort();
     };
-  }, [key, enabled, handle, execute]);
+  }, [key, enabled, scope, execute]);
 
   useEffect(() => {
     if (!enabled || cache === null) {

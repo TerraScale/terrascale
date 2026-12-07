@@ -28,6 +28,8 @@ public readonly record struct MfaNotEnabled(string UserId);
 
 public readonly record struct MfaCodeRejected(string Reason);
 
+public readonly record struct MfaLocked(string UserId, DateTimeOffset RetryAt);
+
 public readonly record struct MfaVerified(string UserId, bool UsedRecoveryCode, int RecoveryCodesRemaining);
 
 public readonly record struct IssuedMfaChallenge(string ChallengeToken, DateTimeOffset ExpiresAt);
@@ -46,13 +48,13 @@ public readonly union MfaSetupOutcome(MfaSetupResponse, MfaAlreadyEnabled, MfaCo
 
 public readonly union MfaConfirmOutcome(MfaConfirmResponse, MfaCodeRejected, MfaNotPending, MfaAlreadyEnabled, SystemStorageError);
 
-public readonly union MfaVerifyOutcome(MfaVerified, MfaCodeRejected, MfaNotEnabled, SystemStorageError);
+public readonly union MfaVerifyOutcome(MfaVerified, MfaCodeRejected, MfaNotEnabled, MfaLocked, SystemStorageError);
 
 public readonly union MfaDisableOutcome(MfaDisabledResponse, SystemStorageError);
 
 public readonly union MfaChallengeCreateOutcome(IssuedMfaChallenge, SystemStorageError);
 
-public readonly union MfaChallengeLookupOutcome(MfaChallengeGrant, MfaChallengeInvalid, SystemStorageError);
+public readonly union MfaChallengeLookupOutcome(MfaChallengeGrant, MfaChallengeInvalid, MfaLocked, SystemStorageError);
 
 public readonly union MfaChallengeConsumeOutcome(MfaChallengeConsumed, MfaChallengeInvalid, SystemStorageError);
 

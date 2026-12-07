@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
@@ -493,7 +494,7 @@ internal static class QueryJsonFastPath
         FilterOperator.IContains => "IContains"u8,
         FilterOperator.ArrayContains => "ArrayContains"u8,
         FilterOperator.Exists => "Exists"u8,
-        _ => [],
+        _ => throw new UnreachableException(),
     };
 }
 

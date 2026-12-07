@@ -7,9 +7,11 @@ public readonly record struct AuthBusy(TimeSpan RetryAfter);
 
 public readonly record struct AuthThrottled(TimeSpan RetryAfter);
 
+public readonly record struct AccountLocked(DateTimeOffset RetryAt);
+
 public readonly union AccountRegisterOutcome(AuthResponse, SystemConflict, SystemValidation, AuthBusy, SystemStorageError);
 
-public readonly union AccountLoginOutcome(UserInfo, SystemValidation, AuthThrottled, AuthBusy, SystemStorageError);
+public readonly union AccountLoginOutcome(UserInfo, SystemValidation, AuthThrottled, AuthBusy, AccountLocked, SystemStorageError);
 
 public readonly union SessionIssueOutcome(AuthResponse, SystemStorageError);
 

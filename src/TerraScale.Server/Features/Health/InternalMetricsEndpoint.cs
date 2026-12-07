@@ -39,6 +39,11 @@ public sealed class InternalMetricsEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Peer or console credentials are required.");
         }
 
+        if (services.GetService<ObjectStoreHealthProbe>() is { IsEnabled: true } objectStorage)
+        {
+            await objectStorage.CheckAsync(cancellationToken);
+        }
+
         var report = new SaturationReport(
             config.Region,
             config.Node,

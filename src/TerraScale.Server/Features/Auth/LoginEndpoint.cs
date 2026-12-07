@@ -4,7 +4,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class LoginEndpoint(SystemStore systemStore, MfaStore mfaStore, LocalRateLimiter limiter) : Endpoint<LoginRequest, IResult>
+public sealed class LoginEndpoint(
+    SystemStore systemStore,
+    MfaStore mfaStore,
+    LocalRateLimiter limiter,
+    TimeProvider timeProvider) : Endpoint<LoginRequest, IResult>
 {
     public override void Configure()
     {
@@ -12,7 +16,7 @@ public sealed class LoginEndpoint(SystemStore systemStore, MfaStore mfaStore, Lo
         AllowAnonymous();
         Tags("Auth");
         Summary("Log in");
-        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. When two-factor authentication is enabled no session is issued; the response is { mfaRequired: true, challengeToken } and sign-in finishes at POST /auth/mfa/challenge. Rate limited.");
+        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. When two-factor authentication is enabled no session is issued; the response is { mfaRequired: true, challengeToken } and sign-in finishes at POST /auth/mfa/challenge. After 10 consecutive wrong passwords the account locks for 15 minutes, doubling per further failure up to 24 hours (429 account_locked). Rate limited per email address as well.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
@@ -28,6 +32,7 @@ public sealed class LoginEndpoint(SystemStore systemStore, MfaStore mfaStore, Lo
             UserInfo user => await ContinueAsync(user, cancellationToken),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_credentials", v.Message),
             AuthThrottled throttled => AuthHttp.Throttled(HttpContext, throttled.RetryAfter),
+            AccountLocked locked => AuthHttp.AccountLocked(HttpContext, locked.RetryAt - timeProvider.GetUtcNow()),
             AuthBusy busy => AuthHttp.Busy(HttpContext, busy.RetryAfter),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };

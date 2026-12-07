@@ -1,6 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -27,6 +28,31 @@ public sealed partial class ProjectTeamStore
         {
             StoredDocument[] docs => (IReadOnlyList<ProjectInviteInfo>)[.. docs.Select(ToInvite)],
             SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<InviteListOutcome> ListPendingInvitesCreatedByAsync(string projectId, string? invitedBy, CancellationToken cancellationToken)
+    {
+        if (invitedBy is not { Length: > 0 } creator)
+        {
+            return (IReadOnlyList<ProjectInviteInfo>)[];
+        }
+
+        var res = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            InvitesCollection,
+            new QueryRequest(
+                Where: And(Eq("project_id", projectId), Eq("invited_by", creator), new FilterNode(FilterOperator.IsNull, "accepted_at")),
+                Sort: [new SortSpec("created_at", SortDirection.Desc), new SortSpec("id")],
+                Limit: MaxPendingInvites * 2,
+                IncludeTotal: false),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => (IReadOnlyList<ProjectInviteInfo>)[.. r.Items.Where(IsUsable).Select(ToInvite)],
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
@@ -164,7 +190,7 @@ public sealed partial class ProjectTeamStore
         {
             StoredDocument doc when SystemDocuments.ReadString(doc, "owner_id") == user.UserId =>
                 new SystemConflict("You already own this project."),
-            StoredDocument => await JoinAsync(user, invite, cancellationToken),
+            StoredDocument doc => await JoinAsync(user, invite, SystemDocuments.ReadRequiredString(doc, "owner_id"), cancellationToken),
             DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
             EngineValidationFailure => new SystemNotFound(InvalidInviteMessage),
             CollectionNotFound nf => Missing(nf),
@@ -172,8 +198,14 @@ public sealed partial class ProjectTeamStore
         };
     }
 
-    private async ValueTask<InviteAcceptOutcome> JoinAsync(AuthenticatedUser user, ProjectInviteInfo invite, CancellationToken cancellationToken)
+    private async ValueTask<InviteAcceptOutcome> JoinAsync(AuthenticatedUser user, ProjectInviteInfo invite, string ownerId, CancellationToken cancellationToken)
     {
+        await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
+        if (await CheckSeatAsync(ownerId, invite, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         var now = timeProvider.GetUtcNow();
         var member = SystemDocuments.BuildJson(new Dictionary<string, object?>
         {
@@ -201,6 +233,22 @@ public sealed partial class ProjectTeamStore
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome?> CheckSeatAsync(string ownerId, ProjectInviteInfo invite, CancellationToken cancellationToken)
+    {
+        var seats = await CountSeatsAsync(invite.ProjectId, invite.Email, cancellationToken);
+        var quota = seats switch
+        {
+            long used => await billingStore.CheckMemberQuotaAsync(ownerId, invite.ProjectId, used, cancellationToken),
+            SystemStorageError s => (QuotaCheckOutcome)new BillingStorageError(s.Message),
+        };
+        return quota switch
+        {
+            QuotaAvailable => null,
+            PlanLimitExceeded exceeded => exceeded,
+            BillingStorageError s => new SystemStorageError(s.Message),
         };
     }
 

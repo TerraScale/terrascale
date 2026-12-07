@@ -36,7 +36,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
 
   await step("email verification provisions terrascale/system", async () => {
     verifyToken = linkToken(await waitForMail(ctx.mailDir, PLATFORM_OWNER_EMAIL, "Verify", new Set<string>()), "/verify-email");
-    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }), 200, "verify platform owner")["verified"], true, "verified");
+    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token }), 200, "verify platform owner")["verified"], true, "verified");
     const listed = items(expectJson(await http.get("/projects", { token }), 200, "GET /projects verified"), "projects");
     const platform = obj(listed.find((p) => p["id"] === projectId), "platform project entry");
     equal([platform["name"], platform["isPlatform"]], ["terrascale", true], "platform project name and flag");

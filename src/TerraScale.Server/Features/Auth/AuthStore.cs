@@ -73,9 +73,9 @@ public sealed partial class AuthStore(
     private const string SessionsCol = "sessions";
     private const string ProjectsCol = "projects";
     private const string SigningKeysCol = "signing_keys";
-    private const string OAuthClientsCol = "oauth_clients";
-    private const string OAuthCodesCol = "oauth_codes";
-    private const string RefreshTokensCol = "oauth_refresh_tokens";
+    public const string OAuthClientsCol = "oauth_clients";
+    public const string OAuthCodesCol = "oauth_codes";
+    public const string RefreshTokensCol = "oauth_refresh_tokens";
     private const string SocialAccountsCol = "social_accounts";
     private const string SocialStatesCol = "social_states";
     private const string ConsumedConsentsCol = "oauth_consumed_consents";

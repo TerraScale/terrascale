@@ -614,7 +614,26 @@ function segmentProblem(segment: string): string | null {
   if (/[\u0000-\u001f\u007f]/.test(segment)) {
     return 'control characters are not allowed.';
   }
+  if (hasLoneSurrogate(segment)) {
+    return 'lone UTF-16 surrogates are not allowed.';
+  }
   return null;
+}
+
+function hasLoneSurrogate(segment: string): boolean {
+  const length = segment.length;
+  for (let index = 0; index < length; index++) {
+    const code = segment.charCodeAt(index);
+    if (code < 0xd800 || code > 0xdfff) {
+      continue;
+    }
+    const trail = code <= 0xdbff && index + 1 < length ? segment.charCodeAt(index + 1) : 0;
+    if (trail < 0xdc00 || trail > 0xdfff) {
+      return true;
+    }
+    index++;
+  }
+  return false;
 }
 
 function invalidPath(message: string): InvalidPath {

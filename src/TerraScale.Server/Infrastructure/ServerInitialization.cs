@@ -41,6 +41,11 @@ public sealed class TerraScaleStartupService(
             StartupLog.OptionalIntegrationDisabled(startupLogger, warning);
         }
 
+        foreach (var warning in ServerConfig.IgnoredEmptySecretWarnings)
+        {
+            StartupLog.OptionalSecretIgnored(startupLogger, warning);
+        }
+
         foreach (var initializer in initializers.OrderBy(static item => item.Order))
         {
             var outcome = await initializer.InitializeServerAsync(cancellationToken);

@@ -254,9 +254,9 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var lastCreated = OptionalLong(doc.Data, LastEventCreatedField);
-        if (stripeEvent.Created is { } created && lastCreated is { } last && created.ToUnixTimeSeconds() < last)
+        if (stripeEvent.Created is { } created && lastCreated is { } last && !FollowsLastEvent(doc, stripeEvent, created.ToUnixTimeSeconds(), last))
         {
-            return new NoTransition("Event is older than the last applied Stripe event.");
+            return new NoTransition("Event is older than, a duplicate of, or superseded by the last applied Stripe event.");
         }
 
         var currentStatus = RequiredString(doc.Data, "status");
@@ -386,6 +386,29 @@ public sealed partial class BillingStore
             }
         });
 
+    private static bool FollowsLastEvent(StoredDocument doc, VerifiedStripeEvent stripeEvent, long created, long last)
+    {
+        if (created != last)
+        {
+            return created > last;
+        }
+
+        if (string.Equals(OptionalString(doc.Data, LastEventIdField), stripeEvent.Id, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return !IsTerminalState(doc) || IsTerminalEvent(stripeEvent);
+    }
+
+    private static bool IsTerminalState(StoredDocument doc) =>
+        RequiredString(doc.Data, "status") == CanceledStatus
+        || OptionalString(doc.Data, LastEventTypeField) == SubscriptionDeletedEvent;
+
+    private static bool IsTerminalEvent(VerifiedStripeEvent stripeEvent) =>
+        stripeEvent.Type == SubscriptionDeletedEvent
+        || (stripeEvent.Type != PaymentFailedEvent && MapStripeStatus(stripeEvent.Status) == CanceledStatus);
+
     private static SubscriptionWrite Write(StoredDocument doc, VerifiedStripeEvent stripeEvent, Action<Utf8JsonWriter> writeFields)
     {
         var lastCreated = OptionalLong(doc.Data, LastEventCreatedField);
@@ -394,6 +417,8 @@ public sealed partial class BillingStore
             BuildObject(writer =>
             {
                 writeFields(writer);
+                writer.WriteString(LastEventIdField, stripeEvent.Id);
+                writer.WriteString(LastEventTypeField, stripeEvent.Type);
                 if (stripeEvent.Created is { } created)
                 {
                     writer.WriteNumber(LastEventCreatedField, Math.Max(created.ToUnixTimeSeconds(), lastCreated ?? 0));

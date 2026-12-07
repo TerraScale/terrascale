@@ -211,6 +211,31 @@ pub struct ProjectMemberRoleResponse {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct MemberCreatedCredentials {
+    pub api_keys: u32,
+    pub webhooks: u32,
+    pub oauth_clients: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MemberRevokedCredentials {
+    pub api_keys: u32,
+    pub webhooks: u32,
+    pub oauth_clients: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemovedProjectMemberResponse {
+    pub removed: bool,
+    pub user_id: String,
+    pub created_credentials: MemberCreatedCredentials,
+    pub revoked_credentials: MemberRevokedCredentials,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AuditLogEntry {
     pub id: String,
     pub project_id: String,

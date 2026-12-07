@@ -40,6 +40,7 @@ public static class TeamRoutes
         "webhook.secret_rotated",
         "webhook.updated",
         "webhook.disabled_on_member_removal",
+        "webhook.disabled_on_verification",
         "oauth_client.created",
         "oauth_client.updated",
         "oauth_client.secret_rotated",

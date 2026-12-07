@@ -80,14 +80,16 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const reg = expectJson(await http.post("/auth/register", { email, password: firstPassword, name: "Mail Runner" }), 201, "register mail account");
     const session = str(reg["token"], "mail register token");
     equal(field(reg, "user.emailVerified", "mail register"), false, "register emailVerified");
+    const preVerification = str(expectJson(await http.post("/auth/login", { email, password: firstPassword }), 200, "second session before verification")["token"], "pre-verification session token");
     const verifyMail = await waitForMail(ctx.mailDir, email, "Verify", seen);
     ok(verifyMail.html.includes("Verify email address"), `${verifyMail.subject}: html includes Verify email address CTA`);
     const verifyToken = linkToken(verifyMail, "/verify-email");
     const confirmPage = await http.get(`/verify-email?token=${verifyToken}`);
     expectStatus(confirmPage, 200, "GET /verify-email?token");
     ok(confirmPage.text.includes(`value="${verifyToken}"`), "verify page posts the token on confirm");
-    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }), 200, "POST /auth/verify-email")["verified"], true, "verified");
+    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: session }), 200, "POST /auth/verify-email")["verified"], true, "verified");
     equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }), 400, "verify token replay")["code"], "invalid_token", "replay code");
+    expectStatus(await http.get("/auth/me", { token: preVerification }), 401, "other pre-verification session revoked on first verification");
     equal(expectJson(await http.get("/auth/me", { token: session }), 200, "GET /auth/me verified")["emailVerified"], true, "me.emailVerified");
     equal(expectJson(await http.send("POST", "/auth/resend-verification", { token: session }), 200, "resend when verified")["alreadyVerified"], true, "alreadyVerified");
     const accepted = expectJson(await http.post("/auth/forgot-password", { email }), 202, "POST /auth/forgot-password");

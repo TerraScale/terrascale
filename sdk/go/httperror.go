@@ -119,7 +119,11 @@ func retryAfterSeconds(raw string, now time.Time) (int, bool) {
 	if delta <= 0 {
 		return 0, true
 	}
-	return int(math.Ceil(delta.Seconds())), true
+	seconds := int64(math.Ceil(delta.Seconds()))
+	if seconds > math.MaxInt32 {
+		seconds = math.MaxInt32
+	}
+	return int(seconds), true
 }
 
 func statusMessage(resp *http.Response) string {

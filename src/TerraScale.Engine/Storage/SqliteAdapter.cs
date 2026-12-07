@@ -325,9 +325,9 @@ internal static partial class SqliteAdapter
                 return drainFailure;
             }
 
+            DeleteSidecars(targetDbPath);
             File.Move(tempPath, targetDbPath, overwrite: true);
-            DeleteQuietly($"{targetDbPath}-wal");
-            DeleteQuietly($"{targetDbPath}-shm");
+            DeleteSidecars(targetDbPath);
             ClearPool(targetDbPath);
             return new SqliteRestoreCompleted(targetDbPath);
         }
@@ -397,6 +397,12 @@ internal static partial class SqliteAdapter
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    private static void DeleteSidecars(string dbPath)
+    {
+        DeleteQuietly($"{dbPath}-wal");
+        DeleteQuietly($"{dbPath}-shm");
     }
 
     private static SqliteCommand BuildCommand(

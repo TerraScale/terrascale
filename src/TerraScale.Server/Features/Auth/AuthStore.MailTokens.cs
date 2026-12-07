@@ -13,11 +13,11 @@ public readonly union MailTokenIssueOutcome(IssuedMailToken, SystemStorageError)
 
 public readonly record struct MailTokenInvalid(string Reason);
 
-public readonly record struct EmailVerificationConsumed(string UserId);
+public readonly record struct EmailVerificationConsumed(string UserId, bool FirstVerification);
 
 public readonly union EmailVerifyOutcome(EmailVerificationConsumed, MailTokenInvalid, SystemStorageError);
 
-public readonly record struct PasswordResetConsumed(string UserId);
+public readonly record struct PasswordResetConsumed(string UserId, bool FirstVerification);
 
 public readonly union PasswordResetOutcome(PasswordResetConsumed, MailTokenInvalid, SystemValidation, AuthBusy, SystemStorageError);
 
@@ -38,7 +38,7 @@ public sealed partial class AuthStore
 
     private readonly HashSet<string> _mailTokensInFlight = new(StringComparer.Ordinal);
 
-    private readonly record struct MailTokenCommitted;
+    private readonly record struct MailTokenCommitted(bool WasUnverified);
 
     private readonly union MailTokenCommitOutcome(MailTokenCommitted, MailTokenInvalid, SystemStorageError);
 
@@ -149,7 +149,7 @@ public sealed partial class AuthStore
 
     private static EmailVerifyOutcome FromVerifyCommit(string userId, MailTokenCommitOutcome committed) => committed switch
     {
-        MailTokenCommitted => new EmailVerificationConsumed(userId),
+        MailTokenCommitted done => new EmailVerificationConsumed(userId, done.WasUnverified),
         MailTokenInvalid invalid => invalid,
         SystemStorageError s => s,
     };
@@ -220,23 +220,25 @@ public sealed partial class AuthStore
             {
                 writer.WriteString("password_hash", hash);
                 writer.WriteBoolean("email_verified", true);
+                writer.WriteNumber(SystemStore.FailedLoginAttemptsField, 0L);
+                writer.WriteNull(SystemStore.LoginLockedUntilField);
             }),
             cancellationToken);
         return committed switch
         {
-            MailTokenCommitted => await RevokeRemainingResetTokensAsync(userId, cancellationToken),
+            MailTokenCommitted done => await RevokeRemainingResetTokensAsync(userId, done.WasUnverified, cancellationToken),
             MailTokenInvalid invalid => invalid,
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<PasswordResetOutcome> RevokeRemainingResetTokensAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<PasswordResetOutcome> RevokeRemainingResetTokensAsync(string userId, bool firstVerification, CancellationToken cancellationToken)
     {
         var revoked = await RevokeUnusedMailTokensAsync(PasswordResetTokensCol, userId, cancellationToken);
         return revoked switch
         {
-            int => new PasswordResetConsumed(userId),
-            SystemStorageError => new PasswordResetConsumed(userId),
+            int => new PasswordResetConsumed(userId, firstVerification),
+            SystemStorageError => new PasswordResetConsumed(userId, firstVerification),
         };
     }
 
@@ -248,6 +250,7 @@ public sealed partial class AuthStore
     {
         var userId = GetString(tokenDoc, "user_id");
         var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var wasUnverified = user is StoredDocument existing && !GetOptionalBool(existing, "email_verified");
         var mismatch = user switch
         {
             StoredDocument doc => string.Equals(GetString(doc, "email"), GetString(tokenDoc, "email"), StringComparison.OrdinalIgnoreCase)
@@ -275,7 +278,7 @@ public sealed partial class AuthStore
         var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
         return committed switch
         {
-            TransactionResponse => new MailTokenCommitted(),
+            TransactionResponse => new MailTokenCommitted(wasUnverified),
             DocumentNotFound => InvalidMailToken,
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),

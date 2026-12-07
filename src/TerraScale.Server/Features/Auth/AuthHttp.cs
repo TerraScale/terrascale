@@ -94,6 +94,24 @@ public static class AuthHttp
             $"Too many sign-in attempts for this account. Retry after {seconds} seconds.");
     }
 
+    public static IResult AccountLocked(HttpContext context, TimeSpan retryAfter)
+    {
+        var seconds = SetRetryAfter(context, retryAfter);
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status429TooManyRequests,
+            "account_locked",
+            $"Too many failed sign-in attempts for this account. Retry after {seconds} seconds.");
+    }
+
+    public static IResult MfaLocked(HttpContext context, TimeSpan retryAfter)
+    {
+        var seconds = SetRetryAfter(context, retryAfter);
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status429TooManyRequests,
+            "mfa_locked",
+            $"Too many invalid two-factor codes. Retry after {seconds} seconds.");
+    }
+
     public static IResult TooManyEmails(HttpContext context, TimeSpan retryAfter)
     {
         var seconds = SetRetryAfter(context, retryAfter);

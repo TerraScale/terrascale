@@ -109,6 +109,29 @@ type ProjectMemberRoleResponse struct {
 	Role      AssignableProjectRole `json:"role"`
 }
 
+type MemberCreatedCredentials struct {
+	ApiKeys      int `json:"apiKeys"`
+	Webhooks     int `json:"webhooks"`
+	OAuthClients int `json:"oauthClients"`
+}
+
+type MemberRevokedCredentials struct {
+	ApiKeys      int `json:"apiKeys"`
+	Webhooks     int `json:"webhooks"`
+	OAuthClients int `json:"oauthClients"`
+}
+
+type RemovedProjectMemberResponse struct {
+	Removed            bool                     `json:"removed"`
+	UserID             string                   `json:"userId"`
+	CreatedCredentials MemberCreatedCredentials `json:"createdCredentials"`
+	RevokedCredentials MemberRevokedCredentials `json:"revokedCredentials"`
+}
+
+type RemoveMemberOptions struct {
+	RevokeCreated bool
+}
+
 type AuditActorType string
 
 const (

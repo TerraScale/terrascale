@@ -21,6 +21,7 @@ public sealed partial class WebhookDispatcher
             WebhookDeliveryRecord original when WebhookDeliveryStatus.IsOpen(original.Status) =>
                 new WebhookInvalid($"Delivery '{deliveryId}' is still {original.Status}; wait for it to finish before redelivering."),
             WebhookDeliveryRecord original => await InsertRedeliveryAsync(hook, original, cancellationToken),
+            WebhookLeaseLost lost => ClaimedElsewhere(lost),
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -45,6 +46,7 @@ public sealed partial class WebhookDispatcher
         return inserted switch
         {
             WebhookDeliveryRecord created => created.ToInfo(),
+            WebhookLeaseLost lost => ClaimedElsewhere(lost),
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -58,6 +60,7 @@ public sealed partial class WebhookDispatcher
             var failure = outcome switch
             {
                 WebhookDeliveryRecord => null,
+                WebhookLeaseLost => null,
                 WebhookNotFound => null,
                 WebhookStorageFailure storage => storage.Message,
             };
@@ -97,11 +100,12 @@ public sealed partial class WebhookDispatcher
             return await AttemptAsync(delivery, cancellationToken);
         }
 
-        var claimed = await _store.ClaimDeliveryAsync(delivery.Id, self, now + LeaseDuration, cancellationToken);
+        var claimed = await _store.ClaimDeliveryAsync(delivery.Id, self, now + LeaseDuration, delivery.UpdatedAt, cancellationToken);
         return claimed switch
         {
             WebhookDeliveryRecord leased when string.Equals(leased.LeaseOwner, self, StringComparison.Ordinal) => await AttemptAsync(leased, cancellationToken),
             WebhookDeliveryRecord leased => leased,
+            WebhookLeaseLost lost => lost,
             WebhookNotFound missing => missing,
             WebhookStorageFailure failure => failure,
         };
@@ -178,6 +182,7 @@ public sealed partial class WebhookDispatcher
             var sent = created switch
             {
                 WebhookDeliveryRecord delivery => await SendAndRecordAsync(delivery, hook, cancellationToken),
+                WebhookLeaseLost lost => ClaimedElsewhere(lost),
                 WebhookNotFound missing => missing,
                 WebhookStorageFailure failure => failure,
             };
@@ -185,6 +190,7 @@ public sealed partial class WebhookDispatcher
             return sent switch
             {
                 WebhookDeliveryRecord delivery => delivery.ToInfo(),
+                WebhookLeaseLost lost => ClaimedElsewhere(lost),
                 WebhookNotFound missing => missing,
                 WebhookStorageFailure failure => failure,
             };
@@ -283,7 +289,7 @@ public sealed partial class WebhookDispatcher
         }
 
         LogAttempt(_logger, delivery.Id, delivery.EventType, attempt, update.Status, update.LastStatusCode ?? 0);
-        return _store.RecordAttemptAsync(delivery.Id, update, CancellationToken.None);
+        return _store.RecordAttemptAsync(delivery.Id, delivery.UpdatedAt, update, CancellationToken.None);
     }
 
     private WebhookAttemptUpdate Retry(
@@ -310,8 +316,12 @@ public sealed partial class WebhookDispatcher
     private ValueTask<WebhookDeliveryOutcome> AbandonAsync(WebhookDeliveryRecord delivery, string reason) =>
         _store.RecordAttemptAsync(
             delivery.Id,
+            delivery.UpdatedAt,
             new WebhookAttemptUpdate(WebhookDeliveryStatus.Failed, delivery.AttemptCount, null, Truncate(reason), 0, null, null),
             CancellationToken.None);
+
+    private static WebhookStorageFailure ClaimedElsewhere(WebhookLeaseLost lost) =>
+        new($"Delivery '{lost.DeliveryId}' was claimed by another dispatcher before this node could record it.");
 
     private async ValueTask<WebhookAttemptOutcome> SendAsync(
         string url,

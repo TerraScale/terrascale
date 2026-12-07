@@ -477,6 +477,7 @@ public sealed partial class WebhookEventBridge(
             queued += inserted switch
             {
                 WebhookDeliveryRecord => 1,
+                WebhookLeaseLost => 0,
                 WebhookNotFound => 0,
                 WebhookStorageFailure failure => LogQueueFailure(failure),
             };

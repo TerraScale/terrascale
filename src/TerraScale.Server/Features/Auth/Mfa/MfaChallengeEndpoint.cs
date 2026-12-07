@@ -3,7 +3,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaStore, LocalRateLimiter limiter) : Endpoint<MfaChallengeRequest, IResult>
+public sealed class MfaChallengeEndpoint(
+    SystemStore systemStore,
+    MfaStore mfaStore,
+    LocalRateLimiter limiter,
+    TimeProvider timeProvider) : Endpoint<MfaChallengeRequest, IResult>
 {
     private const int PerUserChallengeLimitPerMinute = 10;
 
@@ -13,7 +17,7 @@ public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaSt
         AllowAnonymous();
         Tags("Auth");
         Summary("Complete two-factor sign-in");
-        Description("Exchanges the challengeToken from POST /auth/login plus a current TOTP code or a single-use recovery code for a session token, also set as the ts_session cookie. Codes cannot be replayed. Rate limited.");
+        Description("Exchanges the challengeToken from POST /auth/login plus a current TOTP code or a single-use recovery code for a session token, also set as the ts_session cookie. Codes cannot be replayed. After 10 consecutive invalid codes the account's two-factor sign-in locks for 15 minutes, doubling per further failure up to 24 hours (429 mfa_locked). Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
@@ -27,6 +31,7 @@ public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaSt
         {
             MfaChallengeGrant grant => await VerifyAsync(grant, request.Code, cancellationToken),
             MfaChallengeInvalid invalid => InvalidChallenge(invalid.Reason),
+            MfaLocked locked => Locked(locked),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
@@ -44,9 +49,12 @@ public sealed class MfaChallengeEndpoint(SystemStore systemStore, MfaStore mfaSt
             MfaVerified => await ConsumeAsync(grant, cancellationToken),
             MfaCodeRejected rejected => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_mfa_code", rejected.Reason),
             MfaNotEnabled => InvalidChallenge("Two-factor authentication is no longer enabled. Sign in again."),
+            MfaLocked locked => Locked(locked),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
+
+    private IResult Locked(MfaLocked locked) => AuthHttp.MfaLocked(HttpContext, locked.RetryAt - timeProvider.GetUtcNow());
 
     private async ValueTask<IResult> ConsumeAsync(MfaChallengeGrant grant, CancellationToken cancellationToken)
     {

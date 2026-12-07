@@ -38,7 +38,7 @@ public sealed record ProjectMemberRoleResponse(string ProjectId, string UserId, 
 
 public sealed record MemberCreatedCredentials(int ApiKeys, int Webhooks, int OAuthClients);
 
-public sealed record MemberRevokedCredentials(int ApiKeys, int Webhooks);
+public sealed record MemberRevokedCredentials(int ApiKeys, int Webhooks, int OAuthClients);
 
 public sealed record RemovedMemberResponse(
     bool Removed,

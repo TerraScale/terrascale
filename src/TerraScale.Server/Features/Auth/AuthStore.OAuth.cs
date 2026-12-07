@@ -17,6 +17,12 @@ public readonly record struct OAuthClientPage(IReadOnlyList<OAuthClientInfo> Ite
 
 public readonly record struct OAuthClientIsPublic(string ClientId);
 
+public readonly record struct OAuthClientGrants(IReadOnlyList<string> CodeIds, IReadOnlyList<string> RefreshTokenIds);
+
+public readonly union OAuthClientGrantsOutcome(OAuthClientGrants, SystemStorageError);
+
+public readonly union OAuthClientRecordsOutcome(IReadOnlyList<OAuthClientInfo>, SystemStorageError);
+
 public readonly union OAuthClientCreateOutcome(CreatedOAuthClientResponse, SystemValidation, SystemStorageError);
 
 public readonly union OAuthClientListOutcome(OAuthClientPage, SystemStorageError);
@@ -29,8 +35,6 @@ public readonly union OAuthClientUpdateOutcome(OAuthClientInfo, OAuthClientNotFo
 
 public readonly union OAuthClientRotateOutcome(CreatedOAuthClientResponse, OAuthClientNotFound, OAuthClientIsPublic, SystemStorageError);
 
-public readonly union OAuthClientCountOutcome(long, SystemStorageError);
-
 public sealed partial class AuthStore
 {
     public const string PkceMethod = "S256";
@@ -39,6 +43,8 @@ public sealed partial class AuthStore
     private const int MaxClientNameLength = 80;
     private const int ClientPurgePageSize = 500;
     private const int MaxClientPurgePages = 200;
+
+    private readonly union IdListOutcome(IReadOnlyList<string>, SystemStorageError);
 
     public async ValueTask<OAuthClientCreateOutcome> CreateOAuthClientAsync(
         string projectId,
@@ -103,22 +109,92 @@ public sealed partial class AuthStore
         };
     }
 
-    public async ValueTask<OAuthClientCountOutcome> CountOAuthClientsCreatedByAsync(string projectId, string createdBy, CancellationToken cancellationToken)
+    public async ValueTask<OAuthClientRecordsOutcome> ListOAuthClientsCreatedByAsync(
+        string projectId,
+        IReadOnlyList<string> creators,
+        CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(
-            SystemDb,
-            OAuthClientsCol,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq(CredentialAttribution.Field, createdBy)]),
-                Limit: 1),
-            cancellationToken);
-        return found switch
+        ArgumentNullException.ThrowIfNull(creators);
+        if (creators.Count == 0)
         {
-            QueryResponse r => r.Total,
-            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
+            return (IReadOnlyList<OAuthClientInfo>)[];
+        }
+
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                Eq("project_id", projectId),
+                new FilterNode(FilterOperator.In, CredentialAttribution.Field, JsonSerializer.SerializeToElement(creators, ServerJson.Options)),
+            ]);
+        var clients = new List<OAuthClientInfo>();
+        for (var page = 0; page < MaxClientPurgePages; page++)
+        {
+            var found = await FindManyAsync(
+                OAuthClientsCol,
+                new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: ClientPurgePageSize, Offset: clients.Count),
+                cancellationToken);
+            if (found is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            var batch = found is IReadOnlyList<StoredDocument> docs ? docs : [];
+            foreach (var doc in batch)
+            {
+                clients.Add(ToClientInfo(doc));
+            }
+
+            if (batch.Count < ClientPurgePageSize)
+            {
+                break;
+            }
+        }
+
+        return clients.ToArray();
+    }
+
+    public async ValueTask<OAuthClientGrantsOutcome> ListClientGrantsAsync(string clientId, CancellationToken cancellationToken)
+    {
+        var codes = await ListGrantIdsAsync(OAuthCodesCol, clientId, cancellationToken);
+        if (codes is SystemStorageError codeFailure)
+        {
+            return codeFailure;
+        }
+
+        var tokens = await ListGrantIdsAsync(RefreshTokensCol, clientId, cancellationToken);
+        return tokens switch
+        {
+            IReadOnlyList<string> refresh => new OAuthClientGrants(codes is IReadOnlyList<string> codeIds ? codeIds : [], refresh),
+            SystemStorageError s => s,
         };
+    }
+
+    private async ValueTask<IdListOutcome> ListGrantIdsAsync(string collection, string clientId, CancellationToken cancellationToken)
+    {
+        var filter = Eq("client_id", clientId);
+        var ids = new List<string>();
+        for (var page = 0; page < MaxClientPurgePages; page++)
+        {
+            var found = await FindManyAsync(collection, new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: ClientPurgePageSize, Offset: ids.Count), cancellationToken);
+            if (found is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            var batch = found is IReadOnlyList<StoredDocument> docs ? docs : [];
+            foreach (var doc in batch)
+            {
+                ids.Add(doc.Id);
+            }
+
+            if (batch.Count < ClientPurgePageSize)
+            {
+                break;
+            }
+        }
+
+        return ids.ToArray();
     }
 
     public async ValueTask<OAuthClientLookupOutcome> GetOAuthClientByClientIdAsync(string clientId, CancellationToken cancellationToken)

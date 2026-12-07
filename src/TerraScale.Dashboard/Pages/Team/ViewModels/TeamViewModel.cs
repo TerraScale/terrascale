@@ -158,9 +158,9 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     {
         var revoked = removed.RevokedCredentials;
         var created = removed.CreatedCredentials;
-        if (revoked.ApiKeys > 0 || revoked.Webhooks > 0)
+        if (revoked.ApiKeys > 0 || revoked.Webhooks > 0 || revoked.OAuthClients > 0)
         {
-            return $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s) and disabled {DashboardFormat.Count(revoked.Webhooks)} webhook(s) they created.";
+            return $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s), disabled {DashboardFormat.Count(revoked.Webhooks)} webhook(s) and deleted {DashboardFormat.Count(revoked.OAuthClients)} OAuth client(s) they created.";
         }
 
         var remaining = created.ApiKeys + created.Webhooks + created.OAuthClients;
