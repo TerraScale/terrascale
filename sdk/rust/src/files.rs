@@ -241,6 +241,8 @@ impl Files {
             .unwrap_or_else(|| String::from("application/octet-stream"));
         let if_none_match = if options.is_some_and(|o| o.if_none_match_any) { Some("*") } else { None };
         let call = Call::new(Method::PUT, self.object_path(bucket, key)?, options.map(|o| &o.request))
+            .idempotent(if_none_match.is_none())
+            .long_running()
             .raw(body, content_type)
             .header(IF_NONE_MATCH, if_none_match)?;
         self.transport.json(call).await
@@ -253,6 +255,7 @@ impl Files {
         });
         let range = options.and_then(|o| o.range).map(|r| r.header());
         let call = Call::get(self.object_path(bucket, key)?, options.map(|o| &o.request))
+            .long_running()
             .query("disposition", disposition)
             .allow(&[304])
             .header(IF_NONE_MATCH, options.and_then(|o| o.if_none_match.as_deref()))?

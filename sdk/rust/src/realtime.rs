@@ -6,13 +6,14 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::enums::RealtimeDocumentEvent;
-use crate::error::{ErrorKind, SdkError};
+use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
 use crate::handler::ResponseBody;
 use crate::transport::{Call, RequestOptions, Transport, EVENT_STREAM_MEDIA_TYPE};
-use crate::sse::{ServerSentEvent, SseParser};
+use crate::sse::{ServerSentEvent, SseParser, MAX_SSE_BYTES};
 use crate::text::Loose;
 
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,7 +42,7 @@ impl Default for SubscribeOptions {
             document_id: None,
             reconnect: true,
             reconnect_delay: Duration::from_secs(1),
-            max_reconnect_attempts: 10,
+            max_reconnect_attempts: u32::MAX,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             headers: HeaderMap::new(),
         }
@@ -270,7 +271,7 @@ pub(crate) fn termination(sse: &ServerSentEvent) -> Option<Termination> {
 }
 
 pub(crate) fn termination_error(term: &Termination, what: &str) -> SdkError {
-    match term.event.as_str() {
+    let error = match term.event.as_str() {
         "shutdown" => SdkError::new(
             ErrorKind::Network,
             "server_shutting_down",
@@ -289,7 +290,8 @@ pub(crate) fn termination_error(term: &Termination, what: &str) -> SdkError {
             format!("The {what} was closed ({}).", term.reason),
             Some(404),
         ),
-    }
+    };
+    error.classify(true)
 }
 
 pub(crate) fn backoff(error: Option<&SdkError>, attempts: u32, base: Duration, max: Duration) -> Duration {
@@ -298,6 +300,32 @@ pub(crate) fn backoff(error: Option<&SdkError>, attempts: u32, base: Duration, m
     }
     let factor = 1u32 << attempts.min(16);
     base.saturating_mul(factor).min(max)
+}
+
+pub(crate) fn full_jitter(cap: Duration) -> Duration {
+    let millis = u64::try_from(cap.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(crate::ulid::random_u64() % millis.saturating_add(1))
+}
+
+pub(crate) fn reconnect_wait(error: Option<&SdkError>, attempts: u32, base: Duration, max: Duration) -> Duration {
+    let cap = backoff(error, attempts, base, max);
+    if error.is_some_and(|e| e.retry_after_seconds.is_some_and(|s| s > 0)) {
+        cap
+    } else {
+        full_jitter(cap)
+    }
+}
+
+pub(crate) fn stream_fatal(error: &SdkError, token_refreshed: bool) -> bool {
+    match error.kind {
+        ErrorKind::Invalid => true,
+        ErrorKind::Http => match error.status {
+            Some(401) => !token_refreshed,
+            Some(400 | 403 | 404 | 409 | 422) => true,
+            _ => false,
+        },
+        ErrorKind::Network | ErrorKind::Timeout | ErrorKind::Aborted | ErrorKind::Parse => error.code == EVENT_TOO_LARGE,
+    }
 }
 
 fn remember(slot: &mut Option<String>, id: &str) {
@@ -326,6 +354,7 @@ pub struct ChangeSubscription<T> {
     pending_end: Option<SdkError>,
     attempts: u32,
     delay: Duration,
+    token: Option<Arc<str>>,
     _marker: PhantomData<fn() -> T>,
 }
 
@@ -347,6 +376,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             pending_end: None,
             attempts: 0,
             delay,
+            token: None,
             _marker: PhantomData,
         }
     }
@@ -379,7 +409,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             self.close();
             return false;
         }
-        let wait = backoff(error, self.attempts, self.delay, MAX_BACKOFF);
+        let wait = reconnect_wait(error, self.attempts, self.delay, MAX_BACKOFF);
         self.attempts = self.attempts.saturating_add(1);
         tokio::time::sleep(wait).await;
         true
@@ -394,7 +424,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                 }
             }
         }
-        RequestOptions { headers, ..RequestOptions::default() }
+        RequestOptions { headers, max_attempts: Some(1), ..RequestOptions::default() }
     }
 
     async fn open(&mut self) -> Result<(), SdkError> {
@@ -407,6 +437,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             .query("events", if events.is_empty() { None } else { Some(events.join(",")) })
             .query("documentId", self.options.document_id.clone().filter(|d| !d.is_empty()))
             .accept(EVENT_STREAM_MEDIA_TYPE);
+        self.token = self.transport.token();
         let response = self.transport.stream(call).await?;
         self.body = Some(response.into_body());
         self.parser = SseParser::new();
@@ -430,8 +461,9 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                     self.queue.clear();
                     self.body = None;
                     let error = termination_error(&term, "event stream");
+                    let fatal = term.event != "shutdown" && stream_fatal(&error, self.token_refreshed());
                     self.error = Some(error);
-                    if term.event != "shutdown" {
+                    if fatal {
                         self.close();
                         return None;
                     }
@@ -450,7 +482,6 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                     self.close();
                     return Some(change);
                 }
-                self.attempts = 0;
                 return Some(change);
             }
             if self.closed {
@@ -465,9 +496,9 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             }
             if self.body.is_none() {
                 if let Err(error) = self.open().await {
-                    let retryable = error.is_retryable();
+                    let fatal = stream_fatal(&error, self.token_refreshed());
                     self.error = Some(error.clone());
-                    if !retryable {
+                    if fatal {
                         self.close();
                         return None;
                     }
@@ -481,6 +512,10 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         }
     }
 
+    fn token_refreshed(&self) -> bool {
+        self.transport.token() != self.token
+    }
+
     async fn read_chunk(&mut self) {
         let Some(body) = self.body.as_mut() else {
             return;
@@ -492,7 +527,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                 Err(_) => {
                     self.body = None;
                     let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-                    self.pending_end = Some(SdkError::idle_timeout(ms, "event stream"));
+                    self.pending_end = Some(SdkError::idle_timeout(ms, "event stream").classify(true));
                     return;
                 }
             },
@@ -500,10 +535,14 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         let mut events = std::mem::take(&mut self.scratch);
         match next {
             Some(Ok(chunk)) => {
+                if !chunk.is_empty() {
+                    self.attempts = 0;
+                }
                 self.parser.push(&chunk, &mut events);
                 if self.parser.overflowed() {
                     self.body = None;
-                    self.pending_end = Some(SdkError::invalid_event_stream("SSE event exceeded the 8 MiB limit.", None));
+                    self.closed = true;
+                    self.error = Some(SdkError::event_too_large(MAX_SSE_BYTES));
                 }
             }
             Some(Err(error)) => {
@@ -513,7 +552,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             None => {
                 self.parser.flush(&mut events);
                 self.body = None;
-                self.pending_end = Some(SdkError::stream_ended("event stream"));
+                self.pending_end = Some(SdkError::stream_ended("event stream").classify(true));
             }
         }
         self.queue.extend(events.drain(..));

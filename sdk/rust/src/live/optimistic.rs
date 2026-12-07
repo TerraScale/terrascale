@@ -407,12 +407,22 @@ impl Optimistic {
         }
     }
 
-    pub fn mark_stale(&mut self, seq: u64) {
-        if let Some(mutation) = self.pending.iter_mut().find(|m| m.seq == seq) {
-            if matches!(mutation.status, LiveMutationStatus::Pending | LiveMutationStatus::Written) {
+    pub fn mark_stale(&mut self, seq: u64) -> Option<String> {
+        let position = self.pending.iter().position(|m| m.seq == seq)?;
+        let mutation = self.pending.get_mut(position)?;
+        match mutation.status {
+            LiveMutationStatus::Pending => {
                 mutation.status = LiveMutationStatus::Stale;
                 mutation.tx.send_modify(|state| state.status = LiveMutationStatus::Stale);
+                None
             }
+            LiveMutationStatus::Written => {
+                let result = mutation.succeeded()?;
+                let mut mutation = self.pending.remove(position);
+                mutation.finish(LiveMutationStatus::Stale, result);
+                Some(mutation.collection)
+            }
+            LiveMutationStatus::Stale | LiveMutationStatus::Settled | LiveMutationStatus::Failed => None,
         }
     }
 
@@ -442,6 +452,7 @@ impl Optimistic {
         });
         let finish = match &result {
             Err(_) => Some(LiveMutationStatus::Failed),
+            Ok(_) if status == LiveMutationStatus::Stale => Some(LiveMutationStatus::Stale),
             Ok(_) => {
                 let covered = mutation.parsed.is_some() && watermark.is_some_and(|w| mutation.covered(w));
                 (covered || !watches(&mutation.collection)).then_some(LiveMutationStatus::Settled)

@@ -83,7 +83,7 @@ impl CacheShared {
     }
 
     fn capacity(&self) -> usize {
-        self.options.max_queries_per_session.max(1)
+        self.options.max_queries_per_session.min(self.options.session.max_queries).max(1)
     }
 
     fn pool(&self, inner: &mut CacheInner) -> u64 {

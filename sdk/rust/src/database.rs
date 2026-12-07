@@ -130,11 +130,11 @@ impl Database {
     }
 
     pub async fn evict(&self, options: Option<&RequestOptions>) -> SdkResult<EvictDatabaseResponse> {
-        self.transport.json(Call::post(self.path(&["evict"])?, options)).await
+        self.transport.json(Call::post(self.path(&["evict"])?, options).long_running()).await
     }
 
     pub async fn hydrate(&self, options: Option<&RequestOptions>) -> SdkResult<HydrateDatabaseResponse> {
-        self.transport.json(Call::post(self.path(&["hydrate"])?, options)).await
+        self.transport.json(Call::post(self.path(&["hydrate"])?, options).long_running()).await
     }
 
     pub async fn create_backup(&self, label: Option<&str>, options: Option<&RequestOptions>) -> SdkResult<BackupInfo> {
@@ -142,7 +142,7 @@ impl Database {
             Some(label) => json!({ "label": label }),
             None => json!({}),
         };
-        self.transport.json(Call::post(self.path(&["backups"])?, options).json(&body)?).await
+        self.transport.json(Call::post(self.path(&["backups"])?, options).long_running().json(&body)?).await
     }
 
     pub async fn list_backups(&self, options: Option<&RequestOptions>) -> SdkResult<Vec<BackupInfo>> {
@@ -154,7 +154,7 @@ impl Database {
     }
 
     pub async fn download_backup(&self, backup_id: &str, options: Option<&RequestOptions>) -> SdkResult<DownloadedBackup> {
-        let response = self.transport.stream(Call::get(self.path(&["backups", backup_id, "download"])?, options)).await?;
+        let response = self.transport.stream(Call::get(self.path(&["backups", backup_id, "download"])?, options).long_running()).await?;
         let object = DownloadedObject::from_response(backup_id.to_owned(), response);
         let sha256 = object.sha256.clone();
         let file_name = object.header("content-disposition").and_then(content_disposition_file_name);
@@ -162,7 +162,7 @@ impl Database {
     }
 
     pub async fn restore_backup(&self, backup_id: &str, options: Option<&RequestOptions>) -> SdkResult<RestoreBackupResponse> {
-        self.transport.json(Call::post(self.path(&["backups", backup_id, "restore"])?, options)).await
+        self.transport.json(Call::post(self.path(&["backups", backup_id, "restore"])?, options).long_running()).await
     }
 
     pub async fn delete_backup(&self, backup_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {

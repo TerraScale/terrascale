@@ -177,7 +177,26 @@ pub(crate) fn closed_receiver<T>() -> SnapshotReceiver<T> {
     rx
 }
 
+pub(crate) struct QueryHandle {
+    session: Arc<SessionShared>,
+    name: Arc<str>,
+    store_id: u64,
+}
+
+impl QueryHandle {
+    pub(crate) fn new(session: Arc<SessionShared>, name: Arc<str>, store_id: u64) -> Arc<Self> {
+        Arc::new(Self { session, name, store_id })
+    }
+}
+
+impl Drop for QueryHandle {
+    fn drop(&mut self) {
+        SessionShared::release(&self.session, &self.name, self.store_id);
+    }
+}
+
 pub struct LiveQuery<T> {
+    pub(crate) handle: Arc<QueryHandle>,
     pub(crate) session: Arc<SessionShared>,
     pub(crate) guard: Option<Arc<SessionGuard>>,
     pub(crate) name: Arc<str>,
@@ -190,6 +209,7 @@ pub struct LiveQuery<T> {
 impl<T> Clone for LiveQuery<T> {
     fn clone(&self) -> Self {
         Self {
+            handle: self.handle.clone(),
             session: self.session.clone(),
             guard: self.guard.clone(),
             name: self.name.clone(),
@@ -264,6 +284,7 @@ impl<T> LiveQuery<T> {
     pub fn view<U: DeserializeOwned + Send + Sync + 'static>(&self) -> LiveQuery<U> {
         let rx = SessionShared::attach::<U>(&self.session, &self.name, self.store_id).unwrap_or_else(closed_receiver::<U>);
         LiveQuery {
+            handle: self.handle.clone(),
             session: self.session.clone(),
             guard: self.guard.clone(),
             name: self.name.clone(),

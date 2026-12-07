@@ -56,6 +56,7 @@ pub struct LiveSessionOptions {
     pub idle_timeout: Option<Duration>,
     pub verify_digests: bool,
     pub settle_timeout: Duration,
+    pub max_queries: usize,
 }
 
 impl Default for LiveSessionOptions {
@@ -69,6 +70,7 @@ impl Default for LiveSessionOptions {
             idle_timeout: Some(crate::realtime::DEFAULT_IDLE_TIMEOUT),
             verify_digests: true,
             settle_timeout: DEFAULT_SETTLE_TIMEOUT,
+            max_queries: DEFAULT_MAX_QUERIES_PER_SESSION,
         }
     }
 }

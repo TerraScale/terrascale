@@ -12,7 +12,7 @@ use super::optimistic::{
     rejected, LiveMutation, LiveMutations, MutationState, NewMutation, Optimistic, PendingMutation, WriteRequest,
 };
 use super::store::StoreCore;
-use super::view::{typed_sink, LiveQuery, SnapshotReceiver};
+use super::view::{typed_sink, LiveQuery, QueryHandle, SnapshotReceiver};
 use super::wire::LiveWatermark;
 use super::{
     LiveAggregateOptions, LiveDocOptions, LiveQueryInput, LiveQueryKind, LiveQueryOptions, LiveSearchOptions,
@@ -379,13 +379,23 @@ impl LiveSession {
             let watched = inner.watches(&previous.store.collection);
             inner.layer.release(&previous.store.collection, watched);
         }
+        let limit = self.shared.options.max_queries.max(1);
+        let active = inner.entries.values().filter(|entry| entry.invalid.is_none()).count();
+        let input = match input {
+            Ok(_) if active >= limit => Err(invalid(&format!(
+                "A live session holds at most {limit} queries; close or drop a query, or use LiveQueryCache to spread queries over sessions."
+            ))),
+            other => other,
+        };
         let mut store = StoreCore::new(next_id(), collection.to_owned(), kind);
         let (sink, rx) = typed_sink::<T>(LiveStatus::Connecting);
         store.attach(sink);
+        let shared_name: Arc<str> = Arc::from(name.as_str());
         let query = LiveQuery {
+            handle: QueryHandle::new(self.shared.clone(), shared_name.clone(), store.id),
             session: self.shared.clone(),
             guard: None,
-            name: Arc::from(name.as_str()),
+            name: shared_name,
             collection: Arc::from(collection),
             kind,
             store_id: store.id,
@@ -437,7 +447,10 @@ impl LiveSession {
         let timer = handle.spawn(async move {
             tokio::time::sleep(settle).await;
             if let Some(shared) = weak.upgrade() {
-                shared.lock().layer.mark_stale(seq);
+                let mut inner = shared.lock();
+                if let Some(collection) = inner.layer.mark_stale(seq) {
+                    inner.refresh_collection(&collection);
+                }
             }
         });
         let result = LiveMutation::new(mutation.id.clone(), mutation.kind, mutation.collection.clone(), rx);
@@ -463,7 +476,8 @@ impl LiveSession {
         let shared = self.shared.clone();
         handle.spawn(async move {
             let WriteRequest { method, path, body, request } = request;
-            let mut call = Call::new(method, path, request.as_ref());
+            let idempotent = method == reqwest::Method::DELETE;
+            let mut call = Call::new(method, path, request.as_ref()).idempotent(idempotent);
             if let Some(body) = body {
                 call = call.json_bytes(body);
             }

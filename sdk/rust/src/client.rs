@@ -9,7 +9,7 @@ use crate::files::Files;
 use crate::handler::HttpHandler;
 use crate::platform::{Analytics, Billing, Databases, Discovery, OAuthClients};
 use crate::projects::Projects;
-use crate::transport::{header_pair, Transport, TransportConfig, DEFAULT_TIMEOUT};
+use crate::transport::{header_pair, Transport, TransportConfig, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT};
 use crate::webhooks::Webhooks;
 
 #[derive(Clone)]
@@ -19,6 +19,7 @@ pub struct ClientOptions {
     pub api_key: Option<String>,
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
+    pub max_attempts: u32,
     pub bookmark: Option<String>,
     pub forward_bookmarks: bool,
     pub http_client: Option<reqwest::Client>,
@@ -33,6 +34,7 @@ impl std::fmt::Debug for ClientOptions {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("headers", &self.headers)
             .field("timeout", &self.timeout)
+            .field("max_attempts", &self.max_attempts)
             .field("bookmark", &self.bookmark)
             .field("forward_bookmarks", &self.forward_bookmarks)
             .field("http_client", &self.http_client)
@@ -49,6 +51,7 @@ impl ClientOptions {
             api_key: None,
             headers: HeaderMap::new(),
             timeout: Some(DEFAULT_TIMEOUT),
+            max_attempts: DEFAULT_MAX_ATTEMPTS,
             bookmark: None,
             forward_bookmarks: true,
             http_client: None,
@@ -68,6 +71,11 @@ impl ClientOptions {
 
     pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
         self.timeout = timeout.filter(|t| !t.is_zero());
+        self
+    }
+
+    pub fn max_attempts(mut self, attempts: u32) -> Self {
+        self.max_attempts = attempts.max(1);
         self
     }
 
@@ -111,6 +119,7 @@ impl TerraScaleClient {
             base_url: options.url,
             headers: options.headers,
             timeout: options.timeout,
+            max_attempts: options.max_attempts,
             forward_bookmarks: options.forward_bookmarks,
             token: options.token,
             api_key: options.api_key,

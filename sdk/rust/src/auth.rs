@@ -71,7 +71,7 @@ impl Auth {
     }
 
     pub async fn export_account_data(&self, options: Option<&RequestOptions>) -> SdkResult<Value> {
-        self.transport.json(Call::get(String::from("/auth/me/export"), options)).await
+        self.transport.json(Call::get(String::from("/auth/me/export"), options).long_running()).await
     }
 
     pub async fn logout(&self, persist_token: bool, options: Option<&RequestOptions>) -> SdkResult<LogoutResponse> {
@@ -95,7 +95,7 @@ impl Auth {
     }
 
     pub async fn delete_me(&self, persist_token: bool, options: Option<&RequestOptions>) -> SdkResult<AccountDeletedResponse> {
-        let response = self.transport.json(Call::delete(String::from("/auth/me"), options)).await?;
+        let response = self.transport.json(Call::new(Method::DELETE, String::from("/auth/me"), options)).await?;
         self.persist(persist_token, None)?;
         Ok(response)
     }
@@ -128,7 +128,7 @@ impl Auth {
     }
 
     pub async fn revoke_session(&self, session_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.transport.json(Call::delete(path_of(&["auth", "sessions", session_id])?, options)).await
+        self.transport.json(Call::new(Method::DELETE, path_of(&["auth", "sessions", session_id])?, options)).await
     }
 
     pub fn social_start_url(&self, provider: &str, next: Option<&str>) -> SdkResult<String> {

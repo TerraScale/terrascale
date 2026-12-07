@@ -20,11 +20,19 @@ fn categorizes_statuses() {
 }
 
 #[test]
-fn retryability_follows_category_and_code() {
-    assert!(SdkError::new(ErrorKind::Http, "busy", "x", Some(503)).is_retryable());
-    assert!(SdkError::network("down").is_retryable());
-    assert!(SdkError::timeout(5).is_retryable());
-    assert!(!SdkError::new(ErrorKind::Http, "bad", "x", Some(400)).is_retryable());
+fn retryability_follows_operation_idempotency() {
+    let busy = SdkError::new(ErrorKind::Http, "busy", "x", Some(503));
+    assert!(!busy.is_retryable());
+    assert!(busy.clone().classify(false).is_outcome_unknown());
+    assert!(busy.classify(true).is_retryable());
+    assert!(SdkError::connection_failed("refused").is_retryable());
+    assert!(!SdkError::connection_failed("refused").is_outcome_unknown());
+    assert!(SdkError::new(ErrorKind::Http, "rate_limited", "x", Some(429)).is_retryable());
+    assert!(!SdkError::timeout(5).is_retryable());
+    assert!(SdkError::timeout(5).classify(true).is_retryable());
+    assert!(!SdkError::network("reset").classify(false).is_retryable());
+    assert!(!SdkError::new(ErrorKind::Http, "server_error", "x", Some(500)).classify(true).is_retryable());
+    assert!(!SdkError::new(ErrorKind::Http, "bad", "x", Some(400)).classify(true).is_retryable());
     assert!(!SdkError::validation_error("x").is_retryable());
 }
 
@@ -46,7 +54,7 @@ fn http_error_reads_json_body_request_id_and_retry_after() {
 fn http_error_extracts_html_title() {
     let error = http_error(reqwest::StatusCode::BAD_GATEWAY, &HeaderMap::new(), b"<html><title>Bad Gateway</title></html>");
     assert!(error.message.ends_with("Bad Gateway"));
-    assert!(error.is_retryable());
+    assert!(error.classify(true).is_retryable());
 }
 
 #[test]

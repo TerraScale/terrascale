@@ -270,9 +270,7 @@ fn written_settles_when_unwatched_or_covered_and_fails_on_error() {
     let failure = Err(crate::error::SdkError::validation_error("no"));
     assert_eq!(layer.written(3, failure, None, Some(&w), |_| true).as_deref(), Some("todos"));
     assert_eq!(layer.pending.len(), 1);
-    layer.mark_stale(1);
-    assert_eq!(layer.pending[0].status, LiveMutationStatus::Stale);
-    layer.release("todos", false);
+    assert_eq!(layer.mark_stale(1).as_deref(), Some("todos"));
     assert!(layer.pending.is_empty());
 }
 

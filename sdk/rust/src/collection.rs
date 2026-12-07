@@ -237,13 +237,15 @@ impl<T> Collection<T> {
     }
 
     pub async fn delete(&self, id: &str, options: Option<&WriteOptions>) -> SdkResult<DeletedResponse> {
+        let expected = non_empty(options.and_then(|o| o.expected_updated_at.as_ref()));
         let call = Call::delete(self.path(&["documents", id])?, options.map(|o| &o.request))
-            .query("expectedUpdatedAt", non_empty(options.and_then(|o| o.expected_updated_at.as_ref())));
+            .idempotent(expected.is_none())
+            .query("expectedUpdatedAt", expected);
         self.ctx.transport.json(call).await
     }
 
     pub async fn aggregate(&self, request: &AggregateRequest, options: Option<&RequestOptions>) -> SdkResult<AggregateResponse> {
-        self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).json(request)?).await
+        self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).idempotent(true).json(request)?).await
     }
 }
 
@@ -291,8 +293,10 @@ where
 
     pub async fn upsert<D: Serialize + ?Sized>(&self, id: &str, data: &D, options: Option<&WriteOptions>) -> SdkResult<StoredDocument<T>> {
         let body = encode_object(data, "Document")?;
+        let expected = non_empty(options.and_then(|o| o.expected_updated_at.as_ref()));
         let call = Call::new(reqwest::Method::PUT, self.path(&["documents", id])?, options.map(|o| &o.request))
-            .query("expectedUpdatedAt", non_empty(options.and_then(|o| o.expected_updated_at.as_ref())))
+            .idempotent(expected.is_none())
+            .query("expectedUpdatedAt", expected)
             .json_bytes(body);
         self.ctx.transport.json(call).await
     }
@@ -311,7 +315,7 @@ where
     }
 
     pub async fn run_query(&self, request: &QueryRequest, options: Option<&RequestOptions>) -> SdkResult<QueryResponse<T>> {
-        self.ctx.transport.json(Call::post(self.path(&["query"])?, options).json_bytes(request.encode()?)).await
+        self.ctx.transport.json(Call::post(self.path(&["query"])?, options).idempotent(true).json_bytes(request.encode()?)).await
     }
 
     pub async fn search(&self, query: &str, options: Option<&SearchOptions>) -> SdkResult<QueryResponse<T>> {
@@ -324,7 +328,7 @@ where
             select: options.map(|o| o.select.clone()).filter(|v| !v.is_empty()),
             include_total: options.and_then(|o| o.include_total),
         };
-        let call = Call::post(self.path(&["search"])?, options.map(|o| &o.request)).json(&request)?;
+        let call = Call::post(self.path(&["search"])?, options.map(|o| &o.request)).idempotent(true).json(&request)?;
         self.ctx.transport.json(call).await
     }
 }

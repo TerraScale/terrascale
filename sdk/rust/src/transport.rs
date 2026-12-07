@@ -1,19 +1,26 @@
 use bytes::Bytes;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use reqwest::{Method, StatusCode};
+use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::bookmark::{BookmarkTracker, BOOKMARK_HEADER};
 use crate::error::{SdkError, SdkResult};
-use crate::handler::{Backend, HttpHandler, HttpRequest, Reply};
+use crate::handler::{Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
 use crate::path::{append_query, trim_trailing_slashes};
+use crate::progress::{guarded, millis, read_tracked, stalled, tracked_bytes, tracked_stream, Guard, Progress};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const NO_PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
+const BACKOFF_BASE_MS: u64 = 100;
+const BACKOFF_CAP_MS: u64 = 2_000;
 pub const JSON_MEDIA_TYPE: &str = "application/json";
 pub const EVENT_STREAM_MEDIA_TYPE: &str = "text/event-stream";
 const ANY_MEDIA_TYPE: &str = "*/*";
@@ -30,6 +37,7 @@ pub enum TimeoutSetting {
 pub struct RequestOptions {
     pub timeout: TimeoutSetting,
     pub headers: HeaderMap,
+    pub max_attempts: Option<u32>,
 }
 
 impl RequestOptions {
@@ -44,6 +52,11 @@ impl RequestOptions {
 
     pub fn no_timeout(mut self) -> Self {
         self.timeout = TimeoutSetting::Disabled;
+        self
+    }
+
+    pub fn max_attempts(mut self, attempts: u32) -> Self {
+        self.max_attempts = Some(attempts.max(1));
         self
     }
 
@@ -77,10 +90,13 @@ pub(crate) struct Call<'a> {
     pub allow_status: &'static [u16],
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub options: Option<&'a RequestOptions>,
+    pub idempotent: bool,
+    pub long_running: bool,
 }
 
 impl<'a> Call<'a> {
     pub fn new(method: Method, path: String, options: Option<&'a RequestOptions>) -> Self {
+        let idempotent = method == Method::GET || method == Method::HEAD;
         Self {
             method,
             path,
@@ -90,6 +106,8 @@ impl<'a> Call<'a> {
             allow_status: &[],
             headers: Vec::new(),
             options,
+            idempotent,
+            long_running: false,
         }
     }
 
@@ -102,7 +120,17 @@ impl<'a> Call<'a> {
     }
 
     pub fn delete(path: String, options: Option<&'a RequestOptions>) -> Self {
-        Self::new(Method::DELETE, path, options)
+        Self::new(Method::DELETE, path, options).idempotent(true)
+    }
+
+    pub fn idempotent(mut self, idempotent: bool) -> Self {
+        self.idempotent = idempotent;
+        self
+    }
+
+    pub fn long_running(mut self) -> Self {
+        self.long_running = true;
+        self
     }
 
     pub fn query(mut self, key: &'static str, value: Option<String>) -> Self {
@@ -165,6 +193,7 @@ struct Shared {
     default_accept: bool,
     default_bookmark: bool,
     timeout: Option<Duration>,
+    max_attempts: u32,
     forward_bookmarks: bool,
     api_key: Option<HeaderValue>,
 }
@@ -194,6 +223,7 @@ pub(crate) struct TransportConfig {
     pub base_url: String,
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
+    pub max_attempts: u32,
     pub forward_bookmarks: bool,
     pub token: Option<String>,
     pub api_key: Option<String>,
@@ -219,41 +249,10 @@ pub fn default_http_client() -> SdkResult<reqwest::Client> {
         .pool_max_idle_per_host(128)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_nodelay(true)
+        .connect_timeout(CONNECT_TIMEOUT)
         .http2_adaptive_window(true)
         .build()
         .map_err(|e| SdkError::invalid_request(format!("Failed to build HTTP client: {e}")))
-}
-
-async fn with_timeout<T, F>(timeout: Option<Duration>, future: F) -> SdkResult<T>
-where
-    F: Future<Output = SdkResult<T>>,
-{
-    match timeout {
-        None => future.await,
-        Some(limit) => match tokio::time::timeout(limit, future).await {
-            Ok(result) => result,
-            Err(_) => Err(SdkError::timeout(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX))),
-        },
-    }
-}
-
-async fn read_body(response: Reply) -> SdkResult<Bytes> {
-    response.bytes().await
-}
-
-fn buffered(body: Body) -> SdkResult<(Bytes, Option<HeaderValue>)> {
-    match body {
-        Body::None => Ok((Bytes::new(), None)),
-        Body::Json(bytes) => Ok((Bytes::from(bytes), Some(HeaderValue::from_static(JSON_MEDIA_TYPE)))),
-        Body::Raw { data, content_type } => {
-            let value = content_header(&content_type)?;
-            let bytes = data
-                .as_bytes()
-                .map(Bytes::copy_from_slice)
-                .ok_or_else(|| SdkError::invalid_request("Custom HTTP handlers require buffered request bodies."))?;
-            Ok((bytes, Some(value)))
-        }
-    }
 }
 
 fn content_header(content_type: &str) -> SdkResult<HeaderValue> {
@@ -282,6 +281,7 @@ impl Transport {
                 default_accept,
                 default_bookmark,
                 timeout: config.timeout,
+                max_attempts: config.max_attempts.max(1),
                 forward_bookmarks: config.forward_bookmarks,
                 api_key,
             }),
@@ -324,12 +324,22 @@ impl Transport {
         })
     }
 
-    fn resolve_timeout(&self, options: Option<&RequestOptions>) -> Option<Duration> {
-        match options.map(|o| o.timeout).unwrap_or_default() {
+    fn plan(&self, call: &Call<'_>) -> Plan {
+        let setting = call.options.map(|o| o.timeout).unwrap_or_default();
+        let limit = match setting {
+            TimeoutSetting::Default if call.long_running => None,
             TimeoutSetting::Default => self.shared.timeout,
             TimeoutSetting::Disabled => None,
             TimeoutSetting::After(limit) if limit.is_zero() => None,
             TimeoutSetting::After(limit) => Some(limit),
+        };
+        let attempts = call.options.and_then(|o| o.max_attempts).unwrap_or(self.shared.max_attempts).max(1);
+        Plan {
+            idempotent: call.idempotent,
+            attempts,
+            limit,
+            deadline: limit.and_then(|limit| Instant::now().checked_add(limit)),
+            idle: call.long_running.then_some(NO_PROGRESS_TIMEOUT),
         }
     }
 
@@ -364,88 +374,213 @@ impl Transport {
         headers
     }
 
-    async fn send(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Reply> {
+    fn prepare(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Prepared> {
         let mut headers = self.headers_for(&call, accept);
         let mut url = String::with_capacity(self.shared.base_url.len() + call.path.len() + 16);
         url.push_str(&self.shared.base_url);
         url.push_str(&call.path);
         append_query(&mut url, &call.query);
-        let response = match &self.shared.backend {
-            Backend::Reqwest(client) => {
-                let mut builder = client.request(call.method, url);
-                match call.body {
-                    Body::None => {}
-                    Body::Json(bytes) => {
-                        headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MEDIA_TYPE));
-                        builder = builder.body(bytes);
-                    }
-                    Body::Raw { data, content_type } => {
-                        headers.insert(CONTENT_TYPE, content_header(&content_type)?);
-                        builder = builder.body(data);
-                    }
-                }
-                Reply::Http(builder.headers(headers).send().await.map_err(|e| SdkError::from_reqwest(&e))?)
+        let payload = match call.body {
+            Body::None => Payload::Empty,
+            Body::Json(bytes) => {
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON_MEDIA_TYPE));
+                Payload::Bytes(Bytes::from(bytes))
             }
-            Backend::Custom(handler) => {
-                let (body, content_type) = buffered(call.body)?;
-                if let Some(value) = content_type {
-                    headers.insert(CONTENT_TYPE, value);
+            Body::Raw { data, content_type } => {
+                headers.insert(CONTENT_TYPE, content_header(&content_type)?);
+                match data.as_bytes() {
+                    Some(bytes) => Payload::Bytes(Bytes::copy_from_slice(bytes)),
+                    None => Payload::Stream(Some(data)),
                 }
-                Reply::Custom(handler.send(HttpRequest { method: call.method, url, headers, body }).await?)
             }
         };
+        Ok(Prepared { method: call.method, url, headers, payload, allow: call.allow_status })
+    }
+
+    async fn dispatch(&self, prepared: &mut Prepared, progress: Option<&Arc<Progress>>) -> SdkResult<Reply> {
+        let headers = prepared.headers.clone();
+        let response = match &self.shared.backend {
+            Backend::Reqwest(client) => {
+                let mut builder = client.request(prepared.method.clone(), prepared.url.as_str()).headers(headers);
+                match (&mut prepared.payload, progress) {
+                    (Payload::Empty, _) => {}
+                    (Payload::Bytes(bytes), None) => builder = builder.body(bytes.clone()),
+                    (Payload::Bytes(bytes), Some(progress)) => builder = builder.body(tracked_bytes(bytes.clone(), progress.clone())),
+                    (Payload::Stream(slot), progress) => {
+                        let data = slot.take().ok_or_else(|| SdkError::invalid_request("A streamed request body cannot be sent twice."))?;
+                        builder = builder.body(match progress {
+                            Some(progress) => tracked_stream(data, progress.clone()),
+                            None => data,
+                        });
+                    }
+                }
+                Reply::Http(builder.send().await.map_err(|e| SdkError::from_reqwest(&e))?)
+            }
+            Backend::Custom(handler) => {
+                let body = match &prepared.payload {
+                    Payload::Empty => Bytes::new(),
+                    Payload::Bytes(bytes) => bytes.clone(),
+                    Payload::Stream(_) => return Err(SdkError::invalid_request("Custom HTTP handlers require buffered request bodies.")),
+                };
+                let request = HttpRequest { method: prepared.method.clone(), url: prepared.url.clone(), headers, body };
+                Reply::Custom(handler.send(request).await?)
+            }
+        };
+        if let Some(progress) = progress {
+            progress.touch();
+        }
         if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
             self.bookmarks.observe(raw);
         }
         Ok(response)
     }
 
-    pub(crate) async fn json<T: DeserializeOwned>(&self, call: Call<'_>) -> SdkResult<T> {
-        let timeout = self.resolve_timeout(call.options);
-        with_timeout(timeout, async move {
-            let response = self.send(call, JSON_MEDIA_TYPE).await?;
-            let status = response.status();
-            let headers_on_error = if status.is_success() { None } else { Some(response.headers().clone()) };
-            let bytes = read_body(response).await?;
-            match headers_on_error {
-                Some(headers) => Err(http_error(status, &headers, &bytes)),
-                None => parse_json_body(&bytes, status.as_u16()),
+    async fn attempt(&self, prepared: &mut Prepared, mode: Mode, progress: Option<&Arc<Progress>>) -> SdkResult<Finished> {
+        let reply = self.dispatch(prepared, progress).await?;
+        let status = reply.status();
+        let accepted = status.is_success() || (mode == Mode::Stream && prepared.allow.contains(&status.as_u16()));
+        if accepted && mode == Mode::Stream {
+            return Ok(Finished::Reply(reply));
+        }
+        let headers = reply.headers().clone();
+        let bytes = match progress {
+            Some(progress) => read_tracked(reply, progress).await?,
+            None => reply.bytes().await?,
+        };
+        if !accepted {
+            return Err(http_error(status, &headers, &bytes));
+        }
+        Ok(Finished::Body { status: status.as_u16(), headers, bytes })
+    }
+
+    async fn bounded(&self, prepared: &mut Prepared, mode: Mode, plan: &Plan) -> SdkResult<Finished> {
+        let progress = plan.idle.map(|_| Progress::new());
+        let work = async {
+            let attempt = self.attempt(prepared, mode, progress.as_ref());
+            match (progress.as_deref(), plan.idle) {
+                (Some(progress), Some(idle)) => tokio::select! {
+                    biased;
+                    result = attempt => result,
+                    error = stalled(progress, idle) => Err(error),
+                },
+                _ => attempt.await,
             }
-        })
-        .await
+        };
+        match plan.deadline {
+            None => work.await,
+            Some(deadline) => match tokio::time::timeout_at(deadline, work).await {
+                Ok(result) => result,
+                Err(_) => Err(SdkError::timeout(plan.limit.map_or(0, millis))),
+            },
+        }
+    }
+
+    async fn execute(&self, call: Call<'_>, accept: &'static str, mode: Mode) -> SdkResult<(Finished, Plan)> {
+        let plan = self.plan(&call);
+        let mut prepared = self.prepare(call, accept).map_err(|e| e.classify(plan.idempotent))?;
+        let attempts = if prepared.replayable() { plan.attempts } else { 1 };
+        let mut attempt: u32 = 1;
+        loop {
+            let error = match self.bounded(&mut prepared, mode, &plan).await {
+                Ok(finished) => return Ok((finished, plan)),
+                Err(error) => error.classify(plan.idempotent),
+            };
+            if attempt >= attempts || !error.is_retryable() {
+                return Err(error);
+            }
+            let Some(delay) = retry_delay(attempt, &error) else {
+                return Err(error);
+            };
+            let past_deadline = plan.deadline.is_some_and(|deadline| Instant::now().checked_add(delay).is_none_or(|at| at >= deadline));
+            if past_deadline {
+                return Err(error);
+            }
+            tokio::time::sleep(delay).await;
+            attempt = attempt.saturating_add(1);
+        }
+    }
+
+    pub(crate) async fn json<T: DeserializeOwned>(&self, call: Call<'_>) -> SdkResult<T> {
+        match self.execute(call, JSON_MEDIA_TYPE, Mode::Json).await? {
+            (Finished::Body { status, bytes, .. }, _) => parse_json_body(&bytes, status),
+            (Finished::Reply(_), _) => Err(SdkError::invalid_request("Expected a buffered JSON response.")),
+        }
     }
 
     pub(crate) async fn json_with_headers<T: DeserializeOwned>(&self, call: Call<'_>) -> SdkResult<JsonWithHeaders<T>> {
-        let timeout = self.resolve_timeout(call.options);
-        with_timeout(timeout, async move {
-            let response = self.send(call, JSON_MEDIA_TYPE).await?;
-            let status = response.status();
-            let headers = response.headers().clone();
-            let bytes = read_body(response).await?;
-            if !status.is_success() {
-                return Err(http_error(status, &headers, &bytes));
+        match self.execute(call, JSON_MEDIA_TYPE, Mode::Json).await? {
+            (Finished::Body { status, headers, bytes }, _) => {
+                let data = parse_json_body(&bytes, status)?;
+                Ok(JsonWithHeaders { data, headers, status })
             }
-            let data = parse_json_body(&bytes, status.as_u16())?;
-            Ok(JsonWithHeaders { data, headers, status: status.as_u16() })
-        })
-        .await
+            (Finished::Reply(_), _) => Err(SdkError::invalid_request("Expected a buffered JSON response.")),
+        }
     }
 
     pub(crate) async fn stream(&self, call: Call<'_>) -> SdkResult<Reply> {
-        let timeout = self.resolve_timeout(call.options);
         let accept = call.accept.unwrap_or(ANY_MEDIA_TYPE);
-        let allow = call.allow_status;
-        let response = with_timeout(timeout, self.send(call, accept)).await?;
-        let status = response.status();
-        if status.is_success() || allow.contains(&status.as_u16()) {
-            return Ok(response);
-        }
-        error_from_response(status, response, timeout).await
+        let (finished, plan) = self.execute(call, accept, Mode::Stream).await?;
+        let reply = match finished {
+            Finished::Reply(reply) => reply,
+            Finished::Body { .. } => return Err(SdkError::invalid_request("Expected a streamed response.")),
+        };
+        let Some(idle) = plan.idle else {
+            return Ok(reply);
+        };
+        let status = reply.status();
+        let headers = reply.headers().clone();
+        let guard = Guard { idle, deadline: plan.deadline, limit: plan.limit, idempotent: plan.idempotent };
+        Ok(Reply::Custom(HttpResponse { status, headers, body: guarded(reply.into_body(), guard) }))
     }
 }
 
-async fn error_from_response<T>(status: StatusCode, response: Reply, timeout: Option<Duration>) -> SdkResult<T> {
-    let headers = response.headers().clone();
-    let bytes = with_timeout(timeout, read_body(response)).await?;
-    Err(http_error(status, &headers, &bytes))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Json,
+    Stream,
+}
+
+enum Payload {
+    Empty,
+    Bytes(Bytes),
+    Stream(Option<reqwest::Body>),
+}
+
+struct Prepared {
+    method: Method,
+    url: String,
+    headers: HeaderMap,
+    payload: Payload,
+    allow: &'static [u16],
+}
+
+impl Prepared {
+    fn replayable(&self) -> bool {
+        !matches!(self.payload, Payload::Stream(_))
+    }
+}
+
+enum Finished {
+    Body { status: u16, headers: HeaderMap, bytes: Bytes },
+    Reply(Reply),
+}
+
+struct Plan {
+    idempotent: bool,
+    attempts: u32,
+    limit: Option<Duration>,
+    deadline: Option<Instant>,
+    idle: Option<Duration>,
+}
+
+fn retry_delay(attempt: u32, error: &SdkError) -> Option<Duration> {
+    match error.retry_after_seconds {
+        Some(seconds) if seconds > MAX_RETRY_AFTER.as_secs() => None,
+        Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
+        _ => {
+            let exponent = attempt.saturating_sub(1).min(16);
+            let cap = BACKOFF_BASE_MS.saturating_mul(1u64 << exponent).min(BACKOFF_CAP_MS);
+            Some(Duration::from_millis(crate::ulid::random_u64() % cap.saturating_add(1)))
+        }
+    }
 }

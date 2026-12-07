@@ -1,7 +1,7 @@
 use bytes::{Buf, BytesMut};
 
 const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
-const MAX_SSE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_SSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSentEvent {
@@ -97,10 +97,6 @@ impl SseParser {
                 input = rest;
             }
         }
-        if self.buffer.len().saturating_add(input.len()) > MAX_SSE_BYTES {
-            self.fail_overflow();
-            return;
-        }
         self.buffer.extend_from_slice(input);
         if !self.started {
             if self.buffer.len() < BOM.len() && BOM.starts_with(&self.buffer) {
@@ -112,6 +108,9 @@ impl SseParser {
             }
         }
         self.scan(events);
+        if self.buffer.len() > MAX_SSE_BYTES {
+            self.fail_overflow();
+        }
     }
 
     fn fail_overflow(&mut self) {

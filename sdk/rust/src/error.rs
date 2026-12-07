@@ -96,6 +96,9 @@ pub const fn categorize(kind: ErrorKind, status: Option<u16>) -> ErrorCategory {
     }
 }
 
+pub const CONNECTION_FAILED: &str = "connection_failed";
+pub const EVENT_TOO_LARGE: &str = "event_too_large";
+
 const NON_RETRYABLE_CODES: [&str; 4] = [
     "feature_unavailable",
     "billing_not_configured",
@@ -112,6 +115,8 @@ pub struct SdkError {
     pub message: String,
     pub request_id: Option<String>,
     pub retry_after_seconds: Option<u64>,
+    pub outcome_unknown: bool,
+    retryable: bool,
 }
 
 pub type SdkResult<T> = Result<T, SdkError>;
@@ -126,7 +131,10 @@ impl SdkError {
             message: message.into(),
             request_id: None,
             retry_after_seconds: None,
+            outcome_unknown: false,
+            retryable: false,
         }
+        .classify(false)
     }
 
     pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
@@ -140,17 +148,27 @@ impl SdkError {
     }
 
     pub fn is_retryable(&self) -> bool {
-        if NON_RETRYABLE_CODES.contains(&self.code.as_str()) {
-            return false;
-        }
-        matches!(
-            self.category,
-            ErrorCategory::RateLimited
-                | ErrorCategory::ServiceUnavailable
-                | ErrorCategory::Server
-                | ErrorCategory::Network
-                | ErrorCategory::Timeout
-        )
+        self.retryable
+    }
+
+    pub fn is_outcome_unknown(&self) -> bool {
+        self.outcome_unknown
+    }
+
+    pub(crate) fn classify(mut self, idempotent: bool) -> Self {
+        let blocked = NON_RETRYABLE_CODES.contains(&self.code.as_str());
+        let never_sent = self.code == CONNECTION_FAILED;
+        let rate_limited = self.status == Some(429);
+        let maybe_applied = !never_sent
+            && (matches!(self.kind, ErrorKind::Timeout | ErrorKind::Network) || matches!(self.status, Some(502..=504)));
+        self.retryable = !blocked && (never_sent || rate_limited || (idempotent && maybe_applied));
+        self.outcome_unknown = !idempotent && !blocked && maybe_applied;
+        self
+    }
+
+    pub(crate) fn with_retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
     }
 
     pub fn validation_error(message: impl Into<String>) -> Self {
@@ -222,6 +240,24 @@ impl SdkError {
         )
     }
 
+    pub fn connection_failed(detail: impl fmt::Display) -> Self {
+        Self::new(
+            ErrorKind::Network,
+            CONNECTION_FAILED,
+            format!("Could not connect to the server: {detail}"),
+            None,
+        )
+    }
+
+    pub fn event_too_large(limit_bytes: usize) -> Self {
+        Self::new(
+            ErrorKind::Parse,
+            EVENT_TOO_LARGE,
+            format!("A server-sent event exceeded the {limit_bytes}-byte limit."),
+            None,
+        )
+    }
+
     pub fn stream_ended(what: &str) -> Self {
         Self::new(ErrorKind::Network, "stream_ended", format!("The {what} ended."), None)
     }
@@ -231,6 +267,9 @@ impl SdkError {
     }
 
     pub fn from_reqwest(error: &reqwest::Error) -> Self {
+        if error.is_connect() {
+            return Self::connection_failed(error);
+        }
         if error.is_timeout() {
             return Self::new(ErrorKind::Timeout, "timeout", format!("Request timed out: {error}"), None);
         }

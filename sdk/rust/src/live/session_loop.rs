@@ -10,8 +10,8 @@ use super::wire::{parse_frame, parse_wire_error, LiveWireError, WireDelta, WireF
 use super::{LiveQueryKind, LiveStatus};
 use crate::error::{ErrorKind, SdkError};
 use crate::handler::Reply;
-use crate::realtime::{backoff, termination, termination_error};
-use crate::sse::{ServerSentEvent, SseParser};
+use crate::realtime::{reconnect_wait, stream_fatal, termination, termination_error};
+use crate::sse::{ServerSentEvent, SseParser, MAX_SSE_BYTES};
 use crate::transport::{Call, RequestOptions, TimeoutSetting, EVENT_STREAM_MEDIA_TYPE};
 
 const SHUTDOWN_RETRY: Duration = Duration::from_secs(5);
@@ -29,15 +29,25 @@ pub(crate) struct Sent {
     pub resumed: HashSet<String>,
 }
 
-pub(crate) fn wire_error(error: &LiveWireError) -> SdkError {
-    SdkError::new(ErrorKind::Http, error.code.clone(), error.message.clone(), None)
+fn wire_status(code: &str, retryable: bool) -> Option<u16> {
+    match code {
+        "invalid_spec" | "invalid_query" | "validation_error" | "invalid_request" => Some(400),
+        "unauthorized" | "token_revoked" => Some(401),
+        "forbidden" => Some(403),
+        "collection_not_found" | "not_found" => Some(404),
+        "limit_exceeded" | "payload_too_large" => Some(413),
+        "rate_limited" => Some(429),
+        "storage_failure" | "service_unavailable" => Some(503),
+        _ if retryable => Some(503),
+        _ => None,
+    }
 }
 
-pub(crate) fn jitter(delay: Duration) -> Duration {
-    let spread = crate::ulid::random_u64() % 401;
-    let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
-    Duration::from_millis(millis.saturating_mul(800 + spread) / 1000)
+pub(crate) fn wire_error(error: &LiveWireError) -> SdkError {
+    SdkError::new(ErrorKind::Http, error.code.clone(), error.message.clone(), wire_status(&error.code, error.retryable))
+        .with_retryable(error.retryable)
 }
+
 
 impl SessionInner {
     pub(crate) fn request(&self) -> Option<Sent> {
@@ -220,12 +230,7 @@ fn announce(shared: &SessionShared, generation: u64, status: LiveStatus, error: 
 
 fn reconnect_delay(error: Option<&SdkError>, attempts: u32, shared: &SessionShared) -> Duration {
     let options = &shared.options;
-    let delay = backoff(error, attempts, options.reconnect_delay, options.max_reconnect_delay);
-    if error.is_some_and(|e| e.retry_after_seconds.is_some_and(|s| s > 0)) {
-        delay
-    } else {
-        jitter(delay)
-    }
+    reconnect_wait(error, attempts, options.reconnect_delay, options.max_reconnect_delay)
 }
 
 pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
@@ -251,12 +256,13 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
                 return;
             }
         };
-        let request = RequestOptions { timeout: TimeoutSetting::Default, headers: shared.options.headers.clone() };
-        let call = Call::post(path, Some(&request)).json_bytes(sent.body).accept(EVENT_STREAM_MEDIA_TYPE);
+        let request = RequestOptions { timeout: TimeoutSetting::Default, headers: shared.options.headers.clone(), max_attempts: Some(1) };
+        let call = Call::post(path, Some(&request)).idempotent(true).json_bytes(sent.body).accept(EVENT_STREAM_MEDIA_TYPE);
+        let token = shared.database.transport().token();
         let response = match shared.database.transport().stream(call).await {
             Ok(response) => response,
             Err(error) => {
-                if !error.is_retryable() || exhausted(attempts) {
+                if stream_fatal(&error, shared.database.transport().token() != token) || exhausted(attempts) {
                     announce(&shared, generation, LiveStatus::Error, Some(error));
                     return;
                 }
@@ -279,8 +285,16 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
         match consume(&shared, generation, response).await {
             Outcome::Stale => return,
             Outcome::Terminal { status, error } => {
-                announce(&shared, generation, status, Some(error));
-                return;
+                let refreshed = error.status == Some(401) && shared.database.transport().token() != token;
+                if !refreshed {
+                    announce(&shared, generation, status, Some(error));
+                    return;
+                }
+                if !announce(&shared, generation, LiveStatus::Reconnecting, Some(error)) {
+                    return;
+                }
+                tokio::time::sleep(reconnect_delay(None, attempts, &shared)).await;
+                attempts = attempts.saturating_add(1);
             }
             Outcome::Resync { delivered } => {
                 if delivered {
@@ -338,7 +352,7 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Ou
                 Ok(next) => next,
                 Err(_) => {
                     let millis = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-                    return Outcome::Ended { error: SdkError::idle_timeout(millis, WHAT), delivered, retry, shutdown: false };
+                    return Outcome::Ended { error: SdkError::idle_timeout(millis, WHAT).classify(true), delivered, retry, shutdown: false };
                 }
             },
             None => body.next().await,
@@ -353,19 +367,15 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Ou
                 }
                 Some(Err(error)) => {
                     publish(shared, generation);
-                    return Outcome::Ended { error, delivered, retry, shutdown: false };
+                    return Outcome::Ended { error: error.classify(true), delivered, retry, shutdown: false };
                 }
                 Some(Ok(chunk)) => {
                     drained = drained.saturating_add(chunk.len());
+                    delivered |= !chunk.is_empty();
                     parser.push(&chunk, &mut events);
                     if parser.overflowed() {
                         publish(shared, generation);
-                        return Outcome::Ended {
-                            error: SdkError::invalid_event_stream("SSE event exceeded the 8 MiB limit.", None),
-                            delivered,
-                            retry,
-                            shutdown: false,
-                        };
+                        return Outcome::Terminal { status: LiveStatus::Error, error: SdkError::event_too_large(MAX_SSE_BYTES) };
                     }
                     false
                 }
@@ -380,9 +390,6 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Ou
                         retry = Some(Duration::from_millis(ms));
                     }
                     let outcome = inner.event(&sse, delivered, retry);
-                    if sse.event == "live" {
-                        delivered = true;
-                    }
                     if let Some(outcome) = outcome {
                         inner.flush();
                         return outcome;
@@ -391,7 +398,7 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Ou
             }
             if done {
                 publish(shared, generation);
-                return Outcome::Ended { error: SdkError::stream_ended(WHAT), delivered, retry, shutdown: false };
+                return Outcome::Ended { error: SdkError::stream_ended(WHAT).classify(true), delivered, retry, shutdown: false };
             }
             if drained < BURST_BYTES {
                 step = body.next().now_or_never();
