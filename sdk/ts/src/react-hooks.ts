@@ -353,7 +353,8 @@ function useLiveSource(
   const pending = active && isWaiting(raw);
   const keepPrevious = options?.keepPreviousData ?? keepPreviousDefault;
   const previous = pending && keepPrevious ? previousRef.current : null;
-  const placeholder: Placeholder = previous !== null ? 'previous' : (pending || !active) && initial !== null ? 'initial' : null;
+  const failedEmpty = active && raw.status === 'error' && raw.at === null;
+  const placeholder: Placeholder = previous !== null ? 'previous' : (pending || !active || failedEmpty) && initial !== null ? 'initial' : null;
   const base = placeholder === 'previous' ? previous : placeholder === 'initial' ? initial : null;
   const display = useMemo(() => (base === null ? raw : overlay(raw, base)), [raw, base]);
   const resync = useCallback(() => store?.reconnect(), [store]);
@@ -369,7 +370,7 @@ function liveState(source: Display): UseLiveState {
     isLoading: pending && placeholder === null,
     isLive: status === 'live',
     isPending: pending,
-    isStale: placeholder === 'previous' || (display.at !== null && status !== 'live'),
+    isStale: placeholder === 'previous' || (placeholder === 'initial' && status === 'error') || (display.at !== null && status !== 'live'),
   };
 }
 

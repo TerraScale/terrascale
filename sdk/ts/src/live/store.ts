@@ -1,9 +1,9 @@
+import { isRecord as isPlainRecord } from '../http-errors.js';
 import type { SdkError } from '../result.js';
 import type { AggregateRow, StoredDocument } from '../types.js';
 import type { LiveSession } from './session.js';
 import {
   applyFieldOps,
-  isPlainRecord,
   isWireChange,
   isWireMove,
   isWireRow,
@@ -174,90 +174,31 @@ function shareAggregates<K extends string>(
   return reused && previous !== null ? previous : rows;
 }
 
-interface IndexSource<T> {
-  rows: ReadonlyMap<string, LiveRow<T>>;
-  version: number;
-}
+class LazyIndex<T> {
+  readonly items: readonly LiveRow<T>[];
+  #map: Map<string, LiveRow<T>> | undefined;
 
-class SnapshotIndex<T> implements ReadonlyMap<string, LiveRow<T>> {
-  readonly #items: readonly LiveRow<T>[];
-  readonly #source: IndexSource<T> | null;
-  readonly #version: number;
-  #built: Map<string, LiveRow<T>> | undefined;
-
-  constructor(items: readonly LiveRow<T>[], source: IndexSource<T> | null) {
-    this.#items = items;
-    this.#source = source;
-    this.#version = source === null ? -1 : source.version;
+  constructor(items: readonly LiveRow<T>[]) {
+    this.items = items;
   }
 
-  get items(): readonly LiveRow<T>[] {
-    return this.#items;
-  }
-
-  get size(): number {
-    const live = this.#live();
-    return live === null ? this.#map().size : live.size;
-  }
-
-  get(id: string): LiveRow<T> | undefined {
-    const live = this.#live();
-    return live === null ? this.#map().get(id) : live.get(id);
-  }
-
-  has(id: string): boolean {
-    const live = this.#live();
-    return live === null ? this.#map().has(id) : live.has(id);
-  }
-
-  forEach(callback: (value: LiveRow<T>, key: string, map: ReadonlyMap<string, LiveRow<T>>) => void, thisArg?: unknown): void {
-    this.#map().forEach((value, key) => {
-      callback.call(thisArg, value, key, this);
-    });
-  }
-
-  entries(): MapIterator<[string, LiveRow<T>]> {
-    return this.#map().entries();
-  }
-
-  keys(): MapIterator<string> {
-    return this.#map().keys();
-  }
-
-  values(): MapIterator<LiveRow<T>> {
-    return this.#map().values();
-  }
-
-  [Symbol.iterator](): MapIterator<[string, LiveRow<T>]> {
-    return this.#map().entries();
-  }
-
-  get [Symbol.toStringTag](): string {
-    return 'Map';
-  }
-
-  #live(): ReadonlyMap<string, LiveRow<T>> | null {
-    const source = this.#source;
-    return source !== null && source.version === this.#version ? source.rows : null;
-  }
-
-  #map(): Map<string, LiveRow<T>> {
-    let map = this.#built;
+  get map(): ReadonlyMap<string, LiveRow<T>> {
+    let map = this.#map;
     if (map === undefined) {
       map = new Map<string, LiveRow<T>>();
-      const items = this.#items;
+      const items = this.items;
       for (let index = 0; index < items.length; index++) {
         const row = items[index] as LiveRow<T>;
         map.set(row.id, row);
       }
-      this.#built = map;
+      this.#map = map;
     }
     return map;
   }
 }
 
 function createSnapshot<T, K extends string>(
-  index: SnapshotIndex<T>,
+  index: LazyIndex<T>,
   total: number | null,
   aggregateRows: readonly AggregateRow<K>[] | null,
   status: LiveStatus,
@@ -265,7 +206,18 @@ function createSnapshot<T, K extends string>(
   at: LiveWatermark | null,
   pending: boolean,
 ): LiveSnapshot<T, K> {
-  return { items: index.items, byId: index, total, aggregateRows, status, error, at, pending };
+  return {
+    items: index.items,
+    get byId() {
+      return index.map;
+    },
+    total,
+    aggregateRows,
+    status,
+    error,
+    at,
+    pending,
+  };
 }
 
 function reportListenerError(cause: unknown): void {
@@ -291,10 +243,8 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   readonly #overlay: OverlaySource;
   readonly #onClose: (store: LiveStore<T, K>) => void;
   readonly #listeners = new Set<LiveListener>();
-  readonly #source: IndexSource<T>;
   #items: LiveRow<T>[] = [];
   #shared = false;
-  #consistent = true;
   #rows = new Map<string, LiveRow<T>>();
   #positions = new Map<string, number>();
   #hashes = new Map<string, string>();
@@ -308,7 +258,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   #serverItems: readonly LiveRow<T>[] = EMPTY_ITEMS;
   #serverDirty = false;
   #closed = false;
-  #index: SnapshotIndex<T>;
+  #index: LazyIndex<T>;
   #snapshot: LiveSnapshot<T, K>;
 
   constructor(
@@ -325,8 +275,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     this.kind = kind;
     this.#overlay = overlay;
     this.#onClose = onClose;
-    this.#source = { rows: this.#rows, version: 0 };
-    this.#index = new SnapshotIndex<T>(EMPTY_ITEMS, null);
+    this.#index = new LazyIndex<T>(EMPTY_ITEMS);
     this.#snapshot = createSnapshot<T, K>(this.#index, null, null, 'connecting', null, null, false);
   }
 
@@ -428,9 +377,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       this.#positions = new Map();
       this.#items = [];
       this.#shared = false;
-      this.#consistent = true;
       this.#total = null;
-      this.#touchRows();
     }
     this.#serverDirty = true;
     this.#version++;
@@ -486,8 +433,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       return;
     }
     if (items !== this.#index.items) {
-      const live = items === server && server === this.#items && this.#consistent;
-      this.#index = new SnapshotIndex<T>(items, live ? this.#source : null);
+      this.#index = new LazyIndex<T>(items);
     }
     this.#snapshot = createSnapshot<T, K>(
       this.#index,
@@ -512,15 +458,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
 
   #resync(): DeltaOutcome {
     this.#digest = undefined;
-    this.#consistent = false;
-    this.#touchRows();
     return 'resync';
-  }
-
-  #touchRows(): void {
-    const source = this.#source;
-    source.rows = this.#rows;
-    source.version++;
   }
 
   #writable(): LiveRow<T>[] {
@@ -567,7 +505,6 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       }
       this.#rows.delete(id);
       this.#positions.delete(id);
-      this.#touchRows();
     }
     return true;
   }
@@ -600,7 +537,6 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
         }
         this.#writable()[position] = next;
         this.#rows.set(id, next);
-        this.#touchRows();
       }
       this.#hashes.set(id, change[1]);
     }
@@ -634,7 +570,6 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       }
       if (existing !== next) {
         this.#rows.set(id, next);
-        this.#touchRows();
       }
       this.#hashes.set(id, row.h);
     }

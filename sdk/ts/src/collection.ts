@@ -1,6 +1,7 @@
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
-import { isRecord, scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { toDownloadedObject, type DownloadedObject } from './files.js';
+import { isRecord, scopedPath, unwrapItems, type CallSpec, type RequestOptions, type RequestPath, type Transport } from './http.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
 import type { LiveQueryHandle } from './live/store.js';
 import {
@@ -274,55 +275,40 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
     const cursor = options?.cursor;
     const sort = toSortSpecs(options?.sort);
-    return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
-      method: 'GET',
-      path: this.#path('documents'),
-      query: {
-        limit: options?.limit === undefined ? undefined : String(options.limit),
-        offset: options?.offset === undefined ? undefined : String(options.offset),
-        cursor: cursor === undefined || cursor === null || cursor === '' ? undefined : cursor,
-        includeTotal: options?.includeTotal === undefined ? undefined : String(options.includeTotal),
-        sort: sort === undefined ? undefined : joined(sort.map(toSortShorthand)),
-        include: joined(options?.include),
-        select: joined(options?.select),
-        where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
-      },
-      options,
-    });
+    const request: QueryRequest = {
+      ...(options?.where === undefined ? {} : { where: resolveFilter(options.where) }),
+      ...(sort === undefined || sort.length === 0 ? {} : { sort }),
+      ...(options?.include === undefined || options.include.length === 0 ? {} : { include: options.include.map(toIncludeSpec) }),
+      ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
+      ...(options?.limit === undefined ? {} : { limit: options.limit }),
+      ...(options?.offset === undefined ? {} : { offset: options.offset }),
+      ...(cursor === undefined || cursor === null || cursor === '' ? {} : { cursor }),
+      ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
+    };
+    return this.runQuery(request, options);
   }
 
   export(options?: ExportOptions<TShape['field'], TShape['relation']>): Promise<SdkResult<string>> {
-    const format = options?.format ?? 'ndjson';
-    const limit = options?.limit;
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > EXPORT_MAX_LIMIT)) {
-      return Promise.resolve(
-        fail(createSdkError('invalid', 'validation_error', `limit must be an integer between 1 and ${EXPORT_MAX_LIMIT}.`, null)),
-      );
+    const spec = this.#exportSpec(options);
+    return spec.ok ? this.#ctx.transport.text(spec.data) : Promise.resolve(spec);
+  }
+
+  async exportStream(options?: ExportOptions<TShape['field'], TShape['relation']>): Promise<SdkResult<DownloadedObject>> {
+    const spec = this.#exportSpec(options);
+    if (!spec.ok) {
+      return spec;
     }
-    const sort = toSortSpecs(options?.sort);
-    return this.#ctx.transport.text({
-      method: 'GET',
-      path: this.#path('export'),
-      transfer: true,
-      accept: format === 'json' ? 'application/json' : 'application/x-ndjson',
-      query: {
-        format,
-        where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
-        sort: sort === undefined ? undefined : joined(sort.map(toSortShorthand)),
-        select: joined(options?.select),
-        limit: limit === undefined ? undefined : String(limit),
-      },
-      options,
-    });
+    const opened = await this.#ctx.transport.stream(spec.data);
+    return opened.ok ? ok(toDownloadedObject(`${this.name}.${options?.format ?? 'ndjson'}`, opened.data)) : opened;
   }
 
   async count(where?: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<number>> {
-    const result = await this.#ctx.transport.json<CountDocumentsResponse>({
-      method: 'GET',
-      path: this.#path('count'),
-      query: { where: where === undefined ? undefined : JSON.stringify(resolveFilter(where)) },
-      options,
-    });
+    const result =
+      where === undefined
+        ? await this.#ctx.transport.json<CountDocumentsResponse>({ method: 'GET', path: this.#path('count'), options })
+        : await this.#ctx.transport
+          .json<AggregateResponse>({ method: 'POST', path: this.#path('aggregate'), idempotent: true, json: { where: resolveFilter(where) }, options })
+          .then((aggregate) => (aggregate.ok ? ok(aggregate.data.rows[0] ?? { count: 0 }) : aggregate));
     if (!result.ok) {
       return result;
     }
@@ -481,6 +467,29 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       path: this.#path('search'),
       idempotent: true,
       json: request,
+      options,
+    });
+  }
+
+  #exportSpec(options: ExportOptions<TShape['field'], TShape['relation']> | undefined): SdkResult<CallSpec> {
+    const format = options?.format ?? 'ndjson';
+    const limit = options?.limit;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > EXPORT_MAX_LIMIT)) {
+      return fail(createSdkError('invalid', 'validation_error', `limit must be an integer between 1 and ${EXPORT_MAX_LIMIT}.`, null));
+    }
+    const sort = toSortSpecs(options?.sort);
+    return ok({
+      method: 'GET',
+      path: this.#path('export'),
+      transfer: true,
+      accept: format === 'json' ? 'application/json' : 'application/x-ndjson',
+      query: {
+        format,
+        where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
+        sort: sort === undefined ? undefined : joined(sort.map(toSortShorthand)),
+        select: joined(options?.select),
+        limit: limit === undefined ? undefined : String(limit),
+      },
       options,
     });
   }

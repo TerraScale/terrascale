@@ -210,7 +210,8 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
     (data: Record<string, unknown>, insertOptions?: LiveInsertOptions) =>
       track(() => {
         if (optimistic && cache !== null) {
-          return cache.mutate.insert<Record<string, unknown>>(name, data, insertOptions).written;
+          const targeted = insertOptions?.into === undefined ? { ...insertOptions, into: cache.queryHandles(name) } : insertOptions;
+          return cache.mutate.insert<Record<string, unknown>>(name, data, targeted).written;
         }
         const current = handleRef.current;
         if (current === null) {
@@ -272,7 +273,7 @@ function toRequest(query: UseQueryInput | undefined): QueryRequest {
     limit: query?.limit,
     offset: query?.offset,
     cursor: cursor === null || cursor === '' ? undefined : cursor,
-    includeTotal: query?.total,
+    includeTotal: query?.total === true,
   });
 }
 
@@ -370,7 +371,9 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
       controllerRef.current = controller;
       const { key: requestKey, keepPrevious: keep } = inputs;
       const body: QueryRequest =
-        mode === 'append' ? compact({ ...inputs.request, offset: undefined, cursor: mark.cursor ?? undefined }) : inputs.request;
+        mode === 'append'
+          ? compact({ ...inputs.request, offset: undefined, cursor: mark.cursor ?? undefined, includeTotal: false })
+          : inputs.request;
       if (mounted.current) {
         setState((previous) => ({
           ...rekey(previous, requestKey, keep, true),
@@ -405,7 +408,7 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
         return {
           key: requestKey,
           items,
-          total: typeof page.total === 'number' ? page.total : mode === 'append' ? base.total : null,
+          total: typeof page.total === 'number' && page.total >= 0 ? page.total : mode === 'append' ? base.total : null,
           nextCursor,
           error: null,
           fetching: false,

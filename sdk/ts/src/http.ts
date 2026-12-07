@@ -1,4 +1,4 @@
-import { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
+import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
 import {
   abortedError,
   describe,
@@ -55,7 +55,6 @@ export interface SessionState {
   token: string | null;
   readonly apiKey: string | null;
   bookmark: string | null;
-  parsedBookmark?: ParsedBookmark | null;
   readonly exclusive?: boolean;
   readonly source?: TokenSource | undefined;
 }
@@ -107,6 +106,7 @@ type PreparedRequest = {
   readonly stream: ReadableStream<Uint8Array> | null;
   readonly buffered: boolean;
   readonly authOverride: boolean;
+  readonly scope: string;
 };
 
 type OpenedResponse = OpenResponse & { readonly stopTimer: () => void };
@@ -143,9 +143,11 @@ export class Transport {
   readonly #defaultAccept: boolean;
   readonly #defaultBookmark: boolean;
   readonly #defaultAuth: string | null;
-  #bookmarkSource: string | null;
+  readonly #marks: Map<string, BookmarkMark>;
+  #pinned: BookmarkMark | null;
+  #latest: BookmarkMark | null;
 
-  constructor(config: TransportConfig, auth: SessionState) {
+  constructor(config: TransportConfig, auth: SessionState, marks?: ReadonlyMap<string, BookmarkMark>) {
     this.#config = config;
     this.#auth = auth;
     this.#root = trimTrailingSlashes(config.baseUrl);
@@ -164,48 +166,43 @@ export class Transport {
     this.#defaultAccept = entries.some(([name]) => name === 'accept');
     this.#defaultBookmark = entries.some(([name]) => name === BOOKMARK_HEADER);
     this.#defaultAuth = entries.find(([name]) => name === 'authorization')?.[1] ?? null;
-    const parsed = parseBookmark(auth.bookmark);
-    const bookmark = parsed === null ? null : (auth.bookmark?.trim() ?? null);
-    auth.bookmark = bookmark;
-    auth.parsedBookmark = parsed;
-    this.#bookmarkSource = bookmark;
+    this.#marks = new Map(marks);
+    this.#pinned = toMark(auth.bookmark);
+    auth.bookmark = this.#pinned?.raw ?? null;
+    let latest = this.#pinned;
+    for (const mark of this.#marks.values()) {
+      latest = newerMark(latest, mark);
+    }
+    this.#latest = latest;
   }
 
   get bookmark(): string | null {
-    return this.#auth.bookmark;
+    return this.#latest?.raw ?? null;
   }
 
   setBookmark(bookmark: string | null): void {
-    const parsed = bookmark === null ? null : parseBookmark(bookmark);
-    this.#storeBookmark(parsed === null || bookmark === null ? null : bookmark.trim(), parsed);
+    const mark = toMark(bookmark);
+    this.#pinned = mark;
+    this.#latest = mark;
+    this.#auth.bookmark = mark?.raw ?? null;
+    if (mark === null) {
+      this.#marks.clear();
+    }
   }
 
-  observeBookmark(raw: string | null): void {
-    if (raw === null || raw === this.#auth.bookmark) {
+  observeBookmark(raw: string | null, scope: string): void {
+    if (raw === null) {
       return;
     }
-    const candidate = parseBookmark(raw);
-    if (candidate !== null && isNewerBookmark(candidate, this.#currentBookmark())) {
-      this.#storeBookmark(raw.trim(), candidate);
+    const current = this.#marks.get(scope);
+    if (raw === current?.raw) {
+      return;
     }
-  }
-
-  #currentBookmark(): ParsedBookmark | null {
-    const auth = this.#auth;
-    const cached = auth.parsedBookmark;
-    if (cached !== undefined && auth.bookmark === this.#bookmarkSource) {
-      return cached;
+    const mark = toMark(raw);
+    if (mark !== null && newerMark(current, mark) === mark) {
+      this.#marks.set(scope, mark);
+      this.#latest = newerMark(this.#latest, mark);
     }
-    const parsed = parseBookmark(auth.bookmark);
-    auth.parsedBookmark = parsed;
-    this.#bookmarkSource = auth.bookmark;
-    return parsed;
-  }
-
-  #storeBookmark(bookmark: string | null, parsed: ParsedBookmark | null): void {
-    this.#auth.bookmark = bookmark;
-    this.#auth.parsedBookmark = parsed;
-    this.#bookmarkSource = bookmark;
   }
 
   get baseUrl(): string {
@@ -235,7 +232,7 @@ export class Transport {
   }
 
   withToken(token: string | null): Transport {
-    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true });
+    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true }, this.#marks);
   }
 
   withHeaders(headers: HeadersInit): Transport {
@@ -253,6 +250,7 @@ export class Transport {
         ...(auth.exclusive === true ? { exclusive: true } : {}),
         ...(auth.source === undefined ? {} : { source: auth.source }),
       },
+      this.#marks,
     );
   }
 
@@ -402,7 +400,7 @@ export class Transport {
     external: AbortSignal | undefined,
     consume: Consume<T>,
   ): Promise<SdkResult<T>> {
-    const { url, init, headers } = request;
+    const { init, headers } = request;
     if (!request.authOverride) {
       const authorization = bearer === null ? this.#defaultAuth : `Bearer ${bearer}`;
       if (authorization === null) {
@@ -415,11 +413,11 @@ export class Transport {
     const progressMs = limits.progressMs;
     if (remaining === null && progressMs === null) {
       if (external === undefined) {
-        return this.#send(url, init, networkError, NOOP, NOOP, null, consume);
+        return this.#send(request, networkError, NOOP, NOOP, null, consume);
       }
       init.signal = external;
       const classifyExternal = (cause: unknown): SdkError => (external.aborted ? abortedError(external.reason ?? cause) : networkError(cause));
-      return this.#send(url, init, classifyExternal, NOOP, NOOP, null, consume);
+      return this.#send(request, classifyExternal, NOOP, NOOP, null, consume);
     }
     const controller = new AbortController();
     let timedOut = false;
@@ -471,12 +469,11 @@ export class Transport {
         stall.arm();
       }
     }
-    return this.#send(url, init, classify, release, stopTimer, stall, consume);
+    return this.#send(request, classify, release, stopTimer, stall, consume);
   }
 
   async #send<T>(
-    url: string,
-    init: RequestInit,
+    request: PreparedRequest,
     classify: (cause: unknown) => SdkError,
     release: () => void,
     stopTimer: () => void,
@@ -485,12 +482,12 @@ export class Transport {
   ): Promise<SdkResult<T>> {
     let response: Response;
     try {
-      response = await this.#fetch(url, init);
+      response = await this.#fetch(request.url, request.init);
     } catch (cause) {
       release();
       return fail(classify(cause));
     }
-    this.observeBookmark(response.headers.get(BOOKMARK_HEADER));
+    this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
   }
 
@@ -510,9 +507,10 @@ export class Transport {
       if (!this.#defaultAccept) {
         headers.set('accept', accept);
       }
-      const bookmark = this.#auth.bookmark;
+      const scope = bookmarkScope(path);
+      const bookmark = newerMark(this.#marks.get(scope), this.#pinned);
       if (this.#config.forwardBookmarks !== false && bookmark !== null && !this.#defaultBookmark) {
-        headers.set(BOOKMARK_HEADER, bookmark);
+        headers.set(BOOKMARK_HEADER, bookmark.raw);
       }
       let authOverride = false;
       if (spec.options?.headers !== undefined) {
@@ -541,7 +539,7 @@ export class Transport {
         init.body = spec.body as BodyInit;
       }
       const buffered = spec.json === undefined && spec.body !== undefined && stream === null;
-      return ok({ url: appendQuery(`${this.#root}${path}`, spec.query), init, headers, stream, buffered, authOverride });
+      return ok({ url: appendQuery(`${this.#root}${path}`, spec.query), init, headers, stream, buffered, authOverride, scope });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }
@@ -701,15 +699,15 @@ function formEncode(value: string): string {
   return encoded.replace(FORM_UNSAFE, formEscape);
 }
 
-export function unwrapItems<T>(result: SdkResult<unknown>): SdkResult<T[]> {
+export function unwrapItems<T>(result: SdkResult<unknown>, key = 'items'): SdkResult<T[]> {
   if (!result.ok) {
     return result;
   }
   const body = result.data;
-  if (isRecord(body) && Array.isArray(body['items'])) {
-    return ok(body['items'] as T[]);
+  if (isRecord(body) && Array.isArray(body[key])) {
+    return ok(body[key] as T[]);
   }
-  return fail(createSdkError('parse', 'parse_error', 'Expected a JSON object with an "items" array.', null, body));
+  return fail(createSdkError('parse', 'parse_error', `Expected a JSON object with a "${key}" array.`, null, body));
 }
 
 export function unwrapItemsOrArray<T>(result: SdkResult<unknown>): SdkResult<T[]> {

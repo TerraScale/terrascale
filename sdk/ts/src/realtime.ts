@@ -1,6 +1,15 @@
+import {
+  DEFAULT_RECONNECT_DELAY_MS,
+  MAX_RECONNECT_DELAY_MS,
+  readEventStream,
+  reconnectDelay,
+  reconnects,
+  resolveIdle,
+} from './event-stream.js';
 import { describe, type OpenResponse, type RequestPath, type Transport } from './http.js';
-import { createSdkError, fail, isRetryable, type SdkError, type SdkResult } from './result.js';
-import { eventIdHlc, parseEventId, SseParser, topLevelHlc, type ServerSentEvent } from './sse.js';
+import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
+import { pause } from './retry.js';
+import { eventIdHlc, parseEventId, topLevelHlc, type ServerSentEvent } from './sse.js';
 import type { CollectionChangeEvent } from './types.js';
 import type { RealtimeDocumentEvent } from './types-data.js';
 
@@ -17,7 +26,7 @@ export interface SubscribeOptions {
   readonly headers?: HeadersInit;
 }
 
-export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+export { DEFAULT_IDLE_TIMEOUT_MS } from './event-stream.js';
 
 export { MAX_SSE_LINE_LENGTH, parseEventId, SseParser, type ParsedEventId, type ServerSentEvent } from './sse.js';
 
@@ -79,7 +88,6 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
   return change;
 }
 
-const MAX_BACKOFF_MS = 30_000;
 const TERMINATION_EVENTS: ReadonlySet<string> = new Set(['shutdown', 'revoked', 'closed']);
 
 function exactHlc(data: string, parsed: unknown): string {
@@ -91,13 +99,6 @@ function exactHlc(data: string, parsed: unknown): string {
     return parsed;
   }
   return parsed === undefined || parsed === null ? '0' : String(parsed);
-}
-
-function backoffMs(error: SdkError | null, attempts: number, baseMs: number): number {
-  if (error !== null && error.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0) {
-    return Math.min(error.retryAfterSeconds * 1000, MAX_BACKOFF_MS);
-  }
-  return Math.min(baseMs * 2 ** Math.min(attempts, 16), MAX_BACKOFF_MS);
 }
 
 interface Termination {
@@ -133,13 +134,6 @@ function terminationError(termination: Termination): SdkError {
   }
 }
 
-function resolveIdle(value: number | null | undefined): number | null {
-  if (value === undefined) {
-    return DEFAULT_IDLE_TIMEOUT_MS;
-  }
-  return value === null || !Number.isFinite(value) || value <= 0 ? null : value;
-}
-
 export function subscribeTo<T>(
   transport: Transport,
   path: RequestPath,
@@ -169,6 +163,7 @@ export function subscribeTo<T>(
     });
   }, options, () => transport.refreshToken());
 }
+
 
 export class CollectionSubscription<T = Record<string, unknown>> implements AsyncIterable<CollectionChangeEvent<T>> {
   readonly #open: SubscriptionOpener;
@@ -216,6 +211,16 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     this.#release();
   }
 
+  async *results(): AsyncGenerator<SdkResult<CollectionChangeEvent<T>>, void, undefined> {
+    for await (const change of this) {
+      yield ok(change);
+    }
+    const error = this.#error;
+    if (error !== null && !this.#controller.signal.aborted) {
+      yield fail(error);
+    }
+  }
+
   #release(): void {
     const detach = this.#detach;
     this.#detach = undefined;
@@ -233,146 +238,91 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   async *#run(): AsyncGenerator<CollectionChangeEvent<T>, void, undefined> {
     const signal = this.#controller.signal;
     const reconnect = this.#options.reconnect ?? true;
-    const maxAttempts = this.#options.maxReconnectAttempts ?? 10;
+    const maxAttempts = this.#options.maxReconnectAttempts ?? Number.POSITIVE_INFINITY;
     const idleMs = resolveIdle(this.#options.idleTimeoutMs);
     let delayMs = validDelay(this.#options.reconnectDelayMs);
     let attempts = 0;
-    let connectedAt = 0;
-    let reauthed = false;
     try {
       while (!signal.aborted) {
         const opened = await this.#open(this.#lastEventId, signal);
-        if (!opened.ok) {
-          if (signal.aborted) {
-            break;
+        if (signal.aborted) {
+          if (opened.ok) {
+            opened.data.release();
+            await opened.data.response.body?.cancel().catch(() => undefined);
           }
-          this.#error = opened.error;
-          if (!reconnect || attempts >= maxAttempts || !isRetryable(opened.error)) {
-            break;
-          }
-          const waitMs = backoffMs(opened.error, attempts, delayMs);
-          attempts++;
-          await sleep(waitMs, signal);
-          continue;
-        }
-        const { response, release, classify } = opened.data;
-        const body = response.body;
-        if (body === null) {
-          release();
-          this.#error = createSdkError('parse', 'invalid_event_stream', 'The event stream response had no body.', response.status);
           break;
         }
+        if (!opened.ok) {
+          this.#error = opened.error;
+          if (!reconnect || attempts >= maxAttempts || !reconnects(opened.error)) {
+            break;
+          }
+          await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, opened.error), signal);
+          continue;
+        }
+        attempts = 0;
         this.#error = null;
-        connectedAt = Date.now();
-        const reader = body.getReader();
-        const parser = new SseParser();
-        let idled = false;
-        let idleTimer: ReturnType<typeof setTimeout> | undefined;
-        const disarm = (): void => {
-          if (idleTimer !== undefined) {
-            clearTimeout(idleTimer);
-            idleTimer = undefined;
-          }
-        };
-        const arm = (): void => {
-          disarm();
-          if (idleMs !== null) {
-            idleTimer = setTimeout(() => {
-              idled = true;
-              reader.cancel().catch(() => undefined);
-            }, idleMs);
-          }
-        };
-        const cancelRead = (): void => {
-          reader.cancel().catch(() => undefined);
-        };
-        signal.addEventListener('abort', cancelRead, { once: true });
-        let terminal = false;
-        let dropError: SdkError | null = null;
+        let failure: SdkError | null = null;
+        let fatal = false;
+        const events = readEventStream(opened.data, signal, idleMs, 'event stream');
         try {
-          let reading = true;
-          while (reading && !terminal) {
-            let chunk: ReadableStreamReadResult<Uint8Array>;
-            arm();
-            try {
-              chunk = await reader.read();
-            } catch (cause) {
-              dropError = signal.aborted ? null : idled ? idleError(idleMs) : classify(cause);
-              break;
-            } finally {
-              disarm();
-            }
-            if (idled) {
-              dropError = idleError(idleMs);
+          for (;;) {
+            const step = await events.next();
+            if (step.done) {
+              const end = step.value;
+              if (end.kind !== 'aborted') {
+                failure = end.error;
+                fatal = end.kind === 'fatal';
+              }
               break;
             }
-            const events = chunk.done ? parser.flush() : parser.push(chunk.value);
-            for (const sse of events) {
-              delayMs = sse.retry === undefined ? delayMs : validDelay(sse.retry);
-              if (sse.id !== undefined && sse.id !== '') {
-                this.#lastEventId = sse.id;
+            const sse = step.value;
+            delayMs = sse.retry === undefined ? delayMs : validDelay(sse.retry);
+            if (sse.id !== undefined && sse.id !== '') {
+              this.#lastEventId = sse.id;
+            }
+            const termination = toTermination(sse);
+            if (termination !== null) {
+              if (termination.lastEventId !== undefined) {
+                this.#lastEventId = termination.lastEventId;
               }
-              const termination = toTermination(sse);
-              if (termination !== null) {
-                if (termination.lastEventId !== undefined) {
-                  this.#lastEventId = termination.lastEventId;
-                }
-                dropError = terminationError(termination);
-                terminal = termination.event !== 'shutdown';
-                reading = false;
-                break;
+              failure = terminationError(termination);
+              fatal = termination.event !== 'shutdown';
+              break;
+            }
+            const change = toChangeEvent<T>(sse, this.#lastEventId);
+            if (change === null) {
+              continue;
+            }
+            if (change.eventType === 'overflow') {
+              if (change.eventId !== '') {
+                this.#lastEventId = change.eventId;
               }
-              const change = toChangeEvent<T>(sse, this.#lastEventId);
-              if (change === null) {
-                continue;
-              }
-              if (change.eventType === 'overflow') {
-                if (change.eventId !== '') {
-                  this.#lastEventId = change.eventId;
-                }
-                terminal = true;
-                yield change;
-                break;
-              }
-              attempts = 0;
-              reauthed = false;
+              fatal = true;
               yield change;
+              break;
             }
-            if (parser.overflowed && !terminal) {
-              dropError = overflowError(parser);
-              terminal = true;
-            }
-            if (chunk.done) {
-              reading = false;
-            }
+            yield change;
           }
         } finally {
-          disarm();
-          signal.removeEventListener('abort', cancelRead);
-          release();
-          await reader.cancel().catch(() => undefined);
+          await events.return({ kind: 'aborted' });
         }
         if (signal.aborted) {
           break;
         }
-        if (terminal) {
-          this.#error = dropError;
-          if (dropError?.status !== 401 || reauthed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
+        this.#error = failure;
+        if (fatal) {
+          if (failure?.status !== 401 || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
             break;
           }
-          reauthed = true;
+          await pause(reconnectDelay(0, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
           continue;
         }
-        this.#error = dropError ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
-        if (Date.now() - connectedAt >= MAX_BACKOFF_MS) {
-          attempts = 0;
-        }
+        this.#error = failure ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
         if (!reconnect || attempts >= maxAttempts) {
           break;
         }
-        const waitMs = backoffMs(null, attempts, delayMs);
-        attempts++;
-        await sleep(waitMs, signal);
+        await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
       }
     } finally {
       this.#closed = true;
@@ -382,35 +332,5 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
 }
 
 function validDelay(raw: number | undefined): number {
-  return raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : 1000;
-}
-
-export function overflowError(parser: SseParser): SdkError {
-  return createSdkError(
-    'parse',
-    'event_too_large',
-    `An event stream line or event exceeded ${parser.maxLength} characters; the stream was closed.`,
-  );
-}
-
-function idleError(idleMs: number | null): SdkError {
-  return createSdkError('timeout', 'idle_timeout', `No data or heartbeat received on the event stream for ${idleMs ?? 0}ms.`);
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve();
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
+  return raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_RECONNECT_DELAY_MS;
 }

@@ -7,8 +7,6 @@ import { ok, type SdkResult } from './result.js';
 import {
   isCollectionDef,
   toCreateRequest,
-  toFieldDefinition,
-  toRelationDefinition,
   type AnyCollectionDef,
   type FieldSpec,
   type RelationSpec,
@@ -110,51 +108,31 @@ export class DatabaseClient {
   }
 
   getCollection(name: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#transport.json<CollectionDefinition>({ method: 'GET', path: this.#path('collections', name), options });
+    return this.collection(name).describe(options);
   }
 
   dropCollection(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path('collections', name), options });
+    return this.collection(name).drop(options);
   }
 
   addField(collection: string, name: string, spec: FieldSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#transport.json<CollectionDefinition>({
-      method: 'POST',
-      path: this.#path('collections', collection, 'fields'),
-      json: { field: toFieldDefinition(name, spec) },
-      options,
-    });
+    return this.collection(collection).addField(name, spec, options);
   }
 
   addRelation(collection: string, name: string, spec: RelationSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#transport.json<CollectionDefinition>({
-      method: 'POST',
-      path: this.#path('collections', collection, 'relations'),
-      json: { relation: toRelationDefinition(name, spec) },
-      options,
-    });
+    return this.collection(collection).addRelation(name, spec, options);
   }
 
   dropField(collection: string, field: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#transport.json<CollectionDefinition>({
-      method: 'DELETE', idempotent: true,
-      path: this.#path('collections', collection, 'fields', field),
-      options,
-    });
+    return this.collection(collection).dropField(field, options);
   }
 
   dropRelation(collection: string, relation: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#transport.json<CollectionDefinition>({
-      method: 'DELETE', idempotent: true,
-      path: this.#path('collections', collection, 'relations', relation),
-      options,
-    });
+    return this.collection(collection).dropRelation(relation, options);
   }
 
   listIndexes(collection: string, options?: RequestOptions): Promise<SdkResult<IndexInfo[]>> {
-    return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#path('collections', collection, 'indexes'), options })
-      .then((result) => unwrapItems<IndexInfo>(result));
+    return this.collection(collection).listIndexes(options);
   }
 
   createIndex(
@@ -163,20 +141,11 @@ export class DatabaseClient {
     fields: readonly string[],
     options?: CreateIndexOptions,
   ): Promise<SdkResult<CollectionDefinition>> {
-    return this.#transport.json<CollectionDefinition>({
-      method: 'POST',
-      path: this.#path('collections', collection, 'indexes'),
-      json: { name, fields: [...fields], unique: options?.unique ?? false },
-      options,
-    });
+    return this.collection(collection).createIndex(name, fields, options);
   }
 
   dropIndex(collection: string, index: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({
-      method: 'DELETE', idempotent: true,
-      path: this.#path('collections', collection, 'indexes', index),
-      options,
-    });
+    return this.collection(collection).dropIndex(index, options);
   }
 
   getStorage(options?: RequestOptions): Promise<SdkResult<DatabaseStorageStatus>> {

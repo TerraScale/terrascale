@@ -1,6 +1,6 @@
-import { isRecord, scopedPath, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import { scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
 import { unwrapPage } from './pagination.js';
-import { createSdkError, fail, ok, type SdkResult } from './result.js';
+import type { SdkResult } from './result.js';
 import type {
   CreatedWebhookResponse,
   CreateWebhookRequest,
@@ -15,17 +15,6 @@ import type { RotatedWebhookSecretResponse } from './types-data.js';
 export interface ListDeliveriesOptions extends RequestOptions {
   readonly limit?: number;
   readonly before?: string | null;
-}
-
-function unwrapArray<T>(result: SdkResult<unknown>, key: string): SdkResult<T[]> {
-  if (!result.ok) {
-    return result;
-  }
-  const body = result.data;
-  if (isRecord(body) && Array.isArray(body[key])) {
-    return ok(body[key] as T[]);
-  }
-  return fail(createSdkError('parse', 'parse_error', `Expected a JSON object with a "${key}" array.`, null, body));
 }
 
 export class WebhooksClient {
@@ -58,7 +47,7 @@ export class WebhooksClient {
   list(options?: RequestOptions): Promise<SdkResult<WebhookInfo[]>> {
     return this.#transport
       .json<unknown>({ method: 'GET', path: this.#path(), options })
-      .then((result) => unwrapArray<WebhookInfo>(result, 'webhooks'));
+      .then((result) => unwrapItems<WebhookInfo>(result, 'webhooks'));
   }
 
   get(webhookId: string, options?: RequestOptions): Promise<SdkResult<WebhookInfo>> {
@@ -90,7 +79,7 @@ export class WebhooksClient {
   listDeliveries(webhookId: string, options?: ListDeliveriesOptions): Promise<SdkResult<WebhookDeliveryInfo[]>> {
     return this.#transport
       .json<unknown>({ method: 'GET', path: this.#path(webhookId, 'deliveries'), query: deliveriesQuery(options), options })
-      .then((result) => unwrapArray<WebhookDeliveryInfo>(result, 'deliveries'));
+      .then((result) => unwrapItems<WebhookDeliveryInfo>(result, 'deliveries'));
   }
 
   listDeliveriesPage(webhookId: string, options?: ListDeliveriesOptions): Promise<SdkResult<Page<WebhookDeliveryInfo>>> {

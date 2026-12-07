@@ -1,3 +1,4 @@
+import { isRecord as isPlainRecord } from '../http-errors.js';
 import type {
   AggregateRequest,
   FilterNode,
@@ -93,10 +94,6 @@ const ROOT_FIELDS: ReadonlySet<string> = new Set(['data', 'createdAt', 'updatedA
 type Container = Record<string, unknown>;
 
 const INVALID: unique symbol = Symbol('invalid');
-
-export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 export function ownValue(container: object, key: string): unknown {
   return Object.hasOwn(container, key) ? (container as Container)[key] : undefined;
@@ -298,7 +295,11 @@ class DigestWriter {
   }
 }
 
-export function digestInput(total: number | null, order: readonly string[], hashes: ReadonlyMap<string, string>): Uint8Array<ArrayBuffer> {
+export function digestInput(total: number | null, order: readonly string[], hashes: ReadonlyMap<string, string>): Uint8Array {
+  return digestBytes(total, order, hashes);
+}
+
+function digestBytes(total: number | null, order: readonly string[], hashes: ReadonlyMap<string, string>): Uint8Array<ArrayBuffer> {
   const writer = new DigestWriter();
   writer.tag(0x71);
   if (total === null) {
@@ -332,7 +333,7 @@ export async function liveDigest(
   if (subtle === undefined) {
     return null;
   }
-  const input = digestInput(total, order, hashes);
+  const input = digestBytes(total, order, hashes);
   try {
     const hash = new Uint8Array(await subtle.digest('SHA-256', input));
     return base64Url(hash.subarray(0, 8));

@@ -2,7 +2,8 @@ import { BOOKMARK_HEADER, parseBookmark, type CallSpec, type ParsedBookmark, typ
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from '../result.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import type { LiveQueryHandle, LiveRow, LiveStore, OverlayMemo, OverlayResult, OverlaySource } from './store.js';
-import { copyRecord, defineOwn, isPlainRecord, ownValue, vectorCovers, type LiveWatermark } from './wire.js';
+import { isRecord as isPlainRecord } from '../http-errors.js';
+import { copyRecord, defineOwn, ownValue, vectorCovers, type LiveWatermark } from './wire.js';
 
 const NOTHING_SETTLED: ReadonlySet<string> = new Set<string>();
 
@@ -83,7 +84,14 @@ export function ulid(now: number = Date.now()): string {
     }
   } else {
     lastTime = time;
-    globalThis.crypto.getRandomValues(lastRandom);
+    const crypto = globalThis.crypto as Crypto | undefined;
+    if (typeof crypto?.getRandomValues === 'function') {
+      crypto.getRandomValues(lastRandom);
+    } else {
+      for (let index = 0; index < 16; index++) {
+        lastRandom[index] = Math.floor(Math.random() * 32);
+      }
+    }
     for (let index = 0; index < 16; index++) {
       lastRandom[index] = (lastRandom[index] ?? 0) & 31;
     }
@@ -230,6 +238,7 @@ type AnyMutation = PendingMutation<unknown>;
 
 export class OptimisticLayer implements OverlaySource, LiveMutations {
   readonly #host: OptimisticHost;
+  readonly #mirrors = new Set<AnyMutation>();
   #pending: AnyMutation[] = [];
   #closed = false;
 
@@ -293,6 +302,25 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     const name = collectionName(collection);
     const mutation = new PendingMutation<DeletedResponse>('delete', name, id, {});
     return this.#start(mutation, { method: 'DELETE', idempotent: true, path: this.#host.path('collections', name, 'documents', id), options });
+  }
+
+  mirror(mutation: LiveMutation<unknown>): void {
+    if (this.#closed || !(mutation instanceof PendingMutation) || (mutation.status !== 'pending' && mutation.status !== 'written')) {
+      return;
+    }
+    const tracked = mutation as AnyMutation;
+    if (this.#pending.includes(tracked)) {
+      return;
+    }
+    this.#pending.push(tracked);
+    this.#mirrors.add(tracked);
+    this.#host.refresh(new Set([tracked.collection]));
+    void tracked.settled.then(() => {
+      if (this.#mirrors.delete(tracked)) {
+        this.#remove(tracked);
+        this.#host.refresh(new Set([tracked.collection]));
+      }
+    });
   }
 
   fold<T, K extends string>(store: LiveStore<T, K>, server: readonly LiveRow<T>[]): OverlayResult<T> {
@@ -363,7 +391,9 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     for (const mutation of [...this.#pending]) {
       if (mutation.result !== null && mutation.result.ok && this.#covered(mutation, watermark)) {
         this.#remove(mutation);
-        mutation.finish('settled', mutation.result);
+        if (!this.#mirrors.delete(mutation)) {
+          mutation.finish('settled', mutation.result);
+        }
         settled.add(mutation.collection);
       }
     }
@@ -375,7 +405,12 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
       return;
     }
     for (const mutation of Array.from(this.#pending)) {
-      if (mutation.collection === collection && mutation.result !== null && mutation.result.ok) {
+      if (mutation.collection !== collection) {
+        continue;
+      }
+      if (this.#mirrors.delete(mutation)) {
+        this.#remove(mutation);
+      } else if (mutation.result !== null && mutation.result.ok) {
         this.#remove(mutation);
         mutation.finish('settled', mutation.result);
       }
@@ -390,8 +425,11 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     const pending = this.#pending;
     this.#pending = [];
     for (const mutation of pending) {
-      mutation.finish('failed', fail(error));
+      if (!this.#mirrors.has(mutation)) {
+        mutation.finish('failed', fail(error));
+      }
     }
+    this.#mirrors.clear();
   }
 
   #reject<T>(mutation: PendingMutation<T>, error: SdkError): LiveMutation<T> {

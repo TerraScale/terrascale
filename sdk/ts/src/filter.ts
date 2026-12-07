@@ -1,4 +1,5 @@
 import { filterOperatorToWire, type ComparisonOperator } from './enums.js';
+import { isRecord } from './http-errors.js';
 import type { FilterNode, JsonPrimitive, JsonValue } from './types.js';
 
 export type FilterValue = JsonValue | Date;
@@ -169,6 +170,30 @@ export function resolveFilter<TField extends string, TRelation extends string>(
 
 const CANONICAL_KEYS: ReadonlySet<string> = new Set(['op', 'field', 'value', 'children', 'relationname', 'relationfilter']);
 
+const WIRE_OPERATORS: ReadonlySet<string> = new Set(
+  [
+    'Eq',
+    'Neq',
+    'Gt',
+    'Gte',
+    'Lt',
+    'Lte',
+    'In',
+    'Contains',
+    'StartsWith',
+    'EndsWith',
+    'IsNull',
+    'And',
+    'Or',
+    'Not',
+    'Relation',
+    'NotIn',
+    'IContains',
+    'ArrayContains',
+    'Exists',
+  ].map((op) => op.toLowerCase()),
+);
+
 const SHORTHAND_OPERATORS: ReadonlyMap<string, ComparisonOperator> = new Map(
   (
     [
@@ -201,7 +226,13 @@ export function isCanonicalFilter(value: unknown): value is FilterNode {
     if (!CANONICAL_KEYS.has(lower)) {
       return false;
     }
-    hasOp ||= lower === 'op';
+    if (lower === 'op') {
+      const op = value[key];
+      if (typeof op !== 'string' || !WIRE_OPERATORS.has(op.toLowerCase())) {
+        return false;
+      }
+      hasOp = true;
+    }
   }
   return hasOp;
 }
@@ -211,7 +242,7 @@ export function compileShorthand(shorthand: ShorthandFilter | LooseShorthandFilt
 }
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
+  return isRecord(value) && !(value instanceof Date);
 }
 
 function definedEntries(value: Readonly<Record<string, unknown>>): [string, unknown][] {

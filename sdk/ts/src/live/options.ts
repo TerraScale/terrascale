@@ -6,7 +6,7 @@ import {
   type QueryBuilder,
   type SortInput,
 } from '../query.js';
-import { createSdkError, fail, type SdkError, type SdkFailure } from '../result.js';
+import { createSdkError, fail, type SdkError, type SdkErrorCategory, type SdkFailure } from '../result.js';
 import type { CollectionShape } from '../schema.js';
 import type { LiveQueryInput, LiveWireError } from './wire.js';
 
@@ -61,8 +61,6 @@ export type LiveAggregateOptions<TField extends string = string, TGroup extends 
 
 export type Target = string | { readonly name: string };
 
-export const MAX_BACKOFF_MS = 30_000;
-
 export const DEFAULT_DEBOUNCE_MS = 16;
 
 export const STALE_STREAM_MS = 30_000;
@@ -79,30 +77,21 @@ export function invalidInput(message: string): SdkError {
   return createSdkError('invalid', 'validation_error', message);
 }
 
+const WIRE_CATEGORIES: ReadonlyMap<string, SdkErrorCategory> = new Map<string, SdkErrorCategory>([
+  ['invalid_spec', 'validation'],
+  ['invalid_query', 'validation'],
+  ['limit_exceeded', 'validation'],
+  ['collection_not_found', 'not_found'],
+  ['storage_failure', 'service_unavailable'],
+]);
+
 export function wireError(error: LiveWireError): SdkError {
-  return createSdkError('http', error.code, error.message, null, error, { retryable: error.retryable });
+  const category = WIRE_CATEGORIES.get(error.code) ?? (error.retryable ? 'service_unavailable' : 'unexpected');
+  return { ...createSdkError('http', error.code, error.message, null, error, { retryable: error.retryable }), category };
 }
 
 export function rejectExecution(): Promise<SdkFailure> {
   return Promise.resolve(fail(invalidInput('Live query builders describe a live query and cannot be run directly.')));
-}
-
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 export function withIncludes(include: readonly IncludeInput[] | undefined): Pick<LiveQueryInput, 'include'> {

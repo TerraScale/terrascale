@@ -1,20 +1,26 @@
 import type { CollectionHandle } from '../collection.js';
 import { resolveFilter } from '../filter.js';
-import type { RequestOptions, RequestPath, Transport } from '../http.js';
+import {
+  DEFAULT_RECONNECT_DELAY_MS,
+  MAX_RECONNECT_DELAY_MS,
+  readEventStream,
+  reconnectDelay,
+  reconnects,
+  resolveIdle,
+} from '../event-stream.js';
+import type { OpenResponse, RequestPath, Transport } from '../http.js';
 import { QueryBuilder, toAggregateRequest, toSortSpecs } from '../query.js';
-import { DEFAULT_IDLE_TIMEOUT_MS } from '../realtime.js';
-import { createSdkError, isRetryable, type SdkError } from '../result.js';
+import { createSdkError, type SdkError } from '../result.js';
+import { pause } from '../retry.js';
 import type { AnyCollectionDef, CollectionShape, ShapeOf, UntypedShape } from '../schema.js';
 import type { SearchRequest } from '../types.js';
 import { DEFAULT_SETTLE_TIMEOUT_MS, OptimisticLayer, type LiveMutations } from './optimistic.js';
 import {
   DEFAULT_DEBOUNCE_MS,
-  MAX_BACKOFF_MS,
   STALE_STREAM_MS,
   invalidInput,
   nonNegative,
   rejectExecution,
-  sleep,
   targetName,
   wireError,
   withIncludes,
@@ -30,7 +36,6 @@ import {
   type Target,
 } from './options.js';
 import { LiveStore, type LiveQueryHandle, type LiveQueryKind, type LiveStatus } from './store.js';
-import { consumeLiveStream, type StreamOutcome } from './stream.js';
 import {
   nullRecord,
   parseFrame,
@@ -63,7 +68,11 @@ interface Entry {
   readonly invalid: SdkError | null;
   resume: boolean;
   touched: boolean;
+  verify: boolean;
+  deltas: number;
 }
+
+const DIGEST_SAMPLE = 16;
 
 const NO_RESYNC: readonly string[] = Object.freeze([]);
 
@@ -71,6 +80,11 @@ interface Sent {
   readonly body: LiveRequest;
   readonly resumed: ReadonlySet<string>;
 }
+
+type Outcome =
+  | { readonly kind: 'ended'; readonly error: SdkError; readonly retryMs: number | undefined; readonly shutdown: boolean }
+  | { readonly kind: 'resync' }
+  | { readonly kind: 'terminal'; readonly status: 'error' | 'closed'; readonly error: SdkError };
 
 export class LiveSession {
   readonly #transport: Transport;
@@ -91,7 +105,6 @@ export class LiveSession {
   #detach: (() => void) | undefined;
   #unwatch: (() => void) | undefined;
   #activeAt = 0;
-  #frames = 0;
 
   constructor(transport: Transport, path: (...rest: readonly string[]) => RequestPath, options: LiveSessionOptions = {}) {
     this.#transport = transport;
@@ -361,7 +374,7 @@ export class LiveSession {
       store.markClosed(null);
       return store;
     }
-    this.#entries.set(name, { store, input: invalid === null ? (input as LiveQueryInput) : { collection }, invalid, resume: false, touched: false });
+    this.#entries.set(name, { store, input: invalid === null ? (input as LiveQueryInput) : { collection }, invalid, resume: false, touched: false, verify: true, deltas: 0 });
     if (invalid !== null) {
       store.setStatus('error', invalid);
       store.refresh();
@@ -378,7 +391,9 @@ export class LiveSession {
     }
     if (this.#entries.get(store.name)?.store === store) {
       this.#entries.delete(store.name);
-      this.#schedule();
+      if (this.#entries.size === 0) {
+        this.#schedule();
+      }
       this.#layer.release(store.collection);
     }
     store.markClosed(null);
@@ -451,25 +466,25 @@ export class LiveSession {
   }
 
   async #loop(signal: AbortSignal): Promise<void> {
-    const maxAttempts = this.#options.maxReconnectAttempts ?? Number.POSITIVE_INFINITY;
-    let baseDelay = nonNegative(this.#options.reconnectDelayMs, 1000);
+    const options = this.#options;
+    const maxAttempts = options.maxReconnectAttempts ?? Number.POSITIVE_INFINITY;
+    const baseDelay = nonNegative(options.reconnectDelayMs, DEFAULT_RECONNECT_DELAY_MS);
+    const maxDelay = nonNegative(options.maxReconnectDelayMs, MAX_RECONNECT_DELAY_MS);
     let attempts = 0;
     let resyncs = 0;
-    let reauthed = false;
     while (!signal.aborted && !this.#closed) {
       const sent = this.#request();
       if (sent === null) {
         return;
       }
-      const headers = this.#options.headers;
-      const options: RequestOptions = headers === undefined ? { signal, maxAttempts: 1 } : { signal, headers, maxAttempts: 1 };
+      const headers = options.headers;
       const opened = await this.#transport.stream({
         method: 'POST',
         path: this.#path('live'),
         idempotent: true,
         json: sent.body,
         accept: 'text/event-stream',
-        options,
+        options: headers === undefined ? { signal, maxAttempts: 1 } : { signal, headers, maxAttempts: 1 },
       });
       if (signal.aborted) {
         if (opened.ok) {
@@ -479,68 +494,78 @@ export class LiveSession {
         return;
       }
       if (!opened.ok) {
-        if (!isRetryable(opened.error) || attempts >= maxAttempts) {
+        if (attempts >= maxAttempts || !reconnects(opened.error)) {
           this.#broadcast('error', opened.error);
           return;
         }
         this.#broadcast('reconnecting', opened.error);
-        await sleep(this.#backoff(opened.error, attempts++, baseDelay), signal);
+        await pause(reconnectDelay(attempts++, baseDelay, maxDelay, opened.error), signal);
         continue;
       }
+      attempts = 0;
       this.#opened(sent.resumed);
-      const frames = this.#frames;
-      const idleMs = this.#options.idleTimeoutMs === undefined ? DEFAULT_IDLE_TIMEOUT_MS : this.#options.idleTimeoutMs;
       this.#activeAt = Date.now();
-      const outcome = await consumeLiveStream(
-        opened.data,
-        signal,
-        idleMs,
-        (event, data, delivered, retryMs) => this.#event(event, data, delivered, retryMs),
-        () => {
-          this.#activeAt = Date.now();
-        },
-      );
-      if (signal.aborted || outcome.kind === 'aborted') {
+      const outcome = await this.#consume(opened.data, signal);
+      if (signal.aborted || outcome === null) {
         return;
       }
-      if (outcome.kind === 'terminal') {
-        reauthed &&= this.#frames === frames;
-        if (outcome.error.status !== 401 || reauthed || !(await this.#transport.refreshToken()) || signal.aborted) {
-          this.#broadcast(outcome.status, outcome.error);
-          return;
-        }
-        reauthed = true;
-        this.#broadcast('reconnecting', outcome.error);
-        continue;
+      switch (outcome.kind) {
+        case 'terminal':
+          if (outcome.error.status !== 401 || !(await this.#transport.refreshToken()) || signal.aborted) {
+            this.#broadcast(outcome.status, outcome.error);
+            return;
+          }
+          this.#broadcast('reconnecting', outcome.error);
+          await pause(reconnectDelay(0, baseDelay, maxDelay, null), signal);
+          break;
+        case 'resync':
+          resyncs++;
+          if (resyncs > 2) {
+            await pause(reconnectDelay(resyncs - 3, baseDelay, maxDelay, null), signal);
+          }
+          break;
+        case 'ended':
+          resyncs = 0;
+          if (attempts >= maxAttempts) {
+            this.#broadcast('error', outcome.error);
+            return;
+          }
+          this.#broadcast('reconnecting', outcome.error);
+          await pause(outcome.shutdown ? (outcome.retryMs ?? baseDelay) : reconnectDelay(attempts++, baseDelay, maxDelay, null), signal);
+          break;
       }
-      if (outcome.delivered) {
-        attempts = 0;
-      }
-      if (outcome.kind === 'resync') {
-        resyncs++;
-        if (resyncs > 2) {
-          await sleep(this.#backoff(null, Math.min(resyncs - 3, 16), baseDelay), signal);
-        }
-        continue;
-      }
-      resyncs = 0;
-      const shutdownDelay = outcome.retryMs ?? baseDelay;
-      if (attempts >= maxAttempts) {
-        this.#broadcast('error', outcome.error);
-        return;
-      }
-      this.#broadcast('reconnecting', outcome.error);
-      await sleep(outcome.shutdown ? shutdownDelay : this.#backoff(null, attempts++, baseDelay), signal);
     }
   }
 
-  #backoff(error: SdkError | null, attempts: number, baseMs: number): number {
-    const max = nonNegative(this.#options.maxReconnectDelayMs, MAX_BACKOFF_MS);
-    if (error?.retryAfterSeconds !== undefined && error.retryAfterSeconds > 0) {
-      return Math.min(error.retryAfterSeconds * 1000, max);
+  async #consume(opened: OpenResponse, signal: AbortSignal): Promise<Outcome | null> {
+    const events = readEventStream(opened, signal, resolveIdle(this.#options.idleTimeoutMs), 'live stream', () => {
+      this.#activeAt = Date.now();
+    });
+    let retryMs: number | undefined;
+    try {
+      for (;;) {
+        const step = await events.next();
+        if (step.done) {
+          const end = step.value;
+          switch (end.kind) {
+            case 'aborted':
+              return null;
+            case 'dropped':
+              return { kind: 'ended', error: end.error, retryMs, shutdown: false };
+            case 'fatal':
+              return { kind: 'terminal', status: 'error', error: end.error };
+          }
+        }
+        const sse = step.value;
+        retryMs = sse.retry ?? retryMs;
+        const outcome = this.#event(sse.event, sse.data, retryMs);
+        if (outcome !== null) {
+          return outcome;
+        }
+      }
+    } finally {
+      await events.return({ kind: 'aborted' });
     }
-    const delay = Math.min(baseMs * 2 ** Math.min(attempts, 16), max);
-    return Math.round(delay * (0.8 + Math.random() * 0.4));
   }
 
   #opened(resumed: ReadonlySet<string>): void {
@@ -549,6 +574,7 @@ export class LiveSession {
       if (entry.invalid !== null) {
         continue;
       }
+      entry.verify = true;
       if (resumed.has(name)) {
         entry.store.setStatus('live', null);
       } else if (!entry.store.hasSnapshot) {
@@ -583,7 +609,7 @@ export class LiveSession {
     }
   }
 
-  #event(event: string, data: string, delivered: boolean, retryMs: number | undefined): StreamOutcome | null {
+  #event(event: string, data: string, retryMs: number | undefined): Outcome | null {
     switch (event) {
       case 'live': {
         const frame = parseFrame(data);
@@ -598,7 +624,7 @@ export class LiveSession {
             entry.store.invalidate();
           }
         }
-        return { kind: 'resync', delivered: true };
+        return { kind: 'resync' };
       }
       case 'error': {
         const error = parseWireError(data);
@@ -612,7 +638,7 @@ export class LiveSession {
           return null;
         }
         return error.retryable
-          ? { kind: 'ended', error: wireError(error), delivered, retryMs, shutdown: false }
+          ? { kind: 'ended', error: wireError(error), retryMs, shutdown: false }
           : { kind: 'terminal', status: 'error', error: wireError(error) };
       }
       case 'revoked': {
@@ -628,7 +654,7 @@ export class LiveSession {
       case 'shutdown': {
         const { reason } = parseWireReason(data, 'shutdown');
         const error = createSdkError('network', 'server_shutting_down', `The server is shutting down (${reason}).`);
-        return { kind: 'ended', error, delivered, retryMs: retryMs ?? 5000, shutdown: true };
+        return { kind: 'ended', error, retryMs: retryMs ?? 5000, shutdown: true };
       }
       default:
         return null;
@@ -636,7 +662,6 @@ export class LiveSession {
   }
 
   #apply(frame: LiveWireFrame): readonly string[] {
-    this.#frames++;
     this.#watermark = frame.w;
     this.#status = 'live';
     this.#error = null;
@@ -683,9 +708,14 @@ export class LiveSession {
     if (typeof expected !== 'string' || expected === '') {
       return;
     }
+    const reset = record['reset'] === true;
+    const sampled = ++entry.deltas % DIGEST_SAMPLE === 0;
+    if (!reset && !entry.verify && !sampled) {
+      return;
+    }
+    entry.verify = false;
     const store = entry.store;
     const version = store.version;
-    const reset = record['reset'] === true;
     const state = store.digestState();
     void verifyDigest(state.total, state.order, state.hashes, expected).then((verdict) => {
       if (verdict === null) {

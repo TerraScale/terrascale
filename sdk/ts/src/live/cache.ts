@@ -3,7 +3,7 @@ import { resolveFilter, type FilterInput } from '../filter.js';
 import type { RequestOptions } from '../http.js';
 import type { AnyCollectionDef, CollectionShape } from '../schema.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
-import type { LiveCollectionRef, LiveInsertOptions, LiveMutation, LiveMutations, LiveUpdateOptions } from './optimistic.js';
+import { OptimisticLayer, type LiveCollectionRef, type LiveInsertOptions, type LiveMutation, type LiveMutations, type LiveUpdateOptions } from './optimistic.js';
 import {
   nonNegative,
   targetName,
@@ -437,6 +437,16 @@ export class LiveQueryCache {
     };
   }
 
+  queryHandles(collection: string): readonly LiveQueryHandle<unknown>[] {
+    const handles: LiveQueryHandle<unknown>[] = [];
+    for (const entry of this.#entries.values()) {
+      if (entry.collection === collection && !entry.disposed && entry.handle.kind === 'query' && !entry.handle.closed) {
+        handles.push(entry.handle);
+      }
+    }
+    return handles;
+  }
+
   resyncAll(): void {
     if (this.#closed) {
       return;
@@ -643,6 +653,16 @@ export class LiveQueryCache {
   }
 
   #track(pool: Pool, collection: string, mutation: LiveMutation<unknown>): void {
+    const mirrored = new Set<Pool>();
+    for (const entry of this.#entries.values()) {
+      if (entry.collection === collection && entry.pool !== pool && !entry.disposed && !mirrored.has(entry.pool)) {
+        mirrored.add(entry.pool);
+        const layer = entry.pool.session.mutate;
+        if (layer instanceof OptimisticLayer) {
+          layer.mirror(mutation);
+        }
+      }
+    }
     pool.inflight++;
     void mutation.written.then((result) => {
       if (result.ok) {

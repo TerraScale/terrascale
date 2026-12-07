@@ -1,7 +1,7 @@
 import { describe, expect, setSystemTime, test } from 'bun:test';
 import type { OpenResponse } from '../src/http.js';
 import { CollectionSubscription, toChangeEvent } from '../src/realtime.js';
-import { ok, type SdkResult } from '../src/result.js';
+import { createSdkError, fail, ok, type SdkResult } from '../src/result.js';
 import { parseEventId, SseParser, topLevelHlc, type ServerSentEvent } from '../src/sse.js';
 import { createClient } from '../src/client.js';
 
@@ -198,12 +198,12 @@ describe('CollectionSubscription', () => {
     expect(opens).toBeGreaterThanOrEqual(4);
   });
 
-  test('short drops still exhaust the reconnect budget', async () => {
+  test('consecutive failed opens exhaust the reconnect budget', async () => {
     let opens = 0;
     const subscription = new CollectionSubscription<unknown>(
       async () => {
         opens++;
-        return opened(streamResponse([': heartbeat\n\n']));
+        return fail(createSdkError('http', 'server_error', 'Internal Server Error', 500));
       },
       { reconnectDelayMs: 0, maxReconnectAttempts: 2, idleTimeoutMs: null },
     );
@@ -211,10 +211,20 @@ describe('CollectionSubscription', () => {
       expect(change).toBeNull();
     }
     expect(opens).toBe(3);
-    expect(subscription.error?.code).toBe('stream_ended');
+    expect(subscription.error?.status).toBe(500);
   });
 
   test('invalid reconnect delays never hot-loop', async () => {
+    const random = Math.random;
+    Math.random = () => 0.5;
+    try {
+      await invalidDelaysNeverHotLoop();
+    } finally {
+      Math.random = random;
+    }
+  });
+
+  async function invalidDelaysNeverHotLoop(): Promise<void> {
     for (const reconnectDelayMs of [Number.NaN, -5, Number.NEGATIVE_INFINITY]) {
       let opens = 0;
       const subscription = new CollectionSubscription<unknown>(
@@ -234,7 +244,7 @@ describe('CollectionSubscription', () => {
       subscription.close();
       await drained;
     }
-  });
+  }
 
   test('oversized events end the stream with event_too_large', async () => {
     const huge = `data: ${'q'.repeat(9 * 1024 * 1024)}\n\n`;
