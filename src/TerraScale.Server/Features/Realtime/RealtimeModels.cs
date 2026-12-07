@@ -18,13 +18,7 @@ public sealed record RealtimeChangePayload(
     DateTimeOffset Timestamp)
 {
     [JsonIgnore]
-    public string EventId => FormatEventId(Seq, Hlc);
-
-    [JsonIgnore]
     public SystemChangeScope? SystemScope { get; init; }
-
-    public static string FormatEventId(long seq, long hlc) =>
-        string.Create(CultureInfo.InvariantCulture, $"{seq}:{hlc}");
 
     public static string FormatEventId(string nodeId, long restoreEpoch, long seq, long hlc) =>
         string.Create(CultureInfo.InvariantCulture, $"{nodeId}:{restoreEpoch}:{seq}:{hlc}");
@@ -67,9 +61,9 @@ public readonly record struct RealtimeCursor(long AfterSeq)
 {
     public string? NodeId { get; init; }
 
-    public long? RestoreEpoch { get; init; }
+    public long RestoreEpoch { get; init; }
 
-    public long? Hlc { get; init; }
+    public bool Explicit { get; init; }
 }
 
 public readonly record struct RealtimeNoCursor;
@@ -99,6 +93,8 @@ public static class RealtimeEventTypes
 
 public static class RealtimeCursorParser
 {
+    private const string InvalidEventId = "Last-Event-ID must be an event id this API sent: '{nodeId}:{restoreEpoch}:{seq}:{hlc}'.";
+
     public static RealtimeCursorOutcome Parse(string? lastEventId, string? afterSeq)
     {
         if (lastEventId is { Length: > 0 } header)
@@ -109,7 +105,7 @@ public static class RealtimeCursorParser
         if (afterSeq is { Length: > 0 } query)
         {
             return long.TryParse(query.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seq)
-                ? new RealtimeCursor(seq)
+                ? new RealtimeCursor(seq) { Explicit = true }
                 : new RealtimeInvalidCursor("afterSeq must be a non-negative integer.");
         }
 
@@ -125,30 +121,17 @@ public static class RealtimeCursorParser
             return nodeId.Length > 0
                 && long.TryParse(parts[^3], NumberStyles.None, CultureInfo.InvariantCulture, out var epoch)
                 && long.TryParse(parts[^2], NumberStyles.None, CultureInfo.InvariantCulture, out var v2Seq)
-                && long.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var v2Hlc)
-                    ? new RealtimeCursor(v2Seq) { NodeId = nodeId, RestoreEpoch = epoch, Hlc = v2Hlc }
-                    : new RealtimeInvalidCursor("Last-Event-ID must be '{nodeId}:{restoreEpoch}:{seq}:{hlc}', '{seq}:{hlc}' or '{seq}'.");
+                && long.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                    ? new RealtimeCursor(v2Seq) { NodeId = nodeId, RestoreEpoch = epoch }
+                    : new RealtimeInvalidCursor(InvalidEventId);
         }
 
         var separator = value.IndexOf(':', StringComparison.Ordinal);
         var seqText = separator < 0 ? value : value[..separator];
-        if (!long.TryParse(seqText, NumberStyles.None, CultureInfo.InvariantCulture, out var seq))
-        {
-            return new RealtimeInvalidCursor("Last-Event-ID must be '{seq}:{hlc}' or '{seq}'.");
-        }
-
-        long? hlc = null;
-        if (separator >= 0)
-        {
-            if (!long.TryParse(value.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var parsedHlc))
-            {
-                return new RealtimeInvalidCursor("Last-Event-ID must be '{seq}:{hlc}' or '{seq}'.");
-            }
-
-            hlc = parsedHlc;
-        }
-
-        return new RealtimeCursor(seq) { Hlc = hlc };
+        return long.TryParse(seqText, NumberStyles.None, CultureInfo.InvariantCulture, out var seq)
+            && (separator < 0 || long.TryParse(value.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                ? new RealtimeCursor(seq)
+                : new RealtimeInvalidCursor(InvalidEventId);
     }
 }
 

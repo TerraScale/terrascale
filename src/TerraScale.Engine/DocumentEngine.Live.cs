@@ -67,7 +67,7 @@ public sealed partial class DocumentEngine
         return loaded switch
         {
             StorageFailure f => f,
-            Dictionary<string, CollectionDefinition> schemas => new LiveDependencies(LiveDependencyAnalyzer.AnalyzeBatch(specs.Values, schemas)),
+            Dictionary<string, CollectionDefinition> schemas => LiveDependencyAnalyzer.AnalyzeBatch(specs.Values, schemas),
         };
     }
 

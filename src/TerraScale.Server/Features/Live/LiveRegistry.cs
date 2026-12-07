@@ -51,8 +51,8 @@ public sealed class LiveRegistry : IDisposable
         _pins = pins;
         RequerySlots = new SemaphoreSlim(config.MaxConcurrentRequeries, config.MaxConcurrentRequeries);
         EmptyWatermark = new LiveWatermark(0, engine.NodeId, 0, new Dictionary<string, long>(StringComparer.Ordinal) { [engine.NodeId] = 0 });
-        _localListener = engine.AddLocalCommitListener(OnCommitted);
-        _remoteListener = engine.AddRemoteApplyListener(OnCommitted);
+        _localListener = engine.AddLocalCommitListener(batch => OnCommitted(batch, replicated: false));
+        _remoteListener = engine.AddRemoteApplyListener(batch => OnCommitted(batch, replicated: true));
         _restoredListener = engine.AddDatabaseRestoredListener(OnRestored);
         _deletedListener = engine.AddDatabaseDeletedListener(OnDeleted);
     }
@@ -227,11 +227,11 @@ public sealed class LiveRegistry : IDisposable
         return gone;
     }
 
-    private void OnCommitted(CommittedOpBatch batch)
+    private void OnCommitted(CommittedOpBatch batch, bool replicated)
     {
         if (_databases.TryGetValue(batch.DatabaseKey, out var database))
         {
-            database.OnCommitted(batch);
+            database.OnCommitted(batch, replicated);
         }
     }
 

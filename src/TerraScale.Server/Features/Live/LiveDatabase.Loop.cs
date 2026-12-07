@@ -188,20 +188,21 @@ public sealed partial class LiveDatabase
                     continue;
                 }
 
-                var resolved = outcome switch
+                switch (outcome)
                 {
-                    LiveDependencies dependencies => new HashSet<string>(dependencies.Collections, StringComparer.Ordinal),
-                    DatabaseAbsent => new HashSet<string>(StringComparer.Ordinal),
-                    StorageFailure => null,
-                };
-                if (resolved is null)
-                {
-                    query.DependenciesResolved = false;
-                    MarkDirty(query);
-                }
-                else
-                {
-                    Reindex(query, resolved);
+                    case LiveDependencies dependencies:
+                        Reindex(
+                            query,
+                            new HashSet<string>(dependencies.Collections, StringComparer.Ordinal),
+                            new HashSet<string>(dependencies.ReplicatedCollections, StringComparer.Ordinal));
+                        break;
+                    case DatabaseAbsent:
+                        Reindex(query, new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
+                        break;
+                    case StorageFailure:
+                        query.DependenciesResolved = false;
+                        MarkDirty(query);
+                        break;
                 }
             }
         }
@@ -290,8 +291,9 @@ public sealed partial class LiveDatabase
             _watermark = watermark;
             foreach (var (key, outcome) in results)
             {
-                if (_queries.TryGetValue(key, out var query) && query.Apply(outcome))
+                if (_queries.TryGetValue(key, out var query))
                 {
+                    query.Apply(outcome);
                     notify = SubscribersOf(query, notify);
                 }
             }

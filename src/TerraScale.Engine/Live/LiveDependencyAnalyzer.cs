@@ -9,15 +9,7 @@ public static class LiveDependencyAnalyzer
     private const int MaxWalkDepth = 32;
     private const int MaxWalkNodes = 4096;
 
-    public static HashSet<string> Analyze(LiveQuerySpec spec, IReadOnlyDictionary<string, CollectionDefinition> schemas)
-    {
-        var collected = new HashSet<string>(StringComparer.Ordinal);
-        Collect(spec, schemas, collected);
-        CloseOverDeleteActions(collected, schemas);
-        return collected;
-    }
-
-    public static HashSet<string> AnalyzeBatch(IEnumerable<LiveQuerySpec> specs, IReadOnlyDictionary<string, CollectionDefinition> schemas)
+    public static LiveDependencies AnalyzeBatch(IEnumerable<LiveQuerySpec> specs, IReadOnlyDictionary<string, CollectionDefinition> schemas)
     {
         var collected = new HashSet<string>(StringComparer.Ordinal);
         foreach (var spec in specs)
@@ -26,7 +18,7 @@ public static class LiveDependencyAnalyzer
         }
 
         CloseOverDeleteActions(collected, schemas);
-        return collected;
+        return new LiveDependencies(collected, CloseOverReplicatedSideEffects(collected, schemas));
     }
 
     private static void Collect(LiveQuerySpec? spec, IReadOnlyDictionary<string, CollectionDefinition> schemas, HashSet<string> collected)
@@ -74,6 +66,50 @@ public static class LiveDependencyAnalyzer
                 }
             }
         }
+    }
+
+    private static HashSet<string> CloseOverReplicatedSideEffects(HashSet<string> local, IReadOnlyDictionary<string, CollectionDefinition> schemas)
+    {
+        var collected = new HashSet<string>(local, StringComparer.Ordinal);
+        var pending = new Queue<string>(collected);
+        while (pending.TryDequeue(out var name))
+        {
+            if (schemas.TryGetValue(name, out var schema))
+            {
+                for (var i = 0; i < schema.Fields.Count; i++)
+                {
+                    if (schema.Fields[i] is { Type: FieldType.Ref, RefCollection: { Length: > 0 } parent } && collected.Add(parent))
+                    {
+                        pending.Enqueue(parent);
+                    }
+                }
+            }
+
+            foreach (var child in schemas.Values)
+            {
+                if (!collected.Contains(child.Name) && RestrictsDeletesOf(child, name))
+                {
+                    collected.Add(child.Name);
+                    pending.Enqueue(child.Name);
+                }
+            }
+        }
+
+        return collected;
+    }
+
+    private static bool RestrictsDeletesOf(CollectionDefinition child, string parent)
+    {
+        for (var i = 0; i < child.Fields.Count; i++)
+        {
+            if (child.Fields[i] is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Restrict } field
+                && string.Equals(field.RefCollection, parent, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private readonly record struct Walk(IReadOnlyDictionary<string, CollectionDefinition> Schemas, HashSet<string> Collected)

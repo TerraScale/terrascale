@@ -31,6 +31,7 @@ public sealed partial class LiveStreamSession : IDisposable
     private Slot[] _slots = [];
     private bool _pinned;
     private bool _initialSent;
+    private LiveWatermark? _sentWatermark;
     private int _disposed;
 
     internal LiveStreamSession(LiveRegistry registry, LiveOpenRequest request)
@@ -216,15 +217,20 @@ public sealed partial class LiveStreamSession : IDisposable
             }
         }
 
-        if ((initial || frame.Count > 0)
-            && !await SendAsync(sse, LiveEvents.Live, LiveWire.LiveFrame(watermark, frame), eventId, cancellationToken))
+        var advanced = !LiveWire.SameWatermark(_sentWatermark, watermark);
+        if (initial || frame.Count > 0 || advanced)
         {
-            return false;
+            if (!await SendAsync(sse, LiveEvents.Live, LiveWire.LiveFrame(watermark, frame), eventId, countFrame: initial || frame.Count > 0, cancellationToken))
+            {
+                return false;
+            }
+
+            _sentWatermark = watermark;
         }
 
         foreach (var update in updates)
         {
-            if (update.Error is { } error && !await SendAsync(sse, LiveEvents.Error, LiveWire.Error(update.Alias, error), null, cancellationToken))
+            if (update.Error is { } error && !await SendAsync(sse, LiveEvents.Error, LiveWire.Error(update.Alias, error), null, countFrame: true, cancellationToken))
             {
                 return false;
             }
@@ -262,7 +268,7 @@ public sealed partial class LiveStreamSession : IDisposable
         return !sse.IsClosed;
     }
 
-    private async ValueTask<bool> SendAsync(SseClient sse, string eventType, string data, string? eventId, CancellationToken cancellationToken)
+    private async ValueTask<bool> SendAsync(SseClient sse, string eventType, string data, string? eventId, bool countFrame, CancellationToken cancellationToken)
     {
         using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
@@ -275,7 +281,16 @@ public sealed partial class LiveStreamSession : IDisposable
             return false;
         }
 
-        _request.Options.Usage.AddFrame(LiveWire.FrameBytes(eventType, eventId, data));
+        var bytes = LiveWire.FrameBytes(eventType, eventId, data);
+        if (countFrame)
+        {
+            _request.Options.Usage.AddFrame(bytes);
+        }
+        else
+        {
+            _request.Options.Usage.AddBytes(bytes);
+        }
+
         return !sse.IsClosed;
     }
 

@@ -182,7 +182,7 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(await http.get(`/databases/${db}/collections/customers/count`, { token: readOnly.secret }), 401, "revoked key rejected");
   });
 
-  await step("TS SDK db.live(): optimistic update settles on vv, 409 conflict rolls back", async () => {
+  await step("TS SDK db.live(): optimistic update settles on vv even when no watched result changes, 409 conflict rolls back", async () => {
     const session: LiveSession = createClient({ url: http.baseUrl, apiKey: token }).db(db).live({ debounceMs: 0 });
     try {
       const people = session.query("customers", { total: true });
@@ -204,6 +204,16 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       ok(rowOf(people, "c3")?.data["email"] === original && rowOf(people, "c3")?.pending !== true && !people.get().pending, "overlay rolled back to server truth");
     } finally {
       session.close();
+    }
+    const quiet: LiveSession = createClient({ url: http.baseUrl, apiKey: token }).db(db).live({ debounceMs: 0 });
+    try {
+      const only = quiet.doc("customers", "c1");
+      await until("SDK live doc", () => only.get().status === "live");
+      const unseen = quiet.mutate.update("customers", "c3", { name: "Cyrus" });
+      const outcome = await within("update outside every watched result", unseen.settled);
+      ok(outcome.ok && unseen.status === "settled", `a write no watched result reflects must settle on a watermark frame: ${unseen.status}`);
+    } finally {
+      quiet.close();
     }
   });
 }

@@ -17,8 +17,6 @@ public sealed class RealtimeStreamSession(
     Func<CancellationToken, ValueTask<bool>> reauthorize,
     TimeProvider timeProvider)
 {
-    private const int CatchupPage = 1_000;
-
     private static readonly TimeSpan TerminalFlushTimeout = TimeSpan.FromSeconds(2);
 
     private readonly HashSet<long> _caughtUp = [];
@@ -44,7 +42,7 @@ public sealed class RealtimeStreamSession(
                     return;
                 }
 
-                liveCursor = string.Equals(resume.NodeId ?? hub.NodeId, hub.NodeId, StringComparison.Ordinal) ? resume.AfterSeq : long.MinValue;
+                liveCursor = resume.AfterSeq;
             }
 
             await DrainLiveAsync(sse, liveCursor, cancellationToken);
@@ -82,16 +80,14 @@ public sealed class RealtimeStreamSession(
 
     private async ValueTask<bool> CatchUpAsync(SseClient sse, string databaseKey, RealtimeCursor resume, CancellationToken cancellationToken)
     {
-        if (resume.RestoreEpoch is { } epoch && epoch != _epoch)
+        if (!resume.Explicit && !string.Equals(resume.NodeId, hub.NodeId, StringComparison.Ordinal))
         {
-            return await OverflowAsync(sse, "restore_epoch_changed", cancellationToken);
+            return await OverflowAsync(sse, "catchup_unavailable", cancellationToken);
         }
 
-        if (resume.NodeId is { } node && !string.Equals(node, hub.NodeId, StringComparison.Ordinal))
+        if (!resume.Explicit && resume.RestoreEpoch != _epoch)
         {
-            return resume.Hlc is { } hlc
-                ? await CatchUpByHlcAsync(sse, databaseKey, hlc, cancellationToken)
-                : await OverflowAsync(sse, "catchup_unavailable", cancellationToken);
+            return await OverflowAsync(sse, "restore_epoch_changed", cancellationToken);
         }
 
         var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
@@ -102,57 +98,13 @@ public sealed class RealtimeStreamSession(
 
         var limit = hub.Config.MaxCatchup;
         var probe = limit < int.MaxValue ? limit + 1 : limit;
-        var read = await ReadPageAsync(databaseKey, resume.AfterSeq, probe, cancellationToken);
+        var read = await engine.ReadChangeFeedSinceAsync(databaseKey, scope.Collection, resume.AfterSeq, probe, cancellationToken);
         return read switch
         {
             IReadOnlyList<OpLogEntry> entries => await ReplayAsync(sse, databaseKey, entries, limit, cancellationToken),
             StorageFailure => await OverflowAsync(sse, "catchup_unavailable", cancellationToken),
         };
     }
-
-    private async ValueTask<bool> CatchUpByHlcAsync(SseClient sse, string databaseKey, long afterHlc, CancellationToken cancellationToken)
-    {
-        var limit = hub.Config.MaxCatchup;
-        var matched = new List<OpLogEntry>();
-        var scanned = 0;
-        var after = 0L;
-        while (scanned < hub.Config.HlcScanLimit)
-        {
-            var read = await ReadPageAsync(databaseKey, after, CatchupPage, cancellationToken);
-            if (read is not IReadOnlyList<OpLogEntry> page)
-            {
-                return await OverflowAsync(sse, "catchup_unavailable", cancellationToken);
-            }
-
-            foreach (var entry in page)
-            {
-                if (entry.Hlc > afterHlc)
-                {
-                    matched.Add(entry);
-                }
-            }
-
-            scanned += page.Count;
-            if (matched.Count > limit)
-            {
-                return await ReplayAsync(sse, databaseKey, matched, limit, cancellationToken);
-            }
-
-            if (page.Count < CatchupPage)
-            {
-                return await ReplayAsync(sse, databaseKey, matched, limit, cancellationToken);
-            }
-
-            after = page[^1].Seq;
-        }
-
-        return await OverflowAsync(sse, "catchup_limit", cancellationToken);
-    }
-
-    private ValueTask<ReadOpLogOutcome> ReadPageAsync(string databaseKey, long afterSeq, int limit, CancellationToken cancellationToken) =>
-        scope.Collection is { } collection
-            ? engine.ReadOpLogForCollectionSinceAsync(databaseKey, collection, afterSeq, limit, cancellationToken)
-            : engine.ReadOpLogSinceAsync(databaseKey, afterSeq, limit, cancellationToken);
 
     private async ValueTask<bool> ReplayAsync(SseClient sse, string databaseKey, IReadOnlyList<OpLogEntry> entries, int limit, CancellationToken cancellationToken)
     {
@@ -218,8 +170,7 @@ public sealed class RealtimeStreamSession(
         }
     }
 
-    private string FormatId(long seq, long hlc) =>
-        hub.Config.EventIdV2 ? RealtimeChangePayload.FormatEventId(hub.NodeId, _epoch, seq, hlc) : RealtimeChangePayload.FormatEventId(seq, hlc);
+    private string FormatId(long seq, long hlc) => RealtimeChangePayload.FormatEventId(hub.NodeId, _epoch, seq, hlc);
 
     private async ValueTask SendAsync(SseClient sse, RealtimeChangePayload payload, CancellationToken cancellationToken)
     {

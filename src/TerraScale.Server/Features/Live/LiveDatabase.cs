@@ -25,6 +25,7 @@ public sealed partial class LiveDatabase : IDisposable
     private readonly Lock _lock = new();
     private readonly Dictionary<string, LiveSharedQuery> _queries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<LiveSharedQuery>> _byCollection = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<LiveSharedQuery>> _byReplicatedCollection = new(StringComparer.Ordinal);
     private readonly Dictionary<LiveSharedQuery, List<LiveStreamSession>> _subscribers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<LiveStreamSession> _streams = new(ReferenceEqualityComparer.Instance);
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
@@ -189,9 +190,10 @@ public sealed partial class LiveDatabase : IDisposable
         }
     }
 
-    public void OnCommitted(CommittedOpBatch batch)
+    public void OnCommitted(CommittedOpBatch batch, bool replicated)
     {
         var entries = batch.Entries;
+        var index = replicated ? _byReplicatedCollection : _byCollection;
         lock (_lock)
         {
             if (_deleted)
@@ -213,7 +215,7 @@ public sealed partial class LiveDatabase : IDisposable
                 {
                     schemaChanged = true;
                 }
-                else if (_byCollection.TryGetValue(entry.Collection, out var affected))
+                else if (index.TryGetValue(entry.Collection, out var affected))
                 {
                     for (var j = 0; j < affected.Count; j++)
                     {
@@ -352,12 +354,18 @@ public sealed partial class LiveDatabase : IDisposable
 
     private void Index(LiveSharedQuery query)
     {
-        foreach (var collection in query.Dependencies)
+        Index(_byCollection, query.Dependencies, query);
+        Index(_byReplicatedCollection, query.ReplicatedDependencies, query);
+    }
+
+    private static void Index(Dictionary<string, List<LiveSharedQuery>> index, HashSet<string> collections, LiveSharedQuery query)
+    {
+        foreach (var collection in collections)
         {
-            if (!_byCollection.TryGetValue(collection, out var list))
+            if (!index.TryGetValue(collection, out var list))
             {
                 list = [];
-                _byCollection[collection] = list;
+                index[collection] = list;
             }
 
             list.Add(query);
@@ -366,20 +374,29 @@ public sealed partial class LiveDatabase : IDisposable
 
     private void Unindex(LiveSharedQuery query)
     {
-        foreach (var collection in query.Dependencies)
+        Unindex(_byCollection, query.Dependencies, query);
+        Unindex(_byReplicatedCollection, query.ReplicatedDependencies, query);
+    }
+
+    private static void Unindex(Dictionary<string, List<LiveSharedQuery>> index, HashSet<string> collections, LiveSharedQuery query)
+    {
+        foreach (var collection in collections)
         {
-            if (_byCollection.TryGetValue(collection, out var list) && list.Remove(query) && list.Count == 0)
+            if (index.TryGetValue(collection, out var list) && list.Remove(query) && list.Count == 0)
             {
-                _byCollection.Remove(collection);
+                index.Remove(collection);
             }
         }
     }
 
-    private void Reindex(LiveSharedQuery query, HashSet<string> dependencies)
+    private void Reindex(LiveSharedQuery query, HashSet<string> dependencies, HashSet<string> replicatedDependencies)
     {
         Unindex(query);
         dependencies.Add(query.Spec.Collection);
+        replicatedDependencies.Add(query.Spec.Collection);
+        replicatedDependencies.UnionWith(dependencies);
         query.Dependencies = dependencies;
+        query.ReplicatedDependencies = replicatedDependencies;
         query.DependenciesResolved = true;
         Index(query);
     }

@@ -68,7 +68,7 @@ public sealed record LiveQueryDelta(
     long? Total,
     IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? AggregateRows = null);
 
-public sealed record LiveDependencies(IReadOnlySet<string> Collections);
+public sealed record LiveDependencies(IReadOnlySet<string> Collections, IReadOnlySet<string> ReplicatedCollections);
 
 public readonly union LiveDependenciesOutcome(LiveDependencies, DatabaseAbsent, StorageFailure);
 

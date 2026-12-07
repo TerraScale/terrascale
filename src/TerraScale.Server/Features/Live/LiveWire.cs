@@ -76,6 +76,38 @@ public static class LiveWire
         return string.Create(CultureInfo.InvariantCulture, $"{watermark.NodeId}:{watermark.RestoreEpoch}:{watermark.Seq}");
     }
 
+    public static bool SameWatermark(LiveWatermark? sent, LiveWatermark current)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        if (sent is null)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(sent, current))
+        {
+            return true;
+        }
+
+        if (sent.Seq != current.Seq
+            || sent.RestoreEpoch != current.RestoreEpoch
+            || !string.Equals(sent.NodeId, current.NodeId, StringComparison.Ordinal)
+            || sent.VersionVector.Count != current.VersionVector.Count)
+        {
+            return false;
+        }
+
+        foreach (var (node, seq) in current.VersionVector)
+        {
+            if (!sent.VersionVector.TryGetValue(node, out var previous) || previous != seq)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static string LiveFrame(LiveWatermark watermark, IReadOnlyList<LiveFrameQuery> queries)
     {
         ArgumentNullException.ThrowIfNull(watermark);

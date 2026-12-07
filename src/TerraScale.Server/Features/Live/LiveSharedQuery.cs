@@ -23,6 +23,7 @@ public sealed class LiveSharedQuery
         Key = key;
         Spec = spec;
         Dependencies = new HashSet<string>(StringComparer.Ordinal) { spec.Collection };
+        ReplicatedDependencies = new HashSet<string>(StringComparer.Ordinal) { spec.Collection };
     }
 
     public string Key { get; }
@@ -30,6 +31,8 @@ public sealed class LiveSharedQuery
     public LiveQuerySpec Spec { get; }
 
     public HashSet<string> Dependencies { get; set; }
+
+    public HashSet<string> ReplicatedDependencies { get; set; }
 
     public bool DependenciesResolved { get; set; }
 

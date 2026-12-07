@@ -56,7 +56,7 @@ public static class CapabilityReport
         var hub = services.GetService<ChangeStreamHub>();
         return hub is null
             ? new RealtimeCapability(false, "sse", "v1", 0, 0)
-            : new RealtimeCapability(true, "sse", hub.Config.EventIdV2 ? "v2" : "v1", hub.Config.MaxPerProject, hub.Config.MaxPerCaller);
+            : new RealtimeCapability(true, "sse", "v2", hub.Config.MaxPerProject, hub.Config.MaxPerCaller);
     }
 
     private static LiveCapability Live(IServiceProvider services) =>

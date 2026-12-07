@@ -40,14 +40,32 @@ public sealed partial class DocumentEngine
     public IDisposable AddDatabaseRestoredListener(Action<DatabaseRestoredEvent> listener) =>
         Subscribe(ref _restoredListeners, listener);
 
-    public async ValueTask<ReadOpLogOutcome> ReadOpLogForCollectionSinceAsync(
+    private const string DatabaseChangeFeedSql = """
+        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+        FROM _ts_oplog
+        WHERE seq > @after AND superseded = 0
+          AND kind IN (@insert, @update, @upsert, @delete)
+        ORDER BY seq ASC
+        LIMIT @limit;
+        """;
+
+    private const string CollectionChangeFeedSql = """
+        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+        FROM _ts_oplog
+        WHERE collection = @collection AND seq > @after AND superseded = 0
+          AND kind IN (@insert, @update, @upsert, @delete)
+        ORDER BY seq ASC
+        LIMIT @limit;
+        """;
+
+    public async ValueTask<ReadOpLogOutcome> ReadChangeFeedSinceAsync(
         string databaseKey,
-        string collection,
+        string? collection,
         long afterSeq,
         int limit,
         CancellationToken cancellationToken = default)
     {
-        if (limit <= 0 || !Identifiers.IsValidName(collection) || !DatabaseExists(databaseKey))
+        if (limit <= 0 || (collection is not null && !Identifiers.IsValidName(collection)) || !DatabaseExists(databaseKey))
         {
             return Array.Empty<OpLogEntry>();
         }
@@ -57,16 +75,9 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadOpLogQueryAsync(
                 conn,
-                """
-                SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
-                FROM _ts_oplog
-                WHERE collection = @collection AND seq > @after AND superseded = 0
-                  AND kind IN (@insert, @update, @upsert, @delete)
-                ORDER BY seq ASC
-                LIMIT @limit;
-                """,
+                collection is null ? DatabaseChangeFeedSql : CollectionChangeFeedSql,
                 [
-                    ("@collection", collection),
+                    ("@collection", collection ?? string.Empty),
                     ("@after", afterSeq),
                     ("@insert", OpLogKinds.DocumentInsert),
                     ("@update", OpLogKinds.DocumentUpdate),

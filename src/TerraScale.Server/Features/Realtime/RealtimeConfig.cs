@@ -26,8 +26,6 @@ public sealed record RealtimeConfig(
 
     public const int DefaultDispatchQueueCapacity = 8_192;
 
-    public const int DefaultHlcScanLimit = 50_000;
-
     public int MaxPerProject { get; init; } = DefaultMaxPerProject;
 
     public int MaxPerCaller { get; init; } = DefaultMaxPerCaller;
@@ -39,10 +37,6 @@ public sealed record RealtimeConfig(
     public TimeSpan ShutdownRetry { get; init; } = TimeSpan.FromSeconds(5);
 
     public int DispatchQueueCapacity { get; init; } = DefaultDispatchQueueCapacity;
-
-    public int HlcScanLimit { get; init; } = DefaultHlcScanLimit;
-
-    public bool EventIdV2 { get; init; }
 
     public static int DefaultDashboardReserve(int maxSubscribers) => Math.Clamp(maxSubscribers / 10, 0, 500);
 
@@ -58,7 +52,6 @@ public sealed record RealtimeConfig(
             MaxPerCaller = ParseInt(Read("TS_REALTIME_MAX_PER_CALLER"), DefaultMaxPerCaller, 1),
             DashboardReserve = Math.Min(maxSubscribers - 1, ParseInt(Read("TS_REALTIME_DASHBOARD_RESERVE"), DefaultDashboardReserve(maxSubscribers), 0)),
             ReauthorizeInterval = TimeSpan.FromSeconds(ParseInt(Read("TS_REALTIME_REAUTH_SECONDS"), 60, 5)),
-            EventIdV2 = string.Equals(Read("TS_REALTIME_EVENT_ID_FORMAT"), "v2", StringComparison.OrdinalIgnoreCase),
         };
     }
 
