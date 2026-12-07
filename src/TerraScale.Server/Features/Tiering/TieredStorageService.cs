@@ -8,8 +8,14 @@ using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Tiering;
 
-public sealed partial class TieredStorageService : IDisposable
+public sealed partial class TieredStorageService : IDisposable, IServerInitializer
 {
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            TierStateSaved => new StartupReady(),
+            TierStorageFailure failure => new StartupFailed("Tiered storage", failure.Message),
+        };
     public const string SnapshotContentType = "application/zstd";
 
     public const string ManifestContentType = "application/json";

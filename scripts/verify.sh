@@ -55,7 +55,7 @@ comment_hits=()
 for file in "${files[@]}"; do
   name="${file##*/}"
   case "$name" in
-    *.lock|package-lock.json|packages.lock.json|*.md|*.svg) continue ;;
+    *.lock|package-lock.json|*.md|*.svg) continue ;;
   esac
   hits=""
   case "$name" in
@@ -99,7 +99,7 @@ legacy_pattern='[/]v1[/]|[p]ostgres|[n]pgsql|[e]ntityframework|[e]fcore|[d]apper
 leak_files=()
 for file in "${files[@]}"; do
   case "$file" in
-    scripts/verify.sh|*/AGENTS.md|*/package-lock.json|package-lock.json|*/packages.lock.json|packages.lock.json|*/Cargo.lock|Cargo.lock) continue ;;
+    scripts/verify.sh|*/AGENTS.md|*/package-lock.json|package-lock.json|*/Cargo.lock|Cargo.lock) continue ;;
   esac
   leak_files+=("$file")
 done

@@ -9,8 +9,14 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public sealed partial class WebhookStore(DocumentEngine engine)
+public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitializer
 {
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            WebhookStoreReady => new StartupReady(),
+            WebhookStorageFailure failure => new StartupFailed("Webhooks", failure.Message),
+        };
     public const string WebhooksCollection = "webhooks";
 
     public const string DeliveriesCollection = "webhook_deliveries";

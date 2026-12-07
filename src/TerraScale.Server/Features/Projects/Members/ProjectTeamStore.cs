@@ -6,9 +6,16 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Members;
 
-public sealed partial class ProjectTeamStore(DocumentEngine engine, CryptoService crypto, TimeProvider timeProvider)
+public sealed partial class ProjectTeamStore(DocumentEngine engine, CryptoService crypto, TimeProvider timeProvider) : IServerInitializer
 {
     public const string MembersCollection = "project_members";
+
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            TeamStoreReady => new StartupReady(),
+            SystemStorageError failure => new StartupFailed("Project team store", failure.Message),
+        };
     public const string InvitesCollection = "project_invites";
     public const int MaxMembers = 250;
     public const int MaxMembershipsPerUser = 500;

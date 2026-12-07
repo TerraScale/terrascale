@@ -1,33 +1,5 @@
 namespace TerraScale.Server.Infrastructure.Mail;
 
-public static class MailRegistration
-{
-    extension(IServiceCollection services)
-    {
-        public IServiceCollection AddTerraScaleMail()
-        {
-            services.AddSingleton(SmtpConfig.FromEnvironment());
-            services.AddSingleton<SmtpMailer>();
-            services.AddSingleton<IMailer>(static provider => provider.GetRequiredService<SmtpMailer>());
-            services.AddSingleton<MailOutbox>();
-            services.AddHostedService(static provider => provider.GetRequiredService<MailOutbox>());
-            services.AddSingleton<AuthMailContent>();
-            return services;
-        }
-    }
-
-    extension(WebApplication app)
-    {
-        public WebApplication ReportTerraScaleMail()
-        {
-            var config = app.Services.GetRequiredService<SmtpConfig>();
-            var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(MailRegistration).FullName ?? nameof(MailRegistration));
-            MailStartupLog.Report(logger, config);
-            return app;
-        }
-    }
-}
-
 internal static partial class MailStartupLog
 {
     public static void Report(ILogger logger, SmtpConfig config)

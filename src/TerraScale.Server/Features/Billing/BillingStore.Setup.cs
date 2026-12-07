@@ -1,11 +1,17 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed partial class BillingStore
+public sealed partial class BillingStore : IServerInitializer
 {
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    {
+        await InitializeAsync(cancellationToken);
+        return new StartupReady();
+    }
     private const string LastEventCreatedField = "last_stripe_event_created";
     private const string CompactedField = "compacted";
     private const string MaxMembersField = "max_members_per_project";

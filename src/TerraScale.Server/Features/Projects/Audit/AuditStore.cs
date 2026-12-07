@@ -7,9 +7,16 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Audit;
 
-public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, TimeProvider timeProvider, ILogger<AuditStore> logger)
+public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, TimeProvider timeProvider, ILogger<AuditStore> logger) : IServerInitializer
 {
     public const string Collection = "audit_logs";
+
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            AuditStoreReady => new StartupReady(),
+            SystemStorageError failure => new StartupFailed("Audit store", failure.Message),
+        };
     public const int DefaultLimit = 50;
     public const int MaxLimit = 200;
     public const int MaxActionLength = 64;

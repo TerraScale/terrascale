@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Server.Features.Replication;
@@ -103,6 +104,8 @@ public sealed record ServerConfig(
 
     public IReadOnlyList<string> AllowedOrigins { get; init; } = [];
 
+    public IReadOnlyList<string> ListenUrls { get; init; } = [];
+
     public bool PublicUrlIsHttps => PublicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
     public static ServerConfig FromEnvironment()
@@ -160,14 +163,18 @@ public sealed record ServerConfig(
             throw new InvalidOperationException($"TS_INTERNAL_PORT ({port.ToString(CultureInfo.InvariantCulture)}) must differ from TS_PORT.");
         }
 
+        var resolvedInternalBind = internalPort is null ? null : internalBind ?? "0.0.0.0";
+        var listenUrls = BuildListenUrls(port, resolvedInternalBind, internalPort);
+
         return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe)
         {
             IsProduction = DetectProduction(explicitPublicUrl, publicUrl),
             MasterKeyExplicit = masterKeySecret.Length > 0,
-            InternalBind = internalPort is null ? null : internalBind ?? "0.0.0.0",
+            InternalBind = resolvedInternalBind,
             InternalPort = internalPort,
             PeersFile = Environment.GetEnvironmentVariable("TS_PEERS_FILE") is { Length: > 0 } peersFile ? peersFile.Trim() : null,
             AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
+            ListenUrls = listenUrls,
         };
     }
 
@@ -244,6 +251,40 @@ public sealed record ServerConfig(
         && parsed is > 0 and <= 65535
             ? parsed
             : null;
+
+    private static string[] BuildListenUrls(int port, string? internalBind, int? internalPort)
+    {
+        var publicUrl = $"http://0.0.0.0:{port.ToString(CultureInfo.InvariantCulture)}";
+        if (internalPort is not { } internalPortValue)
+        {
+            return [publicUrl];
+        }
+
+        return [publicUrl, BuildInternalListenUrl(internalBind ?? "0.0.0.0", internalPortValue)];
+    }
+
+    private static string BuildInternalListenUrl(string bind, int port)
+    {
+        var portText = port.ToString(CultureInfo.InvariantCulture);
+        if (string.Equals(bind, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"http://localhost:{portText}";
+        }
+
+        if (bind is "*" or "+")
+        {
+            return $"http://0.0.0.0:{portText}";
+        }
+
+        if (!IPAddress.TryParse(bind.Trim('[', ']'), out var parsed))
+        {
+            throw new InvalidOperationException($"TS_INTERNAL_BIND '{bind}' must be an IP address, '*' or 'localhost'.");
+        }
+
+        return parsed.AddressFamily == AddressFamily.InterNetworkV6
+            ? $"http://[{parsed}]:{portText}"
+            : $"http://{parsed}:{portText}";
+    }
 
     private static string[] ParseOrigins(string? raw)
     {
@@ -371,6 +412,14 @@ public readonly union ProductionConfigOutcome(ProductionConfigValid, ProductionC
 
 public static class ProductionConfigValidator
 {
+    public static ProductionConfigValid ValidateOrThrow(ServerConfig config, bool trustAllProxies) =>
+        Validate(config, trustAllProxies) switch
+        {
+            ProductionConfigValid valid => valid,
+            ProductionConfigInvalid invalid => throw new InvalidOperationException(
+                "Production configuration is incomplete:" + Environment.NewLine + "  - " + string.Join(Environment.NewLine + "  - ", invalid.Problems)),
+        };
+
     public static ProductionConfigOutcome Validate(ServerConfig config, bool trustAllProxies)
     {
         ArgumentNullException.ThrowIfNull(config);

@@ -1,0 +1,481 @@
+using System.IO.Compression;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Sentry;
+using TerraScale.Dashboard;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints;
+using TerraScale.Engine;
+using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Auth.Mfa;
+using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Discovery;
+using TerraScale.Server.Features.Health;
+using TerraScale.Server.Features.Live;
+using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Realtime;
+using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Features.Webhooks;
+using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
+using TerraScale.Server.Infrastructure.ObjectStorage;
+
+namespace TerraScale.Server;
+
+public static class ServicesExtension
+{
+    private const string TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.ffffff'Z' ";
+
+    extension(WebApplicationBuilder builder)
+    {
+        public WebApplicationBuilder AddTerraScaleHost(ServerConfig config, SecurityConfig security)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            ArgumentNullException.ThrowIfNull(security);
+            builder.WebHost.UseStaticWebAssets();
+            builder.WebHost.UseUrls([.. config.ListenUrls]);
+            builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes);
+            builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = RequestBodyLimits.UploadBytes(security.MaxObjectBytes));
+            builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
+            return builder;
+        }
+
+        public WebApplicationBuilder AddTerraScaleTelemetry(ServerConfig config, TrustedProxies? trustedProxies = null)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            var telemetry = TelemetryConfig.FromEnvironment();
+            var proxies = trustedProxies ?? TrustedProxies.FromEnvironment();
+            var accessor = new HttpContextAccessor();
+            builder.Services.AddSingleton(telemetry);
+            builder.Services.AddSingleton(proxies);
+            builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
+            builder.Services.AddSingleton<TelemetryScopeMiddleware>();
+            builder.Services.Configure<ForwardedHeadersOptions>(options =>
+            {
+                options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+                proxies.Apply(options);
+            });
+            ConfigureLogging(builder);
+            if (telemetry.IsEnabled)
+            {
+                var scrubber = new SentryEventScrubber(accessor);
+                builder.WebHost.UseSentry(options =>
+                {
+                    options.Dsn = telemetry.Dsn;
+                    options.Environment = telemetry.Environment;
+                    options.Release = telemetry.Release;
+                    options.ServerName = config.Node;
+                    options.SendDefaultPii = false;
+                    options.EnableLogs = true;
+                    options.MinimumBreadcrumbLevel = LogLevel.Information;
+                    options.MinimumEventLevel = LogLevel.Error;
+                    options.TracesSampleRate = telemetry.TracesSampleRate;
+                    options.DiagnosticLevel = SentryLevel.Warning;
+                    options.SetBeforeSend(scrubber.BeforeSend);
+                    options.SetBeforeSendTransaction(scrubber.BeforeSendTransaction);
+                    options.SetBeforeBreadcrumb(scrubber.BeforeBreadcrumb);
+                    options.SetBeforeSendLog(SentryEventScrubber.BeforeSendLog);
+                });
+            }
+
+            return builder;
+        }
+    }
+
+    extension(IServiceCollection services)
+    {
+        public IServiceCollection AddTerraScaleCore(ServerConfig config, SecurityConfig security, ProductionConfigValid productionConfig)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            ArgumentNullException.ThrowIfNull(security);
+            services.AddSingleton(config);
+            services.AddSingleton(security);
+            services.AddSingleton(TimeProvider.System);
+            services.AddHttpClient();
+            services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node));
+            services.AddHostedService(sp => new TerraScaleStartupService(
+                productionConfig,
+                sp.GetRequiredService<SmtpConfig>(),
+                sp.GetServices<IServerInitializer>(),
+                sp,
+                sp.GetRequiredService<IHostApplicationLifetime>(),
+                sp.GetRequiredService<ILoggerFactory>()));
+            services.AddHostedService(sp => new WalCheckpointWorker(
+                sp.GetRequiredService<DocumentEngine>(),
+                WalCheckpointWorker.ReadInterval(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
+            services.AddSingleton<CryptoService>();
+            services.AddServerInitializer<SystemStore>();
+            services.AddSingleton<FileBlobStore>();
+            services.AddSingleton<DatabaseAccess>();
+            services.AddSingleton(sp => new ReadinessProbe(
+                sp.GetRequiredService<ServerConfig>(),
+                sp.GetRequiredService<DocumentEngine>(),
+                sp.GetRequiredService<IHostApplicationLifetime>(),
+                sp.GetRequiredService<ILogger<ReadinessProbe>>(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetService<S3HealthProbe>()));
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleHttp(ServerConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.ConfigureHttpJsonOptions(options =>
+            {
+                options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
+                options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+            });
+            services.AddResponseCompression(options =>
+            {
+                options.EnableForHttps = true;
+                options.Providers.Add<BrotliCompressionProvider>();
+                options.Providers.Add<GzipCompressionProvider>();
+                options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(["text/event-stream", "image/svg+xml"]);
+            });
+            services.Configure<BrotliCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
+            services.Configure<GzipCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
+            services.AddTerraScaleCors(config);
+            services.AddTerraScaleEndpoints(options =>
+            {
+                options.Title = "TerraScale";
+                options.Version = "terrascale";
+                options.ScalarRoute = "/api/docs";
+            });
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleProjects()
+        {
+            services.AddServerInitializer<ProjectTeamStore>();
+            services.AddServerInitializer<AuditStore>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleAuth()
+        {
+            services.AddSingleton(AuthHardeningConfig.FromEnvironment());
+            services.AddSingleton<RequestAuth>();
+            services.AddServerInitializer<AuthStore>();
+            services.AddServerInitializer<MfaStore>();
+            services.AddSingleton<AccountExportBuilder>();
+            services.AddSingleton<MemberCredentialOffboarding>();
+            services.AddServerInitializer<OidcKeyService>();
+            services.AddSingleton<SocialAuthAdapter>();
+            services.AddSingleton<AuthEmailService>();
+            services.AddSingleton<AuthCleanupWorker>();
+            services.AddHostedService(static sp => sp.GetRequiredService<AuthCleanupWorker>());
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleBilling()
+        {
+            services.AddServerInitializer<BillingStore>();
+            services.AddSingleton<StripeAdapter>();
+            services.AddSingleton<BillingEmailService>();
+            services.AddSingleton<RequestQuotaGuard>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleObjectStorage() =>
+            services.AddTerraScaleObjectStorage(S3Config.FromEnvironment());
+
+        public IServiceCollection AddTerraScaleObjectStorage(S3Config config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.AddSingleton(config);
+            services.AddSingleton(static sp => new S3ObjectClient(sp.GetRequiredService<S3Config>(), sp.GetRequiredService<TimeProvider>()));
+            services.AddSingleton<SqliteSnapshotCodec>();
+            services.AddSingleton<S3HealthProbe>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScalePlatformEvents()
+        {
+            services.AddSingleton<PlatformEventBus>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleBackups()
+        {
+            services.TryAddSingleton(static sp => BackupConfig.FromEnvironment(sp.GetRequiredService<ServerConfig>()));
+            return AddBackupServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleBackups(BackupConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.TryAddSingleton(config);
+            return AddBackupServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleTiering()
+        {
+            services.TryAddSingleton(static sp => TieredStorageConfig.FromEnvironment(sp.GetRequiredService<S3Config>()));
+            return AddTieringServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleTiering(TieredStorageConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.TryAddSingleton(config);
+            return AddTieringServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleWebhooks()
+        {
+            services.TryAddSingleton(static _ => WebhookConfig.FromEnvironment());
+            return AddWebhookServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleWebhooks(WebhookConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.TryAddSingleton(config);
+            return AddWebhookServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleSecurity()
+        {
+            services.TryAddSingleton(SecurityConfig.FromEnvironment());
+            services.AddSingleton<LocalRateLimiter>();
+            services.AddSingleton<CookieCsrfMiddleware>();
+            services.AddSingleton<HttpHardeningMiddleware>();
+            services.AddSingleton<OAuthConsentTokens>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleCors(ServerConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            if (config.AllowedOrigins.Count == 0)
+            {
+                return services;
+            }
+
+            services.AddCors(options => options.AddPolicy(HttpHardeningMiddleware.CorsPolicyName, policy => policy
+                .WithOrigins([.. config.AllowedOrigins])
+                .AllowAnyHeader()
+                .AllowAnyMethod()
+                .WithExposedHeaders(HttpHardeningMiddleware.ExposedHeaders)
+                .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleReplication(ServerConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.AddSingleton(ReplicationConfig.Load(config));
+            services.AddSingleton<PeerAuth>();
+            services.AddSingleton<ReplicationWireMetrics>();
+            services.AddSingleton<PeerDiscovery>();
+            services.AddSingleton<UnreplicatedWaitLimiter>();
+            services.AddSingleton<PeerHttpClient>();
+            services.AddSingleton<ReplicatedBlobSync>();
+            services.AddSingleton<ReplicationCoordinator>();
+            services.AddHostedService<ReplicationBackgroundService>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleAnalytics()
+        {
+            services.TryAddSingleton(static sp => AnalyticsConfig.FromEnvironment(sp.GetRequiredService<ServerConfig>()));
+            return AddAnalyticsServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleAnalytics(AnalyticsConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.TryAddSingleton(config);
+            return AddAnalyticsServices(services);
+        }
+
+        public IServiceCollection AddTerraScaleRealtime()
+        {
+            services.TryAddSingleton(static _ => RealtimeConfig.FromEnvironment());
+            services.TryAddSingleton<RealtimeAdmission>();
+            services.TryAddSingleton<ChangeStreamHub>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleRealtime(RealtimeConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.TryAddSingleton(config);
+            services.TryAddSingleton<RealtimeAdmission>();
+            services.TryAddSingleton<ChangeStreamHub>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleLive() => services.AddTerraScaleLive(LiveConfig.FromEnvironment());
+
+        public IServiceCollection AddTerraScaleLive(LiveConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            services.TryAddSingleton(config);
+            services.TryAddSingleton(static sp => BuildLiveCapability(sp.GetRequiredService<LiveConfig>()));
+            services.TryAddSingleton<LiveRegistry>();
+            services.TryAddSingleton<LiveUsageMeter>();
+            services.TryAddSingleton<LiveGateway>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleMail()
+        {
+            services.AddSingleton(SmtpConfig.FromEnvironment());
+            services.AddSingleton<SmtpMailer>();
+            services.AddSingleton<IMailer>(static sp => sp.GetRequiredService<SmtpMailer>());
+            services.AddSingleton<MailOutbox>();
+            services.AddHostedService(static sp => sp.GetRequiredService<MailOutbox>());
+            services.AddSingleton<AuthMailContent>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleServerDashboard(ServerConfig config, SecurityConfig security)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            ArgumentNullException.ThrowIfNull(security);
+            services.AddTerraScaleDashboard(DashboardOptions.ForLoopback(
+                config.Port,
+                config.PublicUrl,
+                config.Region,
+                config.Node,
+                config.Google.IsConfigured,
+                config.GitHub.IsConfigured,
+                config.Stripe.IsConfigured,
+                security.MaxObjectBytes));
+            services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();
+            services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
+            return services;
+        }
+
+        private IServiceCollection AddServerInitializer<T>()
+            where T : class, IServerInitializer
+        {
+            services.TryAddSingleton<T>();
+            services.AddSingleton<IServerInitializer>(static sp => sp.GetRequiredService<T>());
+            return services;
+        }
+    }
+
+    extension(WebApplication app)
+    {
+        public WebApplication UseTerraScalePipeline(ServerConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            var timeProvider = app.Services.GetRequiredService<TimeProvider>();
+            app.UseForwardedHeaders();
+            app.UseTerraScaleRequestIdentity(() => Ulid.NewUlid(timeProvider.GetUtcNow()).ToString(), null);
+            app.UseMiddleware<CrashBarrier>();
+            app.UseMiddleware<TelemetryScopeMiddleware>();
+            app.UseMiddleware<HttpHardeningMiddleware>();
+            if (config.AllowedOrigins.Count > 0)
+            {
+                app.UseCors(HttpHardeningMiddleware.CorsPolicyName);
+            }
+
+            app.UseMiddleware<RequestMetricsMiddleware>();
+            app.UseMiddleware<LocalRateLimiter>();
+            app.UseMiddleware<CookieCsrfMiddleware>();
+            app.UseMiddleware<RequestQuotaGuard>();
+            app.UseMiddleware<ReplicationBookmarkMiddleware>();
+            app.UseResponseCompression();
+            return app;
+        }
+    }
+
+    private static IServiceCollection AddBackupServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<BackupStore>();
+        services.TryAddSingleton(static sp => new BackupObjectStorage(
+            sp.GetRequiredService<S3ObjectClient>(),
+            sp.GetRequiredService<S3Config>(),
+            sp.GetRequiredService<BackupConfig>(),
+            sp.GetRequiredService<TimeProvider>()));
+        services.AddServerInitializer<BackupService>();
+        services.AddHostedService<BackupSchedulerWorker>();
+        return services;
+    }
+
+    private static IServiceCollection AddTieringServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<BackupStore>();
+        services.TryAddSingleton<TieredStorageStore>();
+        services.TryAddSingleton<PendingS3TaskStore>();
+        services.TryAddSingleton<LiveDatabasePin>();
+        services.AddServerInitializer<TieredStorageService>();
+        services.TryAddSingleton<TieredBlobStore>();
+        services.AddHostedService<TieredEvictionWorker>();
+        return services;
+    }
+
+    private static IServiceCollection AddWebhookServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<WebhookSsrfGuard>();
+        services.TryAddSingleton<WebhookSigner>();
+        services.AddServerInitializer<WebhookStore>();
+        services.TryAddSingleton<WebhookDispatcher>();
+        services.TryAddSingleton<WebhookEventBridge>();
+        services.TryAddSingleton<WebhookService>();
+        services.AddHostedService(static sp => sp.GetRequiredService<WebhookDispatcher>());
+        services.AddHostedService(static sp => sp.GetRequiredService<WebhookEventBridge>());
+        return services;
+    }
+
+    private static IServiceCollection AddAnalyticsServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<MetricsAggregator>();
+        services.TryAddSingleton<AnalyticsStore>();
+        services.TryAddSingleton<MetricsFlushWorker>();
+        services.AddHostedService(static sp => sp.GetRequiredService<MetricsFlushWorker>());
+        return services;
+    }
+
+    private static LiveCapability BuildLiveCapability(LiveConfig config) => new(
+        config.Enabled,
+        LiveCapability.DefaultProtocol,
+        config.Enabled ? config.MaxQueriesPerStream : 0,
+        config.Enabled ? config.MaxRowsPerQuery : 0,
+        LiveCapability.DefaultFormats,
+        LiveCapability.DefaultConsistency);
+
+    private static void ConfigureLogging(WebApplicationBuilder builder)
+    {
+        var logging = builder.Logging;
+        logging.ClearProviders();
+        if (builder.Environment.IsDevelopment())
+        {
+            logging.AddSimpleConsole(options =>
+            {
+                options.SingleLine = true;
+                options.IncludeScopes = true;
+                options.UseUtcTimestamp = true;
+                options.TimestampFormat = TimestampFormat;
+            });
+        }
+        else
+        {
+            logging.AddJsonConsole(options =>
+            {
+                options.IncludeScopes = true;
+                options.UseUtcTimestamp = true;
+                options.TimestampFormat = TimestampFormat.TrimEnd();
+            });
+        }
+
+        logging.SetMinimumLevel(LogLevel.Information);
+        logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+        logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Information);
+    }
+}

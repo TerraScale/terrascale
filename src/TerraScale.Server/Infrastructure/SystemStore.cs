@@ -13,9 +13,17 @@ public sealed partial class SystemStore(
     CryptoService crypto,
     TimeProvider timeProvider,
     FileBlobStore blobs,
-    PlatformEventBus events)
+    PlatformEventBus events) : IServerInitializer
 {
     public const string SystemDb = "_system";
+
+    int IServerInitializer.Order => 0;
+
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    {
+        await InitializeAsync(cancellationToken);
+        return new StartupReady();
+    }
 
     private const string UsersCol = "users";
     private const string SessionsCol = "sessions";

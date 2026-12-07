@@ -6,8 +6,14 @@ using TerraScale.Server.Infrastructure.ObjectStorage;
 
 namespace TerraScale.Server.Features.Backups;
 
-public sealed partial class BackupService : IDisposable
+public sealed partial class BackupService : IDisposable, IServerInitializer
 {
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            BackupStoreReady => new StartupReady(),
+            BackupStorageFailure failure => new StartupFailed("Backups", failure.Message),
+        };
     public const int MaxLabelLength = 200;
 
     private const int PurgeListBatch = 1000;

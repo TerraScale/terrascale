@@ -8,7 +8,7 @@ public readonly record struct CsrfBlocked(string Reason);
 
 public readonly union CsrfDecision(CsrfTrusted, CsrfBlocked);
 
-public sealed class CookieCsrfMiddleware(ServerConfig config)
+public sealed class CookieCsrfMiddleware(ServerConfig config) : IMiddleware
 {
     public const string DatastarRequestHeader = "Datastar-Request";
 

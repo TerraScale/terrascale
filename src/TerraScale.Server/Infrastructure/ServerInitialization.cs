@@ -1,0 +1,84 @@
+using TerraScale.Engine;
+using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Realtime;
+using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure.Mail;
+
+namespace TerraScale.Server.Infrastructure;
+
+public readonly record struct StartupReady;
+
+public readonly record struct StartupFailed(string Component, string Reason);
+
+public readonly union StartupOutcome(StartupReady, StartupFailed);
+
+public interface IServerInitializer
+{
+    int Order => 10;
+
+    ValueTask<StartupOutcome> InitializeServerAsync(CancellationToken cancellationToken);
+}
+
+public sealed class TerraScaleStartupService(
+    ProductionConfigValid productionConfig,
+    SmtpConfig smtpConfig,
+    IEnumerable<IServerInitializer> initializers,
+    IServiceProvider services,
+    IHostApplicationLifetime lifetime,
+    ILoggerFactory loggerFactory) : IHostedLifecycleService
+{
+    private IDisposable? _tieringWiring;
+
+    public async Task StartingAsync(CancellationToken cancellationToken)
+    {
+        var startupLogger = loggerFactory.CreateLogger("TerraScale.Startup");
+        foreach (var warning in productionConfig.Warnings)
+        {
+            StartupLog.OptionalIntegrationDisabled(startupLogger, warning);
+        }
+
+        foreach (var initializer in initializers.OrderBy(static item => item.Order))
+        {
+            var outcome = await initializer.InitializeServerAsync(cancellationToken);
+            var failure = outcome switch
+            {
+                StartupReady => null,
+                StartupFailed failed => $"{failed.Component} failed to initialize: {failed.Reason}",
+            };
+            if (failure is not null)
+            {
+                throw new InvalidOperationException(failure);
+            }
+        }
+
+        _tieringWiring = EngineTieringWiring.Wire(
+            services.GetRequiredService<DocumentEngine>(),
+            services.GetRequiredService<TieredStorageService>(),
+            services.GetRequiredService<BackupStore>(),
+            services.GetRequiredService<ReplicationCoordinator>(),
+            lifetime.ApplicationStopping);
+
+        services.GetRequiredService<AnalyticsStore>();
+        services.GetRequiredService<RealtimeAdmission>();
+        services.GetRequiredService<ChangeStreamHub>();
+
+        var mailLogger = loggerFactory.CreateLogger(typeof(MailStartupLog).FullName ?? nameof(MailStartupLog));
+        MailStartupLog.Report(mailLogger, smtpConfig);
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Exchange(ref _tieringWiring, null)?.Dispose();
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}

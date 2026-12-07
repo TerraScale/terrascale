@@ -9,34 +9,44 @@ namespace TerraScale.Server.Infrastructure;
 
 public static class EngineTieringWiring
 {
-    extension(WebApplication app)
+    public static IDisposable Wire(
+        DocumentEngine engine,
+        TieredStorageService tiering,
+        BackupStore backupStore,
+        ReplicationCoordinator coordinator,
+        CancellationToken stopping)
     {
-        public WebApplication WireTerraScaleEngineTiering()
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(tiering);
+        ArgumentNullException.ThrowIfNull(backupStore);
+        ArgumentNullException.ThrowIfNull(coordinator);
+
+        engine.SetColdHydrator(
+            (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, ct),
+            (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
+        var remoteSub = engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
+        coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
+        coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
+        coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
+        tiering.SetEvictedListener(coordinator.ForgetDatabase);
+        tiering.SetPeerCatchUpChecker(coordinator.IsCaughtUpByPeers);
+
+        return new WiringHandle(remoteSub, engine, tiering);
+    }
+
+    private sealed class WiringHandle(IDisposable remoteSub, DocumentEngine engine, TieredStorageService tiering) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
         {
-            var engine = app.Services.GetRequiredService<DocumentEngine>();
-            var tiering = app.Services.GetRequiredService<TieredStorageService>();
-            var backupStore = app.Services.GetRequiredService<BackupStore>();
-            var coordinator = app.Services.GetRequiredService<ReplicationCoordinator>();
-
-            engine.SetColdHydrator(
-                (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, ct),
-                (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
-            var stopping = app.Lifetime.ApplicationStopping;
-            var remoteSub = engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
-            coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
-            coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
-            coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
-            tiering.SetEvictedListener(coordinator.ForgetDatabase);
-            tiering.SetPeerCatchUpChecker(coordinator.IsCaughtUpByPeers);
-
-            app.Lifetime.ApplicationStopping.Register(() =>
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
                 remoteSub.Dispose();
                 tiering.SetEvictedListener(null);
                 tiering.SetPeerCatchUpChecker(null);
                 engine.SetColdHydrator(null);
-            });
-            return app;
+            }
         }
     }
 

@@ -8,8 +8,14 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto, TimeProvider timeProvider)
+public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto, TimeProvider timeProvider) : IServerInitializer
 {
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            AuthReady => new StartupReady(),
+            AuthInitializeFailed failed => new StartupFailed(failed.Component, failed.Reason),
+        };
     private const string SystemDb = SystemStore.SystemDb;
     private const string UsersCol = "users";
     private const string UserMfaCol = "user_mfa";

@@ -131,15 +131,3 @@ public sealed partial class PlatformEventBus(ILogger<PlatformEventBus> logger)
         }
     }
 }
-
-public static class PlatformEventRegistration
-{
-    extension(IServiceCollection services)
-    {
-        public IServiceCollection AddTerraScalePlatformEvents()
-        {
-            services.AddSingleton<PlatformEventBus>();
-            return services;
-        }
-    }
-}

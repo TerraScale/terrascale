@@ -1,7 +1,5 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -108,7 +106,7 @@ public static class RequestBodyLimits
     private static bool StartsWith(string path, string prefix) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig security)
+public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig security) : IMiddleware
 {
     public const string CorsPolicyName = "terrascale";
 
@@ -249,63 +247,5 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
             new ApiError(code, message, context.TraceIdentifier),
             ServerJson.Options,
             context.RequestAborted);
-    }
-}
-
-public static class SecurityRegistration
-{
-    extension(IServiceCollection services)
-    {
-        public IServiceCollection AddTerraScaleSecurity()
-        {
-            services.TryAddSingleton(SecurityConfig.FromEnvironment());
-            services.AddSingleton<LocalRateLimiter>();
-            services.AddSingleton<CookieCsrfMiddleware>();
-            services.AddSingleton<HttpHardeningMiddleware>();
-            services.AddSingleton<OAuthConsentTokens>();
-            return services;
-        }
-
-        public IServiceCollection AddTerraScaleCors(ServerConfig config)
-        {
-            ArgumentNullException.ThrowIfNull(config);
-            if (config.AllowedOrigins.Count == 0)
-            {
-                return services;
-            }
-
-            services.AddCors(options => options.AddPolicy(HttpHardeningMiddleware.CorsPolicyName, policy => policy
-                .WithOrigins([.. config.AllowedOrigins])
-                .AllowAnyHeader()
-                .AllowAnyMethod()
-                .WithExposedHeaders(HttpHardeningMiddleware.ExposedHeaders)
-                .SetPreflightMaxAge(TimeSpan.FromMinutes(10))));
-            return services;
-        }
-    }
-
-    extension(WebApplication app)
-    {
-        public WebApplication UseTerraScaleHttpHardening(ServerConfig config)
-        {
-            ArgumentNullException.ThrowIfNull(config);
-            var hardening = app.Services.GetRequiredService<HttpHardeningMiddleware>();
-            app.Use((context, next) => hardening.InvokeAsync(context, next));
-            if (config.AllowedOrigins.Count > 0)
-            {
-                app.UseCors(HttpHardeningMiddleware.CorsPolicyName);
-            }
-
-            return app;
-        }
-
-        public WebApplication UseTerraScaleSecurity()
-        {
-            var limiter = app.Services.GetRequiredService<LocalRateLimiter>();
-            var csrf = app.Services.GetRequiredService<CookieCsrfMiddleware>();
-            app.Use((context, next) => limiter.InvokeAsync(context, next));
-            app.Use((context, next) => csrf.InvokeAsync(context, next));
-            return app;
-        }
     }
 }

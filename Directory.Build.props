@@ -15,8 +15,6 @@
     <Authors>TerraScale</Authors>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
   <ItemGroup>

@@ -2,23 +2,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public static class BillingRegistration
-{
-    extension(WebApplication app)
-    {
-        public WebApplication UseTerraScaleRequestQuota()
-        {
-            var guard = new RequestQuotaGuard(
-                app.Services.GetRequiredService<BillingStore>(),
-                app.Services.GetRequiredService<RequestAuth>(),
-                app.Services.GetRequiredService<ILoggerFactory>().CreateLogger<RequestQuotaGuard>());
-            app.Use((context, next) => guard.InvokeAsync(context, next));
-            return app;
-        }
-    }
-}
-
-public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth auth, ILogger<RequestQuotaGuard> logger)
+public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth auth, ILogger<RequestQuotaGuard> logger) : IMiddleware
 {
     private const string ProjectsPrefix = "/projects/";
     private const int MaxProjectIdLength = 64;

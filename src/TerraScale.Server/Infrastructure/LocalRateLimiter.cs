@@ -20,7 +20,7 @@ public readonly record struct StripeWebhookRateLimit;
 
 public readonly union RateLimitPolicy(NotRateLimited, AuthRateLimit, BillingRateLimit, StripeWebhookRateLimit);
 
-public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timeProvider)
+public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timeProvider) : IMiddleware
 {
     public const int MaxTrackedClients = 50_000;
     public const string LoginEmailKeyPrefix = "login-email:";

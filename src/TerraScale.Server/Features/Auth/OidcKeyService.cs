@@ -11,8 +11,16 @@ public readonly record struct InvalidOidcToken(string Reason);
 
 public readonly union ValidateJwtOutcome(ValidatedOidcToken, InvalidOidcToken);
 
-public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, ServerConfig config, TimeProvider timeProvider) : IDisposable
+public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, ServerConfig config, TimeProvider timeProvider) : IDisposable, IServerInitializer
 {
+    int IServerInitializer.Order => 20;
+
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            AuthReady => new StartupReady(),
+            AuthInitializeFailed failed => new StartupFailed(failed.Component, failed.Reason),
+        };
     public const string Algorithm = SecurityAlgorithms.RsaSha256;
     public const string AccessTokenType = "at+jwt";
     public const string IdTokenType = "JWT";

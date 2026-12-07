@@ -60,8 +60,14 @@ public sealed partial class AuthStore(
     CryptoService crypto,
     ServerConfig config,
     TimeProvider timeProvider,
-    AuthHardeningConfig hardening) : IDisposable
+    AuthHardeningConfig hardening) : IDisposable, IServerInitializer
 {
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
+        await InitializeAsync(cancellationToken) switch
+        {
+            AuthReady => new StartupReady(),
+            AuthInitializeFailed failed => new StartupFailed(failed.Component, failed.Reason),
+        };
     private const string SystemDb = SystemStore.SystemDb;
     private const string UsersCol = "users";
     private const string SessionsCol = "sessions";
