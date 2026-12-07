@@ -4,6 +4,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
@@ -36,7 +37,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<TieredStorageService> _logger;
     private Action<string>? _evictedListener;
-    private Func<string, long, bool>? _peerCatchUpChecker;
+    private Func<string, CancellationToken, ValueTask<PeerConfirmationOutcome>>? _peerCatchUpChecker;
 
     public TieredStorageService(
         TieredStorageConfig config,
@@ -92,7 +93,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public PendingS3TaskStore PendingTasks => _pending;
 
-    public void SetPeerCatchUpChecker(Func<string, long, bool>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
+    public void SetPeerCatchUpChecker(Func<string, CancellationToken, ValueTask<PeerConfirmationOutcome>>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
 
     public ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
         _store.GetLocalColdAsync(databaseKey, cancellationToken);

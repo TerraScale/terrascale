@@ -146,7 +146,8 @@ public static class ServicesExtension
                 sp.GetRequiredService<ILogger<ReadinessProbe>>(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<AuthLedger>(),
-                sp.GetService<ObjectStoreHealthProbe>()));
+                sp.GetService<ObjectStoreHealthProbe>(),
+                sp.GetService<ReplicationCoordinator>()));
             return services;
         }
 

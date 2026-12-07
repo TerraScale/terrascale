@@ -18,7 +18,6 @@ public sealed partial class PeerDiscovery : IDisposable
     private int _dirty = 1;
     private long _lastFileCheck;
     private string? _lastRejection;
-    private DateTimeOffset? _recoveredOutageStart;
 
     public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider, ILogger<PeerDiscovery> logger)
     {
@@ -65,26 +64,8 @@ public sealed partial class PeerDiscovery : IDisposable
     {
         lock (_gate)
         {
-            var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, null);
+            var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null);
             _health[node] = previous with { LastError = error };
-        }
-    }
-
-    public DateTimeOffset? ConsumeOutageWindowStart()
-    {
-        lock (_gate)
-        {
-            DateTimeOffset? oldest = _recoveredOutageStart;
-            _recoveredOutageStart = null;
-            foreach (var health in _health.Values)
-            {
-                if (health.FailingSince is { } since && (oldest is null || since < oldest))
-                {
-                    oldest = since;
-                }
-            }
-
-            return oldest;
         }
     }
 
@@ -94,23 +75,9 @@ public sealed partial class PeerDiscovery : IDisposable
         lock (_gate)
         {
             var known = _health.TryGetValue(node, out var previous);
-            if (error is null)
-            {
-                if (known && previous.FailingSince is { } recoveredFrom
-                    && (_recoveredOutageStart is null || recoveredFrom < _recoveredOutageStart))
-                {
-                    _recoveredOutageStart = recoveredFrom;
-                }
-
-                _health[node] = new PeerHealth(true, now, null, null);
-                return;
-            }
-
-            _health[node] = new PeerHealth(
-                false,
-                known ? previous.LastSuccessAt : null,
-                error,
-                known && previous.FailingSince is { } failingSince ? failingSince : now);
+            _health[node] = error is null
+                ? new PeerHealth(true, now, null)
+                : new PeerHealth(false, known ? previous.LastSuccessAt : null, error);
         }
     }
 
@@ -377,7 +344,7 @@ public sealed partial class PeerDiscovery : IDisposable
         return peers;
     }
 
-    private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError, DateTimeOffset? FailingSince);
+    private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError);
 
     [LoggerMessage(EventId = 7120, Level = LogLevel.Warning, Message = "Peer list from {Source} is malformed JSON; keeping the previous peer set")]
     private static partial void LogMalformedPeersFile(ILogger logger, string source);

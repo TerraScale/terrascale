@@ -116,6 +116,7 @@ public sealed partial class ReplicationCoordinator
 
         if (opened.Hydrated)
         {
+            _ledger.DeleteCold(opened.DatabaseKey);
             _active.RequestCatchUp(opened.DatabaseKey);
         }
         else
@@ -127,6 +128,7 @@ public sealed partial class ReplicationCoordinator
     private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
     {
         ForgetDatabase(deleted.DatabaseKey);
+        _ledger.DeleteCold(deleted.DatabaseKey);
         ForgetPendingTie(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
     }
@@ -170,7 +172,7 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    private async ValueTask SyncDatabaseFromPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary remote, CancellationToken cancellationToken)
+    private async ValueTask<bool> SyncDatabaseFromPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary remote, CancellationToken cancellationToken)
     {
         var databaseKey = remote.DatabaseKey;
         var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
@@ -179,31 +181,70 @@ public sealed partial class ReplicationCoordinator
             RestoreEpochView found => found,
             StorageFailure failure => RecordEpochFailure(peer, failure),
         };
-        if (epochs is not { } current || remote.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
+        if (epochs is not { } current)
         {
-            return;
+            return false;
+        }
+
+        if (remote.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
+        {
+            return true;
         }
 
         if (remote.RestoreEpoch > current.LocalApplied)
         {
             if (!await AdoptPeerRestoreAsync(peer, databaseKey, remote.RestoreEpoch, current.LocallyCold, cancellationToken))
             {
-                return;
+                return false;
             }
         }
         else if (current.PendingTieBreak)
         {
             if (!await RetryPendingTieAsync(peer, databaseKey, current.LocallyCold, cancellationToken))
             {
-                return;
+                return false;
             }
         }
         else if (current.LocallyCold)
         {
-            return;
+            if (!ColdCopyBehind(peer.Node, remote))
+            {
+                return true;
+            }
+
+            if (!await HydrateForCatchUpAsync(peer, databaseKey, cancellationToken))
+            {
+                return false;
+            }
         }
 
-        await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
+        var pulled = await PullDatabaseAsync(peer, databaseKey, remote.LastSeq, cancellationToken);
+        return pulled.CaughtUp;
+    }
+
+    private bool ColdCopyBehind(string peerNode, DatabaseReplicationSummary remote) =>
+        remote.LastSeq > 0
+        && (_ledger.ReadCold(remote.DatabaseKey) is not { } cold
+            || cold.RestoreEpoch != remote.RestoreEpoch
+            || CursorFor(cold.PeerCursors, peerNode) < remote.LastSeq);
+
+    private async ValueTask<bool> HydrateForCatchUpAsync(PeerDescriptor peer, string databaseKey, CancellationToken cancellationToken)
+    {
+        var ensured = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
+        var failure = ensured switch
+        {
+            DbAlreadyLocal => null,
+            DbHydrated => null,
+            DbNotInColdStore => $"Cold copy of {databaseKey} is missing from the cold store.",
+            StorageFailure storage => storage.Detail,
+        };
+        if (failure is not null)
+        {
+            _discovery.RecordLocalIssue(peer.Node, failure);
+            return false;
+        }
+
+        return true;
     }
 
     public async ValueTask<bool> AdoptRestoreTieWinnerAsync(

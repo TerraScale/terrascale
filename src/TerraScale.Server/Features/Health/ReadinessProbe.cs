@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
@@ -28,7 +29,8 @@ public sealed partial class ReadinessProbe(
     ILogger<ReadinessProbe> logger,
     TimeProvider timeProvider,
     AuthLedger authLedger,
-    ObjectStoreHealthProbe? objectStorage = null)
+    ObjectStoreHealthProbe? objectStorage = null,
+    ReplicationCoordinator? replication = null)
 {
     public const long MinFreeBytes = 50L * 1024 * 1024;
 
@@ -51,6 +53,11 @@ public sealed partial class ReadinessProbe(
         if (lifetime.ApplicationStopping.IsCancellationRequested)
         {
             return new ReadyStopping();
+        }
+
+        if (replication is { InitialSyncComplete: false })
+        {
+            return new ReadySystemUnavailable("replication_initial_sync");
         }
 
         var listed = await engine.ListCollectionsAsync(SystemStore.SystemDb, cancellationToken);

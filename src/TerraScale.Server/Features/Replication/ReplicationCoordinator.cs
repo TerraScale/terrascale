@@ -58,6 +58,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly KeyedGatePool _pullGates = new();
     private readonly KeyedGatePool _bootstrapGates = new();
     private readonly ActiveDatabaseSet _active;
+    private readonly ReplicationSyncLedger _ledger;
     private readonly IDisposable[] _subscriptions;
     private readonly Lock _pushedLock = new();
     private Func<string, CancellationToken, ValueTask<LocalColdOutcome>>? _coldChecker;
@@ -87,6 +88,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
+        _ledger = new ReplicationSyncLedger(config.StateDirectory, logger);
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =
         [
@@ -351,6 +353,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             Waiters = new ReplicationWaiterSummary(PulseCount, PushCursorCount),
             Backlog = BacklogStatus(),
+            Departing = GetDepartingPeers(),
+            InitialSyncComplete = InitialSyncComplete,
         };
     }
 
@@ -550,21 +554,22 @@ public sealed partial class ReplicationCoordinator : IDisposable
         if (databases is null)
         {
             _discovery.RecordSystemSyncFinished(peer.Node);
+            SettleSystem(peer.Node);
+            MarkPeerFailed(peer.Node);
             return;
-        }
-
-        if (status is ReplicationStatusResponse view)
-        {
-            RememberPeerView(peer.Node, view);
         }
 
         _discovery.Record(peer.Node, null);
         for (var i = 0; i < databases.Count; i++)
         {
-            await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
-            if (databases[i].DatabaseKey == SystemStore.SystemDb)
+            var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
+            if (string.Equals(databases[i].DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 _discovery.RecordSystemSyncFinished(peer.Node);
+                if (converged || !_discovery.IsReachable(peer.Node))
+                {
+                    SettleSystem(peer.Node);
+                }
             }
         }
 

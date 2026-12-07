@@ -25,7 +25,19 @@ public sealed record ReplicationStatusResponse(
     public ReplicationWaiterSummary? Waiters { get; init; }
 
     public ReplicationBacklogStatus? Backlog { get; init; }
+
+    public IReadOnlyList<DepartingPeerState>? Departing { get; init; }
+
+    public bool? InitialSyncComplete { get; init; }
 }
+
+public sealed record DepartingPeerState(string Node, string Region, DateTimeOffset DepartedAt, bool Reachable);
+
+public sealed record ReplicationInventoryResponse(
+    string Node,
+    long ScannedAtMs,
+    IReadOnlyList<DatabaseReplicationSummary> Databases,
+    string? NextAfter);
 
 public sealed record ReplicationWaiterSummary(int Pulses, int PushCursors);
 

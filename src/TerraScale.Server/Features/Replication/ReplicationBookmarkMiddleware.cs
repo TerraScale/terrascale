@@ -13,6 +13,7 @@ public sealed class ReplicationBookmarkMiddleware(
 {
     public const string BookmarkHeader = "X-TerraScale-Bookmark";
     public const string BookmarkStatusHeader = "X-TerraScale-Bookmark-Status";
+    public const string CatchingUpCode = "replication_catching_up";
 
     private static readonly PathString InternalPrefix = new("/internal/replication");
 
@@ -52,6 +53,19 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
+        if (targetDatabase is { } gated
+            && coordinator.NeedsFirstAccessSync(gated)
+            && await MayTriggerFirstAccessAsync(context, shortDatabase, context.RequestAborted)
+            && !await CatchUpFirstAccessAsync(gated, context.RequestAborted))
+        {
+            context.Response.Headers.RetryAfter = "1";
+            await RequestAuth.ErrorResult(
+                StatusCodes.Status503ServiceUnavailable,
+                CatchingUpCode,
+                "This node is still catching up on this database from its peers; retry shortly.").ExecuteAsync(context);
+            return;
+        }
+
         var slot = coordinator.BeginCommitScope();
         var resolvedTarget = targetDatabase;
         context.Response.OnStarting(() =>
@@ -66,6 +80,20 @@ public sealed class ReplicationBookmarkMiddleware(
         });
 
         await next(context);
+    }
+
+    private async ValueTask<bool> MayTriggerFirstAccessAsync(HttpContext context, string? shortDatabase, CancellationToken cancellationToken) =>
+        shortDatabase is not null
+        || (CarriesCredentials(context.Request) && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken));
+
+    private async ValueTask<bool> CatchUpFirstAccessAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var outcome = await coordinator.EnsureFirstAccessAsync(databaseKey, cancellationToken);
+        return outcome switch
+        {
+            FirstAccessReady => true,
+            FirstAccessPending => false,
+        };
     }
 
     private async ValueTask WaitAdmittedAsync(HttpContext context, string targetDatabase, CausalBookmark bookmark, CancellationToken cancellationToken)

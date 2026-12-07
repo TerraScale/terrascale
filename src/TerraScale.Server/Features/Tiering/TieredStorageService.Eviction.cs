@@ -1,6 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
@@ -221,8 +222,13 @@ public sealed partial class TieredStorageService
         TierStorageFailure failure => failure.Message,
     };
 
-    private bool PeersCaughtUp(string databaseKey, long lastSeq) =>
-        Volatile.Read(ref _peerCatchUpChecker) is not { } checker || checker(databaseKey, lastSeq);
+    private async ValueTask<PeerConfirmationOutcome> ConfirmPeersAsync(string databaseKey, bool requirePeerCatchUp, CancellationToken cancellationToken) =>
+        requirePeerCatchUp && Volatile.Read(ref _peerCatchUpChecker) is { } checker
+            ? await checker(databaseKey, cancellationToken)
+            : new PeersConfirmed(long.MaxValue);
+
+    private static TierEvictConflict PeersBehind(string databaseKey, string reason) =>
+        new(databaseKey, $"{PeersBehindMessage} {reason}");
 
     private async ValueTask<TierEvictOutcome> EvictKeyAsync(
         string databaseKey,
@@ -257,6 +263,17 @@ public sealed partial class TieredStorageService
             long value => value,
             TierStorageFailure => 0L,
         };
+        var confirmation = await ConfirmPeersAsync(databaseKey, requirePeerCatchUp, cancellationToken);
+        if (confirmation is PeersUnconfirmed unconfirmed)
+        {
+            return PeersBehind(databaseKey, unconfirmed.Reason);
+        }
+
+        var confirmedThrough = confirmation switch
+        {
+            PeersConfirmed confirmed => confirmed.ThroughSeq,
+            PeersUnconfirmed => -1L,
+        };
         EvictDatabaseResponse? response = null;
         TierEvictOutcome? uploadFailure = null;
         var evicted = await _engine.EvictDatabaseAsync(
@@ -275,9 +292,9 @@ public sealed partial class TieredStorageService
                     return new StorageFailure(PinnedMessage);
                 }
 
-                if (requirePeerCatchUp && !PeersCaughtUp(databaseKey, meta.LastSeq))
+                if (meta.LastSeq > confirmedThrough)
                 {
-                    uploadFailure = new TierEvictConflict(databaseKey, PeersBehindMessage);
+                    uploadFailure = PeersBehind(databaseKey, $"Seq {meta.LastSeq} was written after peers confirmed seq {confirmedThrough}.");
                     return new StorageFailure(PeersBehindMessage);
                 }
 

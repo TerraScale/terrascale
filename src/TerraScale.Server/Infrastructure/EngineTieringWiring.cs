@@ -38,7 +38,7 @@ public static class EngineTieringWiring
         coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
         coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
         tiering.SetEvictedListener(coordinator.ForgetDatabase);
-        tiering.SetPeerCatchUpChecker(coordinator.IsCaughtUpByPeers);
+        tiering.SetPeerCatchUpChecker(coordinator.ConfirmPeersHoldAsync);
     }
 
     public static async ValueTask<HydrateDbOutcome> HydrateAsync(

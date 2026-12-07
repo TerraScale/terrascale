@@ -73,6 +73,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
     TS_REPLICATION_INTERVAL_MS: "250",
+    TS_REPLICATION_ACTIVE_RETENTION_SECONDS: "1",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
@@ -318,14 +319,12 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }
   });
 
-  await step("offline peer catches up via anti-entropy after restart", async () => {
+  await step("restarted peer serves a database idle past the active window caught up on first read", async () => {
     await n2.stop();
     await write(h1, { id: "o_offline", from: "gru-while-fra-down" });
     n2.start();
     await n2.waitReady(30_000);
-    await eventually("fra-1 catches up o_offline", 15_000, async () => {
-      equal(await docIds(h2, dbBase, token, ""), ["o_fra", "o_gru", "o_offline"], "fra-1 converged orders");
-    });
+    equal(await docIds(h2, dbBase, token, ""), ["o_fra", "o_gru", "o_offline"], "fra-1 first read after restart");
   });
 
   await step("acknowledged write on gru-1 survives SIGKILL and reaches fra-1 after the restart", async () => {

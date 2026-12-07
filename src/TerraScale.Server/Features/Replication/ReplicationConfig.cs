@@ -31,13 +31,13 @@ public sealed record ReplicationConfig(
 
     public static readonly TimeSpan DefaultActiveRetention = TimeSpan.FromHours(1);
 
-    public static readonly TimeSpan DefaultCatalogSweepInterval = TimeSpan.FromMinutes(5);
-
     public const int MaxPullBatchSize = 1000;
 
     public TimeSpan ActiveRetention { get; init; } = DefaultActiveRetention;
 
-    public TimeSpan CatalogSweepInterval { get; init; } = DefaultCatalogSweepInterval;
+    public string StateDirectory { get; init; } = string.Empty;
+
+    public TimeSpan ReconcileInterval => ActiveRetention / 2;
 
     public IReadOnlyList<string> StartupWarnings { get; init; } = [];
 
@@ -87,7 +87,7 @@ public sealed record ReplicationConfig(
             TimeSpan.FromSeconds(30))
         {
             ActiveRetention = TimeSpan.FromSeconds(ReadPositiveLong("TS_REPLICATION_ACTIVE_RETENTION_SECONDS", (long)DefaultActiveRetention.TotalSeconds)),
-            CatalogSweepInterval = TimeSpan.FromSeconds(Math.Max(5, ReadPositiveLong("TS_REPLICATION_CATALOG_SWEEP_SECONDS", (long)DefaultCatalogSweepInterval.TotalSeconds))),
+            StateDirectory = Path.Combine(config.DataDirectory, "replication"),
             StartupWarnings = warnings,
         };
     }
