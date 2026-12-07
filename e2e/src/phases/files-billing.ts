@@ -203,6 +203,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     ok(typeof pro["currentPeriodEnd"] === "string", "pro currentPeriodEnd");
     expectJson(await invite(extra), 201, "fourth seat after pro upgrade");
     await postStripe(http, paymentFailed(owner.id, customer, subscription), "invoice.payment_failed webhook");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", owner.id, customer, subscription, "past_due"), "subscription.updated past_due webhook");
     billingLink(await waitForMail(ctx.mailDir, owner.email, "payment failed", seen), http.baseUrl);
     const due = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary past_due");
     equal([due["planSlug"], due["subscriptionStatus"]], ["pro", "past_due"], "past_due summary");

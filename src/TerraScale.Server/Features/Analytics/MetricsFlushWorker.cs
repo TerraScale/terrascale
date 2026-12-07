@@ -183,20 +183,27 @@ public sealed partial class MetricsFlushWorker(
         }
 
         var folded = await billing.FoldLegacyUsagePageAsync(cursor, cancellationToken);
-        switch (folded)
+        _legacyCursor = folded switch
         {
-            case LegacyUsageFolded page:
-                if (page.Failure is { } skipped)
-                {
-                    LogLegacyRowSkipped(logger, skipped);
-                }
+            LegacyUsageFolded page => Advance(page),
+            BillingStorageError error => Retry(error, cursor),
+        };
+    }
 
-                _legacyCursor = page.NextCursor;
-                break;
-            case BillingStorageError error:
-                LogLegacyFoldFailed(logger, error.Message);
-                break;
+    private string? Advance(LegacyUsageFolded page)
+    {
+        if (page.Failure is { } skipped)
+        {
+            LogLegacyRowSkipped(logger, skipped);
         }
+
+        return page.NextCursor;
+    }
+
+    private string Retry(BillingStorageError error, string cursor)
+    {
+        LogLegacyFoldFailed(logger, error.Message);
+        return cursor;
     }
 
     private async ValueTask<AnalyticsFlushOutcome> DeferAsync(PendingBillingDelta delta, string failure, CancellationToken cancellationToken)

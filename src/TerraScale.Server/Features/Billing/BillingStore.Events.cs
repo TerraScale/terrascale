@@ -12,10 +12,12 @@ public sealed partial class BillingStore
 
     public async ValueTask<int> CompactBillingEventsAsync(DateTimeOffset olderThan, CancellationToken cancellationToken)
     {
+        await IndexStoredEventsAsync(MaxCompactionBatches, cancellationToken);
         var filter = new FilterNode(
             FilterOperator.And,
             Children:
             [
+                new FilterNode(FilterOperator.IsNull, EventCreatedField, BuildElement(static writer => writer.WriteBooleanValue(false))),
                 new FilterNode(FilterOperator.Lt, "processed_at", BuildElement(writer => writer.WriteStringValue(olderThan.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture)))),
                 new FilterNode(
                     FilterOperator.Or,
@@ -76,7 +78,7 @@ public sealed partial class BillingStore
 
     private static readonly JsonElement CompactedPayload = BuildObject(static writer =>
     {
-        writer.WriteStartObject("payload");
+        writer.WriteStartObject(EventPayloadField);
         writer.WriteBoolean(CompactedField, true);
         writer.WriteEndObject();
         writer.WriteBoolean(CompactedField, true);

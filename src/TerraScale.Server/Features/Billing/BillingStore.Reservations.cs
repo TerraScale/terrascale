@@ -29,7 +29,6 @@ public sealed partial class BillingStore : IDisposable
     private readonly KeyedGatePool _quotaGates = new();
     private readonly KeyedGatePool _storageGates = new();
     private readonly KeyedGatePool _customerGates = new();
-    private readonly KeyedGatePool _webhookGates = new();
     private readonly KeyedGatePool _accountGates = new();
     private readonly Lock _reservationLock = new();
     private readonly Dictionary<string, long> _reservedBytes = new(StringComparer.Ordinal);
@@ -39,7 +38,6 @@ public sealed partial class BillingStore : IDisposable
         _quotaGates.Dispose();
         _storageGates.Dispose();
         _customerGates.Dispose();
-        _webhookGates.Dispose();
         _accountGates.Dispose();
     }
 

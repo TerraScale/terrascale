@@ -64,28 +64,6 @@ public sealed partial class BillingStore : IServerInitializer
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventTypeField, FieldType.Text), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
-            StripeSubscriptionsCol,
-            CollectionMode.Schema,
-            [
-                new FieldDefinition("stripe_subscription_id", FieldType.Text, Required: true),
-                new FieldDefinition("user_id", FieldType.Ref, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
-                new FieldDefinition("stripe_customer_id", FieldType.Text),
-                new FieldDefinition("plan_id", FieldType.Ref, RefCollection: PlansCol, OnDelete: OnDeleteAction.Restrict),
-                new FieldDefinition("status", FieldType.Text, Required: true),
-                new FieldDefinition("current_period_end", FieldType.DateTime),
-                new FieldDefinition("cancel_at_period_end", FieldType.Bool, Required: true),
-                new FieldDefinition(SubscriptionCreatedField, FieldType.Whole, Required: true),
-                new FieldDefinition(LastEventCreatedField, FieldType.Whole, Required: true),
-                new FieldDefinition(LastEventIdField, FieldType.Text),
-                new FieldDefinition(LastEventTypeField, FieldType.Text),
-                new FieldDefinition(DuplicateLoggedField, FieldType.Text),
-            ],
-            [
-                new IndexDefinition("stripe_subscriptions_user", ["user_id"]),
-                new IndexDefinition("stripe_subscriptions_customer", ["stripe_customer_id"]),
-            ]), cancellationToken);
-
-        await EnsureCollectionAsync(new CreateCollectionRequest(
             BillingEventsCol,
             CollectionMode.Schema,
             [
@@ -96,6 +74,28 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition(CompactedField, FieldType.Bool),
             ]), cancellationToken);
         await EnsureFieldAsync(BillingEventsCol, new FieldDefinition(CompactedField, FieldType.Bool), cancellationToken);
+        FieldDefinition[] rowFields =
+        [
+            new(EventCreatedField, FieldType.Whole),
+            new(RowSubscriptionField, FieldType.Text),
+            new(RowCustomerField, FieldType.Text),
+            new(RowUserField, FieldType.Text),
+            new(RowStatusField, FieldType.Text),
+            new(RowPeriodEndField, FieldType.DateTime),
+            new(RowPlanField, FieldType.Text),
+            new(RowCancelField, FieldType.Bool),
+            new(RowSubscriptionCreatedField, FieldType.Whole),
+            new(RowCheckoutPaidField, FieldType.Bool),
+        ];
+        foreach (var field in rowFields)
+        {
+            await EnsureFieldAsync(BillingEventsCol, field, cancellationToken);
+        }
+
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_user", [RowUserField]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_customer", [RowCustomerField]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_subscription", [RowSubscriptionField]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_extracted", [EventCreatedField]), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             UsageRequestsCol,
@@ -117,6 +117,8 @@ public sealed partial class BillingStore : IServerInitializer
         {
             await SeedPlanAsync(seeds[i], cancellationToken);
         }
+
+        await IndexStoredEventsAsync(int.MaxValue, cancellationToken);
     }
 
     private PlanSeed[] DefaultPlans() =>
@@ -176,6 +178,36 @@ public sealed partial class BillingStore : IServerInitializer
         if (failure is { } message)
         {
             throw new InvalidOperationException($"Billing field '{collection}.{field.Name}' setup failed: {message}");
+        }
+    }
+
+    private async ValueTask EnsureIndexAsync(string collection, CreateIndexRequest index, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(Db, collection, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Indexes.Any(candidate => candidate.Name == index.Name),
+            CollectionNotFound nf => throw new InvalidOperationException($"Billing collection '{nf.Name}' is missing."),
+            StorageFailure s => throw new InvalidOperationException($"Billing storage failed: {s.Detail}"),
+        };
+        if (present)
+        {
+            return;
+        }
+
+        var created = await engine.CreateIndexAsync(Db, collection, index, cancellationToken);
+        var failure = created switch
+        {
+            CollectionDefinition => null,
+            CollectionNotFound nf => $"collection '{nf.Name}' is missing",
+            EngineValidationFailure v => v.Message,
+            UniqueConstraintFailure u => u.Detail,
+            ForeignKeyFailure fk => fk.Detail,
+            StorageFailure s => s.Detail,
+        };
+        if (failure is { } message)
+        {
+            throw new InvalidOperationException($"Billing index '{collection}.{index.Name}' setup failed: {message}");
         }
     }
 

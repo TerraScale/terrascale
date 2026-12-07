@@ -107,26 +107,10 @@ public sealed partial class BillingStore
             return apiKeys is BillingStorageError keyFailure ? keyFailure : new BillingStorageError("API key count failed.");
         }
 
-        var requests = await SumByProjectAsync(
-            UsageRequestsCol,
-            projectIds,
-            filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
-            new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
-            cancellationToken);
+        var requests = await SumRequestsByProjectAsync(projectIds, period, cancellationToken);
         if (requests is not Dictionary<string, long> requestCounts)
         {
             return requests is BillingStorageError requestFailure ? requestFailure : new BillingStorageError("Request count failed.");
-        }
-
-        var unfolded = await SumByProjectAsync(
-            LegacyUsageCol,
-            projectIds,
-            filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
-            new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
-            cancellationToken);
-        if (unfolded is not Dictionary<string, long> legacyCounts)
-        {
-            return unfolded is BillingStorageError legacyFailure ? legacyFailure : new BillingStorageError("Legacy request count failed.");
         }
 
         var items = new List<ProjectUsageResponse>(projectIds.Length);
@@ -142,7 +126,7 @@ public sealed partial class BillingStore
                 ToInt(project.Files.ObjectCount),
                 project.TotalBytes,
                 ToInt(keyCounts.GetValueOrDefault(projectId)),
-                requestCounts.GetValueOrDefault(projectId) + legacyCounts.GetValueOrDefault(projectId),
+                requestCounts.GetValueOrDefault(projectId),
                 account.Effective.Limits,
                 account.Subscription.Status,
                 account.Effective.Slug,
@@ -153,4 +137,40 @@ public sealed partial class BillingStore
 
         return items;
     }
+
+    private async ValueTask<GroupedTotalsOutcome> SumRequestsByProjectAsync(string[] projectIds, string period, CancellationToken cancellationToken)
+    {
+        var current = await SumPeriodRequestsAsync(UsageRequestsCol, projectIds, period, cancellationToken);
+        return current switch
+        {
+            Dictionary<string, long> counts => await AddLegacyRequestsAsync(counts, projectIds, period, cancellationToken),
+            BillingStorageError s => s,
+        };
+    }
+
+    private async ValueTask<GroupedTotalsOutcome> AddLegacyRequestsAsync(
+        Dictionary<string, long> counts,
+        string[] projectIds,
+        string period,
+        CancellationToken cancellationToken)
+    {
+        var legacy = await SumPeriodRequestsAsync(LegacyUsageCol, projectIds, period, cancellationToken);
+        return legacy switch
+        {
+            Dictionary<string, long> folded => folded.Aggregate(counts, static (sum, entry) =>
+            {
+                sum[entry.Key] = sum.GetValueOrDefault(entry.Key) + entry.Value;
+                return sum;
+            }),
+            BillingStorageError s => s,
+        };
+    }
+
+    private ValueTask<GroupedTotalsOutcome> SumPeriodRequestsAsync(string collection, string[] projectIds, string period, CancellationToken cancellationToken) =>
+        SumByProjectAsync(
+            collection,
+            projectIds,
+            filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
+            new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
+            cancellationToken);
 }

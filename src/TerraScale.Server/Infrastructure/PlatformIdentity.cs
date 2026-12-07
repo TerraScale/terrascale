@@ -40,7 +40,6 @@ public static class PlatformIdentity
         "mfa_challenges",
         "plans",
         "subscriptions",
-        "stripe_subscriptions",
         "billing_events",
         "usage",
         "usage_requests",

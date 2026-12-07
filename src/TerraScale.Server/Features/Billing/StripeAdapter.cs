@@ -35,6 +35,10 @@ public readonly union CancelSubscriptionOutcome(SubscriptionCancelled, StripeNot
 
 public readonly union VerifyWebhookOutcome(VerifiedStripeEvent, StripeNotConfigured, StripeInvalidSignature);
 
+public readonly record struct UnreadableStoredEvent(string Reason);
+
+public readonly union StoredEventOutcome(VerifiedStripeEvent, UnreadableStoredEvent);
+
 public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider)
 {
     public const string UserIdMetadataKey = "userId";
@@ -316,6 +320,27 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
             ? new StripeApiFailure(message)
             : new StripeApiFailure(ex.Message);
 
+    public static StoredEventOutcome ParseStoredEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("id", out _))
+        {
+            return new UnreadableStoredEvent("The stored payload was compacted.");
+        }
+
+        try
+        {
+            return ToVerifiedEvent(EventUtility.ParseEvent(payload.GetRawText(), throwOnApiVersionMismatch: false), payload);
+        }
+        catch (StripeException ex)
+        {
+            return new UnreadableStoredEvent(ex.Message);
+        }
+        catch (JsonException ex)
+        {
+            return new UnreadableStoredEvent(ex.Message);
+        }
+    }
+
     private static VerifiedStripeEvent ToVerifiedEvent(Event stripeEvent, JsonElement payload)
     {
         var bare = new VerifiedStripeEvent(
@@ -384,6 +409,12 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
             SubscriptionId = details is { } d ? NonEmpty(d.SubscriptionId) : null,
             UserId = details is { } m ? Metadata(m.Metadata, UserIdMetadataKey) : null,
             PlanSlug = details is { } p ? Metadata(p.Metadata, PlanSlugMetadataKey) : null,
+            CurrentPeriodEnd = invoice.Lines?.Data is { } lines
+                ? lines
+                    .Where(static line => line.Parent?.SubscriptionItemDetails is { Proration: false })
+                    .Select(static line => line.Period is { } period ? ToUtcOffset(period.End) : null)
+                    .Max()
+                : null,
         };
     }
 

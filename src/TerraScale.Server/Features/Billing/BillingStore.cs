@@ -18,7 +18,9 @@ public readonly record struct DuplicatePaidSubscriptions(string UserId, string K
 
 public readonly record struct UnrecognizedSubscriptionPlan(string SubscriptionId, string Reference);
 
-public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan);
+public readonly record struct AccountProjectionSkipped(string UserId, string EventId, string Reason);
+
+public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan, AccountProjectionSkipped);
 
 public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition, IReadOnlyList<SubscriptionNotice> Notices);
 
@@ -30,9 +32,7 @@ public readonly union PlanLookupOutcome(PlanInfo, BillingNotFound, BillingStorag
 
 public readonly union SubscriptionOutcome(SubscriptionInfo, BillingNotFound, BillingStorageError);
 
-public readonly record struct WebhookRetryLater(string EventId, string EventType, string Reason);
-
-public readonly union WebhookProcessOutcome(WebhookApplied, WebhookAlreadyProcessed, WebhookRetryLater, BillingStorageError);
+public readonly union WebhookProcessOutcome(WebhookApplied, WebhookAlreadyProcessed, BillingStorageError);
 
 public readonly union ProjectUsageOutcome(ProjectUsageResponse, BillingStorageError);
 
@@ -80,7 +80,7 @@ public sealed partial class BillingStore(
             cancellationToken);
         return res switch
         {
-            QueryResponse r => (IReadOnlyList<PlanInfo>)r.Items.Select(PlanFromDocument).ToArray(),
+            QueryResponse r => (IReadOnlyList<PlanInfo>)[.. r.Items.Select(PlanFromDocument).OfType<PlanInfo>()],
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
@@ -124,21 +124,12 @@ public sealed partial class BillingStore(
         var res = await engine.QueryAsync(Db, PlansCol, new QueryRequest(Where: Eq(field, value), Limit: 1), cancellationToken);
         return res switch
         {
-            QueryResponse r when r.Items.Count == 1 => PlanFromDocument(r.Items[0]),
+            QueryResponse { Items: [var doc] } when PlanFromDocument(doc) is { } plan => plan,
             QueryResponse => new BillingNotFound($"Plan with {field} '{value}' not found."),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
         };
-    }
-
-    private async ValueTask<PlanLookupOutcome> FindPlanBySlugAsync(string? slug, CancellationToken cancellationToken)
-    {
-        if (slug is not { Length: > 0 } value)
-        {
-            return new BillingNotFound("Event carries no plan reference.");
-        }
-        return await FindPlanAsync("slug", value, cancellationToken);
     }
 
     private async ValueTask<SubscriptionDocOutcome> FindSubscriptionDocAsync(string field, string value, CancellationToken cancellationToken)
@@ -225,41 +216,50 @@ public sealed partial class BillingStore(
         };
     }
 
-    private static PlanInfo IncludedPlan(StoredDocument subscription)
+    private static PlanInfo? IncludedPlan(StoredDocument subscription)
     {
         if (!subscription.Data.TryGetValue(PlanIncludeName, out var planElement) || planElement.ValueKind != JsonValueKind.Object)
         {
-            throw new UnreachableException($"Subscription '{subscription.Id}' is missing its plan.");
+            return null;
         }
+
         var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var property in planElement.EnumerateObject())
         {
             data[property.Name] = property.Value;
         }
-        return ToPlanInfo(RequiredString(data, "id"), data);
+
+        return OptionalString(data, "id") is { } id ? ToPlanInfo(id, data) : null;
     }
 
-    private static PlanInfo PlanFromDocument(StoredDocument doc) =>
+    private static PlanInfo? PlanFromDocument(StoredDocument doc) =>
         ToPlanInfo(doc.Id, doc.Data);
 
-    private static PlanInfo ToPlanInfo(string id, IReadOnlyDictionary<string, JsonElement> data)
-    {
-        var slug = RequiredString(data, "slug");
-        return new(
-            id,
-            slug,
-            RequiredString(data, "name"),
-            RequiredLong(data, "monthly_price_cents"),
-            RequiredString(data, "currency"),
-            OptionalString(data, "stripe_price_id"),
-            new PlanLimits(
-                ToInt(RequiredLong(data, "max_projects")),
-                ToInt(RequiredLong(data, "max_databases_per_project")),
-                ToInt(RequiredLong(data, "max_buckets_per_project")),
-                RequiredLong(data, "max_storage_bytes"),
-                RequiredLong(data, "max_monthly_requests"),
-                OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)));
-    }
+    private static PlanInfo? ToPlanInfo(string id, IReadOnlyDictionary<string, JsonElement> data) =>
+        OptionalString(data, "slug") is { } slug
+        && OptionalString(data, "name") is { } name
+        && OptionalLong(data, "monthly_price_cents") is { } price
+        && OptionalString(data, "currency") is { } currency
+        && OptionalLong(data, "max_projects") is { } projects
+        && OptionalLong(data, "max_databases_per_project") is { } databases
+        && OptionalLong(data, "max_buckets_per_project") is { } buckets
+        && OptionalLong(data, "max_storage_bytes") is { } storage
+        && OptionalLong(data, "max_monthly_requests") is { } requests
+            ? new PlanInfo(
+                id,
+                slug,
+                name,
+                price,
+                currency,
+                OptionalString(data, "stripe_price_id"),
+                new PlanLimits(
+                    ToInt(projects),
+                    ToInt(databases),
+                    ToInt(buckets),
+                    storage,
+                    requests,
+                    OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)))
+            : null;
 
     private static string RequiredString(IReadOnlyDictionary<string, JsonElement> data, string field) =>
         data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.String && element.GetString() is { } value
@@ -273,11 +273,6 @@ public sealed partial class BillingStore(
         data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var value)
             ? value
             : throw new UnreachableException($"Missing integer field '{field}'.");
-
-    private static bool RequiredBool(IReadOnlyDictionary<string, JsonElement> data, string field) =>
-        data.TryGetValue(field, out var element) && element.ValueKind is JsonValueKind.True or JsonValueKind.False
-            ? element.GetBoolean()
-            : throw new UnreachableException($"Missing boolean field '{field}'.");
 
     private static DateTimeOffset? OptionalDate(IReadOnlyDictionary<string, JsonElement> data, string field) =>
         OptionalString(data, field) is { } text

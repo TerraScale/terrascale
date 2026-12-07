@@ -112,7 +112,6 @@ public sealed partial class StripeWebhookEndpoint(
             WebhookAlreadyProcessed duplicate => Results.Json(
                 new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true),
                 ServerJson.Options),
-            WebhookRetryLater retry => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "webhook_retry", retry.Reason),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
@@ -138,16 +137,15 @@ public sealed partial class StripeWebhookEndpoint(
         try
         {
             var notified = await billingEmails.NotifyTransitionAsync(transition, cancellationToken);
-            switch (notified)
+            var skipped = notified switch
             {
-                case BillingEmailsQueued:
-                    break;
-                case BillingEmailsSkipped skipped:
-                    LogEmailSkipped(logger, skipped.Reason);
-                    break;
-                case SystemStorageError failure:
-                    LogEmailSkipped(logger, failure.Message);
-                    break;
+                BillingEmailsQueued => null,
+                BillingEmailsSkipped reason => reason.Reason,
+                SystemStorageError failure => failure.Message,
+            };
+            if (skipped is { } reasonText)
+            {
+                LogEmailSkipped(logger, reasonText);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -156,24 +154,22 @@ public sealed partial class StripeWebhookEndpoint(
         }
     }
 
-    private void ReportNotice(SubscriptionNotice notice)
-    {
-        switch (notice)
+    private void ReportNotice(SubscriptionNotice notice) =>
+        (notice switch
         {
-            case DuplicatePaidSubscriptions duplicate:
-                LogDuplicateSubscription(logger, duplicate.UserId, duplicate.KeptSubscriptionId, duplicate.DuplicateSubscriptionId);
-                break;
-            case UnrecognizedSubscriptionPlan unrecognized:
-                LogUnrecognizedPlan(logger, unrecognized.SubscriptionId, unrecognized.Reference);
-                break;
-        }
-    }
+            DuplicatePaidSubscriptions duplicate => () => LogDuplicateSubscription(logger, duplicate.UserId, duplicate.KeptSubscriptionId, duplicate.DuplicateSubscriptionId),
+            UnrecognizedSubscriptionPlan unrecognized => () => LogUnrecognizedPlan(logger, unrecognized.SubscriptionId, unrecognized.Reference),
+            AccountProjectionSkipped skipped => (Action)(() => LogProjectionSkipped(logger, skipped.UserId, skipped.EventId, skipped.Reason)),
+        })();
 
     [LoggerMessage(EventId = 7617, Level = LogLevel.Error, Message = "Account {UserId} pays for two Stripe subscriptions that both grant a paid plan: {KeptSubscriptionId} sets the plan and {DuplicateSubscriptionId} is a duplicate. TerraScale never cancels either; deciding on a refund is an owner action in Stripe")]
     private static partial void LogDuplicateSubscription(ILogger logger, string userId, string keptSubscriptionId, string duplicateSubscriptionId);
 
-    [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Stripe subscription {SubscriptionId} grants a paid status but its price or plan {Reference} matches no TerraScale plan, so it grants nothing. Map the Stripe price to a plan")]
+    [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Stripe subscription {SubscriptionId} grants a paid status but its price or plan {Reference} matches no TerraScale plan; it keeps the plan it last resolved, or grants nothing when it never resolved one. Map the Stripe price to a plan")]
     private static partial void LogUnrecognizedPlan(ILogger logger, string subscriptionId, string reference);
+
+    [LoggerMessage(EventId = 7626, Level = LogLevel.Warning, Message = "Stripe event {EventId} is stored for account {UserId}, but the account document was not refreshed: {Reason}. Billing reads derive from the stored events; only a rolled-back build reads the account document")]
+    private static partial void LogProjectionSkipped(ILogger logger, string userId, string eventId, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Billing lifecycle email was not queued: {Reason}")]
     private static partial void LogEmailSkipped(ILogger logger, string reason);

@@ -27,7 +27,7 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, 
 
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
-        var billing = await billingStore.GetAccountBillingAsync(user.UserId, provision: false, cancellationToken);
+        var billing = await billingStore.ReadAccountBillingAsync(user.UserId, cancellationToken);
         return billing switch
         {
             AccountBilling account => await CancelThenDeleteAsync(user, account.LiveSubscriptionIds, Guid.NewGuid().ToString("N"), 0, cancellationToken),
