@@ -63,6 +63,8 @@ public sealed class ExplorerStreamEndpoint(DashboardTabScopes scopes, DashboardL
 {
     protected override string TabKey => ExplorerRoutes.Key;
 
+    protected override bool FollowsDocuments => true;
+
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) =>
         ExplorerRoutes.AcceptsStreamEvent(live, ExplorerState.From(view));
 

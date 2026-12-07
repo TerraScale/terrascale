@@ -36,13 +36,13 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
             var opened = await ExplorerViewModel.SubscribeAsync(scope.Client, projectId, state, cancellationToken);
             await (opened switch
             {
-                CollectionSubscription subscription => PumpAsync(writer, subscription, cancellationToken),
+                CollectionSubscription subscription => PumpAsync(writer, subscription, state.FeedId, cancellationToken),
                 ApiFailure failure => StatusAsync(writer, $"Feed unavailable: {DashboardErrorMapper.Map(failure).Message}", cancellationToken),
             });
         });
     }
 
-    private async ValueTask PumpAsync(DatastarWriter writer, CollectionSubscription subscription, CancellationToken cancellationToken)
+    private async ValueTask PumpAsync(DatastarWriter writer, CollectionSubscription subscription, string feedId, CancellationToken cancellationToken)
     {
         await using (subscription)
         {
@@ -52,7 +52,7 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
                 await using var changes = subscription.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
                 while (await DatastarHeartbeat.NextAsync(writer, changes, timeProvider, cancellationToken))
                 {
-                    await RenderAsync(writer, changes.Current, cancellationToken);
+                    await RenderAsync(writer, changes.Current, feedId, cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -65,33 +65,33 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
         }
     }
 
-    private ValueTask RenderAsync(DatastarWriter writer, ChangeStreamEvent item, CancellationToken cancellationToken) => item switch
+    private ValueTask RenderAsync(DatastarWriter writer, ChangeStreamEvent item, string feedId, CancellationToken cancellationToken) => item switch
     {
-        CollectionChangeEvent change => AppendAsync(writer, change, cancellationToken),
-        ChangeResync resync => ReloadAsync(writer, resync, cancellationToken),
+        CollectionChangeEvent change => AppendAsync(writer, change, feedId, cancellationToken),
+        ChangeResync resync => ReloadAsync(writer, resync, feedId, cancellationToken),
     };
 
-    private async ValueTask ReloadAsync(DatastarWriter writer, ChangeResync resync, CancellationToken cancellationToken)
+    private async ValueTask ReloadAsync(DatastarWriter writer, ChangeResync resync, string feedId, CancellationToken cancellationToken)
     {
         await writer.PatchComponentAsync<LiveFeedResync>(
             DashboardResponses.Parameters(
                 (nameof(LiveFeedResync.Reason), resync.Reason),
                 (nameof(LiveFeedResync.At), timeProvider.GetUtcNow())),
-            $"#{ExplorerRoutes.FeedId}",
+            $"#{feedId}",
             DatastarPatchMode.Inner,
             cancellationToken);
         await StatusAsync(writer, $"Live · reloaded after {resync.Reason}", cancellationToken);
     }
 
-    private static async ValueTask AppendAsync(DatastarWriter writer, CollectionChangeEvent change, CancellationToken cancellationToken)
+    private static async ValueTask AppendAsync(DatastarWriter writer, CollectionChangeEvent change, string feedId, CancellationToken cancellationToken)
     {
-        await writer.RemoveElementsAsync("#explorer-live-empty", cancellationToken);
+        await writer.RemoveElementsAsync($"#{feedId}-empty", cancellationToken);
         await writer.PatchComponentAsync<LiveFeedItem>(
             DashboardResponses.Parameters((nameof(LiveFeedItem.Change), change)),
-            $"#{ExplorerRoutes.FeedId}",
+            $"#{feedId}",
             DatastarPatchMode.Prepend,
             cancellationToken);
-        await writer.RemoveElementsAsync($"#{ExplorerRoutes.FeedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
+        await writer.RemoveElementsAsync($"#{feedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
         await StatusAsync(writer, $"Live · last {change.EventType} at seq {change.Seq}", cancellationToken);
     }
 

@@ -15,7 +15,7 @@ public static class ExplorerRoutes
     public const string LiveActiveSignal = "_explorerLiveActive";
     public const string FeedStatusSignal = "_explorerFeedStatus";
     public const string FeedIndicatorSignal = "_explorerFeedLive";
-    public const string FeedId = "explorer-live-feed";
+    public const string FeedIdPrefix = "explorer-live-feed";
     public const int MaxFeedItems = 40;
     public const string LiveQueryName = "explorer";
     public const string FilterOpSignal = "_filterOp";

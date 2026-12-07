@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+
 namespace TerraScale.Ui.Runtime;
 
 public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped);
@@ -78,21 +80,30 @@ public static class DashboardTabs
 
     public static string StreamUrl(string tab, string? projectId) => WithProject($"/app/_/stream/{Uri.EscapeDataString(tab)}", projectId);
 
-    public static IReadOnlyList<string> PageQueryKeys { get; } =
-        ["db", "col", "bucket", "prefix", "q", "include", "sort", "limit", "offset", "field", "op", "value", "range", "webhookId", "checkout", "action"];
+    public const string RenderedQuery = "rendered";
 
-    public const int MaxPageQueryValueLength = 512;
+    public const string DatastarQuery = "datastar";
+
+    private static readonly FrozenSet<string> ShellQueryKeys = new[]
+    {
+        ProjectQuery,
+        NavigationQuery,
+        NavigateQuery,
+        RenderedQuery,
+        DatastarQuery,
+        DashboardSdkFactory.BookmarkQuery,
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     public static string StreamUrl(string tab, string? projectId, IQueryCollection query)
     {
         ArgumentNullException.ThrowIfNull(query);
         var builder = new System.Text.StringBuilder(StreamUrl(tab, projectId));
         var separator = projectId is { Length: > 0 } ? '&' : '?';
-        foreach (var key in PageQueryKeys)
+        foreach (var (key, values) in query)
         {
-            if (query.TryGetValue(key, out var values) && values.Count > 0 && values[0] is { Length: > 0 and <= MaxPageQueryValueLength } value)
+            if (key.Length > 0 && !ShellQueryKeys.Contains(key) && values.Count > 0 && values[0] is { Length: > 0 } value)
             {
-                builder.Append(separator).Append(key).Append('=').Append(Uri.EscapeDataString(value));
+                builder.Append(separator).Append(Uri.EscapeDataString(key)).Append('=').Append(Uri.EscapeDataString(value));
                 separator = '&';
             }
         }

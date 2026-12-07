@@ -94,6 +94,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                     ct);
             },
             live => ExplorerRoutes.Touches(live, state),
+            true,
             cancellationToken);
     }
 

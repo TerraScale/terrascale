@@ -1,13 +1,16 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
 
 namespace TerraScale.Dashboard.Runtime;
 
 public readonly record struct DashboardLiveLimitReached(int MaxStreams);
 
-public readonly union DashboardLiveShareOutcome(DashboardLiveLease, DashboardLiveLimitReached);
+public readonly record struct DashboardLiveUnavailable(string Reason);
 
-public sealed class DashboardLiveShare(IDashboardLiveSource source, TimeProvider timeProvider)
+public readonly union DashboardLiveShareOutcome(DashboardLiveLease, DashboardLiveLimitReached, DashboardLiveUnavailable);
+
+public sealed partial class DashboardLiveShare(IDashboardLiveSource source, TimeProvider timeProvider, ILogger<DashboardLiveShare> logger)
 {
     public const int MaxStreamsPerUser = 16;
 
@@ -17,45 +20,29 @@ public sealed class DashboardLiveShare(IDashboardLiveSource source, TimeProvider
     private readonly Dictionary<string, UserShare> _users = new(StringComparer.Ordinal);
     private readonly string _instance = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
 
-    public DashboardLiveShareOutcome Acquire(string userId, string? projectId, Action<DashboardLiveEvent> onEvent)
+    public DashboardLiveShareOutcome Acquire(string userId, string? projectId, bool documents, Action<DashboardLiveEvent> onEvent)
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(onEvent);
-        var key = projectId is { Length: > 0 } ? projectId : string.Empty;
+        var project = projectId is { Length: > 0 } ? projectId : null;
+        var key = $"{project}\u001f{(documents ? 'd' : 'w')}";
         List<SharedTopic> evicted = [];
-        DashboardLiveLease lease;
+        DashboardLiveShareOutcome outcome;
         lock (_gate)
         {
-            if (!_users.TryGetValue(userId, out var user))
-            {
-                user = new UserShare(userId);
-                _users[userId] = user;
-            }
-
+            var user = _users.TryGetValue(userId, out var existing) ? existing : new UserShare(userId);
             if (user.Streams >= MaxStreamsPerUser)
             {
                 return new DashboardLiveLimitReached(MaxStreamsPerUser);
             }
 
-            if (!user.Topics.TryGetValue(key, out var topic))
-            {
-                if (user.Topics.Count >= MaxStreamsPerUser)
+            outcome = user.Topics.TryGetValue(key, out var shared)
+                ? Lease(user, shared, onEvent)
+                : Open(user, key, project, documents) switch
                 {
-                    foreach (var (lingeringKey, lingering) in user.Topics.Where(static pair => pair.Value.Refs == 0).ToArray())
-                    {
-                        user.Topics.Remove(lingeringKey);
-                        evicted.Add(lingering);
-                    }
-                }
-
-                topic = new SharedTopic(user, key, timeProvider.GetTimestamp(), timeProvider);
-                topic.Subscription = source.Subscribe(key.Length > 0 ? key : null, userId, topic.Dispatch);
-                user.Topics[key] = topic;
-            }
-
-            lease = new DashboardLiveLease(this, topic, onEvent);
-            topic.Attach(lease);
-            user.Streams++;
+                    SharedTopic opened => Lease(user, Track(user, opened, evicted), onEvent),
+                    DashboardLiveUnavailable unavailable => unavailable,
+                };
         }
 
         foreach (var lingering in evicted)
@@ -63,8 +50,58 @@ public sealed class DashboardLiveShare(IDashboardLiveSource source, TimeProvider
             lingering.Close();
         }
 
+        return outcome;
+    }
+
+    private DashboardLiveLease Lease(UserShare user, SharedTopic topic, Action<DashboardLiveEvent> onEvent)
+    {
+        var lease = new DashboardLiveLease(this, topic, onEvent);
+        topic.Attach(lease);
+        user.Streams++;
+        _users[user.UserId] = user;
         return lease;
     }
+
+    private static SharedTopic Track(UserShare user, SharedTopic topic, List<SharedTopic> evicted)
+    {
+        if (user.Topics.Count >= MaxStreamsPerUser)
+        {
+            foreach (var (lingeringKey, lingering) in user.Topics.Where(static pair => pair.Value.Refs == 0).ToArray())
+            {
+                user.Topics.Remove(lingeringKey);
+                evicted.Add(lingering);
+            }
+        }
+
+        user.Topics[topic.Key] = topic;
+        return topic;
+    }
+
+    private TopicOutcome Open(UserShare user, string key, string? projectId, bool documents)
+    {
+        var topic = new SharedTopic(user, key, timeProvider.GetTimestamp(), timeProvider);
+        DashboardLiveSubscribeOutcome subscribed;
+        try
+        {
+            subscribed = source.Subscribe(projectId, user.UserId, documents, topic.Dispatch);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogSubscribeFailed(logger, ex);
+            return new DashboardLiveUnavailable("the live event source failed to open");
+        }
+
+        return subscribed switch
+        {
+            IDisposable subscription => topic.Bind(subscription),
+            DashboardLiveRefused refused => new DashboardLiveUnavailable(refused.Reason),
+        };
+    }
+
+    [LoggerMessage(EventId = 7311, Level = LogLevel.Error, Message = "Dashboard live source failed to subscribe; the stream renders once without live updates")]
+    private static partial void LogSubscribeFailed(ILogger logger, Exception exception);
+
+    private readonly union TopicOutcome(SharedTopic, DashboardLiveUnavailable);
 
     public string RenderMark() =>
         string.Create(CultureInfo.InvariantCulture, $"{_instance}.{timeProvider.GetTimestamp()}");
@@ -140,7 +177,7 @@ public sealed class DashboardLiveShare(IDashboardLiveSource source, TimeProvider
 
         public string Key { get; } = key;
 
-        public IDisposable? Subscription { get; set; }
+        public IDisposable? Subscription { get; private set; }
 
         public ITimer? Linger { get; set; }
 
@@ -155,6 +192,12 @@ public sealed class DashboardLiveShare(IDashboardLiveSource source, TimeProvider
 
         public void Detach(DashboardLiveLease lease) =>
             Volatile.Write(ref _listeners, [.. _listeners.Where(existing => !ReferenceEquals(existing, lease))]);
+
+        public SharedTopic Bind(IDisposable subscription)
+        {
+            Subscription = subscription;
+            return this;
+        }
 
         public bool QuietSince(long timestamp) => createdAt <= timestamp && Volatile.Read(ref _lastEventAt) < timestamp;
 

@@ -15,9 +15,6 @@ public static class AnalyticsRoutes
     private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
     {
         DashboardLiveKinds.MetricsFlushed,
-        DashboardLiveKinds.DocumentInsert,
-        DashboardLiveKinds.DocumentUpdate,
-        DashboardLiveKinds.DocumentDelete,
         DashboardLiveKinds.FileUploaded,
         DashboardLiveKinds.FileDeleted,
         DashboardLiveKinds.DatabaseDeleted,

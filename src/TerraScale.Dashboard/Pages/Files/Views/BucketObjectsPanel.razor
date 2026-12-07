@@ -21,6 +21,7 @@
     <form action="@Model.ActionUrl("objects/upload")" method="post" class="form-grid-3" id="@FilesRoutes.UploadFormId" enctype="multipart/form-data" data-indicator="@Model.Busy("upload", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
         <input type="hidden" name="bucket" value="@Detail.Name" />
         <input type="hidden" name="prefix" value="@Detail.Prefix" />
+        <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
         <label class="field"><span class="field-label">File</span><input class="input" type="file" name="file" required /></label>
         <label class="field"><span class="field-label">Object key (optional)</span><input class="input" name="key" placeholder="reports/2026/summary.pdf" maxlength="@FilesRoutes.MaxKeyLength" /></label>
         <div class="field"><span class="field-label">&nbsp;</span><SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">Upload</SubmitButton></div>
@@ -52,6 +53,7 @@
                         <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, item.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{item.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
                             <input type="hidden" name="bucket" value="@Detail.Name" />
                             <input type="hidden" name="prefix" value="@Detail.Prefix" />
+                            <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
                             <input type="hidden" name="key" value="@item.Key" />
                             <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, item.Key)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete {item.Key}")">Delete</SubmitButton>
                         </form>

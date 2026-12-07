@@ -30,16 +30,53 @@ public sealed partial class ServerDashboardLiveSource(
         MailOutboxStore.CollectionName,
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    public IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent)
+    private readonly Lock _systemGate = new();
+    private Action<RealtimeChangePayload>[] _systemListeners = [];
+    private SystemFeed? _systemFeed;
+
+    public DashboardLiveSubscribeOutcome Subscribe(string? projectId, string userId, bool documents, Action<DashboardLiveEvent> onEvent)
     {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(onEvent);
         var scopedProject = projectId is { Length: > 0 } ? projectId : null;
-        var scopedUser = userId is { Length: > 0 } ? userId : null;
         var audience = new LiveAudience(
             scopedProject,
-            scopedUser,
-            scopedProject is { } pid && PlatformIdentity.IsPlatformProject(pid) && platformBootstrap.IsPlatformOwner(scopedUser));
+            userId,
+            scopedProject is { } pid && PlatformIdentity.IsPlatformProject(pid) && platformBootstrap.IsPlatformOwner(userId));
         var subscription = new LiveSubscription();
+        var system = ListenSystem(payload =>
+        {
+            if (SystemLive(payload, audience) is { } live)
+            {
+                onEvent(live);
+            }
+
+            if (SystemDocumentLive(payload, audience) is { } document)
+            {
+                onEvent(document);
+            }
+        });
+        var refused = system switch
+        {
+            SystemListener listener => Keep(subscription, listener),
+            RealtimeCapacityExceeded exceeded => Refuse(exceeded, "system"),
+        };
+        if (refused is null && documents && audience.ProjectId is { } project)
+        {
+            refused = hub.SubscribeProject(project, new RealtimeSubscriberIdentity(null, CallerKey(userId), Dashboard: true)) switch
+            {
+                RealtimeSubscription realtime => Pump(subscription, realtime, payload =>
+                    onEvent(new DashboardLiveEvent(DocumentKind(payload.EventType), project, payload.Database, payload.Collection))),
+                RealtimeCapacityExceeded exceeded => Refuse(exceeded, "project"),
+            };
+        }
+
+        if (refused is { } refusal)
+        {
+            subscription.Dispose();
+            return refusal;
+        }
+
         subscription.Add(bus.Subscribe(platformEvent =>
         {
             if (ToLive(platformEvent) is { } live && audience.Accepts(live))
@@ -54,31 +91,110 @@ public sealed partial class ServerDashboardLiveSource(
                 onEvent(new DashboardLiveEvent(DashboardLiveKinds.MetricsFlushed, flushed, null, null));
             }
         }));
-        if (audience.ProjectId is { } project)
+        return subscription;
+    }
+
+    public static string CallerKey(string userId) => $"u:{userId}";
+
+    private static DashboardLiveRefused? Keep(LiveSubscription owner, IDisposable resource)
+    {
+        owner.Add(resource);
+        return null;
+    }
+
+    private DashboardLiveRefused? Pump(LiveSubscription owner, RealtimeSubscription realtime, Action<RealtimeChangePayload> deliver)
+    {
+        owner.Start(realtime, token => PumpAsync(realtime, deliver, token));
+        return null;
+    }
+
+    private DashboardLiveRefused? Refuse(RealtimeCapacityExceeded exceeded, string topic)
+    {
+        LogCapacity(logger, topic, exceeded.Scope, exceeded.MaxSubscribers);
+        return new DashboardLiveRefused(
+            $"the server's limit of {exceeded.MaxSubscribers} realtime subscriptions per {exceeded.Scope} is reached");
+    }
+
+    private SystemListenOutcome ListenSystem(Action<RealtimeChangePayload> listener)
+    {
+        lock (_systemGate)
         {
-            _ = Attach(subscription, hub.SubscribeProject(project), payload =>
-                onEvent(new DashboardLiveEvent(DocumentKind(payload.EventType), project, payload.Database, payload.Collection)));
+            if (_systemFeed is null && OpenSystem() is { } refused)
+            {
+                return refused;
+            }
+
+            _systemListeners = [.. _systemListeners, listener];
+            return new SystemListener(this, listener);
+        }
+    }
+
+    private void StopListening(Action<RealtimeChangePayload> listener)
+    {
+        lock (_systemGate)
+        {
+            _systemListeners = [.. _systemListeners.Where(existing => !ReferenceEquals(existing, listener))];
+            if (_systemListeners.Length == 0 && _systemFeed is { } feed)
+            {
+                _systemFeed = null;
+                feed.Dispose();
+            }
+        }
+    }
+
+    private RealtimeCapacityExceeded? OpenSystem() => hub.SubscribeSystem() switch
+    {
+        RealtimeSubscription realtime => StartSystem(realtime),
+        RealtimeCapacityExceeded exceeded => exceeded,
+    };
+
+    private RealtimeCapacityExceeded? StartSystem(RealtimeSubscription realtime)
+    {
+        var feed = new SystemFeed(realtime);
+        _systemFeed = feed;
+        _ = Task.Run(() => PumpSystemAsync(feed));
+        return null;
+    }
+
+    private async Task PumpSystemAsync(SystemFeed feed)
+    {
+        try
+        {
+            await foreach (var payload in feed.Realtime.Reader.ReadAllAsync(feed.Stopping))
+            {
+                foreach (var listener in Volatile.Read(ref _systemListeners))
+                {
+                    listener(payload);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (feed.Stopped)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogPumpFailed(logger, ex);
         }
 
-        _ = Attach(subscription, hub.SubscribeSystem(), payload =>
+        lock (_systemGate)
         {
-            if (SystemLive(payload, audience) is { } live)
+            if (!ReferenceEquals(_systemFeed, feed))
             {
-                onEvent(live);
+                return;
             }
 
-            if (SystemDocumentLive(payload, audience) is { } document)
+            _systemFeed = null;
+            feed.Dispose();
+            if (_systemListeners.Length > 0 && !hub.IsStopping)
             {
-                onEvent(document);
+                LogSystemReopened(logger, feed.Realtime.Overflowed);
+                if (OpenSystem() is { } refused)
+                {
+                    LogCapacity(logger, "system", refused.Scope, refused.MaxSubscribers);
+                }
             }
-        });
-        return subscription;
-
-        bool Attach(LiveSubscription owner, SubscribeOutcome outcome, Action<RealtimeChangePayload> deliver) => outcome switch
-        {
-            RealtimeSubscription realtime => owner.Start(realtime, token => PumpAsync(realtime, deliver, token)),
-            RealtimeCapacityExceeded exceeded => SkipTopic(exceeded),
-        };
+        }
     }
 
     public static DashboardLiveEvent? SystemDocumentLive(RealtimeChangePayload payload, LiveAudience audience)
@@ -100,12 +216,6 @@ public sealed partial class ServerDashboardLiveSource(
 
         var live = new DashboardLiveEvent(DashboardLiveKinds.SystemChange, scope.ProjectId, null, payload.Collection, scope.OwnerId);
         return scope.Global || audience.Accepts(live) ? live : null;
-    }
-
-    private bool SkipTopic(RealtimeCapacityExceeded exceeded)
-    {
-        LogCapacity(logger, exceeded.MaxSubscribers);
-        return false;
     }
 
     private async Task PumpAsync(
@@ -148,11 +258,14 @@ public sealed partial class ServerDashboardLiveSource(
         ProjectDeletedEvent project => new DashboardLiveEvent(DashboardLiveKinds.ProjectDeleted, project.ProjectId, null, null),
     };
 
-    [LoggerMessage(EventId = 7301, Level = LogLevel.Warning, Message = "Dashboard live feed skipped a realtime topic because {MaxSubscribers} subscribers are active")]
-    private static partial void LogCapacity(ILogger logger, int maxSubscribers);
+    [LoggerMessage(EventId = 7301, Level = LogLevel.Warning, Message = "Dashboard live feed could not subscribe to the {Topic} topic: the limit of {MaxSubscribers} realtime subscribers per {Scope} is reached")]
+    private static partial void LogCapacity(ILogger logger, string topic, string scope, int maxSubscribers);
 
     [LoggerMessage(EventId = 7302, Level = LogLevel.Warning, Message = "Dashboard live feed pump stopped")]
     private static partial void LogPumpFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7303, Level = LogLevel.Warning, Message = "Dashboard shared system feed closed by the realtime hub (overflowed: {Overflowed}); reopening it for the remaining dashboard streams")]
+    private static partial void LogSystemReopened(ILogger logger, bool overflowed);
 
     public sealed record LiveAudience(string? ProjectId, string? UserId, bool IsPlatformOwner = false)
     {
@@ -164,6 +277,39 @@ public sealed partial class ServerDashboardLiveSource(
             return projectMatch || ownerMatch;
         }
     }
+
+    private sealed class SystemListener(ServerDashboardLiveSource owner, Action<RealtimeChangePayload> listener) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                owner.StopListening(listener);
+            }
+        }
+    }
+
+    private sealed class SystemFeed(RealtimeSubscription realtime) : IDisposable
+    {
+        private readonly CancellationTokenSource _stop = new();
+
+        public RealtimeSubscription Realtime { get; } = realtime;
+
+        public CancellationToken Stopping => _stop.Token;
+
+        public bool Stopped => _stop.IsCancellationRequested;
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            Realtime.Dispose();
+            _stop.Dispose();
+        }
+    }
+
+    private readonly union SystemListenOutcome(SystemListener, RealtimeCapacityExceeded);
 
     private sealed class LiveSubscription : IDisposable
     {

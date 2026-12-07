@@ -34,8 +34,8 @@ internal static class FilesRenderer
             cancellationToken);
     }
 
-    public static WorkspaceRender For(FilesViewModel viewModel, DashboardTabScope scope, string bucket, string prefix) =>
-        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, bucket, prefix, string.Empty, null, error, cancellationToken);
+    public static WorkspaceRender For(FilesViewModel viewModel, DashboardTabScope scope, string bucket, string prefix, string cursor) =>
+        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, bucket, prefix, cursor, null, error, cancellationToken);
 }
 
 public sealed class FilesTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, FilesViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)

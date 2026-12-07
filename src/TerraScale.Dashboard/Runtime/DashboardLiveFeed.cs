@@ -8,7 +8,7 @@ public delegate ValueTask DashboardLiveRender(DatastarWriter writer, DashboardLi
 
 public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider timeProvider)
 {
-    public const string RenderedQuery = "rendered";
+    public const string RenderedQuery = DashboardTabs.RenderedQuery;
 
     public const string PausedSignal = "_tsLivePaused";
 
@@ -20,11 +20,17 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
 
     public static string WithRenderMark(string streamUrl, string mark) => DashboardUrls.Append(streamUrl, RenderedQuery, mark);
 
-    public DatastarResponse Stream(DashboardTabScope scope, DashboardLiveRender render, Func<DashboardLiveEvent, bool>? filter = null, string? rendered = null)
+    public DatastarResponse Stream(
+        DashboardTabScope scope,
+        DashboardLiveRender render,
+        Func<DashboardLiveEvent, bool>? filter = null,
+        string? rendered = null,
+        bool documents = false)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, true, rendered, cancellationToken));
+        return DatastarResults.Stream((writer, cancellationToken) =>
+            RunAsync(writer, scope.ProjectId, scope.User.Info.Id, documents, render, filter, true, rendered, cancellationToken));
     }
 
     public ValueTask FollowAsync(
@@ -32,12 +38,13 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         DashboardTabScope scope,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
+        bool documents,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, false, null, cancellationToken);
+        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, documents, render, filter, false, null, cancellationToken);
     }
 
     public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render)
@@ -51,6 +58,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         DatastarWriter writer,
         string? projectId,
         string userId,
+        bool documents,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
         bool tab,
@@ -63,7 +71,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
             SingleReader = true,
             SingleWriter = false,
         });
-        var acquired = share.Acquire(userId, projectId, live =>
+        var acquired = share.Acquire(userId, projectId, documents, live =>
         {
             if (filter is null || filter(live))
             {
@@ -75,7 +83,20 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
             await (acquired switch
             {
                 DashboardLiveLease lease => FollowLeaseAsync(writer, lease, pending.Reader, render, tab, rendered, cancellationToken),
-                DashboardLiveLimitReached limit => PausedAsync(writer, limit, render, tab, cancellationToken),
+                DashboardLiveLimitReached limit => PausedAsync(
+                    writer,
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"This view is not updating live: your account already has {limit.MaxStreams} live console views open on this server. Close console tabs you no longer need, then reload this one."),
+                    render,
+                    tab,
+                    cancellationToken),
+                DashboardLiveUnavailable unavailable => PausedAsync(
+                    writer,
+                    $"This view is not updating live: {unavailable.Reason}. Reload it in a moment to try again.",
+                    render,
+                    tab,
+                    cancellationToken),
             });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -135,7 +156,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
 
     private async ValueTask PausedAsync(
         DatastarWriter writer,
-        DashboardLiveLimitReached limit,
+        string message,
         DashboardLiveRender render,
         bool tab,
         CancellationToken cancellationToken)
@@ -150,9 +171,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         await DashboardResponses.PatchToastAsync(
             writer,
             DashboardTones.Warn,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"This view is not updating live: your account already has {limit.MaxStreams} live console views open on this server. Close console tabs you no longer need, then reload this one."),
+            message,
             "Live updates paused",
             cancellationToken);
         while (!cancellationToken.IsCancellationRequested)

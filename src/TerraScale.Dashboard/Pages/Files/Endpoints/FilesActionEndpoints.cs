@@ -28,7 +28,7 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
             return WorkspaceResponses.Invalid(invalidBucket.Message);
         }
 
-        var render = FilesRenderer.For(viewModel, scope, bucket, FilesRoutes.PrefixOf(view));
+        var render = FilesRenderer.For(viewModel, scope, bucket, FilesRoutes.PrefixOf(view), FilesRoutes.CursorOf(view));
         var outcome = await ExecuteCommandAsync(FilesFor(scope, projectId), projectId, bucket, form, cancellationToken);
         return outcome switch
         {

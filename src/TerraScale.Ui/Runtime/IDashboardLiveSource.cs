@@ -17,7 +17,11 @@ public static class DashboardLiveKinds
     public const string MetricsFlushed = "metrics.flushed";
 }
 
+public readonly record struct DashboardLiveRefused(string Reason);
+
+public readonly union DashboardLiveSubscribeOutcome(IDisposable, DashboardLiveRefused);
+
 public interface IDashboardLiveSource
 {
-    IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent);
+    DashboardLiveSubscribeOutcome Subscribe(string? projectId, string userId, bool documents, Action<DashboardLiveEvent> onEvent);
 }

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Explorer.Models;
@@ -159,6 +161,9 @@ public sealed record ExplorerState(
             ("field", FilterField),
             ("op", FilterField.Length > 0 ? FilterOp : null),
             ("value", FilterField.Length > 0 ? FilterValue : null));
+
+    public string FeedId =>
+        $"{ExplorerRoutes.FeedIdPrefix}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{Database}\u001f{Collection}")))[..16]}";
 
     public string LiveUrl(string projectId) =>
         WorkspaceExpressions.WithQuery(
