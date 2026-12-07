@@ -4,6 +4,8 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Health;
 
+public sealed record ReadyResponse(string Status, string Region, string Node, IReadOnlyList<ReadyDegradation>? Degraded);
+
 public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -12,8 +14,8 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         AllowAnonymous();
         Tags("Health");
         Summary("Readiness check");
-        Description("Readiness probe; returns 200 when this node can serve traffic and 503 otherwise. No authentication.");
-        Produces<HealthResponse>(StatusCodes.Status200OK);
+        Description("Readiness probe; returns 200 when this node can serve traffic and 503 when it is shutting down, its system store is unreadable or unwritable, or its data volume is low on space. Outages that disable only some features, such as object storage, keep the node ready and are listed under degraded. No authentication.");
+        Produces<ReadyResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
@@ -23,11 +25,13 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         var result = await probe.CheckAsync(cancellationToken);
         return result switch
         {
-            ReadyOk ok => Results.Json(new HealthResponse("ready", ok.Region, ok.Node), ServerJson.Options, statusCode: StatusCodes.Status200OK),
+            ReadyOk ok => Results.Json(
+                new ReadyResponse("ready", ok.Region, ok.Node, ok.Degraded.Count == 0 ? null : ok.Degraded),
+                ServerJson.Options,
+                statusCode: StatusCodes.Status200OK),
             ReadyStopping => Unavailable("shutting_down", "The node is shutting down."),
             ReadySystemUnavailable system => Unavailable(system.Reason, "The system store is unavailable."),
             ReadyDiskLow => Unavailable("disk_low", "The data volume is low on free space."),
-            ReadyObjectStorageUnavailable => Unavailable("object_storage_unavailable", "Object storage is unreachable."),
         };
     }
 

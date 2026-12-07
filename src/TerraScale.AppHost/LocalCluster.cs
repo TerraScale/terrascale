@@ -105,6 +105,7 @@ internal static class LocalCluster
                 .WithEnvironment("TS_REGION", node.Region)
                 .WithEnvironment("TS_NODE", node.Node)
                 .WithEnvironment("TS_PUBLIC_URL", node.ApiUrl.ToString().TrimEnd('/'))
+                .WithEnvironment("TS_LOCAL_DEV", "true")
                 .WithEnvironment("TS_MASTER_KEY", layout.MasterKey)
                 .WithEnvironment("TS_PEER_SECRET", layout.PeerSecret)
                 .WithEnvironment("TS_PEERS_FILE", PeersFile(layout, node))

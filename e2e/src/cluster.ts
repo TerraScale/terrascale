@@ -53,6 +53,7 @@ export class ClusterNode {
       TS_PORT: String(this.spec.port),
       TS_DATA_DIR: this.spec.dataDir,
       TS_PUBLIC_URL: this.url,
+      TS_LOCAL_DEV: "true",
       TS_REGION: this.spec.region,
       TS_NODE: this.spec.name,
       DOTNET_NOLOGO: "1",

@@ -29,14 +29,18 @@ public sealed record SecurityConfig(int AuthRateLimitPerMinute, long MaxObjectBy
         };
 
     private static int ReadPositiveInt(string name, int fallback) =>
-        int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
-            ? value
-            : fallback;
+        Environment.GetEnvironmentVariable(name) is not { Length: > 0 } raw
+            ? fallback
+            : int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
+                ? value
+                : throw new InvalidOperationException($"{name} must be a positive integer, not '{raw}'.");
 
     private static long ReadPositiveLong(string name, long fallback) =>
-        long.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
-            ? value
-            : fallback;
+        Environment.GetEnvironmentVariable(name) is not { Length: > 0 } raw
+            ? fallback
+            : long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value > 0
+                ? value
+                : throw new InvalidOperationException($"{name} must be a positive integer, not '{raw}'.");
 }
 
 public static class RequestBodyLimits

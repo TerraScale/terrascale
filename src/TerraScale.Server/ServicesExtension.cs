@@ -255,7 +255,6 @@ public static class ServicesExtension
 
         public IServiceCollection AddTerraScaleSecurity()
         {
-            services.TryAddSingleton(SecurityConfig.FromEnvironment());
             services.AddSingleton<LocalRateLimiter>();
             services.AddSingleton<CookieCsrfMiddleware>();
             services.AddSingleton<HttpHardeningMiddleware>();

@@ -104,6 +104,7 @@ jobs:
         run: |
           docker run -d --name terrascale-smoke -p 8080:8080 \
             -e TS_MASTER_KEY="$(openssl rand -hex 32)" \
+            -e TS_LOCAL_DEV=true \
             terrascale:ci
           ready=0
           for _ in $(seq 1 60); do

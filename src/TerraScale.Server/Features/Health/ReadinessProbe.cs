@@ -5,7 +5,9 @@ using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Health;
 
-public readonly record struct ReadyOk(string Region, string Node);
+public sealed record ReadyDegradation(string Component, string Code, DateTimeOffset CheckedAt);
+
+public readonly record struct ReadyOk(string Region, string Node, IReadOnlyList<ReadyDegradation> Degraded);
 
 public readonly record struct ReadyStopping;
 
@@ -13,9 +15,7 @@ public readonly record struct ReadySystemUnavailable(string Reason);
 
 public readonly record struct ReadyDiskLow(long AvailableBytes, long RequiredBytes);
 
-public readonly record struct ReadyObjectStorageUnavailable(int StatusCode, string Code);
-
-public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadySystemUnavailable, ReadyDiskLow, ReadyObjectStorageUnavailable);
+public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadySystemUnavailable, ReadyDiskLow);
 
 public readonly record struct DiskSpace(long AvailableBytes, long TotalBytes);
 
@@ -31,11 +31,17 @@ public sealed partial class ReadinessProbe(
 
     public const string ProbeFileName = ".ready-probe";
 
+    public const string ObjectStorageComponent = "object_storage";
+
     private static readonly TimeSpan WritableCacheWindow = TimeSpan.FromSeconds(1);
 
     private readonly Lock _writableGate = new();
 
+    private readonly Lock _objectStorageGate = new();
+
     private long _writableUntilTimestamp;
+
+    private Task? _objectStorageRefresh;
 
     public async ValueTask<ReadyResult> CheckAsync(CancellationToken cancellationToken)
     {
@@ -61,18 +67,51 @@ public sealed partial class ReadinessProbe(
             return new ReadyDiskLow(disk.AvailableBytes, MinFreeBytes);
         }
 
-        if (objectStorage is null)
+        return new ReadyOk(config.Region, config.Node, ObjectStorageDegradation());
+    }
+
+    private IReadOnlyList<ReadyDegradation> ObjectStorageDegradation()
+    {
+        if (objectStorage is not { IsEnabled: true } probe)
         {
-            return new ReadyOk(config.Region, config.Node);
+            return [];
         }
 
-        var probed = await objectStorage.CheckAsync(cancellationToken);
-        return probed switch
+        RefreshObjectStorage(probe);
+        return probe.Last switch
         {
-            StorageProbeDisabled => new ReadyOk(config.Region, config.Node),
-            StorageProbeHealthy => new ReadyOk(config.Region, config.Node),
-            StorageProbeUnhealthy unhealthy => new ReadyObjectStorageUnavailable(unhealthy.StatusCode, unhealthy.Code),
+            null => [],
+            { } last => last switch
+            {
+                StorageProbeDisabled => [],
+                StorageProbeHealthy => [],
+                StorageProbeUnhealthy unhealthy => [new ReadyDegradation(ObjectStorageComponent, unhealthy.Code, unhealthy.CheckedAt)],
+            },
         };
+    }
+
+    private void RefreshObjectStorage(ObjectStoreHealthProbe probe)
+    {
+        lock (_objectStorageGate)
+        {
+            if (_objectStorageRefresh is { IsCompleted: false })
+            {
+                return;
+            }
+
+            _objectStorageRefresh = RefreshObjectStorageAsync(probe);
+        }
+    }
+
+    private async Task RefreshObjectStorageAsync(ObjectStoreHealthProbe probe)
+    {
+        try
+        {
+            await probe.CheckAsync(lifetime.ApplicationStopping);
+        }
+        catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+        }
     }
 
     public static DiskSpace? FreeSpace(string directory)

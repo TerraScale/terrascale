@@ -30,11 +30,12 @@ public sealed class TerraScaleStartupService(
     IHostApplicationLifetime lifetime,
     ILoggerFactory loggerFactory) : IHostedLifecycleService
 {
-    private IDisposable? _tieringWiring;
-
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
+        var engine = services.GetRequiredService<DocumentEngine>();
+        EngineTieringWiring.GuardUntilWired(engine);
         var startupLogger = loggerFactory.CreateLogger("TerraScale.Startup");
+        StartupLog.SecurityPosture(startupLogger, services.GetRequiredService<ServerConfig>().IsProduction ? "production" : "local development");
         foreach (var warning in productionConfig.Warnings)
         {
             StartupLog.OptionalIntegrationDisabled(startupLogger, warning);
@@ -54,8 +55,8 @@ public sealed class TerraScaleStartupService(
             }
         }
 
-        _tieringWiring = EngineTieringWiring.Wire(
-            services.GetRequiredService<DocumentEngine>(),
+        EngineTieringWiring.Wire(
+            engine,
             services.GetRequiredService<TieredStorageService>(),
             services.GetRequiredService<BackupStore>(),
             services.GetRequiredService<ReplicationCoordinator>(),
@@ -73,11 +74,7 @@ public sealed class TerraScaleStartupService(
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StoppingAsync(CancellationToken cancellationToken)
-    {
-        Interlocked.Exchange(ref _tieringWiring, null)?.Dispose();
-        return Task.CompletedTask;
-    }
+    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 

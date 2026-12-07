@@ -92,7 +92,11 @@ public sealed record ServerConfig(
     public const int DefaultInternalPort = 8081;
     public const int MinimumMasterKeyLength = 32;
 
+    public const string LocalDevVariable = "TS_LOCAL_DEV";
+
     public bool IsProduction { get; init; }
+
+    public bool PublicUrlExplicit { get; init; }
 
     public bool MasterKeyExplicit { get; init; }
 
@@ -114,15 +118,18 @@ public sealed record ServerConfig(
             ? Path.GetFullPath(dir)
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), ".terrascale-data"));
 
-        var port = ReadPort("TS_PORT") ?? 8080;
+        var port = Environment.GetEnvironmentVariable("TS_PORT") is { Length: > 0 } rawPort
+            ? ReadPort("TS_PORT") ?? throw new InvalidOperationException($"TS_PORT '{rawPort}' is not a valid TCP port.")
+            : 8080;
 
         var region = Environment.GetEnvironmentVariable("TS_REGION") is { Length: > 0 } r ? r : "local";
         var node = Environment.GetEnvironmentVariable("TS_NODE") is { Length: > 0 } n ? n : $"{region}-1";
-        var explicitPublicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u ? u.Trim().TrimEnd('/') : null;
+        var explicitPublicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u ? ValidatePublicUrl(u.Trim().TrimEnd('/')) : null;
         var publicUrl = explicitPublicUrl ?? $"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}";
 
+        var isProduction = DetectProduction(publicUrl);
         var masterKeySecret = ReadSecret(["TS_MASTER_KEY"], ["TS_MASTER_KEY_FILE"]);
-        var masterKey = LoadOrCreateMasterKey(dataDir, masterKeySecret);
+        var masterKey = LoadOrCreateMasterKey(dataDir, masterKeySecret, isProduction);
         var regions = ParseRegions(region, node, publicUrl);
         var oidc = new OidcConfig(
             Environment.GetEnvironmentVariable("TS_OIDC_ISSUER") is { Length: > 0 } issuer ? issuer.TrimEnd('/') : publicUrl,
@@ -168,7 +175,8 @@ public sealed record ServerConfig(
 
         return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe)
         {
-            IsProduction = DetectProduction(explicitPublicUrl, publicUrl),
+            IsProduction = isProduction,
+            PublicUrlExplicit = explicitPublicUrl is not null,
             MasterKeyExplicit = masterKeySecret.Length > 0,
             InternalBind = resolvedInternalBind,
             InternalPort = internalPort,
@@ -234,17 +242,31 @@ public sealed record ServerConfig(
             || (IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
     }
 
-    private static bool DetectProduction(string? explicitPublicUrl, string publicUrl)
-    {
-        if (!IsLoopbackUrl(publicUrl))
-        {
-            return true;
-        }
+    private static bool DetectProduction(string publicUrl) =>
+        !(IsLoopbackUrl(publicUrl) && LocalDevelopmentRequested());
 
-        return explicitPublicUrl is not null
-            && string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")?.Trim(), "Production", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(Environment.GetEnvironmentVariable("TS_LOCAL_DEV")?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+    private static bool LocalDevelopmentRequested()
+    {
+        var localDev = Environment.GetEnvironmentVariable(LocalDevVariable)?.Trim();
+        var requested = localDev switch
+        {
+            null or "" => false,
+            _ when string.Equals(localDev, "true", StringComparison.OrdinalIgnoreCase) => true,
+            _ when string.Equals(localDev, "false", StringComparison.OrdinalIgnoreCase) => false,
+            _ => throw new InvalidOperationException($"{LocalDevVariable} must be 'true' or 'false', not '{localDev}'."),
+        };
+        return requested
+            || string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")?.Trim(), "Development", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static string ValidatePublicUrl(string raw) =>
+        Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+        && uri.Scheme is "http" or "https"
+        && uri.UserInfo.Length == 0
+        && uri.Query.Length == 0
+        && uri.Fragment.Length == 0
+            ? raw
+            : throw new InvalidOperationException($"TS_PUBLIC_URL '{raw}' must be an absolute http(s) URL without credentials, query or fragment.");
 
     private static int? ReadPort(string name) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
@@ -315,7 +337,7 @@ public sealed record ServerConfig(
         return [.. origins];
     }
 
-    private static byte[] LoadOrCreateMasterKey(string dataDir, string explicitKey)
+    private static byte[] LoadOrCreateMasterKey(string dataDir, string explicitKey, bool isProduction)
     {
         if (explicitKey.Length > 0)
         {
@@ -328,16 +350,24 @@ public sealed record ServerConfig(
             return SHA256.HashData(Encoding.UTF8.GetBytes(explicitKey));
         }
 
+        if (isProduction)
+        {
+            return [];
+        }
+
         Directory.CreateDirectory(dataDir);
         var persistedPath = Path.Combine(dataDir, ".master.key");
         if (File.Exists(persistedPath))
         {
             var existing = File.ReadAllBytes(persistedPath);
-            if (existing.Length == 32)
+            if (existing.Length != 32)
             {
-                RestrictToOwner(persistedPath);
-                return existing;
+                throw new InvalidOperationException(
+                    $"{persistedPath} holds {existing.Length.ToString(CultureInfo.InvariantCulture)} bytes instead of a 32-byte master key; restore it from backup or set TS_MASTER_KEY_FILE. It is never regenerated, because secrets encrypted under it would become unreadable.");
             }
+
+            RestrictToOwner(persistedPath);
+            return existing;
         }
 
         var generated = RandomNumberGenerator.GetBytes(32);
@@ -430,6 +460,20 @@ public static class ProductionConfigValidator
         }
 
         List<string> problems = [];
+        if (!config.PublicUrlExplicit)
+        {
+            problems.Add($"TS_PUBLIC_URL must be set to this node's public https URL in production; for local development on a loopback URL set {ServerConfig.LocalDevVariable}=true.");
+        }
+        else if (!config.PublicUrlIsHttps || ServerConfig.IsLoopbackUrl(config.PublicUrl))
+        {
+            problems.Add($"TS_PUBLIC_URL '{config.PublicUrl}' must be a non-loopback https URL in production; for local development on a loopback URL set {ServerConfig.LocalDevVariable}=true.");
+        }
+
+        if (!config.Oidc.Issuer.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add($"TS_OIDC_ISSUER '{config.Oidc.Issuer}' must be an https URL in production.");
+        }
+
         if (!config.MasterKeyExplicit)
         {
             problems.Add("TS_MASTER_KEY or TS_MASTER_KEY_FILE must be set explicitly in production.");

@@ -9,7 +9,16 @@ namespace TerraScale.Server.Infrastructure;
 
 public static class EngineTieringWiring
 {
-    public static IDisposable Wire(
+    public static void GuardUntilWired(DocumentEngine engine)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        engine.SetColdHydrator(static (databaseKey, _, _) => ValueTask.FromResult<HydrateDbOutcome>(
+            string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal)
+                ? new DbNotInColdStore(databaseKey)
+                : new StorageFailure($"Database '{databaseKey}' cannot be opened before tiered storage is wired at startup.")));
+    }
+
+    public static void Wire(
         DocumentEngine engine,
         TieredStorageService tiering,
         BackupStore backupStore,
@@ -24,30 +33,12 @@ public static class EngineTieringWiring
         engine.SetColdHydrator(
             (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, ct),
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
-        var remoteSub = engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
+        engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
         coordinator.SetRestoreEpochChecker((databaseKey, ct) => ReadAuthoritativeEpochAsync(backupStore, databaseKey, ct));
         coordinator.SetRestoreAdoptedListener((databaseKey, ct) => tiering.MarkHydratedHotAsync(databaseKey, ct));
         tiering.SetEvictedListener(coordinator.ForgetDatabase);
         tiering.SetPeerCatchUpChecker(coordinator.IsCaughtUpByPeers);
-
-        return new WiringHandle(remoteSub, engine, tiering);
-    }
-
-    private sealed class WiringHandle(IDisposable remoteSub, DocumentEngine engine, TieredStorageService tiering) : IDisposable
-    {
-        private int _disposed;
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-            {
-                remoteSub.Dispose();
-                tiering.SetEvictedListener(null);
-                tiering.SetPeerCatchUpChecker(null);
-                engine.SetColdHydrator(null);
-            }
-        }
     }
 
     public static async ValueTask<HydrateDbOutcome> HydrateAsync(
@@ -56,7 +47,7 @@ public static class EngineTieringWiring
         string destinationPath,
         CancellationToken cancellationToken)
     {
-        if (!tiering.IsEnabled || string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
             return new DbNotInColdStore(databaseKey);
         }
@@ -85,6 +76,7 @@ public static class EngineTieringWiring
             TierAlreadyHot hot => new DbHydrated(hot.DatabaseKey, new FileInfo(hot.Path).Length),
             TierNotInColdStore when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but its snapshot manifest is missing."),
             TierNotInColdStore => new DbNotInColdStore(databaseKey),
+            TierDisabled when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but tiered storage is disabled on this node; configure object storage and TS_TIERED_ENABLED before serving it."),
             TierDisabled => new DbNotInColdStore(databaseKey),
             TierSnapshotCorrupt corrupt => new StorageFailure($"Cold snapshot corrupt for '{databaseKey}': {corrupt.Reason}"),
             TierSnapshotStale stale => new StorageFailure($"Cold snapshot stale for '{databaseKey}' (manifest epoch {stale.ManifestEpoch} < current {stale.CurrentEpoch})."),

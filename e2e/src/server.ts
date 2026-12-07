@@ -195,6 +195,7 @@ export class ServerProcess {
       TS_PORT: String(this.port),
       TS_DATA_DIR: this.dataDir,
       TS_PUBLIC_URL: this.baseUrl,
+      TS_LOCAL_DEV: "true",
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),
