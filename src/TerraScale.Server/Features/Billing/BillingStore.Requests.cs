@@ -25,7 +25,7 @@ public sealed partial class BillingStore
 {
     private const string UsageRequestsCol = "usage_requests";
 
-    private const string AppliedBatchField = "applied_batch";
+    private const string AppliedBatchField = "applied_batch_id";
 
     public const string MonthlyRequestsResource = "monthly_requests";
 
@@ -108,20 +108,20 @@ public sealed partial class BillingStore
     public async ValueTask<RequestsIncrementOutcome> ApplyRequestBatchAsync(
         string projectId,
         string period,
-        long batch,
+        string batch,
         long delta,
         CancellationToken cancellationToken)
     {
-        if (delta < 0 || batch <= 0)
+        if (delta < 0 || batch.Length == 0)
         {
-            return new RequestsRejected("Request batches must have a positive id and a non-negative count.");
+            return new RequestsRejected("Request batches must have an id and a non-negative count.");
         }
 
         var bucketId = RequestsBucketId(projectId, period, engine.NodeId);
         var found = await engine.GetDocumentAsync(Db, UsageRequestsCol, bucketId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument bucket when OptionalLong(bucket.Data, AppliedBatchField) is { } applied && applied >= batch =>
+            StoredDocument bucket when string.Equals(OptionalString(bucket.Data, AppliedBatchField), batch, StringComparison.Ordinal) =>
                 new MonthlyRequestsRecorded(projectId, period, RequiredLong(bucket.Data, "requests_count")),
             StoredDocument bucket => await ToRequestsOutcomeAsync(
                 projectId,
@@ -133,7 +133,7 @@ public sealed partial class BillingStore
                     BuildObject(writer =>
                     {
                         writer.WriteNumber("requests_count", RequiredLong(bucket.Data, "requests_count") + delta);
-                        writer.WriteNumber(AppliedBatchField, batch);
+                        writer.WriteString(AppliedBatchField, batch);
                     }),
                     partial: true,
                     cancellationToken: cancellationToken),
@@ -150,7 +150,7 @@ public sealed partial class BillingStore
                         writer.WriteString("period", period);
                         writer.WriteString("node_id", engine.NodeId);
                         writer.WriteNumber("requests_count", delta);
-                        writer.WriteNumber(AppliedBatchField, batch);
+                        writer.WriteString(AppliedBatchField, batch);
                     }),
                     bucketId,
                     cancellationToken),

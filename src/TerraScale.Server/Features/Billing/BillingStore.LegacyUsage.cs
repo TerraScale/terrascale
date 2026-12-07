@@ -3,53 +3,63 @@ using TerraScale.Engine.Query;
 
 namespace TerraScale.Server.Features.Billing;
 
+public readonly record struct LegacyUsageFolded(int Folded, string? NextCursor, string? Failure);
+
+public readonly union LegacyUsageFoldOutcome(LegacyUsageFolded, BillingStorageError);
+
 public sealed partial class BillingStore
 {
     private const string LegacyUsageCol = "usage";
 
     private const string LegacyUsageNode = "legacy";
 
-    private const int LegacyFoldPageSize = 200;
+    private const int LegacyFoldPageSize = 100;
 
-    private async ValueTask FoldLegacyUsageAsync(CancellationToken cancellationToken)
+    public async ValueTask<LegacyUsageFoldOutcome> FoldLegacyUsagePageAsync(string after, CancellationToken cancellationToken)
     {
-        var after = string.Empty;
-        while (true)
+        var res = await engine.QueryAsync(
+            Db,
+            LegacyUsageCol,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.Gt, "id", BuildElement(writer => writer.WriteStringValue(after))),
+                Sort: [new SortSpec("id")],
+                Limit: LegacyFoldPageSize,
+                IncludeTotal: false),
+            cancellationToken);
+        return res switch
         {
-            var res = await engine.QueryAsync(
-                Db,
-                LegacyUsageCol,
-                new QueryRequest(
-                    Where: new FilterNode(FilterOperator.Gt, "id", BuildElement(writer => writer.WriteStringValue(after))),
-                    Sort: [new SortSpec("id")],
-                    Limit: LegacyFoldPageSize,
-                    IncludeTotal: false),
-                cancellationToken);
-            IReadOnlyList<StoredDocument> page = res switch
-            {
-                QueryResponse r => r.Items,
-                CollectionNotFound => [],
-                EngineValidationFailure v => throw new InvalidOperationException($"Legacy usage fold failed: {v.Message}"),
-                StorageFailure s => throw new InvalidOperationException($"Legacy usage fold failed: {s.Detail}"),
-            };
-            foreach (var doc in page)
-            {
-                await FoldLegacyDocumentAsync(doc, cancellationToken);
-            }
-
-            if (page.Count < LegacyFoldPageSize)
-            {
-                return;
-            }
-
-            after = page[^1].Id;
-        }
+            QueryResponse r => await FoldLegacyPageAsync(r.Items, cancellationToken),
+            CollectionNotFound => new LegacyUsageFolded(0, null, null),
+            EngineValidationFailure v => new BillingStorageError(v.Message),
+            StorageFailure s => Failed(s),
+        };
     }
 
-    private async ValueTask FoldLegacyDocumentAsync(StoredDocument legacy, CancellationToken cancellationToken)
+    private async ValueTask<LegacyUsageFoldOutcome> FoldLegacyPageAsync(IReadOnlyList<StoredDocument> page, CancellationToken cancellationToken)
     {
-        var projectId = RequiredString(legacy.Data, "project_id");
-        var period = RequiredString(legacy.Data, "period");
+        var folded = 0;
+        string? failure = null;
+        foreach (var doc in page)
+        {
+            if (await FoldLegacyDocumentAsync(doc, cancellationToken) is { } message)
+            {
+                failure ??= $"Legacy usage row '{doc.Id}': {message}";
+                continue;
+            }
+
+            folded++;
+        }
+
+        return new LegacyUsageFolded(folded, page.Count < LegacyFoldPageSize ? null : page[^1].Id, failure);
+    }
+
+    private async ValueTask<string?> FoldLegacyDocumentAsync(StoredDocument legacy, CancellationToken cancellationToken)
+    {
+        if (OptionalString(legacy.Data, "project_id") is not { } projectId || OptionalString(legacy.Data, "period") is not { } period)
+        {
+            return "the row has no project_id or period";
+        }
+
         var count = OptionalLong(legacy.Data, "requests_count") ?? 0L;
         List<TransactionOperation> operations = [new TransactionOperation(TransactionOpKind.Delete, LegacyUsageCol, legacy.Id)];
         if (count > 0)
@@ -68,7 +78,7 @@ public sealed partial class BillingStore
         }
 
         var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
-        var failure = committed switch
+        return committed switch
         {
             TransactionResponse => null,
             DocumentNotFound => null,
@@ -78,10 +88,6 @@ public sealed partial class BillingStore
             UniqueConstraintFailure u => u.Detail,
             StorageFailure s => s.Detail,
         };
-        if (failure is { } message)
-        {
-            throw new InvalidOperationException($"Legacy usage fold failed for '{legacy.Id}': {message}");
-        }
     }
 
     private async ValueTask<string?> DeleteOrphanedLegacyAsync(string id, CancellationToken cancellationToken)

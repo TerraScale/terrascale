@@ -35,6 +35,17 @@ public readonly union CancelSubscriptionOutcome(SubscriptionCancelled, StripeNot
 
 public readonly union VerifyWebhookOutcome(VerifiedStripeEvent, StripeNotConfigured, StripeInvalidSignature);
 
+public sealed record StripeLiveSubscription(
+    string Id,
+    string Status,
+    string? PriceId,
+    string? PlanSlug,
+    DateTimeOffset? CurrentPeriodEnd,
+    bool CancelAtPeriodEnd,
+    DateTimeOffset? Created);
+
+public readonly union LiveSubscriptionsOutcome(IReadOnlyList<StripeLiveSubscription>, StripeNotConfigured, StripeApiFailure);
+
 public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider)
 {
     public const string UserIdMetadataKey = "userId";
@@ -257,6 +268,35 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         }
     }
 
+    public async ValueTask<LiveSubscriptionsOutcome> ListLiveSubscriptionsAsync(string customerId, CancellationToken cancellationToken)
+    {
+        if (_client is not { } client)
+        {
+            return new StripeNotConfigured("Stripe billing is not configured.");
+        }
+
+        var service = new SubscriptionService(client);
+        try
+        {
+            var page = await service.ListAsync(
+                new SubscriptionListOptions { Customer = customerId, Limit = 20 },
+                cancellationToken: cancellationToken);
+            return page.Data.Select(ToLiveSubscription).ToArray();
+        }
+        catch (StripeException ex)
+        {
+            return ToApiFailure(ex);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new StripeApiFailure("Stripe request timed out.");
+        }
+    }
+
     public VerifyWebhookOutcome VerifyWebhook(string rawBody, string signatureHeader)
     {
         if (_webhookSecret is not { Length: > 0 } secret)
@@ -362,6 +402,19 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
             CurrentPeriodEnd = firstItem is { } periodItem ? ToUtcOffset(periodItem.CurrentPeriodEnd) : null,
             CancelAtPeriodEnd = subscription.CancelAtPeriodEnd,
         };
+    }
+
+    private static StripeLiveSubscription ToLiveSubscription(Subscription subscription)
+    {
+        var firstItem = subscription.Items is { Data: [{ } item, ..] } ? item : null;
+        return new StripeLiveSubscription(
+            subscription.Id,
+            subscription.Status ?? string.Empty,
+            firstItem is { Price: { } price } ? NonEmpty(price.Id) : null,
+            Metadata(subscription.Metadata, PlanSlugMetadataKey),
+            firstItem is { } periodItem ? ToUtcOffset(periodItem.CurrentPeriodEnd) : null,
+            subscription.CancelAtPeriodEnd,
+            ToUtcOffset(subscription.Created));
     }
 
     private static VerifiedStripeEvent FromCheckoutSession(VerifiedStripeEvent bare, CheckoutSession session) =>

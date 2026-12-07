@@ -25,35 +25,29 @@ public sealed partial class AnalyticsStore
                 {
                     await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
                     var rows = await ReadPendingBillingAsync(conn, tx, limit, ct);
-                    var lastBatch = await ReadLastBatchAsync(conn, tx, ct);
                     var claimed = new List<PendingBillingDelta>(rows.Count);
                     await using var claim = conn.CreateCommand();
                     claim.Transaction = tx;
-                    claim.CommandText = "UPDATE pending_billing SET batch = @batch, batch_requests = requests, requests = 0 WHERE project_id = @project AND period = @period;";
-                    var batchParameter = claim.Parameters.Add(new SqliteParameter("@batch", 0L));
+                    claim.CommandText = "UPDATE pending_billing SET batch_id = @batch, batch_requests = requests WHERE project_id = @project AND period = @period;";
+                    var batchParameter = claim.Parameters.Add(new SqliteParameter("@batch", string.Empty));
                     var projectParameter = claim.Parameters.Add(new SqliteParameter("@project", string.Empty));
                     var periodParameter = claim.Parameters.Add(new SqliteParameter("@period", string.Empty));
                     foreach (var row in rows)
                     {
-                        if (row.BatchRequests > 0)
+                        if (row.BatchRequests > 0 && row.BatchId.Length > 0)
                         {
-                            claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.BatchRequests, row.Attempts, row.Batch));
+                            claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.BatchRequests, row.Attempts, row.BatchId));
                             continue;
                         }
 
-                        lastBatch = Math.Max(lastBatch + 1, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
-                        batchParameter.Value = lastBatch;
+                        var batch = Guid.NewGuid().ToString("N");
+                        batchParameter.Value = batch;
                         projectParameter.Value = row.ProjectId;
                         periodParameter.Value = row.Period;
                         await claim.ExecuteNonQueryAsync(ct);
-                        claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.Requests, row.Attempts, lastBatch));
+                        claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.Requests, row.Attempts, batch));
                     }
 
-                    await using var sequence = conn.CreateCommand();
-                    sequence.Transaction = tx;
-                    sequence.CommandText = "INSERT INTO billing_sequence (id, last_batch) VALUES (1, @last) ON CONFLICT(id) DO UPDATE SET last_batch = excluded.last_batch;";
-                    sequence.Parameters.AddWithValue("@last", lastBatch);
-                    await sequence.ExecuteNonQueryAsync(ct);
                     await tx.CommitAsync(ct);
                     return claimed;
                 },
@@ -66,7 +60,7 @@ public sealed partial class AnalyticsStore
         }
     }
 
-    private readonly record struct PendingBillingRow(string ProjectId, string Period, long Requests, int Attempts, long Batch, long BatchRequests);
+    private readonly record struct PendingBillingRow(string ProjectId, string Period, long Requests, int Attempts, string BatchId, long BatchRequests);
 
     private static async Task<List<PendingBillingRow>> ReadPendingBillingAsync(SqliteConnection conn, SqliteTransaction tx, int limit, CancellationToken cancellationToken)
     {
@@ -74,41 +68,36 @@ public sealed partial class AnalyticsStore
         command.Transaction = tx;
         command.CommandText =
             """
-            SELECT project_id, period, requests, attempts, batch, batch_requests FROM pending_billing
-            WHERE requests > 0 OR batch_requests > 0
-            ORDER BY attempts, period, project_id LIMIT @limit;
+            SELECT project_id, period, requests, attempts, batch_id, batch_requests FROM pending_billing
+            WHERE requests > 0
+            ORDER BY queue_position LIMIT @limit;
             """;
         command.Parameters.AddWithValue("@limit", Math.Max(1, limit));
         var rows = new List<PendingBillingRow>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetInt64(4), reader.GetInt64(5)));
+            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4), reader.GetInt64(5)));
         }
 
         return rows;
     }
 
-    private static async Task<long> ReadLastBatchAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken cancellationToken)
-    {
-        await using var command = conn.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = "SELECT last_batch FROM billing_sequence WHERE id = 1;";
-        return await command.ExecuteScalarAsync(cancellationToken) is long last ? last : 0L;
-    }
+    private const string NextQueuePosition = "(SELECT COALESCE(MAX(queue_position), 0) + 1 FROM pending_billing)";
 
     public ValueTask<AnalyticsFlushOutcome> CompleteBillingAsync(PendingBillingDelta delta, CancellationToken cancellationToken) =>
         UpdateBillingAsync(
-            """
-            UPDATE pending_billing SET batch_requests = 0, attempts = 0 WHERE project_id = @project AND period = @period AND batch = @batch;
-            DELETE FROM pending_billing WHERE project_id = @project AND period = @period AND requests <= 0 AND batch_requests <= 0;
+            $"""
+            UPDATE pending_billing SET requests = requests - batch_requests, batch_requests = 0, batch_id = '', attempts = 0, queue_position = {NextQueuePosition}
+            WHERE project_id = @project AND period = @period AND batch_id = @batch;
+            DELETE FROM pending_billing WHERE project_id = @project AND period = @period AND requests <= 0;
             """,
             delta,
             cancellationToken);
 
     public ValueTask<AnalyticsFlushOutcome> DeferBillingAsync(PendingBillingDelta delta, CancellationToken cancellationToken) =>
         UpdateBillingAsync(
-            "UPDATE pending_billing SET attempts = attempts + 1 WHERE project_id = @project AND period = @period;",
+            $"UPDATE pending_billing SET attempts = attempts + 1, queue_position = {NextQueuePosition} WHERE project_id = @project AND period = @period;",
             delta,
             cancellationToken);
 
@@ -166,8 +155,8 @@ public sealed partial class AnalyticsStore
         await using var command = conn.CreateCommand();
         command.Transaction = tx;
         command.CommandText =
-            """
-            INSERT INTO pending_billing (project_id, period, requests, attempts) VALUES (@project, @period, @requests, 0)
+            $"""
+            INSERT INTO pending_billing (project_id, period, requests, attempts, queue_position) VALUES (@project, @period, @requests, 0, {NextQueuePosition})
             ON CONFLICT(project_id, period) DO UPDATE SET requests = requests + excluded.requests;
             """;
         var project = command.Parameters.Add(new SqliteParameter("@project", string.Empty));
@@ -221,7 +210,17 @@ public sealed partial class AnalyticsStore
         }
 
         var billingColumns = await ColumnNamesAsync(conn, "pending_billing", cancellationToken);
-        await AddIntegerColumnsAsync(conn, "pending_billing", ((string[])["batch", "batch_requests"]).Where(column => !billingColumns.Contains(column)).ToList(), cancellationToken);
+        await AddIntegerColumnsAsync(conn, "pending_billing", ((string[])["batch_requests", "queue_position"]).Where(column => !billingColumns.Contains(column)).ToList(), cancellationToken);
+        if (!billingColumns.Contains("batch_id"))
+        {
+            await using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE pending_billing ADD COLUMN batch_id TEXT NOT NULL DEFAULT '';";
+            await alter.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using var index = conn.CreateCommand();
+        index.CommandText = "CREATE INDEX IF NOT EXISTS ix_pending_billing_queue ON pending_billing (queue_position);";
+        await index.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task<HashSet<string>> ColumnNamesAsync(SqliteConnection conn, string table, CancellationToken cancellationToken)

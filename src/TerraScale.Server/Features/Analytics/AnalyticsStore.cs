@@ -397,14 +397,8 @@ public sealed partial class AnalyticsStore(
                 period TEXT NOT NULL,
                 requests INTEGER NOT NULL DEFAULT 0,
                 attempts INTEGER NOT NULL DEFAULT 0,
-                batch INTEGER NOT NULL DEFAULT 0,
-                batch_requests INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (project_id, period)
             ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS billing_sequence (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                last_batch INTEGER NOT NULL
-            );
             """;
     }
 

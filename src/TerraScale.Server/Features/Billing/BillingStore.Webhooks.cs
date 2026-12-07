@@ -20,7 +20,7 @@ public sealed partial class BillingStore
         ["incomplete_expired"] = CanceledStatus,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    private readonly record struct SubscriptionWrite(string DocId, JsonElement Fields, StoredDocument Previous, string? Replaces = null);
+    private readonly record struct SubscriptionWrite(string DocId, JsonElement Fields, StoredDocument Previous, SubscriptionNotice? Notice = null);
 
     private readonly record struct NoTransition(string Reason);
 
@@ -87,33 +87,11 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken) =>
         plan switch
         {
-            SubscriptionWrite { Replaces: { } replaced } write => await CancelReplacedAsync(stripeEvent, write, replaced, cancellationToken),
             SubscriptionWrite write => await ExecuteEventTransactionAsync(stripeEvent, write, cancellationToken),
             NoTransition => await ExecuteEventTransactionAsync(stripeEvent, null, cancellationToken),
             RetryTransition retry => new WebhookRetryLater(stripeEvent.Id, stripeEvent.Type, retry.Reason),
             BillingStorageError s => s,
         };
-
-    private async ValueTask<WebhookProcessOutcome> CancelReplacedAsync(
-        VerifiedStripeEvent stripeEvent,
-        SubscriptionWrite write,
-        string replacedSubscriptionId,
-        CancellationToken cancellationToken)
-    {
-        var cancelled = await stripe.CancelSubscriptionAsync(replacedSubscriptionId, cancellationToken);
-        return cancelled switch
-        {
-            SubscriptionCancelled => await ExecuteEventTransactionAsync(stripeEvent, write, cancellationToken),
-            StripeNotConfigured nc => new WebhookRetryLater(
-                stripeEvent.Id,
-                stripeEvent.Type,
-                $"The replaced Stripe subscription '{replacedSubscriptionId}' must be cancelled first: {nc.Message}"),
-            StripeApiFailure failure => new WebhookRetryLater(
-                stripeEvent.Id,
-                stripeEvent.Type,
-                $"Cancelling the replaced Stripe subscription '{replacedSubscriptionId}' failed: {failure.Message}"),
-        };
-    }
 
     private async ValueTask<WebhookProcessOutcome> ExecuteEventTransactionAsync(
         VerifiedStripeEvent stripeEvent,
@@ -138,7 +116,7 @@ public sealed partial class BillingStore
         var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
         return committed switch
         {
-            TransactionResponse response => await AppliedAsync(response, stripeEvent, write?.Previous, cancellationToken),
+            TransactionResponse response => await AppliedAsync(response, stripeEvent, write, cancellationToken),
             UniqueConstraintFailure => new WebhookAlreadyProcessed(stripeEvent.Id, stripeEvent.Type),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound => new WebhookRetryLater(stripeEvent.Id, stripeEvent.Type, "The subscription changed while the event was processed."),
@@ -151,14 +129,14 @@ public sealed partial class BillingStore
     private async ValueTask<WebhookProcessOutcome> AppliedAsync(
         TransactionResponse response,
         VerifiedStripeEvent stripeEvent,
-        StoredDocument? previous,
+        SubscriptionWrite? write,
         CancellationToken cancellationToken)
     {
         var current = response.Results.FirstOrDefault(static item => item.Collection == SubscriptionsCol)?.Document;
-        var transition = previous is { } before && current is { } after
+        var transition = write is { Previous: var before } && current is { } after
             ? await BuildTransitionAsync(before, after, cancellationToken)
             : null;
-        return new WebhookApplied(stripeEvent.Id, stripeEvent.Type, transition);
+        return new WebhookApplied(stripeEvent.Id, stripeEvent.Type, transition, write?.Notice);
     }
 
     private async ValueTask<BillingTransition> BuildTransitionAsync(
@@ -270,154 +248,6 @@ public sealed partial class BillingStore
         return await FindSubscriptionDocAsync("stripe_customer_id", value, cancellationToken);
     }
 
-    private async ValueTask<TransitionPlan> PlanTransitionAsync(
-        StoredDocument doc,
-        VerifiedStripeEvent stripeEvent,
-        CancellationToken cancellationToken)
-    {
-        var lastCreated = OptionalLong(doc.Data, LastEventCreatedField);
-        if (stripeEvent.Created is { } created && lastCreated is { } last && !FollowsLastEvent(doc, stripeEvent, created.ToUnixTimeSeconds(), last))
-        {
-            return new NoTransition("Event is older than, a duplicate of, or superseded by the last applied Stripe event.");
-        }
-
-        var currentStatus = RequiredString(doc.Data, "status");
-        var currentSubscriptionId = OptionalString(doc.Data, "stripe_subscription_id");
-        var isCheckout = stripeEvent.Type is CheckoutCompletedEvent or CheckoutAsyncPaymentSucceededEvent;
-        if (isCheckout && string.Equals(stripeEvent.PaymentStatus, NoPaymentRequiredStatus, StringComparison.Ordinal))
-        {
-            return stripeEvent.CustomerId is { } linkedCustomer
-                ? Write(doc, stripeEvent, writer => writer.WriteString("stripe_customer_id", linkedCustomer))
-                : new NoTransition("Checkout completed without payment; awaiting the subscription event.");
-        }
-
-        if (isCheckout && !string.Equals(stripeEvent.PaymentStatus, PaidPaymentStatus, StringComparison.Ordinal))
-        {
-            return new NoTransition("Checkout is not paid.");
-        }
-
-        if (stripeEvent.Type is InvoicePaidEvent or InvoicePaymentSucceededEvent)
-        {
-            return currentStatus == PastDueStatus && currentSubscriptionId is not null && !IsForeignSubscription(currentSubscriptionId, stripeEvent)
-                ? Write(doc, stripeEvent, writer => writer.WriteString("status", ActiveStatus))
-                : new NoTransition("Invoice payment does not change the subscription.");
-        }
-
-        var status = isCheckout ? ActiveStatus : MapStripeStatus(stripeEvent.Status);
-        var paymentFailed = stripeEvent.Type == PaymentFailedEvent;
-        var downgrade = stripeEvent.Type == SubscriptionDeletedEvent || (!paymentFailed && status == CanceledStatus);
-        if ((downgrade || paymentFailed) && IsForeignSubscription(currentSubscriptionId, stripeEvent))
-        {
-            return new NoTransition("Event targets a replaced Stripe subscription.");
-        }
-
-        if (paymentFailed && currentSubscriptionId is null)
-        {
-            return new NoTransition("Payment failure targets no Stripe subscription held by this account.");
-        }
-
-        if (paymentFailed)
-        {
-            return Write(doc, stripeEvent, writer => writer.WriteString("status", PastDueStatus));
-        }
-
-        if (downgrade)
-        {
-            return await DowngradeToFreeAsync(doc, stripeEvent, cancellationToken);
-        }
-
-        if (!GrantsPaidPlan(status))
-        {
-            return RecordUnpaidStatus(doc, stripeEvent, status, currentStatus, currentSubscriptionId);
-        }
-
-        var plan = await ResolveEventPlanAsync(stripeEvent, cancellationToken);
-        return plan switch
-        {
-            PlanInfo resolved => Activate(doc, stripeEvent, status, resolved.Id) with
-            {
-                Replaces = HoldsLiveSubscription(currentStatus, currentSubscriptionId) && IsForeignSubscription(currentSubscriptionId, stripeEvent)
-                    ? currentSubscriptionId
-                    : null,
-            },
-            BillingNotFound => new RetryTransition("The paid Stripe price or plan is not recognized."),
-            BillingStorageError s => s,
-        };
-    }
-
-    private static TransitionPlan RecordUnpaidStatus(
-        StoredDocument doc,
-        VerifiedStripeEvent stripeEvent,
-        string status,
-        string currentStatus,
-        string? currentSubscriptionId)
-    {
-        if (GrantsPaidPlan(currentStatus) && IsForeignSubscription(currentSubscriptionId, stripeEvent))
-        {
-            return new NoTransition("Event targets a replaced Stripe subscription.");
-        }
-
-        if (status == IncompleteStatus)
-        {
-            return stripeEvent.CustomerId is { } customerId
-                ? Write(doc, stripeEvent, writer => writer.WriteString("stripe_customer_id", customerId))
-                : new NoTransition("Incomplete subscription carries no customer.");
-        }
-
-        return Activate(doc, stripeEvent, status, null);
-    }
-
-    private async ValueTask<TransitionPlan> DowngradeToFreeAsync(
-        StoredDocument doc,
-        VerifiedStripeEvent stripeEvent,
-        CancellationToken cancellationToken)
-    {
-        var free = await GetPlanBySlugAsync(FreePlanSlug, cancellationToken);
-        return free switch
-        {
-            PlanInfo plan => Write(doc, stripeEvent, writer =>
-            {
-                writer.WriteString("plan_id", plan.Id);
-                writer.WriteString("status", ActiveStatus);
-                writer.WriteNull("stripe_subscription_id");
-                writer.WriteNull("current_period_end");
-                writer.WriteBoolean("cancel_at_period_end", false);
-                if (stripeEvent.CustomerId is { } customerId)
-                {
-                    writer.WriteString("stripe_customer_id", customerId);
-                }
-            }),
-            BillingNotFound => new BillingStorageError("Default free plan is missing."),
-            BillingStorageError s => s,
-        };
-    }
-
-    private static SubscriptionWrite Activate(StoredDocument doc, VerifiedStripeEvent stripeEvent, string status, string? planId) =>
-        Write(doc, stripeEvent, writer =>
-        {
-            writer.WriteString("status", status);
-            if (planId is { } resolvedPlanId)
-            {
-                writer.WriteString("plan_id", resolvedPlanId);
-            }
-            if (stripeEvent.CustomerId is { } customerId)
-            {
-                writer.WriteString("stripe_customer_id", customerId);
-            }
-            if (stripeEvent.SubscriptionId is { } subscriptionId)
-            {
-                writer.WriteString("stripe_subscription_id", subscriptionId);
-            }
-            if (stripeEvent.CurrentPeriodEnd is { } periodEnd)
-            {
-                writer.WriteString("current_period_end", periodEnd);
-            }
-            if (stripeEvent.CancelAtPeriodEnd is { } cancelAtPeriodEnd)
-            {
-                writer.WriteBoolean("cancel_at_period_end", cancelAtPeriodEnd);
-            }
-        });
-
     private static bool FollowsLastEvent(StoredDocument doc, VerifiedStripeEvent stripeEvent, long created, long last)
     {
         if (created != last)
@@ -440,24 +270,6 @@ public sealed partial class BillingStore
     private static bool IsTerminalEvent(VerifiedStripeEvent stripeEvent) =>
         stripeEvent.Type == SubscriptionDeletedEvent
         || (stripeEvent.Type != PaymentFailedEvent && MapStripeStatus(stripeEvent.Status) == CanceledStatus);
-
-    private static SubscriptionWrite Write(StoredDocument doc, VerifiedStripeEvent stripeEvent, Action<Utf8JsonWriter> writeFields)
-    {
-        var lastCreated = OptionalLong(doc.Data, LastEventCreatedField);
-        return new SubscriptionWrite(
-            doc.Id,
-            BuildObject(writer =>
-            {
-                writeFields(writer);
-                writer.WriteString(LastEventIdField, stripeEvent.Id);
-                writer.WriteString(LastEventTypeField, stripeEvent.Type);
-                if (stripeEvent.Created is { } created)
-                {
-                    writer.WriteNumber(LastEventCreatedField, Math.Max(created.ToUnixTimeSeconds(), lastCreated ?? 0));
-                }
-            }),
-            doc);
-    }
 
     private static bool HoldsLiveSubscription(string status, string? subscriptionId) =>
         subscriptionId is { Length: > 0 } && status is ActiveStatus or TrialingStatus or PastDueStatus;

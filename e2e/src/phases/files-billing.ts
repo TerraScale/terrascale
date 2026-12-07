@@ -13,30 +13,33 @@ const registerFresh = async (http: HttpClient, prefix: string): Promise<{ readon
   return { id: str(user.id, `${prefix}.user.id`), token: str(body["token"], `${prefix}.token`), email };
 };
 
-const stripeEvent = (type: string, object: JsonObject): string =>
+const stripeEvent = (type: string, object: JsonObject, createdOffset = 0): string =>
   JSON.stringify({
     id: `evt_${randomUUID().replaceAll("-", "")}`,
     object: "event",
     api_version: "2025-03-31.basil",
-    created: Math.floor(Date.now() / 1000),
+    created: Math.floor(Date.now() / 1000) + createdOffset,
     livemode: false,
     pending_webhooks: 1,
     type,
     data: { object },
   });
 
-const subscriptionCreated = (userId: string, customer: string, subscription: string): string => {
+const subscriptionEvent = (type: string, userId: string, customer: string, subscription: string, status: string, createdOffset = 0): string => {
   const now = Math.floor(Date.now() / 1000);
-  return stripeEvent("customer.subscription.created", {
+  return stripeEvent(type, {
     id: subscription,
     object: "subscription",
     customer,
-    status: "active",
+    status,
     cancel_at_period_end: false,
     metadata: { userId, planSlug: "pro" },
     items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400 }] },
-  });
+  }, createdOffset);
 };
+
+const subscriptionCreated = (userId: string, customer: string, subscription: string): string =>
+  subscriptionEvent("customer.subscription.created", userId, customer, subscription, "active");
 
 const paymentFailed = (userId: string, customer: string, subscription: string): string =>
   stripeEvent("invoice.payment_failed", {
@@ -201,5 +204,11 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const shell = await http.get("/app/account", { headers: { cookie: `ts_session=${owner.token}` } });
     expectStatus(shell, 200, "GET /app/account");
     ok(shell.text.includes('id="ts-plan-badge"') && shell.text.includes('id="ts-past-due"'), "shell renders plan badge and past_due alert");
+    const duplicate = `sub_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+    await postStripe(http, subscriptionEvent("customer.subscription.created", owner.id, customer, duplicate, "active", 1), "duplicate subscription.created webhook");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", owner.id, customer, subscription, "active", 2), "replaced subscription.updated webhook");
+    await postStripe(http, subscriptionEvent("customer.subscription.deleted", owner.id, customer, subscription, "canceled", 3), "replaced subscription.deleted webhook");
+    const kept = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary after replaced subscription ended");
+    equal([kept["planSlug"], kept["subscriptionStatus"]], ["pro", "active"], "events for a replaced subscription never reactivate or downgrade the account");
   });
 }

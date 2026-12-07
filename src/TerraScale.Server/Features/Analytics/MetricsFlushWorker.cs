@@ -21,6 +21,8 @@ public sealed partial class MetricsFlushWorker(
     private readonly SemaphoreSlim _flushGate = new(1, 1);
     private readonly bool _billingQueue = store.EnableBillingQueue(billing is not null);
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
+    private string? _legacyCursor = string.Empty;
+    private bool _legacySweepFailed;
     private long _flushes;
     private long _billedRequests;
     private long _billingFailures;
@@ -55,6 +57,7 @@ public sealed partial class MetricsFlushWorker(
     private async ValueTask AfterFlushAsync(AnalyticsFlushed flushed, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _flushes);
+        await FoldLegacyUsageAsync(cancellationToken);
         await MeterBillingAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
         if (flushed.ProjectRequests.Count > 0)
@@ -143,8 +146,8 @@ public sealed partial class MetricsFlushWorker(
             var settled = applied switch
             {
                 MonthlyRequestsRecorded => await CompleteAsync(delta, cancellationToken),
-                RequestsProjectGone => await DropAsync(delta, null, cancellationToken),
-                RequestsRejected rejected => await DropAsync(delta, rejected.Reason, cancellationToken),
+                RequestsProjectGone => await DropAsync(delta, cancellationToken),
+                RequestsRejected rejected => await DeadLetterAsync(delta, rejected.Reason, cancellationToken),
                 BillingStorageError error => await DeferAsync(delta, error.Message, cancellationToken),
             };
             if (settled is AnalyticsStorageFailure settleFailure)
@@ -160,19 +163,46 @@ public sealed partial class MetricsFlushWorker(
         return await store.CompleteBillingAsync(delta, cancellationToken);
     }
 
-    private async ValueTask<AnalyticsFlushOutcome> DropAsync(PendingBillingDelta delta, string? rejection, CancellationToken cancellationToken)
+    private async ValueTask<AnalyticsFlushOutcome> DropAsync(PendingBillingDelta delta, CancellationToken cancellationToken)
     {
-        if (rejection is { } reason)
+        LogBillingProjectGone(logger, delta.ProjectId, delta.Period, delta.Requests);
+        return await store.DropBillingAsync(delta, cancellationToken);
+    }
+
+    private async ValueTask<AnalyticsFlushOutcome> DeadLetterAsync(PendingBillingDelta delta, string reason, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _billingFailures);
+        LogBillingRejected(logger, delta.ProjectId, delta.Period, delta.Requests, reason);
+        return await store.CompleteBillingAsync(delta, cancellationToken);
+    }
+
+    private async ValueTask FoldLegacyUsageAsync(CancellationToken cancellationToken)
+    {
+        if (billing is null || _legacyCursor is not { } cursor)
         {
-            Interlocked.Increment(ref _billingFailures);
-            LogBillingRejected(logger, delta.ProjectId, delta.Period, delta.Requests, reason);
-        }
-        else
-        {
-            LogBillingProjectGone(logger, delta.ProjectId, delta.Period, delta.Requests);
+            return;
         }
 
-        return await store.DropBillingAsync(delta, cancellationToken);
+        var folded = await billing.FoldLegacyUsagePageAsync(cursor, cancellationToken);
+        var (next, failure) = folded switch
+        {
+            LegacyUsageFolded page => (page.NextCursor, page.Failure),
+            BillingStorageError error => (cursor, error.Message),
+        };
+        if (failure is { } reason)
+        {
+            _legacySweepFailed = true;
+            LogLegacyFoldFailed(logger, reason);
+        }
+
+        if (next is not null)
+        {
+            _legacyCursor = next;
+            return;
+        }
+
+        _legacyCursor = _legacySweepFailed ? string.Empty : null;
+        _legacySweepFailed = false;
     }
 
     private async ValueTask<AnalyticsFlushOutcome> DeferAsync(PendingBillingDelta delta, string failure, CancellationToken cancellationToken)
@@ -243,9 +273,12 @@ public sealed partial class MetricsFlushWorker(
     [LoggerMessage(EventId = 7608, Level = LogLevel.Information, Message = "Metrics flush worker stopping")]
     private static partial void LogStopping(ILogger logger);
 
+    [LoggerMessage(EventId = 7619, Level = LogLevel.Warning, Message = "Legacy usage fold did not finish and will be retried: {Reason}")]
+    private static partial void LogLegacyFoldFailed(ILogger logger, string reason);
+
     [LoggerMessage(EventId = 7615, Level = LogLevel.Information, Message = "Billing request metering dropped {Requests} requests for deleted project {ProjectId} in {Period}")]
     private static partial void LogBillingProjectGone(ILogger logger, string projectId, string period, long requests);
 
-    [LoggerMessage(EventId = 7616, Level = LogLevel.Error, Message = "Billing request metering dead-lettered {Requests} requests for project {ProjectId} in {Period}: {Reason}")]
+    [LoggerMessage(EventId = 7616, Level = LogLevel.Error, Message = "Billing request metering dead-lettered a batch of {Requests} requests for project {ProjectId} in {Period}: {Reason}")]
     private static partial void LogBillingRejected(ILogger logger, string projectId, string period, long requests, string reason);
 }

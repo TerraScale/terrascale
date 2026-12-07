@@ -14,7 +14,13 @@ public readonly record struct BillingNotFound(string Message);
 
 public readonly record struct BillingStorageError(string Message);
 
-public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition);
+public readonly record struct DuplicateSubscriptionRecorded(string UserId, string CurrentSubscriptionId, string ReplacedSubscriptionId);
+
+public readonly record struct PaidSubscriptionAdopted(string UserId, string? EndedSubscriptionId, string CurrentSubscriptionId);
+
+public readonly union SubscriptionNotice(DuplicateSubscriptionRecorded, PaidSubscriptionAdopted);
+
+public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition, SubscriptionNotice? Notice);
 
 public readonly record struct WebhookAlreadyProcessed(string EventId, string EventType);
 

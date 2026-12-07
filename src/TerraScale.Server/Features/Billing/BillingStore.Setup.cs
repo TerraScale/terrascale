@@ -58,10 +58,12 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition(LastEventCreatedField, FieldType.Whole),
                 new FieldDefinition(LastEventIdField, FieldType.Text),
                 new FieldDefinition(LastEventTypeField, FieldType.Text),
+                new FieldDefinition(ReplacedSubscriptionsField, FieldType.Json),
             ]), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventCreatedField, FieldType.Whole), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventIdField, FieldType.Text), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventTypeField, FieldType.Text), cancellationToken);
+        await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(ReplacedSubscriptionsField, FieldType.Json), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             BillingEventsCol,
@@ -83,13 +85,12 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("period", FieldType.Text, Required: true),
                 new FieldDefinition("node_id", FieldType.Text, Required: true),
                 new FieldDefinition("requests_count", FieldType.Whole, Required: true, Min: 0),
-                new FieldDefinition(AppliedBatchField, FieldType.Whole, Min: 0),
+                new FieldDefinition(AppliedBatchField, FieldType.Text),
             ],
             [
                 new IndexDefinition("usage_requests_project_period", ["project_id", "period"]),
             ]), cancellationToken);
-        await EnsureFieldAsync(UsageRequestsCol, new FieldDefinition(AppliedBatchField, FieldType.Whole, Min: 0), cancellationToken);
-        await FoldLegacyUsageAsync(cancellationToken);
+        await EnsureFieldAsync(UsageRequestsCol, new FieldDefinition(AppliedBatchField, FieldType.Text), cancellationToken);
 
         var seeds = DefaultPlans();
         for (var i = 0; i < seeds.Length; i++)

@@ -4,6 +4,7 @@ public sealed class SingleFlightCache<T>(TimeProvider timeProvider, TimeSpan ttl
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly Queue<(string Key, Entry Entry)> _order = new();
 
     private sealed class Entry(Task<T> task)
     {
@@ -21,13 +22,10 @@ public sealed class SingleFlightCache<T>(TimeProvider timeProvider, TimeSpan ttl
         {
             if (!_entries.TryGetValue(key, out var found) || found.ExpiresAt <= now)
             {
-                if (found is null)
-                {
-                    MakeRoom(now);
-                }
-
                 found = new Entry(RunAsync(compute));
                 _entries[key] = found;
+                _order.Enqueue((key, found));
+                Trim(now);
                 owner = true;
             }
 
@@ -72,39 +70,21 @@ public sealed class SingleFlightCache<T>(TimeProvider timeProvider, TimeSpan ttl
         }
     }
 
-    private void MakeRoom(DateTimeOffset now)
+    private void Trim(DateTimeOffset now)
     {
-        if (_entries.Count < capacity)
+        while (_order.TryPeek(out var head))
         {
-            return;
-        }
+            var current = _entries.TryGetValue(head.Key, out var stored) && ReferenceEquals(stored, head.Entry);
+            if (current && head.Entry.ExpiresAt > now && _entries.Count <= capacity && _order.Count <= capacity * 2)
+            {
+                return;
+            }
 
-        string? oldestKey = null;
-        var oldest = DateTimeOffset.MaxValue;
-        List<string>? expired = null;
-        foreach (var (key, entry) in _entries)
-        {
-            if (entry.ExpiresAt <= now)
+            _order.Dequeue();
+            if (current)
             {
-                (expired ??= []).Add(key);
+                _entries.Remove(head.Key);
             }
-            else if (entry.ExpiresAt < oldest)
-            {
-                oldest = entry.ExpiresAt;
-                oldestKey = key;
-            }
-        }
-
-        if (expired is not null)
-        {
-            foreach (var key in expired)
-            {
-                _entries.Remove(key);
-            }
-        }
-        else if (oldestKey is not null)
-        {
-            _entries.Remove(oldestKey);
         }
     }
 }

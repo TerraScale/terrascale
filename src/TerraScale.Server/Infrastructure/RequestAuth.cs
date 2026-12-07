@@ -43,6 +43,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     {
         ArgumentNullException.ThrowIfNull(context);
         context.Items.Remove(CallerItem);
+        context.Items.Remove(AccessItem);
     }
 
     public async ValueTask<ProjectAccessOutcome> AuthorizeProjectAsync(
@@ -50,14 +51,26 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         string projectId,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(context);
+        var access = await DecideProjectAccessAsync(context, projectId, cancellationToken);
+        return access switch
+        {
+            AuthorizedProjectAccess granted => Stamp(context, granted),
+            AccessDenied denied => denied,
+        };
+    }
+
+    private async ValueTask<ProjectAccessOutcome> EvaluateProjectAccessAsync(
+        HttpContext context,
+        string projectId,
+        CancellationToken cancellationToken)
+    {
         var caller = await ResolveCallerAsync(context, cancellationToken);
         if (string.IsNullOrEmpty(projectId))
         {
             return await AuthorizeInferredProjectAsync(context, caller, cancellationToken);
         }
 
-        ProjectAccessOutcome access = caller switch
+        return caller switch
         {
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
             AuthenticatedApiKey key when key.ProjectId != projectId =>
@@ -69,19 +82,13 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
             AuthenticatedApiKey => await LookupProjectForKeyAsync(projectId, cancellationToken),
             AuthenticatedUser user => await LookupProjectForUserAsync(projectId, user.UserId, ProjectRoles.RequiredFor(context.Request), cancellationToken),
         };
-        return access switch
-        {
-            AuthorizedProjectAccess granted => Stamp(context, granted),
-            AccessDenied denied => denied,
-        };
     }
 
     private async ValueTask<ProjectAccessOutcome> AuthorizeInferredProjectAsync(
         HttpContext context,
         CallerIdentity caller,
-        CancellationToken cancellationToken)
-    {
-        ProjectAccessOutcome access = caller switch
+        CancellationToken cancellationToken) =>
+        caller switch
         {
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
             AuthenticatedUser => new AccessDenied(
@@ -95,12 +102,6 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
                     new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
             AuthenticatedApiKey key => await LookupProjectForKeyAsync(key.ProjectId, cancellationToken),
         };
-        return access switch
-        {
-            AuthorizedProjectAccess granted => Stamp(context, granted),
-            AccessDenied denied => denied,
-        };
-    }
 
     public static ApiKeyScopes? MissingScope(HttpContext context, AuthenticatedApiKey key)
     {

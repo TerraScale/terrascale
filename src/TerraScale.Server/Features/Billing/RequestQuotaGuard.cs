@@ -1,4 +1,3 @@
-using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -6,7 +5,6 @@ namespace TerraScale.Server.Features.Billing;
 public sealed partial class RequestQuotaGuard(
     BillingStore store,
     RequestAuth auth,
-    ProjectTeamStore team,
     ILogger<RequestQuotaGuard> logger) : IMiddleware
 {
     private const string ProjectsPrefix = "/projects/";
@@ -60,48 +58,11 @@ public sealed partial class RequestQuotaGuard(
 
     private async ValueTask<MeteredProject?> AuthorizedProjectAsync(HttpContext context, string? pathProjectId)
     {
-        var caller = await auth.ResolveCallerAsync(context, context.RequestAborted);
-        return caller switch
+        var access = await auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
+        return access switch
         {
-            UnauthorizedCaller => null,
-            AuthenticatedApiKey key when pathProjectId is null || string.Equals(key.ProjectId, pathProjectId, StringComparison.Ordinal) =>
-                await OwnedProjectAsync(key.ProjectId, context.RequestAborted),
-            AuthenticatedApiKey => null,
-            AuthenticatedUser user when pathProjectId is { } projectId => await MemberProjectAsync(projectId, user.UserId, context.RequestAborted),
-            AuthenticatedUser => null,
-        };
-    }
-
-    private async ValueTask<MeteredProject?> OwnedProjectAsync(string projectId, CancellationToken cancellationToken)
-    {
-        var owner = await store.ResolveProjectOwnerAsync(projectId, cancellationToken);
-        return owner switch
-        {
-            ProjectOwner found => new MeteredProject(projectId, found.OwnerId),
-            BillingNotFound => null,
-            BillingStorageError failure => LogOwnerFailure(projectId, failure),
-        };
-    }
-
-    private async ValueTask<MeteredProject?> MemberProjectAsync(string projectId, string userId, CancellationToken cancellationToken)
-    {
-        if (await OwnedProjectAsync(projectId, cancellationToken) is not { } project)
-        {
-            return null;
-        }
-
-        if (string.Equals(project.OwnerId, userId, StringComparison.Ordinal))
-        {
-            return project;
-        }
-
-        var membership = await team.GetMembershipAsync(projectId, userId, cancellationToken);
-        return membership switch
-        {
-            ProjectMembership { Role: not ProjectRole.None } => project,
-            ProjectMembership => null,
-            ProjectNonMember => null,
-            SystemStorageError failure => LogOwnerFailure(projectId, new BillingStorageError(failure.Message)),
+            AuthorizedProjectAccess granted => new MeteredProject(granted.Project.Id, granted.Project.OwnerId),
+            AccessDenied => null,
         };
     }
 
@@ -193,18 +154,12 @@ public sealed partial class RequestQuotaGuard(
     private static bool HasCredentials(HttpRequest request) =>
         request.Headers.Authorization.Count > 0 || request.Cookies.ContainsKey(RequestAuth.SessionCookieName);
 
-    private MeteredProject? LogOwnerFailure(string projectId, BillingStorageError failure)
-    {
-        LogQuotaLookupFailed(logger, projectId, failure.Message);
-        return null;
-    }
-
     private IResult? LogQuotaFailure(string projectId, BillingStorageError failure)
     {
         LogQuotaLookupFailed(logger, projectId, failure.Message);
         return null;
     }
 
-    [LoggerMessage(EventId = 7601, Level = LogLevel.Warning, Message = "Monthly request quota check for project {ProjectId} failed open: {Reason}")]
+    [LoggerMessage(EventId = 7609, Level = LogLevel.Warning, Message = "Monthly request quota check for project {ProjectId} failed open: {Reason}")]
     private static partial void LogQuotaLookupFailed(ILogger logger, string projectId, string reason);
 }
