@@ -2,13 +2,15 @@
 <section class="docs-home-hero">
     <div class="docs-home-hero-copy">
         <span class="docs-home-brand-name">TerraScale</span>
-        <h1 class="docs-home-hero-title">Documents and SQL in one database</h1>
-        <p class="docs-home-hero-lead">Schemaless speed, real foreign keys, FTS5 search, ACID transactions and realtime streams, with auth, files, webhooks and billing in one binary on terrascale.tech.</p>
+        <h1 class="docs-home-hero-title">Documents with real foreign keys</h1>
+        <p class="docs-home-hero-lead">Schemaless speed, real foreign keys, FTS5 search, atomic transactions and live queries on SQLite, with auth, files, webhooks and billing in one binary on terrascale.tech.</p>
         <div class="docs-hero-actions">
             <DocsLink Href="/docs/quickstart" Class="btn btn-primary">Quickstart</DocsLink>
             <DocsLink Href="/docs/querying" Class="btn btn-secondary">Query API</DocsLink>
             <DocsLink Href="/docs/sdk-dotnet" Class="btn btn-secondary">.NET SDK</DocsLink>
             <DocsLink Href="/docs/sdk-typescript" Class="btn btn-secondary">TypeScript SDK</DocsLink>
+            <DocsLink Href="/docs/sdk-go" Class="btn btn-secondary">Go SDK</DocsLink>
+            <DocsLink Href="/docs/sdk-rust" Class="btn btn-secondary">Rust SDK</DocsLink>
         </div>
     </div>
     <div class="docs-home-hero-visual" aria-hidden="true">
@@ -34,11 +36,11 @@
 
     private static readonly FeatureCard[] Cards =
     [
-        new("▦", "Hybrid Document + SQL Engine", "Every collection picks Schemaless, Schema or Hybrid mode. Typed snake_case fields become real SQLite columns with min, max, length and allowed-value constraints; everything else stays flexible JSON.", "/docs/data-model", "Data model"),
+        new("▦", "Hybrid Documents on SQLite", "Every collection picks Schemaless, Schema or Hybrid mode. Typed snake_case fields become real SQLite columns with min, max, length and allowed-value constraints; everything else stays flexible JSON.", "/docs/data-model", "Data model"),
         new("⇄", "Real Foreign Keys & Relations", "Ref fields compile to SQLite FOREIGN KEY constraints with Restrict, Cascade or SetNull. Add relations at any time and include belongsTo and hasMany in one query.", "/docs/querying#relations", "Relations"),
-        new("⌕", "FTS5 Search & ACID Transactions", "BM25-ranked full-text search on every collection, plus multi-collection transactions that commit atomically or roll back entirely.", "/docs/querying#full-text-search", "Search & transactions"),
-        new("◔", "Realtime & Webhooks", "Stream inserts, updates and deletes over Server-Sent Events with resumable cursors, or receive HMAC-signed webhooks for documents, files, backups and billing.", "/docs/realtime", "Realtime"),
-        new("◈", "Multi-Region & Tiered Storage", "Millions of SQLite databases per node, active-active replication with read-your-writes bookmarks, Zstd-compressed S3 cold tiering, and snapshot backup & restore.", "/docs/architecture", "Architecture"),
+        new("⌕", "FTS5 Search & Transactions", "BM25-ranked full-text search on every collection, plus multi-collection transactions that commit atomically on the node that receives them or roll back entirely.", "/docs/querying#full-text-search", "Search & transactions"),
+        new("◔", "Live Queries & Webhooks", "Keep query results live over Server-Sent Events with minimal diffs and optimistic writes, stream raw changes with resumable cursors, or receive HMAC-signed webhooks.", "/docs/realtime", "Realtime"),
+        new("◈", "Multi-Region & Tiered Storage", "One SQLite file per database, active-active last-writer-wins replication with read-your-writes bookmarks, Zstd-compressed S3 cold tiering, and snapshot backup & restore.", "/docs/architecture", "Architecture"),
         new("⚿", "Auth, Files, Billing & Analytics", "Sessions, project API keys, OAuth/OIDC with consent, SHA-256 verified file buckets, per-project analytics and Stripe plans from $0 to $99/mo.", "/docs/auth-and-billing", "Platform"),
     ];
 }

@@ -1,5 +1,5 @@
 @inject DashboardAssets StaticAssets
-<DocumentShell Title="TerraScale — Hybrid document & SQL platform" BodyClass="landing-page">
+<DocumentShell Title="TerraScale — Document database on SQLite" BodyClass="landing-page">
     <header class="site-header">
         <div class="container site-nav">
             <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
@@ -51,7 +51,7 @@
                         <LandingHealthPill Health="@Model.Health" />
                     </LiveRegion>
                     <h1 class="hero-title">Schema when you want it. Freedom when you don't.</h1>
-                    <p class="hero-lead">TerraScale is a multi-region document and SQL platform: schema-full collections with typed fields and relations, schemaless documents, files, auth, realtime and analytics behind one API and two first-party SDKs.</p>
+                    <p class="hero-lead">TerraScale is a multi-region document database on SQLite: schema-full collections with typed fields and relations, schemaless documents, live queries, files, auth and analytics behind one API and four first-party SDKs.</p>
                     <div class="hero-ctas">
                         <a class="btn btn-primary" href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">@(Model.SignedIn ? "Open console" : "Create a free account")</a>
                         <a class="btn btn-secondary" href="@DashboardUrls.Docs">Read the docs</a>
@@ -93,7 +93,7 @@
                 <div class="section-head">
                     <span class="section-kicker">SDKs</span>
                     <h2 class="section-title">Typed clients with exhaustive results</h2>
-                    <p class="section-lead">The .NET SDK returns <code>readonly union</code> outcomes you consume with exhaustive <code>switch</code> expressions. The TypeScript SDK returns a discriminated <code>Result</code> union. Neither throws for expected failures.</p>
+                    <p class="section-lead">SDKs for .NET, TypeScript, Go and Rust. The .NET SDK returns <code>readonly union</code> outcomes you consume with exhaustive <code>switch</code> expressions, and the TypeScript SDK returns a discriminated <code>Result</code> union, so neither throws for expected failures. The samples below create the <code>main</code> database, so they need an API key with the <code>admin</code> scope.</p>
                 </div>
                 <div class="tabs" role="tablist">
                     <button type="button" class="tab active" role="tab" data-class:active="$_sdkLang === 'dotnet'" data-on:click="$_sdkLang = 'dotnet'">.NET</button>
@@ -150,7 +150,7 @@
                 <a href="@DashboardUrls.Terms">Terms</a>
                 <a href="@DashboardUrls.Privacy">Privacy</a>
                 <a href="@DashboardUrls.Security">Security</a>
-                <a href="@DashboardUrls.Status" rel="noopener">Status</a>
+                <a href="@DashboardUrls.RegionHealth" rel="noopener">Region health</a>
                 <a href="@DashboardUrls.Support">Support</a>
                 <a href="@DashboardUrls.Login">Sign in</a>
             </nav>

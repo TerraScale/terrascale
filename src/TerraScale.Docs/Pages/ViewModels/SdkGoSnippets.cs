@@ -7,7 +7,7 @@ internal static partial class SdkGoSnippets
     public static readonly DocsCodeTab[] InstallGroup =
     [
         new("go get", "Shell", """
-            go get github.com/TerraScale/terrascale/sdk/go@latest
+            go get github.com/TerraScale/terrascale/sdk/go@main
             """),
         new("Checkout", "Shell", """
             go mod edit -replace github.com/TerraScale/terrascale/sdk/go=../terrascale/sdk/go

@@ -7,7 +7,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Docs.Pages.Endpoints;
 
-public sealed class DocsNavigateEndpoint : EndpointWithoutRequest<DatastarResponse>
+public sealed class DocsNavigateEndpoint(DocsIndex index) : EndpointWithoutRequest<DatastarResponse>
 {
     public override void Configure()
     {
@@ -17,19 +17,19 @@ public sealed class DocsNavigateEndpoint : EndpointWithoutRequest<DatastarRespon
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers.CacheControl = "no-cache";
         var target = DocsNav.ParseTarget(DashboardUrls.Query(HttpContext, DocsNav.NavigateQuery));
         var outcome = DocsCatalog.Find(target.Slug);
-        return ValueTask.FromResult(outcome switch
+        return outcome switch
         {
-            DocsPageFound found => StreamFound(found.Page, target.Hash),
+            DocsPageFound found => StreamFound(found.Page, await index.HeadingsAsync(found.Page), target.Hash),
             DocsPageMissing missing => StreamMissing(missing.Slug),
-        });
+        };
     }
 
-    private static DatastarResponse StreamFound(DocsPageEntry page, string hash)
+    private static DatastarResponse StreamFound(DocsPageEntry page, IReadOnlyList<DocsHeading> headings, string hash)
     {
         var (previous, next) = DocsCatalog.Adjacent(page.Slug);
         var signals = new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -43,7 +43,7 @@ public sealed class DocsNavigateEndpoint : EndpointWithoutRequest<DatastarRespon
             (nameof(DocsArticle.Page), page),
             (nameof(DocsArticle.Previous), previous),
             (nameof(DocsArticle.Next), next));
-        var tocParams = DashboardResponses.Parameters((nameof(DocsToc.Headings), page.Headings));
+        var tocParams = DashboardResponses.Parameters((nameof(DocsToc.Headings), headings));
         var title = DashboardJson.JsString(page.DocumentTitle);
         var scroll = hash.Length > 0
             ? $"const target = document.getElementById({DashboardJson.JsString(hash)}); if (target) {{ target.scrollIntoView(); }} else {{ window.scrollTo({{ top: 0, behavior: 'instant' }}); }}"

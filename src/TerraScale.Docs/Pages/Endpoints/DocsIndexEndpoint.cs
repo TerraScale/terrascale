@@ -6,7 +6,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Docs.Pages.Endpoints;
 
-public sealed class DocsIndexEndpoint(DashboardSession session, DashboardOptions options)
+public sealed class DocsIndexEndpoint(DashboardSession session, DashboardOptions options, DocsIndex index)
     : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -32,6 +32,7 @@ public sealed class DocsIndexEndpoint(DashboardSession session, DashboardOptions
             (nameof(DocsShell.Options), options),
             (nameof(DocsShell.SignedIn), signedIn),
             (nameof(DocsShell.Page), page),
+            (nameof(DocsShell.Headings), await index.HeadingsAsync(page)),
             (nameof(DocsShell.Previous), previous),
             (nameof(DocsShell.Next), next)));
     }

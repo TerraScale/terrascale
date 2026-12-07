@@ -20,8 +20,8 @@ public sealed class LandingViewModel(
         new("⇄", "Relations", "Ref fields with cascade, restrict or set-null deletes, plus relation includes in a single query."),
         new("{ }", "Schemaless documents", "Store any JSON when you are still discovering the shape, then promote fields to a hybrid schema."),
         new("⧉", "Files", "Buckets and objects with SHA-256 integrity, served from the same project and quota."),
-        new("⚿", "Auth & OAuth", "Email, Google and GitHub sign-in, project API keys and an OpenID Connect provider for your apps."),
-        new("◔", "Realtime & analytics", "Change streams over SSE, webhooks and per-project request analytics out of the box."),
+        new("⚿", "Auth & OAuth", "Email, Google and GitHub sign-in, scoped project API keys, and Sign in with TerraScale for third-party apps."),
+        new("◔", "Live queries & analytics", "Live queries with optimistic writes, change streams over SSE, webhooks and per-project request analytics."),
     ];
 
     public async ValueTask<LandingPageModel> LoadAsync(HttpContext context, CancellationToken cancellationToken)

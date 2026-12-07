@@ -247,8 +247,8 @@ internal static partial class SdkTypeScriptSnippets
 
     public const string S16 = """
         const batch = unwrap(await postsCol.bulkInsert([
-          { title: 'First post', authorId: author.id, published: true, views: 0 },
-          { title: 'Second post', authorId: author.id, published: false, views: 0 }
+          { title: 'First post', author_id: ada.id, published: true, views: 0 },
+          { title: 'Second post', author_id: ada.id, published: false, views: 0 }
         ]))
         console.log(batch.count, batch.items.map((p) => p.id))
 
@@ -703,13 +703,19 @@ internal static partial class SdkTypeScriptSnippets
     public static readonly DocsCodeTab[] Group01 =
     [
         new("npm", "Shell", """
-            npm install @terrascale/sdk
+            git clone https://github.com/TerraScale/terrascale.git
+            (cd terrascale/sdk/ts && npm ci && npm pack)
+            npm install ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
             """),
         new("pnpm", "Shell", """
-            pnpm add @terrascale/sdk
+            git clone https://github.com/TerraScale/terrascale.git
+            (cd terrascale/sdk/ts && npm ci && npm pack)
+            pnpm add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
             """),
         new("bun", "Shell", """
-            bun add @terrascale/sdk
+            git clone https://github.com/TerraScale/terrascale.git
+            (cd terrascale/sdk/ts && npm ci && npm pack)
+            bun add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
             """),
     ];
 }

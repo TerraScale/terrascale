@@ -28,6 +28,6 @@
     private string BaseUrl => Options.PublicUri.GetLeftPart(UriPartial.Authority);
 
     private string Subtitle => HasKey
-        ? "Copy-ready snippets with this project and the key you just created. The key is shown only now, so store it in a secret manager."
-        : $"Copy-ready .NET, TypeScript and curl snippets for this project. Replace {QuickConnectSnippets.KeyPlaceholder} with a key created above.";
+        ? "Copy-ready snippets with the key you just created: they create database main and collection posts if missing, insert a post and query it back. Creating them needs the admin scope. The key is shown only now, so store it in a secret manager."
+        : $"Copy-ready .NET, TypeScript, Go, Rust and curl snippets that create database main and collection posts if missing, insert a post and query it back. Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has the admin scope; read and write are enough once the collection exists.";
 }

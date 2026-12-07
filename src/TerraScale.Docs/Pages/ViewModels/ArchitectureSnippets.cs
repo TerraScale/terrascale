@@ -96,6 +96,7 @@ internal static class ArchitectureSnippets
         export TS_DATA_DIR=/var/lib/terrascale
         export TS_PORT=8080
         export TS_PUBLIC_URL=https://db.example.com
+        export TS_MASTER_KEY_FILE=/run/secrets/ts_master_key
         ./terrascale
         """;
 
@@ -115,7 +116,7 @@ internal static class ArchitectureSnippets
 
     public const string S10 = """
         dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r linux-x64 --self-contained false -o ./out
-        ./out/terrascale
+        TS_LOCAL_DEV=true ./out/terrascale
         """;
 
     public const string S11 = """
@@ -123,6 +124,7 @@ internal static class ArchitectureSnippets
         docker run -d --name terrascale \
           -p 8080:8080 \
           -e TS_PUBLIC_URL=http://localhost:8080 \
+          -e TS_LOCAL_DEV=true \
           -v terrascale-data:/data \
           terrascale
         """;

@@ -24,9 +24,9 @@
     <ul>
         <li><strong>Multi-region replication:</strong> writes replicate between regions with causal ordering based on hybrid logical clocks, so every region converges on the same state and replicas never apply an update before the changes it depends on.</li>
         <li><strong>Tenant isolation:</strong> each project database is a separate storage unit, and every request is authorized against the owning project before it reaches the engine.</li>
-        <li><strong>Hardened edge:</strong> Cloudflare provides DDoS protection and TLS termination, and the API applies rate limits to authentication and request traffic.</li>
+        <li><strong>Hardened edge:</strong> Cloudflare provides DDoS protection and TLS termination, the API rate-limits sign-in, registration, OAuth and billing requests, and every project is held to its plan's monthly request and storage quotas.</li>
         <li><strong>Observability without leaks:</strong> every response carries an <code>X-Request-ID</code> for support. Error reports are scrubbed of secrets, API keys, cookies and personal data before they are sent to our monitoring system.</li>
-        <li><strong>Availability:</strong> live health for every region is published at <a href="@DashboardUrls.Status" rel="noopener">atlas.terrascale.tech</a>.</li>
+        <li><strong>Availability:</strong> live health for every region is published as JSON at <a href="@DashboardUrls.RegionHealth" rel="noopener">atlas.terrascale.tech/regions</a>.</li>
     </ul>
 
     <h2 class="legal-heading" id="practices">Engineering practices</h2>

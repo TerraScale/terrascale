@@ -6,7 +6,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Docs.Pages.Endpoints;
 
-public sealed class DocsSearchEndpoint : EndpointWithoutRequest<DatastarResponse>
+public sealed class DocsSearchEndpoint(DocsIndex index) : EndpointWithoutRequest<DatastarResponse>
 {
     public override void Configure()
     {
@@ -16,7 +16,7 @@ public sealed class DocsSearchEndpoint : EndpointWithoutRequest<DatastarResponse
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    public override async ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
     {
         HttpContext.Response.Headers.CacheControl = "no-cache";
         var query = DashboardUrls.Query(HttpContext, DocsNav.SearchQuery).Trim();
@@ -25,10 +25,10 @@ public sealed class DocsSearchEndpoint : EndpointWithoutRequest<DatastarResponse
             query = query[..128];
         }
 
-        var hits = DocsCatalog.Search(query);
+        var hits = await index.SearchAsync(query);
         var parameters = DashboardResponses.Parameters(
             (nameof(DocsSearchResults.Query), query),
             (nameof(DocsSearchResults.Hits), hits));
-        return ValueTask.FromResult(DatastarResults.Patch<DocsSearchResults>(parameters, DocsNav.SearchResultsSelector));
+        return DatastarResults.Patch<DocsSearchResults>(parameters, DocsNav.SearchResultsSelector);
     }
 }

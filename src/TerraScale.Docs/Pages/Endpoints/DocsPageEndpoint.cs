@@ -8,7 +8,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Docs.Pages.Endpoints;
 
-public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions options)
+public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions options, DocsIndex index)
     : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -32,7 +32,7 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
         return DocsCatalog.Find(slug) switch
         {
             DocsPageFound found when !string.Equals(found.Page.Slug, slug, StringComparison.Ordinal) => Results.Redirect(found.Page.Href, permanent: true),
-            DocsPageFound found => RenderFound(found.Page, signedIn),
+            DocsPageFound found => RenderFound(found.Page, await index.HeadingsAsync(found.Page), signedIn),
             DocsPageMissing missing => RazorResults.Page<DocsShell>(
                 DashboardResponses.Parameters(
                     (nameof(DocsShell.Options), options),
@@ -42,13 +42,14 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
         };
     }
 
-    private RazorComponentResult<DocsShell> RenderFound(DocsPageEntry page, bool signedIn)
+    private RazorComponentResult<DocsShell> RenderFound(DocsPageEntry page, IReadOnlyList<DocsHeading> headings, bool signedIn)
     {
         var (previous, next) = DocsCatalog.Adjacent(page.Slug);
         return RazorResults.Page<DocsShell>(DashboardResponses.Parameters(
             (nameof(DocsShell.Options), options),
             (nameof(DocsShell.SignedIn), signedIn),
             (nameof(DocsShell.Page), page),
+            (nameof(DocsShell.Headings), headings),
             (nameof(DocsShell.Previous), previous),
             (nameof(DocsShell.Next), next)));
     }

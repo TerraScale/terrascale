@@ -64,68 +64,99 @@ internal static class RealtimeSnippets
         """;
 
     public const string S06 = """"
-        using TerraScale.Endpoints.Datastar;
+        using System.Net;
         using TerraScale.Sdk;
 
-        static async Task StreamOpenTicketsAsync(DatastarWriter writer, DatabaseClient db, CancellationToken ct)
+        public static class OpenTickets
         {
-            await using var live = db.Live();
-            using var open = live.Query<Ticket>("open", "tickets", q => q
-                .Where(Filter.Eq("status", "open"))
-                .SortByDesc("createdAt")
-                .Limit(50)
-                .Total());
-
-            await foreach (var change in open.ChangesAsync(ct))
+            public static async Task StreamAsync(HttpResponse response, DatabaseClient db, CancellationToken ct)
             {
-                switch (change)
+                response.ContentType = "text/event-stream";
+                response.Headers.CacheControl = "no-cache";
+                await using var live = db.Live();
+                using var open = live.Query<Ticket>("open", "tickets", q => q
+                    .Where(Filter.Eq("status", "open"))
+                    .SortByDesc("createdAt")
+                    .Limit(50)
+                    .Total());
+
+                await foreach (var change in open.ChangesAsync(ct))
                 {
-                    case LiveReset<Ticket> reset:
+                    switch (change)
                     {
-                        var id = EventId(reset.Result.Watermark);
-                        await writer.PatchComponentAsync<TicketList>(List(reset.Result.Items), "#tickets", DatastarPatchMode.Outer, id, ct);
-                        await writer.PatchSignalsAsync($$"""{"_openTotal":{{reset.Result.Total ?? 0}}}""", false, id, ct);
-                        break;
-                    }
-                    case LiveDelta<Ticket> delta:
-                    {
-                        var id = EventId(delta.Watermark);
-                        foreach (var op in delta.Ops)
+                        case LiveReset<Ticket> reset:
                         {
-                            switch (op)
-                            {
-                                case RowInserted<Ticket> inserted:
-                                    await PlaceAsync(writer, inserted.Row, inserted.AfterId, id, ct);
-                                    break;
-                                case RowUpdated<Ticket> updated:
-                                    await writer.PatchComponentAsync<TicketRow>(Row(updated.Row), $"#row-{updated.Id}", DatastarPatchMode.Outer, id, ct);
-                                    break;
-                                case RowRemoved removed:
-                                    await writer.RemoveElementsAsync($"#row-{removed.Id}", id, ct);
-                                    break;
-                                case RowMoved moved when open.Current.ById.TryGetValue(moved.Id, out var row):
-                                    await writer.RemoveElementsAsync($"#row-{moved.Id}", id, ct);
-                                    await PlaceAsync(writer, row, moved.AfterId, id, ct);
-                                    break;
-                            }
+                            var id = EventId(reset.Result.Watermark);
+                            await PatchElementsAsync(response, id, "#tickets", "outer", ListHtml(reset.Result.Items), ct);
+                            await PatchSignalsAsync(response, id, $$"""{"_openTotal":{{reset.Result.Total ?? 0}}}""", ct);
+                            break;
                         }
-                        await writer.PatchSignalsAsync($$"""{"_openTotal":{{delta.Total ?? 0}}}""", false, id, ct);
-                        break;
+                        case LiveDelta<Ticket> delta:
+                        {
+                            var id = EventId(delta.Watermark);
+                            foreach (var op in delta.Ops)
+                            {
+                                switch (op)
+                                {
+                                    case RowInserted<Ticket> inserted:
+                                        await PlaceAsync(response, id, inserted.Row, inserted.AfterId, ct);
+                                        break;
+                                    case RowUpdated<Ticket> updated:
+                                        await PatchElementsAsync(response, id, $"#row-{updated.Id}", "outer", RowHtml(updated.Row), ct);
+                                        break;
+                                    case RowRemoved removed:
+                                        await PatchElementsAsync(response, id, $"#row-{removed.Id}", "remove", null, ct);
+                                        break;
+                                    case RowMoved moved when open.Current.ById.TryGetValue(moved.Id, out var row):
+                                        await PatchElementsAsync(response, id, $"#row-{moved.Id}", "remove", null, ct);
+                                        await PlaceAsync(response, id, row, moved.AfterId, ct);
+                                        break;
+                                }
+                            }
+                            await PatchSignalsAsync(response, id, $$"""{"_openTotal":{{delta.Total ?? 0}}}""", ct);
+                            break;
+                        }
+                        case LiveFailed { Error.Retryable: false }:
+                            return;
+                        case LiveFailed:
+                            break;
                     }
-                    case LiveFailed { Error.Retryable: false }:
-                        return;
-                    case LiveFailed:
-                        break;
                 }
+
+                static Task PlaceAsync(HttpResponse response, string id, TypedDocument<Ticket> row, string? afterId, CancellationToken ct) =>
+                    afterId is { } anchor
+                        ? PatchElementsAsync(response, id, $"#row-{anchor}", "after", RowHtml(row), ct)
+                        : PatchElementsAsync(response, id, "#tickets", "prepend", RowHtml(row), ct);
+
+                static string ListHtml(IEnumerable<TypedDocument<Ticket>> rows) =>
+                    $"""<ul id="tickets">{string.Concat(rows.Select(RowHtml))}</ul>""";
+
+                static string RowHtml(TypedDocument<Ticket> row) =>
+                    $"""<li id="row-{row.Id}">{WebUtility.HtmlEncode(row.Data.Title)}</li>""";
+
+                static string EventId(LiveWatermark? w) => w is null ? "" : $"{w.Node}:{w.Epoch}:{w.Seq}";
             }
 
-            static ValueTask PlaceAsync(DatastarWriter writer, TypedDocument<Ticket> row, string? afterId, string id, CancellationToken ct) =>
-                afterId is { } anchor
-                    ? writer.PatchComponentAsync<TicketRow>(Row(row), $"#row-{anchor}", DatastarPatchMode.After, id, ct)
-                    : writer.PatchComponentAsync<TicketRow>(Row(row), "#tickets", DatastarPatchMode.Prepend, id, ct);
+            static async Task PatchElementsAsync(HttpResponse response, string id, string selector, string mode, string? html, CancellationToken ct)
+            {
+                var frame = $"event: datastar-patch-elements\nid: {id}\ndata: selector {selector}\ndata: mode {mode}\n";
+                if (html is not null)
+                {
+                    frame += $"data: elements {html}\n";
+                }
 
-            static string EventId(LiveWatermark? w) => w is null ? "" : $"{w.Node}:{w.Epoch}:{w.Seq}";
+                await response.WriteAsync(frame + "\n", ct);
+                await response.Body.FlushAsync(ct);
+            }
+
+            static async Task PatchSignalsAsync(HttpResponse response, string id, string signals, CancellationToken ct)
+            {
+                await response.WriteAsync($"event: datastar-patch-signals\nid: {id}\ndata: signals {signals}\n\n", ct);
+                await response.Body.FlushAsync(ct);
+            }
         }
+
+        public sealed record Ticket(string Title, string Status);
         """";
 
     public const string S07 = """

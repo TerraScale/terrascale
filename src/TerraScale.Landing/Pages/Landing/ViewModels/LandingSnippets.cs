@@ -11,6 +11,13 @@ public static class LandingSnippets
             new Uri("__TERRASCALE_URL__"),
             Environment.GetEnvironmentVariable("TERRASCALE_API_KEY"));
 
+        Console.WriteLine(await client.Databases.CreateAsync("main") switch
+        {
+            DatabaseInfo database => $"created database {database.Name}",
+            ApiFailure { StatusCode: 409 } => "database main already exists",
+            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+        });
+
         var db = client.Database("main");
 
         CreateCollectionOutcome[] created =
@@ -72,6 +79,11 @@ public static class LandingSnippets
           url: "__TERRASCALE_URL__",
           apiKey: process.env.TERRASCALE_API_KEY,
         });
+
+        const database = await client.databases.create("main");
+        if (!database.ok && database.error.status !== 409) {
+          throw new Error(`${database.error.code}: ${database.error.message}`);
+        }
         const db = client.db("main");
 
         const customers = defineCollection({
@@ -96,7 +108,7 @@ public static class LandingSnippets
 
         for (const definition of [customers, orders]) {
           const result = await db.createCollection(definition);
-          if (!result.ok) {
+          if (!result.ok && result.error.status !== 409) {
             throw new Error(`${definition.name}: ${result.error.code} ${result.error.message}`);
           }
         }
@@ -105,7 +117,7 @@ public static class LandingSnippets
           { id: "cus_91", full_name: "Ada Lovelace", email_address: "ada@example.com" },
           { id: "cus_42", full_name: "Grace Hopper", email_address: "grace@example.com" },
         ]);
-        if (!people.ok) {
+        if (!people.ok && people.error.status !== 409) {
           throw new Error(`${people.error.code}: ${people.error.message}`);
         }
 

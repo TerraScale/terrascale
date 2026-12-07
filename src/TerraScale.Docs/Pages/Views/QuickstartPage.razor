@@ -1,32 +1,51 @@
 <h1>Quickstart</h1>
-<p>Go from zero to a live, queried collection in about two minutes. Every request below works against the hosted platform at <code>https://terrascale.tech</code> or against your own <code>terrascale</code> server.</p>
-<p>Once you have an API key, every data route is short: the project is inferred from the key, so you call <code>/databases/main/collections/posts/documents</code> instead of <code>/projects/{projectId}/databases/main/collections/posts/documents</code>. Both forms accept the same requests and return the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="1-pick-a-target" Text="1. Pick a target" />
+<p>Go from zero to a queried collection in a few minutes. Create a project and an API key in the console, install an SDK, and run one short program that creates a database and a collection, inserts a document and queries it back. Every step works against the hosted platform at <code>https://terrascale.tech</code> or against your own <code>terrascale</code> server.</p>
+<DocsHeadingAnchor Level="2" Id="1-create-a-project-and-an-api-key" Text="1. Create a project and an API key" />
+<ol>
+    <li><a href="@DashboardUrls.Register">Create an account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the console at <code>/app</code>.</li>
+    <li>Create a project. Project, database, collection, field and bucket names are snake_case, matching <code>^[a-z][a-z0-9_]{0,62}$</code>.</li>
+    <li>Open <strong>API keys</strong>, tick <code>admin</code> next to <code>read</code> and <code>write</code>, and create the key. The secret is shown once.</li>
+</ol>
+<p>The program below creates a database and a collection, which needs the <code>admin</code> scope. Once your schema exists, give your application a key with only <code>read</code> and <code>write</code>; see <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>. Export the URL and the key:</p>
+<CodeSnippet Language="Shell" Code="@QuickstartSdkSnippets.Environment" Id="quickstart-code-env" />
+<p>The console's <strong>Quick connect</strong> panel shows the same program with your URL and key filled in.</p>
+<DocsHeadingAnchor Level="2" Id="2-install-an-sdk" Text="2. Install an SDK" />
+<DocsCodeGroup Id="quickstart-cg-install" Tabs="@QuickstartSdkSnippets.Install" />
+<p>The SDKs are not published to NuGet, npm or crates.io yet. The .NET tab (it needs the .NET 11 SDK) and the TypeScript tab (Node.js 20 or newer) build a package from a checkout of the repository. Go (1.24 or newer) and Rust fetch the SDK straight from GitHub. Each SDK page covers the details: <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>, <DocsLink Href="/docs/sdk-typescript">TypeScript</DocsLink>, <DocsLink Href="/docs/sdk-go">Go</DocsLink> and <DocsLink Href="/docs/sdk-rust">Rust</DocsLink>.</p>
+<DocsHeadingAnchor Level="2" Id="3-create-insert-and-query" Text="3. Create, insert and query" />
+<DocsCodeGroup Id="quickstart-cg-program" Tabs="@QuickstartSdkSnippets.Program" />
+<DocsCodeGroup Id="quickstart-cg-run" Tabs="@QuickstartSdkSnippets.Run" />
+<p>The program creates the database <code>main</code> and the hybrid collection <code>posts</code>, where <code>title</code> and <code>views</code> are typed SQLite columns and any other key stays JSON. It then inserts a post and lists the posts with at least 10 views. Run it again and both create steps answer <code>409</code> because the database and collection already exist, so it simply adds another post. A key without <code>admin</code> stops at the first step with <code>403 insufficient_scope</code>.</p>
+<p>With an API key the SDKs call the short routes, such as <code>/databases/main/collections/posts/documents</code>: the project is inferred from the key. The long form <code>/projects/{projectId}/databases/main/collections/posts/documents</code> accepts the same requests and returns the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
+<DocsHeadingAnchor Level="2" Id="use-the-http-api" Text="Use the HTTP API" />
+<p>Every SDK call is a plain HTTPS request. The walkthrough below does everything with <code>curl</code>, from registering an account to keeping a query live.</p>
+<DocsHeadingAnchor Level="3" Id="pick-a-target" Text="Pick a target" />
 <DocsCodeGroup Id="quickstart-cg-01" Tabs="@QuickstartSnippets.Group01" />
-<p>There is no prebuilt download: you build <code>terrascale</code> from a checkout of the TerraScale repository. The <strong>Docker</strong> tab builds the repository <code>Dockerfile</code>, which publishes the server into a container image. The <strong>Local binary</strong> tab runs the same <code>dotnet publish</code> yourself (it needs the .NET 11 SDK) and starts the resulting <code>./out/terrascale</code> in the background; stop it later with <code>kill %1</code>. Both run the same single process that serves <code>terrascale.tech</code>. It stores everything under <code>TS_DATA_DIR</code> (<code>/data</code> in the container) and listens on <code>TS_PORT</code> (default <code>8080</code>). See <DocsLink Href="/docs/architecture#getting-the-binary">Getting the binary</DocsLink> and <DocsLink Href="/docs/architecture#configuration">Configuration</DocsLink> for every setting.</p>
+<p>There is no prebuilt download: you build <code>terrascale</code> from a checkout of the TerraScale repository. The <strong>Docker</strong> tab builds the repository <code>Dockerfile</code>, which publishes the server into a container image. The <strong>Local binary</strong> tab runs the same <code>dotnet publish</code> yourself (it needs the .NET 11 SDK) and starts the resulting <code>./out/terrascale</code> in the background; stop it later with <code>kill %1</code>. Both run the same single process that serves <code>terrascale.tech</code>. It stores everything under <code>TS_DATA_DIR</code> (<code>/data</code> in the container) and listens on <code>TS_PORT</code> (default <code>8080</code>).</p>
+<p>The server starts in production mode unless you ask for local development. Both tabs set <code>TS_LOCAL_DEV=true</code>, which works only while the public URL is a loopback address such as the default <code>http://127.0.0.1:8080</code>. Without it, startup stops until you set an https <code>TS_PUBLIC_URL</code> and a master key. See <DocsLink Href="/docs/architecture#getting-the-binary">Getting the binary</DocsLink> and <DocsLink Href="/docs/architecture#configuration">Configuration</DocsLink> for every setting.</p>
 <p>Check that it is up:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S01" Id="quickstart-code-01" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S02" Id="quickstart-code-02" />
-<DocsHeadingAnchor Level="2" Id="2-register-and-sign-in" Text="2. Register and sign in" />
+<DocsHeadingAnchor Level="3" Id="register-and-sign-in" Text="Register and sign in" />
 <p>Passwords need at least 8 characters.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S04" Id="quickstart-code-04" />
 <p>Registering also signs you in. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S05" Id="quickstart-code-05" />
 <p>Browsers receive the same token in the HTTP-only <code>ts_session</code> cookie, so the web console at <code>https://terrascale.tech/app</code> needs no extra setup.</p>
-<DocsHeadingAnchor Level="2" Id="3-create-a-project-and-an-api-key" Text="3. Create a project and an API key" />
-<p>Project, database, collection, field and bucket names are snake_case, matching <code>^[a-z][a-z0-9_]{0,62}$</code>. Creating projects and API keys needs the session token, so these two calls use the <code>/projects/...</code> routes.</p>
+<DocsHeadingAnchor Level="3" Id="create-a-project-and-a-key-over-http" Text="Create a project and a key over HTTP" />
+<p>Creating projects and API keys needs the session token, so these two calls use the <code>/projects/...</code> routes.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S06" Id="quickstart-code-06" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S07" Id="quickstart-code-07" />
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S08" Id="quickstart-code-08" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S09" Id="quickstart-code-09" />
-<p>The <code>secret</code> is shown once. Use it as a Bearer token from your servers; it can only reach this project. Pass <code>"scopes": ["read"]</code> or <code>["read","write"]</code>, and optionally <code>"expiresAt"</code>, to issue a narrower key; see <DocsLink Href="/docs/auth-and-billing#api-keys">API keys</DocsLink>.</p>
+<p>The <code>secret</code> is shown once. Use it as a Bearer token from your servers; it can only reach this project. A key created without <code>scopes</code> has full access, including the <code>admin</code> scope the next step needs. Pass <code>"scopes": ["read"]</code> or <code>["read","write"]</code>, and optionally <code>"expiresAt"</code>, to issue a narrower key; see <DocsLink Href="/docs/auth-and-billing#api-keys">API keys</DocsLink>.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S10" Id="quickstart-code-10" />
 <p>From here on, every request uses the key and the short routes.</p>
-<DocsHeadingAnchor Level="2" Id="4-create-a-database-and-a-collection" Text="4. Create a database and a collection" />
+<DocsHeadingAnchor Level="3" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
 <p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed SQLite columns and keeps any extra keys as JSON. Read more in <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="5-insert-documents" Text="5. Insert documents" />
+<DocsHeadingAnchor Level="3" Id="insert-documents" Text="Insert documents" />
 <p>One document:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S13" Id="quickstart-code-13" />
@@ -34,7 +53,7 @@
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S14" Id="quickstart-code-14" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S15" Id="quickstart-code-15" />
 <p>Pass your own <code>id</code> in a document (or use <code>PUT .../documents/{id}</code>) to control identifiers. IDs match <code>^[a-zA-Z0-9_-]{1,128}$</code>.</p>
-<DocsHeadingAnchor Level="2" Id="6-read-with-plain-gets" Text="6. Read with plain GETs" />
+<DocsHeadingAnchor Level="3" Id="read-with-plain-gets" Text="Read with plain GETs" />
 <p>List with a shorthand <code>where</code>, a <code>-</code> prefixed <code>sort</code>, a field <code>select</code> and a <code>limit</code>. <code>curl -G --data-urlencode</code> takes care of the URL encoding:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S16" Id="quickstart-code-16" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S17" Id="quickstart-code-17" />
@@ -44,11 +63,11 @@
 <p>Fetch one document, with related documents embedded through <code>include</code> once you add <DocsLink Href="/docs/data-model#relations">relations</DocsLink>:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S20" Id="quickstart-code-20" />
 <p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="7-query-with-a-json-body" Text="7. Query with a JSON body" />
+<DocsHeadingAnchor Level="3" Id="query-with-a-json-body" Text="Query with a JSON body" />
 <p><code>POST .../query</code> takes the same shorthand in a body, which suits larger filters and nested includes:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S21" Id="quickstart-code-21" />
 <p>The response is the same <code>QueryResponse</code> as the <code>GET</code>. To page through large result sets, send the returned <code>nextCursor</code> back as <code>cursor</code>; see <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="8-keep-a-query-live" Text="8. Keep a query live" />
+<DocsHeadingAnchor Level="3" Id="keep-a-query-live" Text="Keep a query live" />
 <p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
 <CodeSnippet Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
@@ -58,7 +77,7 @@
 <CodeSnippet Language="Text" Code="@QuickstartSnippets.S25" Id="quickstart-code-25" />
 <p>Up to 16 queries, documents, searches and aggregates share one stream. The protocol, resume and the Datastar patterns are in <DocsLink Href="/docs/realtime">Realtime</DocsLink>. For an audit feed of every insert, update and delete, the raw change stream is still there:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S26" Id="quickstart-code-26" />
-<DocsHeadingAnchor Level="2" Id="9-explore-the-api" Text="9. Explore the API" />
+<DocsHeadingAnchor Level="2" Id="explore-the-api" Text="Explore the API" />
 <p>Every route, including both the short and the <code>/projects/{projectId}/...</code> form, is in the interactive Scalar reference at <a href="/api/docs"><code>/api/docs</code></a>. Paste your key once and call any endpoint from the browser, or copy the generated <code>curl</code>.</p>
 <p>The machine-readable OpenAPI 3.1 document is served at <code>/openapi/terrascale.json</code>, with <code>/openapi.json</code> as an alias, for code generators and API clients:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S27" Id="quickstart-code-27" />
@@ -67,7 +86,7 @@
     <li>Model relations, constraints and foreign keys in <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</li>
     <li>Learn shorthand and canonical filters, includes, aggregations, search, bulk writes and transactions in <DocsLink Href="/docs/querying">Querying</DocsLink>.</li>
     <li>Build reactive UIs with <DocsLink Href="/docs/realtime">TerraScale Live</DocsLink> and react to changes with <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</li>
-    <li>Use typed clients: <DocsLink Href="/docs/sdk-dotnet">.NET SDK</DocsLink> or <DocsLink Href="/docs/sdk-typescript">TypeScript SDK</DocsLink>.</li>
+    <li>Use the typed clients in depth: <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>, <DocsLink Href="/docs/sdk-typescript">TypeScript</DocsLink>, <DocsLink Href="/docs/sdk-go">Go</DocsLink> and <DocsLink Href="/docs/sdk-rust">Rust</DocsLink>.</li>
     <li>Take snapshot backups, restore them and tier databases in <DocsLink Href="/docs/operations">Operations</DocsLink>.</li>
     <li>Compare plans (Free $0, Pro $29/mo, Scale $99/mo) in <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</li>
 </ul>

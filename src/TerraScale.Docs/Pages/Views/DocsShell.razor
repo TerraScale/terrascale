@@ -16,8 +16,10 @@
                     <nav class="site-links" aria-label="Primary">
                         <DocsLink Href="/docs/quickstart">Quickstart</DocsLink>
                         <DocsLink Href="/docs/data-model">Database</DocsLink>
-                        <DocsLink Href="/docs/sdk-dotnet">.NET SDK</DocsLink>
-                        <DocsLink Href="/docs/sdk-typescript">TS SDK</DocsLink>
+                        <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>
+                        <DocsLink Href="/docs/sdk-typescript">TS</DocsLink>
+                        <DocsLink Href="/docs/sdk-go">Go</DocsLink>
+                        <DocsLink Href="/docs/sdk-rust">Rust</DocsLink>
                         <DocsLink Href="/docs/architecture">Architecture</DocsLink>
                         <a href="@DashboardUrls.ApiDocs">API Reference</a>
                     </nav>
@@ -30,6 +32,8 @@
                             <DocsLink Href="/docs/data-model">Database</DocsLink>
                             <DocsLink Href="/docs/sdk-dotnet">.NET SDK</DocsLink>
                             <DocsLink Href="/docs/sdk-typescript">TS SDK</DocsLink>
+                            <DocsLink Href="/docs/sdk-go">Go SDK</DocsLink>
+                            <DocsLink Href="/docs/sdk-rust">Rust SDK</DocsLink>
                             <DocsLink Href="/docs/architecture">Architecture</DocsLink>
                             <a href="@DashboardUrls.ApiDocs">API Reference</a>
                             @if (SignedIn)
@@ -124,7 +128,7 @@
                     <DocsArticle Page="@Page" Previous="@Previous" Next="@Next" MissingSlug="@MissingSlug" />
                 </main>
 
-                <DocsToc Headings="@(Page?.Headings ?? [])" />
+                <DocsToc Headings="@Headings" />
             </div>
 
             <footer class="site-footer">
@@ -155,6 +159,9 @@
     public DocsPageEntry? Page { get; set; }
 
     [Parameter]
+    public IReadOnlyList<DocsHeading> Headings { get; set; } = [];
+
+    [Parameter]
     public DocsPageEntry? Previous { get; set; }
 
     [Parameter]
@@ -169,7 +176,7 @@
 
     private string DocumentTitle => Page?.DocumentTitle ?? "Not found · TerraScale Docs";
 
-    private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: hybrid document and SQL database with realtime, webhooks, auth, files and billing.";
+    private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: a document database on SQLite with real foreign keys, live queries, webhooks, auth, files and billing.";
 
     private string CanonicalUrl => $"{Options.PublicUri.GetLeftPart(UriPartial.Authority)}{(Page?.Href ?? DashboardUrls.Docs)}";
 

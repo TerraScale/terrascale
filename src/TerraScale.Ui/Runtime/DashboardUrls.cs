@@ -16,7 +16,7 @@ public static class DashboardUrls
     public const string Terms = "/terms";
     public const string Privacy = "/privacy";
     public const string Security = "/security";
-    public const string Status = "https://atlas.terrascale.tech";
+    public const string RegionHealth = "https://atlas.terrascale.tech/regions";
     public const string Support = "mailto:support@terrascale.tech";
 
     public static string SafeNext(string? raw, string fallback = AppHome) =>

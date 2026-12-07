@@ -123,18 +123,18 @@ internal static partial class SdkTypeScriptSnippets
     public const string ReactLayout = """
         import type { ReactNode } from 'react'
         import { cookies } from 'next/headers'
+        import { redirect } from 'next/navigation'
         import { Providers } from './providers'
 
-        export default async function RootLayout({ children }: { children: ReactNode }) {
-          const token = (await cookies()).get('ts_token')?.value ?? ''
+        export default async function SignedInLayout({ children }: { children: ReactNode }) {
+          const token = (await cookies()).get('ts_token')?.value
+          if (!token) {
+            redirect('/login')
+          }
           return (
-            <html lang="en">
-              <body>
-                <Providers token={token} projectId={process.env.TS_PROJECT ?? ''}>
-                  {children}
-                </Providers>
-              </body>
-            </html>
+            <Providers token={token} projectId={process.env.TS_PROJECT ?? ''}>
+              {children}
+            </Providers>
           )
         }
         """;

@@ -220,13 +220,14 @@ internal static class QuickstartSnippets
             """),
         new("Docker", "Shell", """
             docker build -t terrascale .
-            docker run -d --name terrascale -p 8080:8080 -v terrascale-data:/data terrascale
+            docker run -d --name terrascale -p 8080:8080 -e TS_LOCAL_DEV=true -v terrascale-data:/data terrascale
             export TS_URL=http://127.0.0.1:8080
             """),
         new("Local binary", "Shell", """
             dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -o ./out
             export TS_DATA_DIR=./terrascale-data
             export TS_PORT=8080
+            export TS_LOCAL_DEV=true
             ./out/terrascale &
             export TS_URL=http://127.0.0.1:8080
             """),

@@ -10,9 +10,7 @@ public sealed record DocsPageEntry(
     string Title,
     string Section,
     string Summary,
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType,
-    IReadOnlyList<DocsHeading> Headings,
-    string SearchCorpus)
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType)
 {
     public string Href => Slug.Length == 0 ? DashboardUrls.Docs : $"{DashboardUrls.Docs}/{Slug}";
 
@@ -22,6 +20,8 @@ public sealed record DocsPageEntry(
 public sealed record DocsSectionGroup(string Name, IReadOnlyList<DocsPageEntry> Pages);
 
 public sealed record DocsSearchHit(string Title, string Section, string Href, string Snippet);
+
+public sealed record DocsPageContent(DocsPageEntry Page, IReadOnlyList<DocsHeading> Headings, string Text);
 
 public sealed record DocsPageFound(DocsPageEntry Page);
 
