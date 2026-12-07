@@ -57,9 +57,42 @@ internal static class ReplicationSchema
             attempts INTEGER NOT NULL DEFAULT 0,
             reason TEXT NOT NULL,
             first_deferred_at TEXT NOT NULL,
-            last_attempt_at TEXT NOT NULL
+            last_attempt_at TEXT NOT NULL,
+            next_attempt_at TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_hlc ON _ts_deferred_ops (hlc, origin_node);
+        CREATE TABLE IF NOT EXISTS _ts_dead_letters (
+            letter_id TEXT PRIMARY KEY,
+            op_id TEXT NOT NULL,
+            source_peer TEXT NOT NULL,
+            source_seq INTEGER NOT NULL,
+            origin_node TEXT,
+            hlc INTEGER NOT NULL,
+            kind TEXT,
+            collection TEXT,
+            doc_id TEXT,
+            payload TEXT,
+            created_at TEXT,
+            reason_code TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            attempts INTEGER NOT NULL,
+            first_attempt_at TEXT NOT NULL,
+            last_attempt_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_order ON _ts_dead_letters (hlc, origin_node, letter_id);
+        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_reason ON _ts_dead_letters (reason_code, first_attempt_at);
+        CREATE TABLE IF NOT EXISTS _ts_pending_db_deletes (
+            database_key TEXT PRIMARY KEY,
+            op_id TEXT NOT NULL,
+            hlc INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            attempts INTEGER NOT NULL,
+            first_attempt_at TEXT NOT NULL,
+            last_attempt_at TEXT NOT NULL,
+            next_attempt_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ts_pending_db_deletes_due ON _ts_pending_db_deletes (next_attempt_at);
         CREATE TABLE IF NOT EXISTS _ts_origin_watermarks (
             origin_node TEXT PRIMARY KEY,
             max_seq INTEGER NOT NULL,
@@ -85,6 +118,31 @@ internal static class ReplicationSchema
         WHERE excluded.hlc > _ts_db_tombstones.hlc
            OR (excluded.hlc = _ts_db_tombstones.hlc AND excluded.origin_node > _ts_db_tombstones.origin_node);
         """;
+
+    public const string UpsertPendingDatabaseDeleteSql = """
+        INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at)
+        VALUES (@key, @opId, @hlc, @origin, @reason, @attempts, @at, @at, '')
+        ON CONFLICT(database_key) DO UPDATE SET
+            op_id = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.op_id ELSE _ts_pending_db_deletes.op_id END,
+            origin_node = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.origin_node ELSE _ts_pending_db_deletes.origin_node END,
+            hlc = MAX(_ts_pending_db_deletes.hlc, excluded.hlc),
+            reason = excluded.reason,
+            next_attempt_at = '';
+        """;
+
+    public const string SeedPendingDatabaseDeletesSql = """
+        INSERT OR IGNORE INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at)
+        SELECT t.database_key,
+               COALESCE((SELECT o.op_id FROM _ts_oplog o WHERE o.kind = 'db_delete' AND o.hlc = t.hlc AND o.origin_node = t.origin_node LIMIT 1), ''),
+               t.hlc, t.origin_node, 'Recorded from an existing tombstone during upgrade.', 0, @now, @now, ''
+        FROM _ts_db_tombstones t WHERE t.origin_node <> @self;
+        """;
+
+    public const string DeferredNextAttemptColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_deferred_ops') WHERE name = 'next_attempt_at';";
+
+    public const string AddDeferredNextAttemptColumnSql = "ALTER TABLE _ts_deferred_ops ADD COLUMN next_attempt_at TEXT NOT NULL DEFAULT '';";
+
+    public const string DeferredDueIndexSql = "CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_due ON _ts_deferred_ops (next_attempt_at);";
 
     public const string SupersededColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_oplog') WHERE name = 'superseded';";
 

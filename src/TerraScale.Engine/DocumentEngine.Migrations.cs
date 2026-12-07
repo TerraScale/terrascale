@@ -8,7 +8,9 @@ public sealed partial class DocumentEngine
 {
     private const string FtsRowidLinkedMetaKey = "fts_rowid_linked";
 
-    private static async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private const string PendingDeletesSeededMetaKey = "pending_db_deletes_seeded";
+
+    private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
         var superseded = await EnsureColumnAsync(conn, ReplicationSchema.SupersededColumnCountSql, ReplicationSchema.AddSupersededColumnSql, cancellationToken).ConfigureAwait(false);
         if (superseded is { } supersededFailure)
@@ -22,7 +24,66 @@ public sealed partial class DocumentEngine
             return versionsFailure;
         }
 
+        var nextAttempt = await EnsureColumnAsync(conn, ReplicationSchema.DeferredNextAttemptColumnCountSql, ReplicationSchema.AddDeferredNextAttemptColumnSql, cancellationToken).ConfigureAwait(false);
+        if (nextAttempt is { } nextAttemptFailure)
+        {
+            return nextAttemptFailure;
+        }
+
+        if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.DeferredDueIndexSql, [], cancellationToken).ConfigureAwait(false)) is { } indexFailure)
+        {
+            return indexFailure;
+        }
+
+        if (await SeedPendingDatabaseDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
+        {
+            return seedFailure;
+        }
+
         return await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<StorageFailure?> SeedPendingDatabaseDeletesAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var marker = await ReadMetaLongAsync(conn, null, PendingDeletesSeededMetaKey, cancellationToken).ConfigureAwait(false);
+        var seeded = marker switch
+        {
+            long value => value == 1,
+            StorageFailure => false,
+        };
+        if (seeded)
+        {
+            return null;
+        }
+
+        await using var tx = conn.BeginTransaction();
+        var inserted = await SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            ReplicationSchema.SeedPendingDatabaseDeletesSql,
+            [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@self", nodeId)],
+            cancellationToken).ConfigureAwait(false);
+        var stamped = inserted switch
+        {
+            int => await SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                "INSERT INTO _ts_meta (key, value) VALUES (@key, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                [("@key", PendingDeletesSeededMetaKey)],
+                cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation => inserted,
+            SqliteForeignKeyViolation => inserted,
+            SqliteConstraintViolation => inserted,
+            SqliteBusy => inserted,
+            SqliteStorageFailure => inserted,
+        };
+        if (MapReplicationWriteFailure(stamped) is { } failure)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return failure;
+        }
+
+        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
 
     private static async ValueTask<StorageFailure?> EnsureColumnAsync(SqliteConnection conn, string countSql, string alterSql, CancellationToken cancellationToken)

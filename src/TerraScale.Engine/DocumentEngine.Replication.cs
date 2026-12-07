@@ -71,24 +71,27 @@ public sealed partial class DocumentEngine
             long hlc => hlc,
             StorageFailure => 0L,
         };
+        if (tombstoneHlc > 0 && DatabaseExists(databaseKey)
+            && await ProcessPendingDatabaseDeletesAsync(databaseKey, dueOnly: true, cancellationToken).ConfigureAwait(false) is StorageFailure pendingFailure)
+        {
+            return pendingFailure;
+        }
+
         if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc) && !DatabaseExists(databaseKey))
         {
             return TombstonedResult(entries, tombstoneHlc);
         }
 
         var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, cancellationToken).ConfigureAwait(false);
-        var applied = outcome switch
+        if (!isSystem || outcome is StorageFailure)
         {
-            ApplyRemoteBatchResult result => result.AppliedEntries,
-            ApplyRemoteBatchPartial partial => partial.Applied.AppliedEntries,
-            StorageFailure => [],
-        };
-        if (isSystem && applied.Count > 0)
-        {
-            await ApplyRemoteDatabaseDeletesAsync(applied, cancellationToken).ConfigureAwait(false);
+            return outcome;
         }
 
-        return outcome;
+        var processed = await ProcessPendingDatabaseDeletesAsync(null, dueOnly: true, cancellationToken).ConfigureAwait(false);
+        return outcome is ApplyRemoteBatchResult result && processed is StorageFailure failure
+            ? new ApplyRemoteBatchPartial(result, failure)
+            : outcome;
     }
 
     private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchGatedAsync(
@@ -101,7 +104,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var tally = new RemoteBatchTally();
+        var tally = new RemoteBatchTally(sourcePeerNode);
         tally.AnnounceTo(
             (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
             timeProvider,
@@ -137,7 +140,7 @@ public sealed partial class DocumentEngine
 
     private static ApplyRemoteBatchResult TombstonedResult(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc)
     {
-        var tally = new RemoteBatchTally();
+        var tally = new RemoteBatchTally(null);
         for (var i = 0; i < entries.Count; i++)
         {
             if (entries[i] is { } entry)

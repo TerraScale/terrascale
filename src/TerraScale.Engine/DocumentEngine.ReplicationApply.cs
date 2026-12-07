@@ -34,17 +34,11 @@ public sealed partial class DocumentEngine
                 var outcome = tombstoneHlc > 0 && entry.Hlc <= tombstoneHlc
                     ? new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
                     : await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
-                if (outcome is RemoteOpDeferred deferred)
-                {
-                    var parked = await ParkDeferredAsync(conn, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false);
-                    if (parked is int rows && rows > 0)
-                    {
-                        tally.RecordParked(entry);
-                        continue;
-                    }
-                }
-
-                if (tally.Record(entry, outcome) == BatchStep.Stop)
+                var step = outcome is RemoteOpDeferred deferred
+                    ? await ParkOrDeadLetterAsync(conn, tally, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false)
+                    : tally.Record(entry, outcome);
+                tally.AnnounceIfDue();
+                if (step == BatchStep.Stop)
                 {
                     break;
                 }
@@ -60,18 +54,24 @@ public sealed partial class DocumentEngine
             }
 
             var failure = tally.Failure;
+            long cursorSeq = 0;
             if (!string.IsNullOrEmpty(sourcePeerNode) && tally.LastProcessedSourceSeq > 0)
             {
                 var target = await ResolveCursorTargetAsync(conn, sourcePeerNode, entries, skipped, tally, cursorAdvance, cancellationToken).ConfigureAwait(false);
-                var cursorFailure = target switch
+                cursorSeq = target switch
                 {
-                    long seq when seq > 0 => await AdvancePeerCursorAsync(conn, sourcePeerNode, seq, cancellationToken).ConfigureAwait(false),
+                    long seq => seq,
+                    StorageFailure => 0L,
+                };
+                failure ??= target switch
+                {
                     long => null,
                     StorageFailure f => f,
                 };
-                failure ??= cursorFailure;
             }
 
+            var finalized = await FinalizeBatchAsync(conn, tally, sourcePeerNode, cursorSeq, cancellationToken).ConfigureAwait(false);
+            failure ??= finalized;
             var result = tally.ToResult();
             if (failure is not { } failed)
             {
@@ -80,6 +80,59 @@ public sealed partial class DocumentEngine
 
             return result.AppliedEntries.Count > 0 ? new ApplyRemoteBatchPartial(result, failed) : failed;
         }
+    }
+
+    private async ValueTask<BatchStep> ParkOrDeadLetterAsync(
+        SqliteConnection conn,
+        RemoteBatchTally tally,
+        OpLogEntry entry,
+        string? sourcePeerNode,
+        RemoteOpDeferred deferred,
+        CancellationToken cancellationToken)
+    {
+        tally.Note(deferred);
+        var parked = await ParkDeferredAsync(conn, null, entry, sourcePeerNode, deferred.Reason, cancellationToken).ConfigureAwait(false);
+        return parked switch
+        {
+            int rows when rows > 0 => tally.RecordParked(entry),
+            int => tally.DeadLettered(entry, DeadLetterReasons.ParkCapacity, $"The parked-op table is full ({MaxParkedOps} ops); deferred because: {deferred.Reason}"),
+            SqliteUniqueViolation u => tally.Record(entry, new StorageFailure(u.Detail)),
+            SqliteForeignKeyViolation fk => tally.Record(entry, new StorageFailure(fk.Detail)),
+            SqliteConstraintViolation c => tally.Record(entry, new StorageFailure(c.Detail)),
+            SqliteBusy b => tally.Record(entry, new StorageFailure(b.Detail)),
+            SqliteStorageFailure f => tally.Record(entry, new StorageFailure(f.Detail)),
+        };
+    }
+
+    private async ValueTask<StorageFailure?> FinalizeBatchAsync(
+        SqliteConnection conn,
+        RemoteBatchTally tally,
+        string? sourcePeerNode,
+        long cursorSeq,
+        CancellationToken cancellationToken)
+    {
+        var advance = !string.IsNullOrEmpty(sourcePeerNode) && cursorSeq > 0;
+        if (!advance && tally.DeadLetters.Count == 0 && tally.ResolvedOpIds.Count == 0)
+        {
+            return null;
+        }
+
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        await using var tx = conn.BeginTransaction();
+        var written = await WriteDeadLettersAsync(conn, tx, tally.DeadLetters, now, cancellationToken).ConfigureAwait(false)
+            ?? await ClearResolvedDeadLettersAsync(conn, tx, tally.ResolvedOpIds, cancellationToken).ConfigureAwait(false);
+        if (written is null && advance && sourcePeerNode is { } peer)
+        {
+            written = MapReplicationWriteFailure(await OpLogWriter.UpsertPeerCursorAsync(conn, tx, peer, cursorSeq, now, cancellationToken).ConfigureAwait(false));
+        }
+
+        if (written is { } failure)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return failure;
+        }
+
+        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
 
     private static async ValueTask<PeerCursorOutcome> ResolveCursorTargetAsync(
@@ -286,7 +339,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var cursor = await OpLogWriter.UpsertPeerCursorAsync(conn, sourcePeerNode, seq, now, cancellationToken).ConfigureAwait(false);
+        var cursor = await OpLogWriter.UpsertPeerCursorAsync(conn, null, sourcePeerNode, seq, now, cancellationToken).ConfigureAwait(false);
         return MapReplicationWriteFailure(cursor);
     }
 

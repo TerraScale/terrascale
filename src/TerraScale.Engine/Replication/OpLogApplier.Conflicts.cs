@@ -428,7 +428,23 @@ internal static partial class OpLogApplier
                     ReplicationSchema.UpsertTombstoneSql,
                     [("@key", payload.DatabaseKey), ("@hlc", entry.Hlc), ("@origin", entry.OriginNode), ("@at", now)],
                     cancellationToken).ConfigureAwait(false),
-                () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
+                async () => await CompleteAsync(
+                    entry,
+                    await SqliteAdapter.ExecuteAsync(
+                        conn,
+                        tx,
+                        ReplicationSchema.UpsertPendingDatabaseDeleteSql,
+                        [
+                            ("@key", payload.DatabaseKey),
+                            ("@opId", entry.OpId),
+                            ("@hlc", entry.Hlc),
+                            ("@origin", entry.OriginNode),
+                            ("@reason", "Awaiting local deletion."),
+                            ("@attempts", 0),
+                            ("@at", now),
+                        ],
+                        cancellationToken).ConfigureAwait(false),
+                    () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false),
         };
     }
 }

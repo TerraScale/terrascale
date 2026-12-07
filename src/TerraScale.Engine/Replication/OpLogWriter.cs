@@ -106,13 +106,14 @@ internal static class OpLogWriter
 
     public static ValueTask<SqliteWriteOutcome> UpsertPeerCursorAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         string peerNode,
         long lastSeq,
         string now,
         CancellationToken cancellationToken) =>
         SqliteAdapter.ExecuteAsync(
             conn,
-            transaction: null,
+            tx,
             """
             INSERT INTO _ts_peer_cursors (peer_node, last_seq, updated_at)
             VALUES (@peer, @seq, @now)

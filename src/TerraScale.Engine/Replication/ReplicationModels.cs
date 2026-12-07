@@ -53,6 +53,8 @@ public sealed record DatabaseReplicationSummary(
     IReadOnlyList<PeerCursor> PeerCursors)
 {
     public long RestoreEpoch { get; init; }
+
+    public ReplicationBacklog Backlog { get; init; } = ReplicationBacklog.Empty;
 }
 
 public sealed record DocumentSnapshotPayload(
@@ -162,6 +164,8 @@ public sealed record ApplyRemoteBatchResult(
     public ApplyRemoteOpOutcome? LastOutcome { get; init; }
 
     public int ParkedCount { get; init; }
+
+    public int DeadLetteredCount { get; init; }
 }
 
 public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);
@@ -222,6 +226,8 @@ public sealed record DeferredOpInfo(
     string? DocId,
     int Attempts,
     string Reason,
-    string FirstDeferredAt);
+    string FirstDeferredAt,
+    string LastAttemptAt,
+    string NextAttemptAt);
 
 public readonly union ListDeferredOpsOutcome(IReadOnlyList<DeferredOpInfo>, StorageFailure);

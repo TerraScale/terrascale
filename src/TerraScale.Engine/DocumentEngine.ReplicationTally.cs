@@ -15,9 +15,20 @@ public sealed partial class DocumentEngine
         Stop,
     }
 
+    private readonly record struct PendingDeadLetter(
+        OpLogEntry Entry,
+        string SourcePeer,
+        string ReasonCode,
+        string Reason,
+        int Attempts,
+        string? FirstAttemptAt)
+    {
+        public string? LetterId { get; init; }
+    }
+
     private static readonly TimeSpan RemoteAnnounceInterval = TimeSpan.FromMilliseconds(50);
 
-    private sealed class RemoteBatchTally
+    private sealed class RemoteBatchTally(string? sourcePeerNode)
     {
         private readonly List<OpLogEntry> _appliedEntries = [];
 
@@ -35,31 +46,15 @@ public sealed partial class DocumentEngine
 
         private long _pendingSince;
 
-        public int AppliedCount { get; private set; }
+        private readonly List<PendingDeadLetter> _deadLetters = [];
 
-        public int DuplicateCount { get; private set; }
+        private readonly List<string> _resolvedOpIds = [];
 
-        public int SupersededCount { get; private set; }
+        public List<PendingDeadLetter> DeadLetters => _deadLetters;
 
-        public int DeferredCount { get; private set; }
+        public List<string> ResolvedOpIds => _resolvedOpIds;
 
-        public int ParkedCount { get; private set; }
-
-        public long LastProcessedSourceSeq { get; private set; }
-
-        public int ProcessedCount { get; private set; }
-
-        public StorageFailure? Failure { get; private set; }
-
-        public ApplyRemoteOpOutcome? LastOutcome { get; private set; }
-
-        public BatchStep Record(OpLogEntry entry, ApplyRemoteOpOutcome outcome)
-        {
-            LastOutcome = outcome;
-            var step = Dispatch(entry, outcome);
-            AnnounceIfDue();
-            return step;
-        }
+        public IReadOnlyList<OpLogEntry> AppliedEntries => _appliedEntries;
 
         public void AnnounceTo(Action<IReadOnlyList<OpLogEntry>, IReadOnlySet<long>> announce, TimeProvider clock, TimeSpan interval)
         {
@@ -96,13 +91,55 @@ public sealed partial class DocumentEngine
             announce(pending, changing);
         }
 
+        private void AddApplied(OpLogEntry entry, bool changedOtherRows)
+        {
+            if (_announcedCount == _appliedEntries.Count && _clock is { } clock)
+            {
+                _pendingSince = clock.GetTimestamp();
+            }
+
+            _appliedEntries.Add(entry);
+            if (changedOtherRows)
+            {
+                _seqsChangingOtherRows.Add(entry.Seq);
+            }
+
+            AnnounceIfDue();
+        }
+
+        public int AppliedCount { get; private set; }
+
+        public int DuplicateCount { get; private set; }
+
+        public int SupersededCount { get; private set; }
+
+        public int DeferredCount { get; private set; }
+
+        public int ParkedCount { get; private set; }
+
+        public int DeadLetteredCount { get; private set; }
+
+        public long LastProcessedSourceSeq { get; private set; }
+
+        public int ProcessedCount { get; private set; }
+
+        public StorageFailure? Failure { get; private set; }
+
+        public ApplyRemoteOpOutcome? LastOutcome { get; private set; }
+
+        public BatchStep Record(OpLogEntry entry, ApplyRemoteOpOutcome outcome)
+        {
+            LastOutcome = outcome;
+            return Dispatch(entry, outcome);
+        }
+
         private BatchStep Dispatch(OpLogEntry entry, ApplyRemoteOpOutcome outcome) => outcome switch
         {
             RemoteOpApplied applied => Applied(entry, applied),
             RemoteOpDuplicate => Duplicate(entry),
             RemoteOpSuperseded => Superseded(entry),
             RemoteOpDeferred => Deferred(),
-            RemoteOpInvalid => Invalid(entry),
+            RemoteOpInvalid invalid => DeadLettered(entry, DeadLetterReasons.Invalid, invalid.Reason),
             StorageFailure failure => Failed(failure),
         };
 
@@ -118,38 +155,40 @@ public sealed partial class DocumentEngine
         {
             LastOutcome = LastOutcome,
             ParkedCount = ParkedCount,
+            DeadLetteredCount = DeadLetteredCount,
         };
 
-        public void RecordParked(OpLogEntry entry)
+        public void Note(ApplyRemoteOpOutcome outcome) => LastOutcome = outcome;
+
+        public BatchStep RecordParked(OpLogEntry entry)
         {
+            AnnounceIfDue();
             ParkedCount++;
             ProcessedCount++;
             LastProcessedSourceSeq = entry.Seq;
-            AnnounceIfDue();
+            return BatchStep.Continue;
         }
 
-        public bool RecordRetried(OpLogEntry entry, RemoteOpApplied applied)
+        public BatchStep DeadLettered(OpLogEntry entry, string reasonCode, string reason)
+        {
+            DeadLetteredCount++;
+            ProcessedCount++;
+            LastProcessedSourceSeq = entry.Seq;
+            _deadLetters.Add(new PendingDeadLetter(entry, sourcePeerNode ?? string.Empty, reasonCode, reason, 1, null));
+            return BatchStep.Continue;
+        }
+
+        public void RecordRetried(OpLogEntry entry, RemoteOpApplied applied)
         {
             AppliedCount++;
             ParkedCount = Math.Max(0, ParkedCount - 1);
             AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
-            AnnounceIfDue();
-            return true;
+            _resolvedOpIds.Add(entry.OpId);
         }
 
-        private void AddApplied(OpLogEntry entry, bool changedOtherRows)
-        {
-            if (_announcedCount == _appliedEntries.Count && _clock is { } clock)
-            {
-                _pendingSince = clock.GetTimestamp();
-            }
+        public void RecordRetiredPark() => ParkedCount = Math.Max(0, ParkedCount - 1);
 
-            _appliedEntries.Add(entry);
-            if (changedOtherRows)
-            {
-                _seqsChangingOtherRows.Add(entry.Seq);
-            }
-        }
+        public void RecordMovedToDeadLetters() => DeadLetteredCount++;
 
         private BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
         {
@@ -157,6 +196,7 @@ public sealed partial class DocumentEngine
             ProcessedCount++;
             LastProcessedSourceSeq = entry.Seq;
             AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
+            _resolvedOpIds.Add(entry.OpId);
             return BatchStep.Continue;
         }
 
@@ -173,6 +213,11 @@ public sealed partial class DocumentEngine
             SupersededCount++;
             ProcessedCount++;
             LastProcessedSourceSeq = entry.Seq;
+            if (!string.IsNullOrWhiteSpace(entry.OpId))
+            {
+                _resolvedOpIds.Add(entry.OpId);
+            }
+
             return BatchStep.Continue;
         }
 
@@ -180,13 +225,6 @@ public sealed partial class DocumentEngine
         {
             DeferredCount++;
             return BatchStep.Stop;
-        }
-
-        private BatchStep Invalid(OpLogEntry entry)
-        {
-            ProcessedCount++;
-            LastProcessedSourceSeq = entry.Seq;
-            return BatchStep.Continue;
         }
 
         private BatchStep Failed(StorageFailure failure)
