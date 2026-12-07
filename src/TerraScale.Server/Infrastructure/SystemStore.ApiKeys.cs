@@ -55,6 +55,8 @@ public sealed partial class SystemStore
                 StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
             };
         }
+
+        await EnsureApiKeyLedgerAsync(cancellationToken);
     }
 
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(string projectId, string name, CancellationToken cancellationToken) =>
@@ -116,7 +118,7 @@ public sealed partial class SystemStore
         var inserted = await engine.InsertDocumentAsync(SystemDb, ApiKeysCol, BuildJson(fields), cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => new CreatedApiKeyResponse(ToScopedApiKeyInfo(doc), secret),
+            StoredDocument doc => new CreatedApiKeyResponse(ToScopedApiKeyInfo(doc, null), secret),
             EngineValidationFailure v => new SystemValidation(v.Message),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -149,12 +151,25 @@ public sealed partial class SystemStore
             cancellationToken);
         return res switch
         {
-            QueryResponse r => new ItemPage<ApiKeyInfo>(
-                r.Items.Select(ToScopedApiKeyInfo).ToArray(),
-                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
+            QueryResponse r => await ToApiKeyPageAsync(r, page, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<ApiKeyPageOutcome> ToApiKeyPageAsync(QueryResponse response, PageRequest page, CancellationToken cancellationToken)
+    {
+        var ledger = await ReadKeyLedgerPageAsync([.. response.Items.Select(static doc => doc.Id)], cancellationToken);
+        return ledger switch
+        {
+            ApiKeyLedgerPage entries => new ItemPage<ApiKeyInfo>(
+                response.Items
+                    .Where(doc => !entries.Revoked.Contains(doc.Id))
+                    .Select(doc => ToScopedApiKeyInfo(doc, entries.LastUsed.TryGetValue(doc.Id, out var used) ? used : null))
+                    .ToArray(),
+                CursorPagination.NextCursor(page, response.Items.Count, response.Total)),
+            SystemStorageError failure => failure,
         };
     }
 
@@ -163,8 +178,14 @@ public sealed partial class SystemStore
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         if (found is StoredDocument doc && GetString(doc, "project_id") == projectId)
         {
+            if (await RecordKeyRevocationAsync(RevokedEntryId(keyId), keyId, cancellationToken) is { } revocationFailure)
+            {
+                return revocationFailure;
+            }
+
             var del = await engine.DeleteDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken);
             ForgetKeyUsage(keyId);
+            _ = await DeleteDocQuietlyAsync(ApiKeyLedgerCol, UsageEntryId(keyId), cancellationToken);
             return del switch
             {
                 DocumentDeleted => true,
@@ -190,7 +211,7 @@ public sealed partial class SystemStore
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument doc when GetString(doc, "project_id") == projectId => await ReplaceApiKeySecretAsync(doc, rotatedBy, cancellationToken),
+            StoredDocument doc when GetString(doc, "project_id") == projectId => await RotateLiveApiKeyAsync(doc, rotatedBy, cancellationToken),
             StoredDocument => new SystemNotFound($"API key '{keyId}' not found."),
             DocumentNotFound => new SystemNotFound($"API key '{keyId}' not found."),
             EngineValidationFailure => new SystemNotFound($"API key '{keyId}' not found."),
@@ -199,8 +220,28 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<ApiKeyRotateOutcome> ReplaceApiKeySecretAsync(StoredDocument doc, string? rotatedBy, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyRotateOutcome> RotateLiveApiKeyAsync(StoredDocument doc, string? rotatedBy, CancellationToken cancellationToken)
     {
+        var ledger = await ReadKeyLedgerAsync(doc.Id, null, cancellationToken);
+        return ledger switch
+        {
+            ApiKeyLedgerState { Revoked: true } => new SystemNotFound($"API key '{doc.Id}' not found."),
+            ApiKeyLedgerState state => await ReplaceApiKeySecretAsync(doc, state.LastUsedAt, rotatedBy, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<ApiKeyRotateOutcome> ReplaceApiKeySecretAsync(
+        StoredDocument doc,
+        DateTimeOffset? lastUsed,
+        string? rotatedBy,
+        CancellationToken cancellationToken)
+    {
+        if (await RecordKeyRevocationAsync(RetiredEntryId(GetString(doc, "key_hash")), doc.Id, cancellationToken) is { } retireFailure)
+        {
+            return retireFailure;
+        }
+
         var secret = crypto.GenerateSecretToken("ts_key");
         var fields = new Dictionary<string, object?>
         {
@@ -216,7 +257,7 @@ public sealed partial class SystemStore
         var updated = await engine.UpdateDocumentAsync(SystemDb, ApiKeysCol, doc.Id, patch, partial: true, cancellationToken);
         return updated switch
         {
-            StoredDocument rotated => new CreatedApiKeyResponse(ToScopedApiKeyInfo(rotated), secret),
+            StoredDocument rotated => new CreatedApiKeyResponse(ToScopedApiKeyInfo(rotated, lastUsed), secret),
             DocumentNotFound => new SystemNotFound($"API key '{doc.Id}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),
@@ -245,7 +286,7 @@ public sealed partial class SystemStore
                 cancellationToken);
             var page = res switch
             {
-                QueryResponse r => (ApiKeyListOutcome)r.Items.Select(ToScopedApiKeyInfo).ToArray(),
+                QueryResponse r => (ApiKeyListOutcome)r.Items.Select(static doc => ToScopedApiKeyInfo(doc, null)).ToArray(),
                 CollectionNotFound nf => new SystemStorageError(nf.Name),
                 EngineValidationFailure v => new SystemStorageError(v.Message),
                 StorageFailure s => new SystemStorageError(s.Detail),
@@ -269,11 +310,11 @@ public sealed partial class SystemStore
         var keyQuery = await engine.QueryAsync(
             SystemDb,
             ApiKeysCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "key_hash", ToElement(tokenHash)), Limit: 1),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "key_hash", ToElement(tokenHash)), Limit: 1, IncludeTotal: false),
             cancellationToken);
         return keyQuery switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => AcceptApiKey(resp.Items[0]),
+            QueryResponse resp when resp.Items.Count == 1 => await AdmitApiKeyAsync(resp.Items[0], tokenHash, cancellationToken),
             QueryResponse => new UnauthorizedCaller("Invalid API key."),
             CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
             EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
@@ -281,7 +322,18 @@ public sealed partial class SystemStore
         };
     }
 
-    private CallerIdentity AcceptApiKey(StoredDocument doc)
+    private async ValueTask<CallerIdentity> AdmitApiKeyAsync(StoredDocument doc, string tokenHash, CancellationToken cancellationToken)
+    {
+        var ledger = await ReadKeyLedgerAsync(doc.Id, tokenHash, cancellationToken);
+        return ledger switch
+        {
+            ApiKeyLedgerState { Revoked: true } => new UnauthorizedCaller("Invalid API key."),
+            ApiKeyLedgerState state => AcceptApiKey(doc, state.LastUsedAt),
+            SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
+        };
+    }
+
+    private CallerIdentity AcceptApiKey(StoredDocument doc, DateTimeOffset? ledgerLastUsed)
     {
         var now = timeProvider.GetUtcNow();
         if (OptionalInstant(doc, ApiKeyExpiresAtField) is { } expiresAt && expiresAt <= now)
@@ -295,7 +347,7 @@ public sealed partial class SystemStore
             return new UnauthorizedCaller("API key has no scopes.");
         }
 
-        TrackKeyUsage(doc.Id, OptionalInstant(doc, ApiKeyLastUsedAtField), now);
+        TrackKeyUsage(doc.Id, Latest(ledgerLastUsed, OptionalInstant(doc, ApiKeyLastUsedAtField)), now);
         return new AuthenticatedApiKey(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), scopes, GetOptionalString(doc, "prefix"));
     }
 
@@ -340,28 +392,7 @@ public sealed partial class SystemStore
         }
     }
 
-    private async Task RecordKeyUsageAsync(string keyId, DateTimeOffset usedAt)
-    {
-        await Task.Yield();
-        var patch = BuildJson(new Dictionary<string, object?> { [ApiKeyLastUsedAtField] = FormatInstant(usedAt) });
-        var updated = await engine.UpdateDocumentAsync(SystemDb, ApiKeysCol, keyId, patch, partial: true, CancellationToken.None);
-        var recorded = updated switch
-        {
-            StoredDocument => true,
-            DocumentNotFound => false,
-            CollectionNotFound => false,
-            EngineValidationFailure => false,
-            UniqueConstraintFailure => false,
-            ForeignKeyFailure => false,
-            StorageFailure => false,
-        };
-        if (!recorded)
-        {
-            ForgetKeyUsage(keyId);
-        }
-    }
-
-    private static ApiKeyInfo ToScopedApiKeyInfo(StoredDocument doc) =>
+    private static ApiKeyInfo ToScopedApiKeyInfo(StoredDocument doc, DateTimeOffset? ledgerLastUsed) =>
         new(
             doc.Id,
             GetString(doc, "project_id"),
@@ -370,7 +401,7 @@ public sealed partial class SystemStore
             doc.CreatedAt,
             ApiKeyScopePolicy.ToNames(ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField))),
             OptionalInstant(doc, ApiKeyExpiresAtField),
-            OptionalInstant(doc, ApiKeyLastUsedAtField));
+            Latest(ledgerLastUsed, OptionalInstant(doc, ApiKeyLastUsedAtField)));
 
     private static string FormatInstant(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);

@@ -76,13 +76,20 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     equal(promoted["role"], "admin", "promoted role");
   });
 
-  await step("admin manages keys; audit log via session and API key; removal revokes access", async () => {
+  await step("admin manages keys, owner rotates; audit log via session and API key; removal revokes access", async () => {
     if (owner === undefined || viewer === undefined) {
       throw new Error("team setup missing");
     }
     const created = expectJson(await http.post(`${base}/keys`, { name: "admin-key", scopes: ["read"] }, { token: viewer.token }), 201, "admin creates key");
     const keyId = str(field(created, "key.id", "admin key"), "admin key id");
+    const firstSecret = str(created["secret"], "admin key secret");
+    expectJson(await http.get(`${base}/databases`, { token: firstSecret }), 200, "new key reads");
+    const rotated = expectJson(await http.post(`${base}/keys/${keyId}/rotate`, {}, { token: owner.userToken }), 200, "owner rotates key");
+    const rotatedSecret = str(rotated["secret"], "rotated key secret");
+    expectStatus(await http.get(`${base}/databases`, { token: firstSecret }), 401, "rotated-out secret rejected");
+    expectJson(await http.get(`${base}/databases`, { token: rotatedSecret }), 200, "rotated secret reads");
     expectJson(await http.delete(`${base}/keys/${keyId}`, { token: viewer.token }), 200, "admin revokes key");
+    expectStatus(await http.get(`${base}/databases`, { token: rotatedSecret }), 401, "revoked key rejected");
     const expected = ["member.invited", "member.joined", "member.role_updated", "api_key.created", "api_key.revoked"];
     const viaSession = expectJson(await http.get(`${base}/audit`, { token: owner.userToken }), 200, "owner GET audit");
     const sessionActions = actions(viaSession, "audit");
