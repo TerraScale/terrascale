@@ -50,6 +50,12 @@ public sealed class LiveSharedQuery
 
     public bool Deferred { get; set; }
 
+    public TimeSpan Backoff { get; set; }
+
+    public long RetryAt { get; set; }
+
+    public string? CapScope { get; set; }
+
     public long RetainedBytes => Latest?.EstimatedBytes ?? 0;
 
     public bool StickyFailure => Latest is { Outcome: LiveQueryError { Retryable: false } };

@@ -43,8 +43,9 @@ public sealed partial class LiveDatabase : IDisposable
     private long _notifiedSeq;
     private long _restoreGen;
     private long _retainedBytes;
+    private bool _databaseCapped;
     private int _dirty;
-    private bool _watermarkDue;
+    private long _broadcastSeq;
     private bool _dependenciesStale;
     private bool _deleted;
     private int _disposed;
@@ -171,8 +172,7 @@ public sealed partial class LiveDatabase : IDisposable
                 _subscribers.Remove(query);
                 Unindex(query);
                 ClearDirty(query);
-                _retainedBytes -= query.RetainedBytes;
-                _registry.Release(ProjectId, query.RetainedBytes);
+                Unretain(query.RetainedBytes);
                 released++;
             }
 
@@ -212,6 +212,7 @@ public sealed partial class LiveDatabase : IDisposable
     {
         var entries = batch.Entries;
         var index = replicated ? _byReplicatedCollection : _byCollection;
+        bool wake;
         lock (_lock)
         {
             if (_deleted)
@@ -219,6 +220,8 @@ public sealed partial class LiveDatabase : IDisposable
                 return;
             }
 
+            var dirtyBefore = _dirty;
+            var pendingBefore = _notifiedSeq > _broadcastSeq;
             var maxSeq = _notifiedSeq;
             var schemaChanged = false;
             for (var i = 0; i < entries.Count; i++)
@@ -249,11 +252,14 @@ public sealed partial class LiveDatabase : IDisposable
             }
 
             _notifiedSeq = maxSeq;
-            _watermarkDue = true;
             ReleaseSeqWaiter();
+            wake = schemaChanged || _dirty != dirtyBefore || !pendingBefore;
         }
 
-        Wake();
+        if (wake)
+        {
+            Wake();
+        }
     }
 
     public void OnRestored(DatabaseRestoredEvent restored)
@@ -267,6 +273,7 @@ public sealed partial class LiveDatabase : IDisposable
 
             _restoreGen++;
             _notifiedSeq = restored.LastSeq;
+            _broadcastSeq = -1;
             _dependenciesStale = true;
             MarkAllDirty(0, force: true);
             ReleaseSeqWaiter();
@@ -330,6 +337,11 @@ public sealed partial class LiveDatabase : IDisposable
         if (!force && query.StickyFailure)
         {
             return;
+        }
+
+        if (force)
+        {
+            query.RetryAt = 0;
         }
 
         if (seq > query.DirtySeq)
@@ -441,46 +453,102 @@ public sealed partial class LiveDatabase : IDisposable
         {
             return Replace(query, new LiveQueryError(
                 LiveErrorCodes.LimitExceeded,
-                $"This live query's result exceeds {_config.MaxMaterializedRowsPerStream} rows or {_config.MaxRetainedBytesPerStream} bytes; narrow the query.",
-                Retryable: false), 0, 0);
+                $"This live query's result exceeds {_config.MaxMaterializedRowsPerStream} rows or {_config.MaxRetainedBytesPerStream} bytes; it is retried with backoff. Narrow the query.",
+                Retryable: true), null);
         }
 
         var growth = bytes - query.RetainedBytes;
-        if (growth > 0 && _retainedBytes + growth > _config.MaxRetainedBytesPerDatabase)
+        if (growth <= 0)
         {
-            return Replace(query, RetentionExceeded(_config.MaxRetainedBytesPerDatabase, "database"), 0, 0);
+            Unretain(-growth);
+            return Retained(query, outcome, rows, bytes, 0);
+        }
+
+        if (_retainedBytes + growth > _config.MaxRetainedBytesPerDatabase)
+        {
+            _databaseCapped = true;
+            return Replace(query, RetentionExceeded(_config.MaxRetainedBytesPerDatabase, LiveRetentionScopes.Database), LiveRetentionScopes.Database);
         }
 
         return _registry.Retain(ProjectId, growth) switch
         {
             LiveRetained => Retained(query, outcome, rows, bytes, growth),
-            LiveRetentionExceeded exceeded => Replace(query, RetentionExceeded(exceeded.Limit, exceeded.Scope), 0, 0),
+            LiveRetentionExceeded exceeded => Replace(query, RetentionExceeded(exceeded.Limit, exceeded.Scope), exceeded.Scope),
         };
     }
 
     private bool Retained(LiveSharedQuery query, LiveQueryItemOutcome outcome, int rows, long bytes, long growth)
     {
         _retainedBytes += growth;
+        query.CapScope = null;
         query.Replace(outcome, rows, bytes);
         return true;
     }
 
-    private bool Replace(LiveSharedQuery query, LiveQueryError error, int rows, long bytes)
+    private bool Replace(LiveSharedQuery query, LiveQueryError error, string? capScope)
     {
+        query.CapScope = capScope;
         if (query.Matches(error))
         {
             return false;
         }
 
-        _retainedBytes -= query.RetainedBytes;
-        _registry.Release(ProjectId, query.RetainedBytes);
-        query.Replace(error, rows, bytes);
+        Unretain(query.RetainedBytes);
+        query.Replace(error, 0, 0);
         return true;
+    }
+
+    private void Unretain(long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        _retainedBytes -= bytes;
+        _registry.Release(ProjectId, bytes);
+        if (_databaseCapped && _retainedBytes < _config.MaxRetainedBytesPerDatabase)
+        {
+            _databaseCapped = false;
+            RetryCappedLocked(LiveRetentionScopes.Database);
+        }
+    }
+
+    public void RetryCapped(string scope)
+    {
+        lock (_lock)
+        {
+            if (_deleted)
+            {
+                return;
+            }
+
+            RetryCappedLocked(scope);
+        }
+    }
+
+    private void RetryCappedLocked(string scope)
+    {
+        var any = false;
+        foreach (var query in _queries.Values)
+        {
+            if (string.Equals(query.CapScope, scope, StringComparison.Ordinal))
+            {
+                query.RetryAt = 0;
+                MarkDirty(query);
+                any = true;
+            }
+        }
+
+        if (any)
+        {
+            Wake();
+        }
     }
 
     private static LiveQueryError RetentionExceeded(long limit, string scope) => new(
         LiveErrorCodes.LimitExceeded,
-        $"Live results retained for this {scope} exceed {limit} bytes; close other live queries or narrow this one.",
+        $"Live results retained for this {scope} exceed {limit} bytes; it is retried when capacity frees. Close other live queries or narrow this one.",
         Retryable: true);
 
     private HashSet<LiveStreamSession> SubscribersOf(LiveSharedQuery query, HashSet<LiveStreamSession>? notify)

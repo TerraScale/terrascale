@@ -210,7 +210,7 @@ public sealed partial class DocumentEngine
         using var deadline = new CommandDeadline(scope.Conn, budget, timeProvider);
         var outcome = await EvaluateLiveSpecAsync(scope, spec, limits, schemas, cancellationToken).ConfigureAwait(false);
         return deadline.Expired
-            ? LiveError(LiveErrorCodes.LimitExceeded, $"Live query evaluation exceeded its {(long)budget.TotalMilliseconds} ms budget; narrow the filter, lower the limit or index the sorted and filtered fields.")
+            ? new LiveQueryError(LiveErrorCodes.LimitExceeded, $"Live query evaluation exceeded its {(long)budget.TotalMilliseconds} ms budget; it is retried with backoff. Narrow the filter, lower the limit or index the sorted and filtered fields.", Retryable: true)
             : outcome;
     }
 

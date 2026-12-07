@@ -4,16 +4,18 @@ public sealed class LiveScheduler
 {
     private readonly Lock _lock = new();
     private readonly TimeProvider _timeProvider;
+    private readonly double _chargeMs;
     private readonly Dictionary<string, Tenant> _tenants = new(StringComparer.Ordinal);
     private readonly HashSet<Tenant> _waiting = new(ReferenceEqualityComparer.Instance);
     private double _floor;
     private int _free;
 
-    public LiveScheduler(int slots, TimeProvider timeProvider)
+    public LiveScheduler(int slots, TimeSpan charge, TimeProvider timeProvider)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(slots, 1);
         ArgumentNullException.ThrowIfNull(timeProvider);
         _free = slots;
+        _chargeMs = charge.TotalMilliseconds;
         _timeProvider = timeProvider;
     }
 
@@ -50,7 +52,7 @@ public sealed class LiveScheduler
         {
             _free++;
             tenant.Held--;
-            tenant.Used += held;
+            tenant.Used += held - _chargeMs;
             DispatchLocked();
             if (tenant.Held == 0 && tenant.Waiters.Count == 0 && tenant.Used <= _floor)
             {
@@ -70,6 +72,7 @@ public sealed class LiveScheduler
                     _free--;
                     tenant.Held++;
                     _floor = Math.Max(_floor, tenant.Used);
+                    tenant.Used += _chargeMs;
                     break;
                 }
             }

@@ -222,7 +222,7 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       expectStatus(write, 200, "PATCH orders/o1");
       const mark = parseBookmark(write.headers.get("x-terrascale-bookmark"));
       ok(mark !== null, "write to an unwatched collection returns a bookmark");
-      const covering = await nextFrame(idle, "watermark frame after a write to an unwatched collection", 1_500);
+      const covering = await nextFrame(idle, "watermark frame after a write to an unwatched collection");
       ok(
         Object.keys(covering.q).length === 0 && BigInt(covering.vv[mark.originNode] ?? 0) >= mark.seq,
         `a stream that watches none of the written collections must still receive a covering watermark: ${JSON.stringify(covering)}`,

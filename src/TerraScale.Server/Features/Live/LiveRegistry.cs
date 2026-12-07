@@ -22,6 +22,15 @@ public readonly record struct LiveRetentionExceeded(long Limit, string Scope);
 
 public readonly union LiveRetainOutcome(LiveRetained, LiveRetentionExceeded);
 
+public static class LiveRetentionScopes
+{
+    public const string Database = "database";
+
+    public const string Project = "project";
+
+    public const string Node = "node";
+}
+
 public sealed class LiveRegistry : IDisposable
 {
     private readonly RealtimeAdmission _admission;
@@ -29,12 +38,14 @@ public sealed class LiveRegistry : IDisposable
     private readonly Lock _lock = new();
     private readonly Lock _retentionLock = new();
     private readonly Dictionary<string, long> _retainedByProject = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cappedProjects = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, LiveDatabase> _databases = new(StringComparer.Ordinal);
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
     private readonly IDisposable _restoredListener;
     private readonly IDisposable _deletedListener;
     private long _retainedOnNode;
+    private bool _nodeCapped;
     private int _sharedQueries;
     private int _activeStreams;
     private int _disposed;
@@ -58,7 +69,7 @@ public sealed class LiveRegistry : IDisposable
         Logger = logger;
         _admission = admission;
         _pins = pins;
-        Scheduler = new LiveScheduler(config.MaxConcurrentRequeries, timeProvider);
+        Scheduler = new LiveScheduler(config.MaxConcurrentRequeries, config.TickSlice, timeProvider);
         EmptyWatermark = new LiveWatermark(0, engine.NodeId, 0, new Dictionary<string, long>(StringComparer.Ordinal) { [engine.NodeId] = 0 });
         _localListener = engine.AddLocalCommitListener(batch => OnCommitted(batch, replicated: false));
         _remoteListener = engine.AddRemoteApplyListener(batch => OnCommitted(batch, replicated: true));
@@ -144,23 +155,20 @@ public sealed class LiveRegistry : IDisposable
     public LiveRetainOutcome Retain(string projectId, long bytes)
     {
         ArgumentNullException.ThrowIfNull(projectId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytes);
         lock (_retentionLock)
         {
-            if (bytes <= 0)
-            {
-                ReleaseLocked(projectId, -bytes);
-                return new LiveRetained();
-            }
-
             var project = _retainedByProject.GetValueOrDefault(projectId);
             if (project + bytes > Config.MaxRetainedBytesPerProject)
             {
-                return new LiveRetentionExceeded(Config.MaxRetainedBytesPerProject, "project");
+                _cappedProjects.Add(projectId);
+                return new LiveRetentionExceeded(Config.MaxRetainedBytesPerProject, LiveRetentionScopes.Project);
             }
 
             if (_retainedOnNode + bytes > Config.MaxRetainedBytesPerNode)
             {
-                return new LiveRetentionExceeded(Config.MaxRetainedBytesPerNode, "node");
+                _nodeCapped = true;
+                return new LiveRetentionExceeded(Config.MaxRetainedBytesPerNode, LiveRetentionScopes.Node);
             }
 
             _retainedByProject[projectId] = project + bytes;
@@ -218,6 +226,28 @@ public sealed class LiveRegistry : IDisposable
         else
         {
             _retainedByProject.Remove(projectId);
+        }
+
+        if (remaining < Config.MaxRetainedBytesPerProject && _cappedProjects.Remove(projectId))
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.Registry.RetryCapped(state.ProjectId, LiveRetentionScopes.Project), (Registry: this, ProjectId: (string?)projectId), preferLocal: false);
+        }
+
+        if (_nodeCapped && _retainedOnNode < Config.MaxRetainedBytesPerNode)
+        {
+            _nodeCapped = false;
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.Registry.RetryCapped(state.ProjectId, LiveRetentionScopes.Node), (Registry: this, ProjectId: (string?)null), preferLocal: false);
+        }
+    }
+
+    private void RetryCapped(string? projectId, string scope)
+    {
+        foreach (var database in _databases.Values)
+        {
+            if (projectId is null || string.Equals(database.ProjectId, projectId, StringComparison.Ordinal))
+            {
+                database.RetryCapped(scope);
+            }
         }
     }
 
