@@ -14,6 +14,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<ApplyRemoteBatchOutcome> RunApplyRemoteBatchAsync(
         SqliteConnection conn,
         RemoteBatchTally tally,
+        string databaseKey,
         IReadOnlyList<OpLogEntry> entries,
         string? sourcePeerNode,
         PeerCursorAdvance cursorAdvance,
@@ -23,6 +24,8 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
+            var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            var appliedBefore = tally.AppliedEntries.Count;
             for (var i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
@@ -36,11 +39,11 @@ public sealed partial class DocumentEngine
                     : await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
                 var step = outcome switch
                 {
-                    RemoteOpApplied applied => tally.Applied(entry, applied),
+                    RemoteOpApplied applied => AppliedRemote(tally, entry, applied),
                     RemoteOpDuplicate duplicate => tally.Duplicate(entry, duplicate),
                     RemoteOpSuperseded superseded => tally.Superseded(entry, superseded),
-                    RemoteOpInvalid invalid => tally.Invalid(entry, invalid),
-                    RemoteOpDeferred deferred => await ParkOrDeadLetterAsync(conn, tally, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false),
+                    RemoteOpInvalid invalid => await DeadLetterOrStallAsync(conn, tally, entry, invalid, cancellationToken).ConfigureAwait(false),
+                    RemoteOpDeferred deferred => await ParkOrStallAsync(conn, tally, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false),
                     StorageFailure stopped => tally.Failed(stopped),
                 };
                 tally.AnnounceIfDue();
@@ -50,13 +53,10 @@ public sealed partial class DocumentEngine
                 }
             }
 
-            if (tally.Failure is null)
+            if (tally.Failure is null && tally.Waiters && tally.AppliedEntries.Count > appliedBefore)
             {
-                var retried = await RetryParkedOpsAsync(conn, tally, tally.AppliedEntries, tombstoneHlc, cancellationToken).ConfigureAwait(false);
-                if (retried is { } retryFailure)
-                {
-                    tally.Fail(retryFailure);
-                }
+                var wake = WakeKeys(tally.AppliedEntries.GetRange(appliedBefore, tally.AppliedEntries.Count - appliedBefore));
+                await RetryParkedOpsAsync(conn, tally, wake, includeDue: false, tombstoneHlc, cancellationToken).ConfigureAwait(false);
             }
 
             var failure = tally.Failure;
@@ -78,6 +78,7 @@ public sealed partial class DocumentEngine
 
             var finalized = await FinalizeBatchAsync(conn, tally, sourcePeerNode, cursorSeq, cancellationToken).ConfigureAwait(false);
             failure ??= finalized;
+            await RefreshDatabaseBacklogAsync(conn, databaseKey, tally, backlog, cancellationToken).ConfigureAwait(false);
             var result = tally.ToResult();
             if (failure is not { } failed)
             {
@@ -88,7 +89,13 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<BatchStep> ParkOrDeadLetterAsync(
+    private BatchStep AppliedRemote(RemoteBatchTally tally, OpLogEntry entry, RemoteOpApplied applied)
+    {
+        TrackAppliedDatabaseDelete(entry);
+        return tally.Applied(entry, applied);
+    }
+
+    private async ValueTask<BatchStep> ParkOrStallAsync(
         SqliteConnection conn,
         RemoteBatchTally tally,
         OpLogEntry entry,
@@ -97,7 +104,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         tally.Note(deferred);
-        var waitKey = await ResolveWaitKeyAsync(conn, entry, cancellationToken).ConfigureAwait(false);
+        var waitKey = await ResolveWaitKeyAsync(conn, tally.Schemas, entry, cancellationToken).ConfigureAwait(false);
         if (waitKey is StorageFailure keyFailure)
         {
             return tally.Failed(keyFailure);
@@ -112,7 +119,9 @@ public sealed partial class DocumentEngine
         return parked switch
         {
             int rows when rows > 0 => tally.RecordParked(entry),
-            int => tally.DeadLettered(entry, DeadLetterReasons.ParkCapacity, ParkCapacityReason(deferred.Reason), key),
+            int => tally.Stalled(
+                deferred,
+                $"The parked-op table is full ({MaxParkedOps} ops); op '{entry.OpId}' stays at its source until parked ops drain. It was deferred because: {deferred.Reason}"),
             SqliteUniqueViolation u => tally.Failed(new StorageFailure(u.Detail)),
             SqliteForeignKeyViolation fk => tally.Failed(new StorageFailure(fk.Detail)),
             SqliteConstraintViolation c => tally.Failed(new StorageFailure(c.Detail)),
@@ -121,8 +130,38 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static string ParkCapacityReason(string reason) =>
-        $"The parked-op table is full ({MaxParkedOps} ops); deferred because: {reason}";
+    private static async ValueTask<BatchStep> DeadLetterOrStallAsync(
+        SqliteConnection conn,
+        RemoteBatchTally tally,
+        OpLogEntry entry,
+        RemoteOpInvalid invalid,
+        CancellationToken cancellationToken)
+    {
+        if (tally.LetterRoom is null)
+        {
+            var room = await DeadLetterRoomAsync(conn, tally.DeadLetters.Count, cancellationToken).ConfigureAwait(false);
+            if (room is StorageFailure roomFailure)
+            {
+                return tally.Failed(roomFailure);
+            }
+
+            tally.LetterRoom = room switch
+            {
+                int free => free,
+                StorageFailure => 0,
+            };
+        }
+
+        if (tally.LetterRoom <= 0)
+        {
+            return tally.Stalled(
+                invalid,
+                $"The dead-letter table is full ({MaxDeadLetters} letters); invalid op '{entry.OpId}' stays at its source. It is invalid because: {invalid.Reason}");
+        }
+
+        tally.LetterRoom--;
+        return tally.Invalid(entry, invalid);
+    }
 
     private async ValueTask<StorageFailure?> FinalizeBatchAsync(
         SqliteConnection conn,

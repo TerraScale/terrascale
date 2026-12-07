@@ -38,46 +38,95 @@ public sealed partial class DocumentEngine
             return seedFailure;
         }
 
+        if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } loadFailure)
+        {
+            return loadFailure;
+        }
+
         return await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
+    private readonly record struct UnqueuedTombstone(string DatabaseKey, long Hlc, string OriginNode, string OpId);
+
     private async ValueTask<StorageFailure?> QueueUncoveredRemoteTombstonesAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
-        var uncovered = await SqliteAdapter.ScalarAsync(conn, transaction: null, ReplicationSchema.UnqueuedRemoteTombstonesSql, [("@self", nodeId)], cancellationToken).ConfigureAwait(false);
-        var pending = uncovered switch
+        var loaded = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            ReplicationSchema.UnqueuedRemoteTombstonesSql,
+            [("@self", nodeId)],
+            static reader => new UnqueuedTombstone(reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3)),
+            cancellationToken).ConfigureAwait(false);
+        if (loaded is not IReadOnlyList<UnqueuedTombstone> tombstones)
         {
-            SqliteScalarValue { Value: long flag } => flag != 0,
-            SqliteScalarValue => false,
-            SqliteUniqueViolation => false,
-            SqliteForeignKeyViolation => false,
-            SqliteConstraintViolation => false,
-            SqliteBusy => false,
-            SqliteStorageFailure => false,
-        };
-        if (MapScalarFailure(uncovered) is { } readFailure)
-        {
-            return readFailure;
+            return loaded switch
+            {
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<UnqueuedTombstone> => null,
+            };
         }
 
-        if (!pending)
+        if (tombstones.Count == 0)
         {
             return null;
         }
 
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
-        var seeded = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            ReplicationSchema.SeedPendingDatabaseDeletesSql,
-            [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@self", nodeId)],
-            cancellationToken).ConfigureAwait(false);
-        if (MapReplicationWriteFailure(seeded) is { } failure)
+        StorageFailure? failure = null;
+        for (var i = 0; failure is null && i < tombstones.Count; i++)
+        {
+            var tombstone = tombstones[i];
+            if (!DatabaseExists(tombstone.DatabaseKey))
+            {
+                continue;
+            }
+
+            failure = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                ReplicationSchema.SeedPendingDatabaseDeleteSql,
+                [("@key", tombstone.DatabaseKey), ("@opId", tombstone.OpId), ("@hlc", tombstone.Hlc), ("@origin", tombstone.OriginNode), ("@now", now)],
+                cancellationToken).ConfigureAwait(false));
+        }
+
+        failure ??= MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, ReplicationSchema.MarkRemoteTombstonesQueuedSql, [("@self", nodeId)], cancellationToken).ConfigureAwait(false));
+        if (failure is { } writeFailure)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return failure;
+            return writeFailure;
         }
 
         return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
+    }
+
+    private async ValueTask<StorageFailure?> LoadPendingRemoteDeletesAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var loaded = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            "SELECT database_key, hlc FROM _ts_pending_db_deletes WHERE seeded = 0;",
+            [],
+            static reader => (Key: reader.GetString(0), Hlc: reader.GetInt64(1)),
+            cancellationToken).ConfigureAwait(false);
+        switch (loaded)
+        {
+            case IReadOnlyList<(string Key, long Hlc)> rows:
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var (key, hlc) = rows[i];
+                    _pendingRemoteDeletes.AddOrUpdate(key, hlc, (_, known) => Math.Max(known, hlc));
+                }
+
+                return null;
+            case SqliteBusy b:
+                return new StorageFailure(b.Detail);
+            case SqliteStorageFailure f:
+                return new StorageFailure(f.Detail);
+        }
+
+        return null;
     }
 
     private static StorageFailure? MapScalarFailure(SqliteScalarOutcome outcome) => outcome switch

@@ -6,12 +6,13 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public sealed class PushReplicationOpsEndpoint(
+public sealed partial class PushReplicationOpsEndpoint(
     PeerAuth peerAuth,
     ReplicationCoordinator coordinator,
     DocumentEngine engine,
     ReplicationConfig config,
-    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
+    ReplicationWireMetrics metrics,
+    ILogger<PushReplicationOpsEndpoint> logger) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -64,7 +65,7 @@ public sealed class PushReplicationOpsEndpoint(
 
         if (request.Entries is not { Count: > 0 } entries)
         {
-            return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, []), cancellationToken);
+            return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
         }
 
         var view = await coordinator.ReadRestoreEpochViewAsync(request.DatabaseKey, cancellationToken);
@@ -101,10 +102,40 @@ public sealed class PushReplicationOpsEndpoint(
             cancellationToken);
         return applied switch
         {
-            ApplyRemoteBatchResult result => await RespondAsync(request.DatabaseKey, result, cancellationToken),
-            ApplyRemoteBatchPartial partial => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", partial.Failure.Detail),
-            StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
+            ApplyRemoteBatchResult { DeferredCount: > 0 } stalled => await RespondAsync(
+                request.DatabaseKey,
+                Stopped(request, stalled.StallReason ?? "The batch stalled.", stalled),
+                cancellationToken),
+            ApplyRemoteBatchResult result => await RespondAsync(request.DatabaseKey, Progressed(request, result), cancellationToken),
+            ApplyRemoteBatchPartial partial => Stopped(
+                request,
+                partial.Failure.Detail,
+                PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", partial.Failure.Detail)),
+            StorageFailure failure => Stopped(
+                request,
+                failure.Detail,
+                PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail)),
         };
+    }
+
+    private T Stopped<T>(ReplicationPushRequest request, string reason, T response)
+    {
+        if (engine.RecordReplicationStreamStopped(request.DatabaseKey, request.SourceNode))
+        {
+            LogPushStopped(logger, request.DatabaseKey, request.SourceNode, reason);
+        }
+
+        return response;
+    }
+
+    private ApplyRemoteBatchResult Progressed(ReplicationPushRequest request, ApplyRemoteBatchResult result)
+    {
+        if (engine.RecordReplicationStreamProgress(request.DatabaseKey, request.SourceNode))
+        {
+            LogPushResumed(logger, request.DatabaseKey, request.SourceNode);
+        }
+
+        return result;
     }
 
     private async ValueTask<IResult> RespondAsync(string databaseKey, ApplyRemoteBatchResult result, CancellationToken cancellationToken)
@@ -120,7 +151,7 @@ public sealed class PushReplicationOpsEndpoint(
                     result.AppliedCount,
                     result.DuplicateCount,
                     result.SupersededCount,
-                    result.ParkedCount,
+                    result.DeferredCount,
                     found.LastSeq,
                     found.MaxHlc),
                 ReplicationWireKind.Control,
@@ -128,4 +159,10 @@ public sealed class PushReplicationOpsEndpoint(
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail),
         };
     }
+
+    [LoggerMessage(EventId = 7147, Level = LogLevel.Warning, Message = "Replication push of {DatabaseKey} from {PeerNode} stopped before the cursor moved: {Reason}")]
+    private static partial void LogPushStopped(ILogger logger, string databaseKey, string peerNode, string reason);
+
+    [LoggerMessage(EventId = 7148, Level = LogLevel.Information, Message = "Replication push of {DatabaseKey} from {PeerNode} is applying again")]
+    private static partial void LogPushResumed(ILogger logger, string databaseKey, string peerNode);
 }

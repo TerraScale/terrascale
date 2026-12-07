@@ -72,10 +72,16 @@ public sealed partial class DocumentEngine
             StorageFailure => 0L,
         };
         var allTombstoned = AllTombstoned(entries, tombstoneHlc);
-        if (tombstoneHlc > 0 && !allTombstoned
-            && await SettlePendingDeleteBeforeNewerOpsAsync(databaseKey, cancellationToken).ConfigureAwait(false) is { } pendingFailure)
+        if (tombstoneHlc > 0 && !allTombstoned)
         {
-            return pendingFailure;
+            var gate = await SettlePendingDeleteBeforeNewerOpsAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            switch (gate)
+            {
+                case StorageFailure pendingFailure:
+                    return pendingFailure;
+                case PendingDeleteBlocks blocked:
+                    return StalledResult(entries, blocked.Reason);
+            }
         }
 
         if (tombstoneHlc > 0 && allTombstoned && !DatabaseExists(databaseKey))
@@ -84,18 +90,12 @@ public sealed partial class DocumentEngine
         }
 
         var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, cancellationToken).ConfigureAwait(false);
-        if (!isSystem || outcome is StorageFailure)
+        if (isSystem && outcome is not StorageFailure)
         {
-            return outcome;
+            await RunPendingDatabaseDeletePassAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var processed = await ProcessPendingDatabaseDeletesAsync(dueOnly: true, cancellationToken).ConfigureAwait(false);
-        return outcome switch
-        {
-            ApplyRemoteBatchResult result => result with { PendingDatabaseDeletes = processed },
-            ApplyRemoteBatchPartial partial => partial with { Applied = partial.Applied with { PendingDatabaseDeletes = processed } },
-            StorageFailure failure => failure,
-        };
+        return outcome;
     }
 
     private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchGatedAsync(
@@ -118,7 +118,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, tally, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, tally, databaseKey, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -153,6 +153,14 @@ public sealed partial class DocumentEngine
             }
         }
 
+        return tally.ToResult();
+    }
+
+    private static ApplyRemoteBatchResult StalledResult(IReadOnlyList<OpLogEntry> entries, string reason)
+    {
+        var tally = new RemoteBatchTally(null);
+        var first = entries.FirstOrDefault(static entry => entry is not null);
+        tally.Stalled(new RemoteOpDeferred(first?.OpId ?? string.Empty, reason), reason);
         return tally.ToResult();
     }
 
@@ -369,28 +377,10 @@ public sealed partial class DocumentEngine
 
         return restored switch
         {
-            SqliteRestoreCompleted => await FinishSwappedImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
+            SqliteRestoreCompleted => await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
-    }
-
-    private async ValueTask<ImportSnapshotOutcome> FinishSwappedImportAsync(string databaseKey, string? sourcePeerNode, CancellationToken cancellationToken)
-    {
-        var announced = false;
-        try
-        {
-            var finished = await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false);
-            announced = finished is SnapshotImported;
-            return finished;
-        }
-        finally
-        {
-            if (!announced)
-            {
-                RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, GetCachedRestoreEpoch(databaseKey), 0));
-            }
-        }
     }
 
     private readonly record struct PendingOp(string Kind, string Collection, string? DocId, string Payload, long Hlc = 0);
@@ -420,6 +410,13 @@ public sealed partial class DocumentEngine
         IReadOnlyList<PendingOp> ops,
         CancellationToken cancellationToken)
     {
+        if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return new SqliteStorageFailure(
+                $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+        }
+
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var entries = new List<OpLogEntry>(ops.Count);
         for (var i = 0; i < ops.Count; i++)

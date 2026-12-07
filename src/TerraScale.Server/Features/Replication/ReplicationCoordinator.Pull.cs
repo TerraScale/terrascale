@@ -109,15 +109,36 @@ public sealed partial class ReplicationCoordinator
         var applied = await ApplyIncomingBatchAsync(databaseKey, response.Entries, peer.Node, PeerCursorAdvance.ToLastProcessed, null, cancellationToken);
         return applied switch
         {
-            ApplyRemoteBatchResult result => new PullStep(
+            ApplyRemoteBatchResult { DeferredCount: > 0 } stalled => StopApplying(peer, databaseKey, stalled.StallReason ?? "The batch stalled.", PullStep.Stopped(since)),
+            ApplyRemoteBatchResult result => ResumeApplying(peer, databaseKey, new PullStep(
                 Math.Max(since, result.LastProcessedSourceSeq),
                 Continue: response.HasMore && result.LastProcessedSourceSeq > since,
                 CaughtUp: !response.HasMore,
                 response.OriginMaxHlc ?? -1,
-                authoritative),
-            ApplyRemoteBatchPartial => PullStep.Stopped(since),
-            StorageFailure => PullStep.Stopped(since),
+                authoritative)),
+            ApplyRemoteBatchPartial partial => StopApplying(peer, databaseKey, partial.Failure.Detail, PullStep.Stopped(since)),
+            StorageFailure failure => StopApplying(peer, databaseKey, failure.Detail, PullStep.Stopped(since)),
         };
+    }
+
+    private PullStep StopApplying(PeerDescriptor peer, string databaseKey, string reason, PullStep step)
+    {
+        if (_engine.RecordReplicationStreamStopped(databaseKey, peer.Node))
+        {
+            LogPullStopped(_logger, databaseKey, peer.Node, reason);
+        }
+
+        return step;
+    }
+
+    private PullStep ResumeApplying(PeerDescriptor peer, string databaseKey, PullStep step)
+    {
+        if (_engine.RecordReplicationStreamProgress(databaseKey, peer.Node))
+        {
+            LogPullResumed(_logger, databaseKey, peer.Node);
+        }
+
+        return step;
     }
 
     private PullStep StopPulling(PeerDescriptor peer, long since, string error)
@@ -223,4 +244,10 @@ public sealed partial class ReplicationCoordinator
     {
         public static PullResult Failed => new(false, -1, false);
     }
+
+    [LoggerMessage(EventId = 7145, Level = LogLevel.Warning, Message = "Replication pull of {DatabaseKey} from {PeerNode} stopped before the cursor moved: {Reason}")]
+    private static partial void LogPullStopped(ILogger logger, string databaseKey, string peerNode, string reason);
+
+    [LoggerMessage(EventId = 7146, Level = LogLevel.Information, Message = "Replication pull of {DatabaseKey} from {PeerNode} is applying again")]
+    private static partial void LogPullResumed(ILogger logger, string databaseKey, string peerNode);
 }

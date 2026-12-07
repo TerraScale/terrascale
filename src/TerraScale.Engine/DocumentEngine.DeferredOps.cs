@@ -15,8 +15,6 @@ public sealed partial class DocumentEngine
 
     private const int ParkedRetryPasses = 8;
 
-    private const int CapacityRefillBatch = 64;
-
     private const int WaitKeyLookupChunk = 400;
 
     private const int MaxListedDeferredOps = 1000;
@@ -42,42 +40,37 @@ public sealed partial class DocumentEngine
         WHERE op_id = @opId;
         """;
 
-    private const string RescheduleLetterSql = """
-        UPDATE _ts_dead_letters SET attempts = attempts + 1, reason = @reason, last_attempt_at = @now, wait_key = @waitKey
-        WHERE letter_id = @opId;
-        """;
-
     private const string ParkedColumns = "source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, retries, source_peer, first_deferred_at";
-
-    private const string LetterAsParkedColumns = "source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, attempts, source_peer, first_attempt_at, letter_id, reason";
 
     private const string WaitKeyDdl = "ddl";
 
-    private const string AnyRetryBacklogSql =
-        "SELECT EXISTS (SELECT 1 FROM _ts_deferred_ops) OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE reason_code = @code);";
+    private const string RetryBacklogSql = """
+        SELECT EXISTS (SELECT 1 FROM _ts_deferred_ops),
+               EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE wait_key > ''),
+               EXISTS (SELECT 1 FROM _ts_dead_letters WHERE reason_code = @invalid);
+        """;
 
-    private readonly record struct ParkedOp(OpLogEntry Entry, string SourcePeer, int Retries, string FirstDeferredAt)
-    {
-        public string? LetterId { get; init; }
+    private readonly record struct ParkedOp(OpLogEntry Entry, string SourcePeer, int Retries, string FirstDeferredAt);
 
-        public string Reason { get; init; } = string.Empty;
-    }
+    private readonly record struct Reschedule(string OpId, string Reason, string Next, string WaitKey);
 
-    private readonly record struct Reschedule(string Id, string Reason, string Next, string WaitKey, bool Letter);
+    private readonly record struct RetryBacklog(bool Parked, bool Waiting, bool InvalidLetters);
+
+    private readonly union RetryBacklogOutcome(RetryBacklog, StorageFailure);
 
     private sealed class RetryPass
     {
-        public List<string> SettledParked { get; } = [];
-
-        public List<string> SettledLetters { get; } = [];
+        public List<string> Settled { get; } = [];
 
         public List<PendingDeadLetter> Invalid { get; } = [];
-
-        public List<string> InvalidParked { get; } = [];
 
         public List<Reschedule> Reschedules { get; } = [];
 
         public List<OpLogEntry> Applied { get; } = [];
+
+        public SchemaCache Schemas { get; } = new();
+
+        public StorageFailure? Failure { get; set; }
     }
 
     private readonly union WaitKeyOutcome(string, StorageFailure);
@@ -167,32 +160,64 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<StorageFailure?> RetryParkedOpsAsync(
+    private async ValueTask<RetryBacklog> DrainRetryBacklogAsync(
         SqliteConnection conn,
+        string databaseKey,
         RemoteBatchTally tally,
-        IReadOnlyList<OpLogEntry> appliedInBatch,
         long tombstoneHlc,
         CancellationToken cancellationToken)
     {
-        var backlog = await SqliteAdapter.ScalarAsync(conn, null, AnyRetryBacklogSql, [("@code", DeadLetterReasons.ParkCapacity)], cancellationToken).ConfigureAwait(false);
-        if (MapScalarFailure(backlog) is { } backlogFailure)
+        var read = await SqliteAdapter.QueryAsync(
+            conn,
+            null,
+            RetryBacklogSql,
+            [("@invalid", DeadLetterReasons.Invalid)],
+            static reader => new RetryBacklog(reader.GetInt64(0) != 0, reader.GetInt64(1) != 0, reader.GetInt64(2) != 0),
+            cancellationToken).ConfigureAwait(false);
+        RetryBacklogOutcome outcome = read switch
         {
-            return backlogFailure;
+            IReadOnlyList<RetryBacklog> rows when rows.Count > 0 => rows[0],
+            IReadOnlyList<RetryBacklog> => new RetryBacklog(false, false, false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+        if (outcome is StorageFailure readFailure)
+        {
+            tally.NoteRetryFailure(readFailure);
         }
 
-        if (backlog is SqliteScalarValue { Value: long any } && any == 0)
+        var backlog = outcome switch
         {
-            return null;
+            RetryBacklog found => found,
+            StorageFailure => new RetryBacklog(false, false, false),
+        };
+        tally.Waiters = backlog.Waiting;
+        var wake = backlog.InvalidLetters
+            ? WakeKeys(await RedriveInvalidLettersAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false))
+            : [];
+        if (backlog.Parked)
+        {
+            await RetryParkedOpsAsync(conn, tally, wake, includeDue: true, tombstoneHlc, cancellationToken).ConfigureAwait(false);
         }
 
-        var wake = WakeKeys(appliedInBatch);
-        var freed = 0;
-        for (var pass = 0; pass < ParkedRetryPasses; pass++)
+        return backlog;
+    }
+
+    private async ValueTask RetryParkedOpsAsync(
+        SqliteConnection conn,
+        RemoteBatchTally tally,
+        List<string> wake,
+        bool includeDue,
+        long tombstoneHlc,
+        CancellationToken cancellationToken)
+    {
+        for (var pass = 0; pass < ParkedRetryPasses && (wake.Count > 0 || (includeDue && pass == 0)); pass++)
         {
-            var loaded = await LoadRetryCandidatesAsync(conn, wake, includeDue: pass == 0, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadRetryCandidatesAsync(conn, wake, includeDue && pass == 0, cancellationToken).ConfigureAwait(false);
             if (loaded is StorageFailure loadFailure)
             {
-                return loadFailure;
+                tally.NoteRetryFailure(loadFailure);
+                return;
             }
 
             var (candidates, saturated) = loaded switch
@@ -202,42 +227,28 @@ public sealed partial class DocumentEngine
             };
             if (candidates.Count == 0)
             {
-                break;
+                return;
             }
 
             var round = new RetryPass();
             for (var i = 0; i < candidates.Count; i++)
             {
                 tally.AnnounceIfDue();
-                if (await RetryCandidateAsync(conn, tally, round, candidates[i], tombstoneHlc, cancellationToken).ConfigureAwait(false) is { } retryFailure)
-                {
-                    return retryFailure;
-                }
+                await RetryCandidateAsync(conn, tally, round, candidates[i], tombstoneHlc, cancellationToken).ConfigureAwait(false);
             }
 
-            if (await CommitRetryPassAsync(conn, round, cancellationToken).ConfigureAwait(false) is { } commitFailure)
+            await CommitRetryPassAsync(conn, tally, round, cancellationToken).ConfigureAwait(false);
+            if (round.Failure is { } failure)
             {
-                return commitFailure;
+                tally.NoteRetryFailure(failure);
             }
 
-            for (var i = 0; i < round.InvalidParked.Count; i++)
-            {
-                tally.RecordMovedToDeadLetters();
-            }
-
-            var progressed = round.SettledParked.Count + round.SettledLetters.Count + round.Invalid.Count;
-            freed += round.SettledParked.Count + round.InvalidParked.Count;
+            var progressed = round.Settled.Count + round.Invalid.Count;
             wake = saturated && progressed > 0 ? [.. wake.Union(WakeKeys(round.Applied), StringComparer.Ordinal)] : WakeKeys(round.Applied);
-            if (wake.Count == 0)
-            {
-                break;
-            }
         }
-
-        return freed > 0 ? await RefillFromCapacityLettersAsync(conn, cancellationToken).ConfigureAwait(false) : null;
     }
 
-    private async ValueTask<StorageFailure?> RetryCandidateAsync(
+    private async ValueTask RetryCandidateAsync(
         SqliteConnection conn,
         RemoteBatchTally tally,
         RetryPass round,
@@ -248,55 +259,41 @@ public sealed partial class DocumentEngine
         var outcome = tombstoneHlc > 0 && op.Entry.Hlc <= tombstoneHlc
             ? new RemoteOpSuperseded(op.Entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
             : await ApplyRemoteEntryAsync(conn, op.Entry, cancellationToken).ConfigureAwait(false);
-        return outcome switch
+        switch (outcome)
         {
-            RemoteOpApplied applied => RetriedApplied(tally, round, op, applied),
-            RemoteOpDuplicate => Settle(round, op),
-            RemoteOpSuperseded => Settle(round, op),
-            RemoteOpInvalid invalid => RetriedInvalid(round, op, invalid),
-            RemoteOpDeferred deferred => await RescheduleAsync(conn, round, op, deferred.Reason, cancellationToken).ConfigureAwait(false),
-            StorageFailure failure => failure,
-        };
-    }
+            case RemoteOpApplied applied:
+                tally.RecordRetried(op.Entry, applied);
+                round.Applied.Add(op.Entry);
+                round.Settled.Add(op.Entry.OpId);
+                if (!IsDocumentKind(op.Entry.Kind))
+                {
+                    round.Schemas.Loaded = null;
+                }
 
-    private static StorageFailure? RetriedApplied(RemoteBatchTally tally, RetryPass round, ParkedOp op, RemoteOpApplied applied)
-    {
-        tally.RecordRetried(op.Entry, applied);
-        round.Applied.Add(op.Entry);
-        return Settle(round, op);
-    }
-
-    private static StorageFailure? RetriedInvalid(RetryPass round, ParkedOp op, RemoteOpInvalid invalid)
-    {
-        round.Invalid.Add(new PendingDeadLetter(op.Entry, op.SourcePeer, DeadLetterReasons.Invalid, invalid.Reason, 1, op.FirstDeferredAt) { LetterId = op.LetterId });
-        if (op.LetterId is null)
-        {
-            round.InvalidParked.Add(op.Entry.OpId);
+                break;
+            case RemoteOpDuplicate:
+            case RemoteOpSuperseded:
+                round.Settled.Add(op.Entry.OpId);
+                break;
+            case RemoteOpInvalid invalid:
+                round.Invalid.Add(new PendingDeadLetter(op.Entry, op.SourcePeer, DeadLetterReasons.Invalid, invalid.Reason, 1, op.FirstDeferredAt));
+                break;
+            case RemoteOpDeferred deferred:
+                await RescheduleAsync(conn, round, op, deferred.Reason, cancellationToken).ConfigureAwait(false);
+                break;
+            case StorageFailure failure:
+                round.Failure ??= failure;
+                round.Reschedules.Add(new Reschedule(op.Entry.OpId, failure.Detail, NextParkAttempt(op), string.Empty));
+                break;
         }
-
-        return null;
     }
 
-    private static StorageFailure? Settle(RetryPass round, ParkedOp op)
+    private async ValueTask RescheduleAsync(SqliteConnection conn, RetryPass round, ParkedOp op, string reason, CancellationToken cancellationToken)
     {
-        if (op.LetterId is { } letterId)
-        {
-            round.SettledLetters.Add(letterId);
-        }
-        else
-        {
-            round.SettledParked.Add(op.Entry.OpId);
-        }
-
-        return null;
-    }
-
-    private async ValueTask<StorageFailure?> RescheduleAsync(SqliteConnection conn, RetryPass round, ParkedOp op, string reason, CancellationToken cancellationToken)
-    {
-        var waitKey = await ResolveWaitKeyAsync(conn, op.Entry, cancellationToken).ConfigureAwait(false);
+        var waitKey = await ResolveWaitKeyAsync(conn, round.Schemas, op.Entry, cancellationToken).ConfigureAwait(false);
         if (waitKey is StorageFailure failure)
         {
-            return failure;
+            round.Failure ??= failure;
         }
 
         var key = waitKey switch
@@ -304,52 +301,93 @@ public sealed partial class DocumentEngine
             string found => found,
             StorageFailure => string.Empty,
         };
-        var now = timeProvider.GetUtcNow();
-        var next = QueryCompiler.FormatTimestamp(now + ParkBackoff(now - QueryCompiler.ParseTimestamp(op.FirstDeferredAt)));
-        round.Reschedules.Add(op.LetterId is { } letterId
-            ? new Reschedule(letterId, ParkCapacityReason(reason), next, key, Letter: true)
-            : new Reschedule(op.Entry.OpId, reason, next, key, Letter: false));
-        return null;
+        round.Reschedules.Add(new Reschedule(op.Entry.OpId, reason, NextParkAttempt(op), key));
     }
 
-    private async ValueTask<StorageFailure?> CommitRetryPassAsync(SqliteConnection conn, RetryPass round, CancellationToken cancellationToken)
+    private string NextParkAttempt(ParkedOp op)
     {
-        if (round.SettledParked.Count == 0 && round.SettledLetters.Count == 0 && round.Invalid.Count == 0 && round.Reschedules.Count == 0)
+        var now = timeProvider.GetUtcNow();
+        return QueryCompiler.FormatTimestamp(now + ParkBackoff(now - QueryCompiler.ParseTimestamp(op.FirstDeferredAt)));
+    }
+
+    private async ValueTask CommitRetryPassAsync(SqliteConnection conn, RemoteBatchTally tally, RetryPass round, CancellationToken cancellationToken)
+    {
+        if (round.Settled.Count == 0 && round.Invalid.Count == 0 && round.Reschedules.Count == 0)
         {
-            return null;
+            return;
+        }
+
+        if (round.Invalid.Count > 0)
+        {
+            await KeepOverflowParkedAsync(conn, tally, round, cancellationToken).ConfigureAwait(false);
+        }
+
+        var invalidIds = new List<string>(round.Invalid.Count);
+        for (var i = 0; i < round.Invalid.Count; i++)
+        {
+            invalidIds.Add(round.Invalid[i].Entry.OpId);
         }
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
-        var written = await DeleteByIdsAsync(conn, tx, "_ts_deferred_ops", "op_id", round.SettledParked, cancellationToken).ConfigureAwait(false)
-            ?? await DeleteByIdsAsync(conn, tx, "_ts_deferred_ops", "op_id", round.InvalidParked, cancellationToken).ConfigureAwait(false)
-            ?? await DeleteByIdsAsync(conn, tx, "_ts_dead_letters", "letter_id", round.SettledLetters, cancellationToken).ConfigureAwait(false)
+        var written = await DeleteByIdsAsync(conn, tx, "_ts_deferred_ops", "op_id", round.Settled, cancellationToken).ConfigureAwait(false)
+            ?? await DeleteByIdsAsync(conn, tx, "_ts_deferred_ops", "op_id", invalidIds, cancellationToken).ConfigureAwait(false)
             ?? await WriteDeadLettersAsync(conn, tx, round.Invalid, now, cancellationToken).ConfigureAwait(false);
         for (var i = 0; written is null && i < round.Reschedules.Count; i++)
         {
             var reschedule = round.Reschedules[i];
-            written = MapReplicationWriteFailure(reschedule.Letter
-                ? await SqliteAdapter.ExecuteAsync(
-                    conn,
-                    tx,
-                    RescheduleLetterSql,
-                    [("@opId", reschedule.Id), ("@reason", reschedule.Reason), ("@now", now), ("@waitKey", reschedule.WaitKey)],
-                    cancellationToken).ConfigureAwait(false)
-                : await SqliteAdapter.ExecuteAsync(
-                    conn,
-                    tx,
-                    RescheduleParkedSql,
-                    [("@opId", reschedule.Id), ("@reason", reschedule.Reason), ("@now", now), ("@next", reschedule.Next), ("@waitKey", reschedule.WaitKey)],
-                    cancellationToken).ConfigureAwait(false));
+            written = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                RescheduleParkedSql,
+                [("@opId", reschedule.OpId), ("@reason", reschedule.Reason), ("@now", now), ("@next", reschedule.Next), ("@waitKey", reschedule.WaitKey)],
+                cancellationToken).ConfigureAwait(false));
+            tally.Waiters |= reschedule.WaitKey.Length > 0;
         }
 
         if (written is { } failure)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return failure;
+            round.Failure ??= failure;
+            return;
         }
 
-        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
+        if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
+        {
+            round.Failure ??= commitFailure;
+        }
+    }
+
+    private async ValueTask KeepOverflowParkedAsync(SqliteConnection conn, RemoteBatchTally tally, RetryPass round, CancellationToken cancellationToken)
+    {
+        var room = await DeadLetterRoomAsync(conn, tally.DeadLetters.Count, cancellationToken).ConfigureAwait(false);
+        if (room is StorageFailure failure)
+        {
+            round.Failure ??= failure;
+        }
+
+        var keep = room switch
+        {
+            int free => Math.Max(0, free),
+            StorageFailure => 0,
+        };
+        if (keep >= round.Invalid.Count)
+        {
+            return;
+        }
+
+        var next = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow() + ParkMaxBackoff);
+        for (var i = keep; i < round.Invalid.Count; i++)
+        {
+            var letter = round.Invalid[i];
+            round.Reschedules.Add(new Reschedule(
+                letter.Entry.OpId,
+                $"Invalid ({letter.Reason}), and the dead-letter table is full ({MaxDeadLetters} letters), so the op stays parked.",
+                next,
+                string.Empty));
+        }
+
+        round.Invalid.RemoveRange(keep, round.Invalid.Count - keep);
     }
 
     private static async ValueTask<StorageFailure?> DeleteByIdsAsync(
@@ -409,18 +447,6 @@ public sealed partial class DocumentEngine
             {
                 return parkedFailure;
             }
-
-            var letters = await SqliteAdapter.QueryAsync(
-                conn,
-                null,
-                $"SELECT {LetterAsParkedColumns} FROM _ts_dead_letters WHERE wait_key IN ({names}) AND reason_code = @code LIMIT @limit;",
-                [.. keys, ("@code", DeadLetterReasons.ParkCapacity), ("@limit", Math.Max(0, WokenRetryBatch - candidates.Count))],
-                ReadLetterAsParkedOp,
-                cancellationToken).ConfigureAwait(false);
-            if (Collect(candidates, seen, letters) is { } lettersFailure)
-            {
-                return lettersFailure;
-            }
         }
 
         var saturated = candidates.Count >= WokenRetryBatch;
@@ -454,86 +480,13 @@ public sealed partial class DocumentEngine
     {
         for (var i = 0; i < rows.Count; i++)
         {
-            if (seen.Add(rows[i].LetterId ?? rows[i].Entry.OpId))
+            if (seen.Add(rows[i].Entry.OpId))
             {
                 candidates.Add(rows[i]);
             }
         }
 
         return null;
-    }
-
-    private async ValueTask<StorageFailure?> RefillFromCapacityLettersAsync(SqliteConnection conn, CancellationToken cancellationToken)
-    {
-        var count = await SqliteAdapter.ScalarAsync(conn, null, "SELECT COUNT(*) FROM _ts_deferred_ops;", [], cancellationToken).ConfigureAwait(false);
-        if (MapScalarFailure(count) is { } countFailure)
-        {
-            return countFailure;
-        }
-
-        var room = count switch
-        {
-            SqliteScalarValue { Value: long parked } => (int)Math.Min(CapacityRefillBatch, MaxParkedOps - parked),
-            SqliteScalarValue => 0,
-            SqliteUniqueViolation => 0,
-            SqliteForeignKeyViolation => 0,
-            SqliteConstraintViolation => 0,
-            SqliteBusy => 0,
-            SqliteStorageFailure => 0,
-        };
-        if (room <= 0)
-        {
-            return null;
-        }
-
-        var loaded = await SqliteAdapter.QueryAsync(
-            conn,
-            null,
-            $"SELECT {LetterAsParkedColumns} FROM _ts_dead_letters WHERE reason_code = @code ORDER BY reason_code, first_attempt_at LIMIT @limit;",
-            [("@code", DeadLetterReasons.ParkCapacity), ("@limit", room)],
-            ReadLetterAsParkedOp,
-            cancellationToken).ConfigureAwait(false);
-        var letters = new List<ParkedOp>();
-        if (Collect(letters, new HashSet<string>(StringComparer.Ordinal), loaded) is { } loadFailure)
-        {
-            return loadFailure;
-        }
-
-        return letters.Count == 0 ? null : await MoveLettersToParkedAsync(conn, letters, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async ValueTask<StorageFailure?> MoveLettersToParkedAsync(SqliteConnection conn, List<ParkedOp> letters, CancellationToken cancellationToken)
-    {
-        await using var tx = conn.BeginTransaction();
-        for (var i = 0; i < letters.Count; i++)
-        {
-            var letter = letters[i];
-            var key = await ResolveWaitKeyAsync(conn, letter.Entry, cancellationToken).ConfigureAwait(false);
-            var waitKey = key switch
-            {
-                string found => found,
-                StorageFailure => string.Empty,
-            };
-            var parked = key is StorageFailure keyFailure
-                ? keyFailure
-                : await ParkDeferredAsync(conn, tx, letter.Entry, letter.SourcePeer, letter.Reason, waitKey, cancellationToken).ConfigureAwait(false) switch
-                {
-                    int rows when rows > 0 => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, "DELETE FROM _ts_dead_letters WHERE letter_id = @id;", [("@id", letter.LetterId)], cancellationToken).ConfigureAwait(false)),
-                    int => null,
-                    SqliteUniqueViolation u => new StorageFailure(u.Detail),
-                    SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
-                    SqliteConstraintViolation c => new StorageFailure(c.Detail),
-                    SqliteBusy b => new StorageFailure(b.Detail),
-                    SqliteStorageFailure f => (StorageFailure?)new StorageFailure(f.Detail),
-                };
-            if (parked is { } failure)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failure;
-            }
-        }
-
-        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
 
     private static bool IsDocumentKind(string? kind) =>
@@ -566,25 +519,29 @@ public sealed partial class DocumentEngine
 
     private static string CollectionWaitKey(string collection) => $"col:{collection}";
 
-    private static async ValueTask<WaitKeyOutcome> ResolveWaitKeyAsync(SqliteConnection conn, OpLogEntry entry, CancellationToken cancellationToken)
+    private static async ValueTask<WaitKeyOutcome> ResolveWaitKeyAsync(SqliteConnection conn, SchemaCache cache, OpLogEntry entry, CancellationToken cancellationToken)
     {
         if (!IsDocumentKind(entry.Kind))
         {
             return WaitKeyDdl;
         }
 
-        var loaded = await LoadSchemasAsync(conn, null, cancellationToken).ConfigureAwait(false);
-        if (loaded is StorageFailure schemaFailure)
+        if (cache.Loaded is null)
         {
-            return schemaFailure;
+            var loaded = await LoadSchemasAsync(conn, null, cancellationToken).ConfigureAwait(false);
+            if (loaded is StorageFailure schemaFailure)
+            {
+                return schemaFailure;
+            }
+
+            cache.Loaded = loaded switch
+            {
+                Dictionary<string, CollectionDefinition> found => found,
+                StorageFailure => [],
+            };
         }
 
-        var schemas = loaded switch
-        {
-            Dictionary<string, CollectionDefinition> found => found,
-            StorageFailure => [],
-        };
-        if (!schemas.TryGetValue(entry.Collection, out var schema))
+        if (!cache.Loaded.TryGetValue(entry.Collection, out var schema))
         {
             return CollectionWaitKey(entry.Collection);
         }
@@ -651,22 +608,15 @@ public sealed partial class DocumentEngine
     private static ParkedOp ReadParkedOp(SqliteDataReader reader) =>
         new(ReadEntry(reader), reader.GetString(10), reader.GetInt32(9), reader.GetString(11));
 
-    private static ParkedOp ReadLetterAsParkedOp(SqliteDataReader reader) =>
-        new(ReadEntry(reader), reader.GetString(10), reader.GetInt32(9), reader.GetString(11))
-        {
-            LetterId = reader.GetString(12),
-            Reason = reader.GetString(13),
-        };
-
-    private static OpLogEntry ReadEntry(SqliteDataReader reader) =>
+    private static OpLogEntry ReadEntry(SqliteDataReader reader, int offset = 0) =>
         new(
-            reader.GetInt64(0),
-            reader.GetString(1),
-            NullableString(reader, 2)!,
-            reader.GetInt64(3),
-            NullableString(reader, 4)!,
-            NullableString(reader, 5)!,
-            NullableString(reader, 6),
-            NullableString(reader, 7)!,
-            NullableString(reader, 8)!);
+            reader.GetInt64(offset),
+            reader.GetString(offset + 1),
+            NullableString(reader, offset + 2)!,
+            reader.GetInt64(offset + 3),
+            NullableString(reader, offset + 4)!,
+            NullableString(reader, offset + 5)!,
+            NullableString(reader, offset + 6),
+            NullableString(reader, offset + 7)!,
+            NullableString(reader, offset + 8)!);
 }

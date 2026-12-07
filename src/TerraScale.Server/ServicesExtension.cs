@@ -301,6 +301,7 @@ public static class ServicesExtension
             services.AddSingleton<ReplicatedBlobSync>();
             services.AddSingleton<ReplicationCoordinator>();
             services.AddHostedService<ReplicationBackgroundService>();
+            services.AddHostedService<ReplicationBacklogWorker>();
             return services;
         }
 

@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine;
 
@@ -20,8 +21,11 @@ public sealed partial class DocumentEngine
         string? FirstAttemptAt)
     {
         public string? LetterId { get; init; }
+    }
 
-        public string WaitKey { get; init; } = string.Empty;
+    private sealed class SchemaCache
+    {
+        public Dictionary<string, CollectionDefinition>? Loaded { get; set; }
     }
 
     private static readonly TimeSpan RemoteAnnounceInterval = TimeSpan.FromMilliseconds(50);
@@ -52,7 +56,9 @@ public sealed partial class DocumentEngine
 
         public List<string> ResolvedOpIds => _resolvedOpIds;
 
-        public IReadOnlyList<OpLogEntry> AppliedEntries => _appliedEntries;
+        public List<OpLogEntry> AppliedEntries => _appliedEntries;
+
+        public SchemaCache Schemas { get; } = new();
 
         public void AnnounceTo(Action<IReadOnlyList<OpLogEntry>, IReadOnlySet<long>> announce, TimeProvider clock, TimeSpan interval)
         {
@@ -113,7 +119,13 @@ public sealed partial class DocumentEngine
 
         public int ParkedCount { get; private set; }
 
-        public int DeadLetteredCount { get; private set; }
+        public int DeferredCount { get; private set; }
+
+        public string? StallReason { get; private set; }
+
+        public int? LetterRoom { get; set; }
+
+        public bool Waiters { get; set; }
 
         public long LastProcessedSourceSeq { get; private set; }
 
@@ -121,20 +133,25 @@ public sealed partial class DocumentEngine
 
         public StorageFailure? Failure { get; private set; }
 
+        public StorageFailure? RetryFailure { get; private set; }
+
         public ApplyRemoteOpOutcome? LastOutcome { get; private set; }
 
         public void Fail(StorageFailure failure) => Failure ??= failure;
+
+        public void NoteRetryFailure(StorageFailure failure) => RetryFailure ??= failure;
 
         public ApplyRemoteBatchResult ToResult() => new(
             AppliedCount,
             DuplicateCount,
             SupersededCount,
+            DeferredCount,
             LastProcessedSourceSeq,
             _appliedEntries)
         {
             LastOutcome = LastOutcome,
             ParkedCount = ParkedCount,
-            DeadLetteredCount = DeadLetteredCount,
+            StallReason = StallReason,
         };
 
         public void Note(ApplyRemoteOpOutcome outcome) => LastOutcome = outcome;
@@ -143,16 +160,17 @@ public sealed partial class DocumentEngine
         {
             AnnounceIfDue();
             ParkedCount++;
+            Waiters = true;
             Processed(entry);
             return BatchStep.Continue;
         }
 
-        public BatchStep DeadLettered(OpLogEntry entry, string reasonCode, string reason, string waitKey)
+        public BatchStep Stalled(ApplyRemoteOpOutcome outcome, string reason)
         {
-            DeadLetteredCount++;
-            Processed(entry);
-            _deadLetters.Add(new PendingDeadLetter(entry, sourcePeerNode ?? string.Empty, reasonCode, reason, 1, null) { WaitKey = waitKey });
-            return BatchStep.Continue;
+            LastOutcome = outcome;
+            DeferredCount++;
+            StallReason = reason;
+            return BatchStep.Stop;
         }
 
         public void RecordRetried(OpLogEntry entry, RemoteOpApplied applied)
@@ -160,9 +178,13 @@ public sealed partial class DocumentEngine
             AppliedCount++;
             AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
             _resolvedOpIds.Add(entry.OpId);
+            if (!IsDocumentKind(entry.Kind))
+            {
+                Schemas.Loaded = null;
+            }
         }
 
-        public void RecordMovedToDeadLetters() => DeadLetteredCount++;
+        public void Resolve(string letterId) => _resolvedOpIds.Add(letterId);
 
         public BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
         {
@@ -196,7 +218,9 @@ public sealed partial class DocumentEngine
         public BatchStep Invalid(OpLogEntry entry, RemoteOpInvalid invalid)
         {
             LastOutcome = invalid;
-            return DeadLettered(entry, DeadLetterReasons.Invalid, invalid.Reason, string.Empty);
+            Processed(entry);
+            _deadLetters.Add(new PendingDeadLetter(entry, sourcePeerNode ?? string.Empty, DeadLetterReasons.Invalid, invalid.Reason, 1, null));
+            return BatchStep.Continue;
         }
 
         public BatchStep Failed(StorageFailure failure)

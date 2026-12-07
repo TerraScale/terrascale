@@ -317,9 +317,13 @@ public sealed partial class DocumentEngine
                 return stampFailure;
             }
 
-            return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure
-                ? commitFailure
-                : CompleteRestore(databaseKey, restoreEpoch, opLog);
+            if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
+            {
+                return commitFailure;
+            }
+
+            ForgetReplicationBacklog(databaseKey);
+            return CompleteRestore(databaseKey, restoreEpoch, opLog);
         }
     }
 

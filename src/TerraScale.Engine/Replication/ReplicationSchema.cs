@@ -80,12 +80,9 @@ internal static class ReplicationSchema
             reason TEXT NOT NULL,
             attempts INTEGER NOT NULL,
             first_attempt_at TEXT NOT NULL,
-            last_attempt_at TEXT NOT NULL,
-            wait_key TEXT NOT NULL DEFAULT ''
+            last_attempt_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_order ON _ts_dead_letters (hlc, letter_id);
-        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_reason ON _ts_dead_letters (reason_code, first_attempt_at);
-        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_wait ON _ts_dead_letters (wait_key, reason_code);
+        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_redrive ON _ts_dead_letters (reason_code, hlc, letter_id);
         CREATE TABLE IF NOT EXISTS _ts_pending_db_deletes (
             database_key TEXT PRIMARY KEY,
             op_id TEXT NOT NULL,
@@ -95,7 +92,8 @@ internal static class ReplicationSchema
             attempts INTEGER NOT NULL,
             first_attempt_at TEXT NOT NULL,
             last_attempt_at TEXT NOT NULL,
-            next_attempt_at TEXT NOT NULL
+            next_attempt_at TEXT NOT NULL,
+            seeded INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_ts_pending_db_deletes_due ON _ts_pending_db_deletes (next_attempt_at);
         CREATE TABLE IF NOT EXISTS _ts_origin_watermarks (
@@ -125,31 +123,34 @@ internal static class ReplicationSchema
         """;
 
     public const string UpsertPendingDatabaseDeleteSql = """
-        INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at)
-        VALUES (@key, @opId, @hlc, @origin, @reason, @attempts, @at, @at, '')
+        INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at, seeded)
+        VALUES (@key, @opId, @hlc, @origin, @reason, @attempts, @at, @at, '', 0)
         ON CONFLICT(database_key) DO UPDATE SET
             op_id = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.op_id ELSE _ts_pending_db_deletes.op_id END,
             origin_node = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.origin_node ELSE _ts_pending_db_deletes.origin_node END,
+            seeded = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN 0 ELSE _ts_pending_db_deletes.seeded END,
             hlc = MAX(_ts_pending_db_deletes.hlc, excluded.hlc),
             reason = excluded.reason,
             next_attempt_at = '';
         """;
 
-    public const string UnqueuedRemoteTombstonesSql = "SELECT EXISTS (SELECT 1 FROM _ts_db_tombstones WHERE origin_node <> @self AND hlc > queued_hlc);";
+    public const string UnqueuedRemoteTombstonesSql = """
+        SELECT t.database_key, t.hlc, t.origin_node,
+               COALESCE((SELECT o.op_id FROM _ts_oplog o WHERE o.kind = 'db_delete' AND o.hlc = t.hlc AND o.origin_node = t.origin_node LIMIT 1), '')
+        FROM _ts_db_tombstones t WHERE t.origin_node <> @self AND t.hlc > t.queued_hlc;
+        """;
 
-    public const string SeedPendingDatabaseDeletesSql = """
-        INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at)
-        SELECT t.database_key,
-               COALESCE((SELECT o.op_id FROM _ts_oplog o WHERE o.kind = 'db_delete' AND o.hlc = t.hlc AND o.origin_node = t.origin_node LIMIT 1), ''),
-               t.hlc, t.origin_node, 'Recorded from a tombstone that no pending delete covered yet.', 0, @now, @now, ''
-        FROM _ts_db_tombstones t WHERE t.origin_node <> @self AND t.hlc > t.queued_hlc
+    public const string SeedPendingDatabaseDeleteSql = """
+        INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at, seeded)
+        VALUES (@key, @opId, @hlc, @origin, 'Recorded at upgrade from a tombstone that no pending delete covered yet.', 0, @now, @now, '', 1)
         ON CONFLICT(database_key) DO UPDATE SET
             op_id = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.op_id ELSE _ts_pending_db_deletes.op_id END,
             origin_node = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.origin_node ELSE _ts_pending_db_deletes.origin_node END,
             hlc = MAX(_ts_pending_db_deletes.hlc, excluded.hlc),
             next_attempt_at = '';
-        UPDATE _ts_db_tombstones SET queued_hlc = hlc WHERE origin_node <> @self AND hlc > queued_hlc;
         """;
+
+    public const string MarkRemoteTombstonesQueuedSql = "UPDATE _ts_db_tombstones SET queued_hlc = hlc WHERE origin_node <> @self AND hlc > queued_hlc;";
 
     public const string DeferredNextAttemptColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_deferred_ops') WHERE name = 'next_attempt_at';";
 
