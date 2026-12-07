@@ -140,7 +140,7 @@ jobs:
     needs: [verify, docker]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     concurrency:
       group: terrascale-cd-server
       cancel-in-progress: false
@@ -192,6 +192,8 @@ jobs:
           context: .
           platforms: linux/arm64
           push: true
+          provenance: false
+          sbom: false
           tags: sa-saopaulo-1.ocir.io/${{ vars.OCIR_NAMESPACE }}/terrascale/terrascale:${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -203,18 +205,15 @@ jobs:
         id: digest
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          INDEX: ${{ steps.build.outputs.digest }}
+          ARM64: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           image="sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale"
-          manifest=$(docker buildx imagetools inspect "${image}@${INDEX}" --format '{{json .Manifest}}')
-          arm64=$(jq -r 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest) else empty end' <<< "$manifest")
-          arm64=${arm64:-$INDEX}
-          [[ $arm64 =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker buildx imagetools inspect "${image}@${arm64}" --format '{{json .Image}}' |
+          [[ $ARM64 =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "${image}@${ARM64}" --format '{{json .Image}}' |
             jq -e --arg revision "$GITHUB_SHA" '.architecture == "arm64" and .os == "linux" and .config.Labels["org.opencontainers.image.revision"] == $revision'
-          echo "arm64=${arm64}" >> "$GITHUB_OUTPUT"
-          echo "terrascale revision=${GITHUB_SHA} image=${image}@${arm64}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "arm64=${ARM64}" >> "$GITHUB_OUTPUT"
+          echo "terrascale revision=${GITHUB_SHA} image=${image}@${ARM64}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Mirror image to all OCIR regions
         env:

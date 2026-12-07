@@ -36,11 +36,16 @@ runs:
         fi
         printf 'header = "Authorization: bearer %s"\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" > "$work/oidc.cfg"
         chmod 600 "$work/oidc.cfg"
-        jwt=$(curl -sSf -K "$work/oidc.cfg" "${ACTIONS_ID_TOKEN_REQUEST_URL}${oidc_sep}audience=terrascale-ocir" | jq -er '.value')
+        oidc_status=$(curl -sS --max-time 15 -o "$work/oidc.json" -w '%{http_code}' -K "$work/oidc.cfg" "${ACTIONS_ID_TOKEN_REQUEST_URL}${oidc_sep}audience=terrascale-ocir")
+        if [[ ! "$oidc_status" =~ ^2[0-9]{2}$ ]]; then
+          echo "::error::GitHub OIDC token request failed (HTTP $oidc_status): $(jq -c 'del(.value)' "$work/oidc.json" 2>/dev/null || cat "$work/oidc.json")" >&2
+          exit 1
+        fi
+        jwt=$(jq -er '.value' "$work/oidc.json")
         echo "::add-mask::$jwt"
         openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/key.pem" 2>/dev/null
         public_key=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | base64 -w0)
-        upst=$(
+        upst_status=$(
           {
             printf 'header = "Authorization: Basic '
             printf '%s' "$client_credentials" | base64 -w0
@@ -50,9 +55,14 @@ runs:
             printf 'data-urlencode = "subject_token_type=jwt"\n'
             printf 'data-urlencode = "subject_token=%s"\n' "$jwt"
             printf 'data-urlencode = "public_key=%s"\n' "$public_key"
-          } | curl -sSf -K - "${identity_domain}/oauth2/v1/token" | jq -er '.token'
+          } | curl -sS --max-time 30 -o "$work/upst.json" -w '%{http_code}' -K - "${identity_domain}/oauth2/v1/token"
         )
         unset client_credentials
+        if [[ ! "$upst_status" =~ ^2[0-9]{2}$ ]]; then
+          echo "::error::OCI UPST token exchange failed (HTTP $upst_status): $(jq -c 'del(.token, .access_token)' "$work/upst.json" 2>/dev/null || cat "$work/upst.json")" >&2
+          exit 1
+        fi
+        upst=$(jq -er '.token' "$work/upst.json")
         echo "::add-mask::$upst"
         for region in $REGIONS; do
           host="$region.ocir.io"
@@ -61,7 +71,12 @@ runs:
           printf 'header = "date: %s"\n' "$date" > "$work/ocir.cfg"
           printf 'header = "Authorization: Signature version=\\"1\\",headers=\\"date (request-target) host\\",keyId=\\"ST$%s\\",algorithm=\\"rsa-sha256\\",signature=\\"%s\\""\n' "$upst" "$signature" >> "$work/ocir.cfg"
           chmod 600 "$work/ocir.cfg"
-          token=$(curl -sSf -K "$work/ocir.cfg" "https://$host/20180419/docker/token" | jq -er '.token')
+          ocir_status=$(curl -sS --max-time 30 -o "$work/ocir.json" -w '%{http_code}' -K "$work/ocir.cfg" "https://$host/20180419/docker/token")
+          if [[ ! "$ocir_status" =~ ^2[0-9]{2}$ ]]; then
+            echo "::error::OCIR docker token request for $host failed (HTTP $ocir_status): $(jq -c 'del(.token)' "$work/ocir.json" 2>/dev/null || cat "$work/ocir.json")" >&2
+            exit 1
+          fi
+          token=$(jq -er '.token' "$work/ocir.json")
           echo "::add-mask::$token"
           payload_b64=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+')
           case "$(( ${#payload_b64} % 4 ))" in

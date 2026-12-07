@@ -31,10 +31,15 @@ mint_oidc_jwt() {
   if [[ "$ACTIONS_ID_TOKEN_REQUEST_URL" == *\?* ]]; then
     sep='&'
   fi
+  local oidc_status
+  oidc_status=$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+    curl -sS --max-time 15 -o "$work/oidc.json" -w '%{http_code}' -H @- "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=ts-orch")
+  if [[ ! "$oidc_status" =~ ^2[0-9]{2}$ ]]; then
+    echo "::error::GitHub OIDC token request failed (HTTP ${oidc_status}): $(jq -c 'del(.value)' "$work/oidc.json" 2>/dev/null || cat "$work/oidc.json")" >&2
+    exit 1
+  fi
   local minted
-  minted=$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -fsS --retry 3 --retry-delay 2 --max-time 15 -H @- "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=ts-orch" |
-    jq -er '.value')
+  minted=$(jq -er '.value' "$work/oidc.json")
   echo "::add-mask::$minted"
   jwt="$minted"
 }
