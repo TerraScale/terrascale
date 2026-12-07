@@ -19,7 +19,6 @@ const DefaultIdleTimeout = 60 * time.Second
 
 const (
 	rtDefaultReconnectDelay = time.Second
-	rtDefaultMaxAttempts    = 10
 	rtMaxBackoff            = 30 * time.Second
 	rtAcceptEventStream     = "text/event-stream"
 )
@@ -75,7 +74,7 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		path:        path,
 		resumable:   collectionScoped,
 		reconnect:   true,
-		maxAttempts: rtDefaultMaxAttempts,
+		maxAttempts: -1,
 		idle:        DefaultIdleTimeout,
 		delay:       rtDefaultReconnectDelay,
 	}
@@ -98,7 +97,7 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		s.delay = 0
 	}
 	if opts.MaxReconnectAttempts != nil {
-		s.maxAttempts = *opts.MaxReconnectAttempts
+		s.maxAttempts = max(*opts.MaxReconnectAttempts, 0)
 	}
 	switch {
 	case opts.IdleTimeout > 0:
@@ -258,7 +257,7 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 		}
 		sdkErr := rtSdkError(err)
 		s.setErr(sdkErr)
-		if !s.reconnect || *attempts >= s.maxAttempts || !sdkErr.Retryable() {
+		if !s.reconnect || s.exhausted(*attempts) || !streamReconnectable(sdkErr) {
 			return rtBreak, 0
 		}
 		wait := rtBackoff(sdkErr, *attempts, *delay)
@@ -271,7 +270,7 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 		return rtBreak, 0
 	}
 	s.setErr(nil)
-	connectedAt := time.Now()
+	*attempts = 0
 	parser.Reset()
 	parser.lazy = true
 	guard := newSSEIdleGuard(s.idle, connCancel)
@@ -313,7 +312,6 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 			}
 			return false
 		}
-		*attempts = 0
 		if !yield(change, docErr) {
 			stopped = true
 			return false
@@ -345,15 +343,16 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *SSEPars
 		}
 	}
 	s.setErr(drop)
-	if time.Since(connectedAt) >= max(rtMaxBackoff, *delay) {
-		*attempts = 0
-	}
-	if !s.reconnect || *attempts >= s.maxAttempts {
+	if !s.reconnect || s.exhausted(*attempts) {
 		return rtBreak, 0
 	}
 	wait := rtBackoff(nil, *attempts, *delay)
 	*attempts++
 	return rtRetry, wait
+}
+
+func (s *CollectionSubscription[T]) exhausted(attempts int) bool {
+	return s.maxAttempts >= 0 && attempts >= s.maxAttempts
 }
 
 func rtNullBody(resp *http.Response) bool {
@@ -388,15 +387,7 @@ func rtBackoff(err *SdkError, attempts int, base time.Duration) time.Duration {
 		}
 		return time.Duration(err.RetryAfterSeconds) * time.Second
 	}
-	if base <= 0 {
-		return 0
-	}
-	shift := min(attempts, 16)
-	d := rtMaxBackoff
-	if base <= rtMaxBackoff>>shift {
-		d = min(base<<shift, rtMaxBackoff)
-	}
-	return d
+	return streamBackoff(attempts, base, rtMaxBackoff)
 }
 
 func rtSleep(ctx context.Context, d time.Duration) {

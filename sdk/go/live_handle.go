@@ -59,10 +59,15 @@ type liveSub struct {
 	queued bool
 }
 
+type liveTask struct {
+	sub *liveSub
+	fn  func()
+}
+
 type liveDispatcher struct {
 	mu      sync.Mutex
-	queue   []*liveSub
-	spare   []*liveSub
+	queue   []liveTask
+	spare   []liveTask
 	running bool
 	onPanic func(any)
 }
@@ -71,34 +76,65 @@ func (d *liveDispatcher) mark(sub *liveSub) {
 	d.mu.Lock()
 	if !sub.queued {
 		sub.queued = true
-		d.queue = append(d.queue, sub)
+		d.queue = append(d.queue, liveTask{sub: sub})
 	}
+	start := d.startLocked()
 	d.mu.Unlock()
+	if start {
+		go d.run()
+	}
 }
 
-func (d *liveDispatcher) flush() {
-	d.mu.Lock()
-	if d.running || len(d.queue) == 0 {
-		d.mu.Unlock()
+func (d *liveDispatcher) post(fns []func()) {
+	if len(fns) == 0 {
 		return
 	}
+	d.mu.Lock()
+	for _, fn := range fns {
+		d.queue = append(d.queue, liveTask{fn: fn})
+	}
+	start := d.startLocked()
+	d.mu.Unlock()
+	if start {
+		go d.run()
+	}
+}
+
+func (d *liveDispatcher) startLocked() bool {
+	if d.running || len(d.queue) == 0 {
+		return false
+	}
 	d.running = true
+	return true
+}
+
+func (d *liveDispatcher) run() {
 	var panics []any
+	d.mu.Lock()
 	for len(d.queue) > 0 {
 		batch := d.queue
 		d.queue = d.spare[:0]
 		d.spare = nil
-		for _, sub := range batch {
-			sub.queued = false
+		for _, task := range batch {
+			if task.sub != nil {
+				task.sub.queued = false
+			}
 		}
 		d.mu.Unlock()
-		for i, sub := range batch {
-			if sub.active.Load() {
-				if v, panicked := callListener(sub.fn); panicked {
+		for i, task := range batch {
+			fn := task.fn
+			if task.sub != nil {
+				fn = nil
+				if task.sub.active.Load() {
+					fn = task.sub.fn
+				}
+			}
+			if fn != nil {
+				if v, panicked := callListener(fn); panicked {
 					panics = append(panics, v)
 				}
 			}
-			batch[i] = nil
+			batch[i] = liveTask{}
 		}
 		d.mu.Lock()
 		if d.spare == nil && cap(batch) <= 1024 {

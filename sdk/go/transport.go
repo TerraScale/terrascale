@@ -47,11 +47,10 @@ var (
 	contentJSONValue    = []string{mediaJSON}
 )
 
-var errRequestTimeout = errors.New("terrascale: request timeout")
-
 type RequestOptions struct {
-	Headers http.Header
-	Timeout time.Duration
+	Headers     http.Header
+	Timeout     time.Duration
+	MaxAttempts int
 }
 
 type requestOptionsKey struct{}
@@ -116,6 +115,7 @@ type transportConfig struct {
 	hasBookmark      bool
 	forwardBookmarks bool
 	timeout          time.Duration
+	attempts         int
 }
 
 type transport struct {
@@ -125,12 +125,13 @@ type transport struct {
 	bookmark *CausalBookmark
 }
 
-func newTransportConfig(root string, client *http.Client, headers http.Header, timeout time.Duration, forward bool) *transportConfig {
+func newTransportConfig(root string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
 	cfg := &transportConfig{
 		root:             trimTrailingSlashes(root),
 		client:           client,
 		forwardBookmarks: forward,
 		timeout:          timeout,
+		attempts:         attempts,
 	}
 	if cfg.client == nil {
 		cfg.client = sharedHTTPClient()
@@ -182,7 +183,7 @@ func (t *transport) withHeaders(headers http.Header) *transport {
 	for name, values := range headers {
 		merged[http.CanonicalHeaderKey(name)] = values
 	}
-	cfg := newTransportConfig(t.cfg.root, t.cfg.client, merged, t.cfg.timeout, t.cfg.forwardBookmarks)
+	cfg := newTransportConfig(t.cfg.root, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks)
 	if cfg.headerErr == nil {
 		cfg.headerErr = t.cfg.headerErr
 	}
@@ -204,14 +205,23 @@ type call struct {
 	accept        string
 	headers       http.Header
 	allow         []int
+	idem          bool
+	long          bool
+}
+
+func (c *call) idempotent() bool {
+	return c.idem || c.method == http.MethodGet || c.method == http.MethodHead
 }
 
 type reqCtl struct {
-	parent  context.Context
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	timer   *time.Timer
-	timeout time.Duration
+	parent   context.Context
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	timer    *time.Timer
+	timeout  time.Duration
+	deadline time.Time
+	watch    *progressWatch
+	attempts int
 }
 
 func (r *reqCtl) stopTimer() {
@@ -222,6 +232,9 @@ func (r *reqCtl) stopTimer() {
 
 func (r *reqCtl) release() {
 	r.stopTimer()
+	if r.watch != nil {
+		r.watch.stop()
+	}
 	if r.cancel != nil {
 		r.cancel(nil)
 	}
@@ -232,8 +245,13 @@ func (r *reqCtl) classify(err error) *SdkError {
 	if errors.As(err, &sdkErr) {
 		return sdkErr
 	}
-	if r.cancel != nil && errors.Is(context.Cause(r.ctx), errRequestTimeout) {
-		return timeoutError(r.timeout.String(), err)
+	if r.cancel != nil {
+		switch context.Cause(r.ctx) {
+		case errRequestTimeout:
+			return timeoutError("Request timed out after "+r.timeout.String()+".", errRequestTimeout)
+		case errNoProgress:
+			return timeoutError("Request made no progress for "+r.watch.limit.String()+".", errNoProgress)
+		}
 	}
 	if r.parent.Err() != nil {
 		return contextError(r.parent, err)
@@ -241,14 +259,27 @@ func (r *reqCtl) classify(err error) *SdkError {
 	return networkError(err)
 }
 
-func (t *transport) resolveTimeout(opts *RequestOptions) time.Duration {
+func (t *transport) resolveTimeout(opts *RequestOptions, long bool) time.Duration {
 	if opts != nil && opts.Timeout != 0 {
 		return opts.Timeout
+	}
+	if long {
+		return 0
 	}
 	if t.cfg.timeout != 0 {
 		return t.cfg.timeout
 	}
 	return DefaultTimeout
+}
+
+func (t *transport) resolveAttempts(opts *RequestOptions) int {
+	if opts != nil && opts.MaxAttempts > 0 {
+		return opts.MaxAttempts
+	}
+	if t.cfg.attempts > 0 {
+		return t.cfg.attempts
+	}
+	return DefaultMaxAttempts
 }
 
 func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.Request, *reqCtl, error) {
@@ -274,13 +305,20 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	} else if c.body != nil {
 		body = c.body
 	}
-	ctl := &reqCtl{parent: ctx, ctx: ctx}
-	if timeout := t.resolveTimeout(opts); timeout > 0 {
+	ctl := &reqCtl{parent: ctx, ctx: ctx, attempts: t.resolveAttempts(opts)}
+	timeout := t.resolveTimeout(opts, c.long)
+	if timeout > 0 || c.long {
 		reqCtx, cancel := context.WithCancelCause(ctx)
 		ctl.ctx = reqCtx
 		ctl.cancel = cancel
+	}
+	if timeout > 0 {
 		ctl.timeout = timeout
-		ctl.timer = time.AfterFunc(timeout, func() { cancel(errRequestTimeout) })
+		ctl.deadline = time.Now().Add(timeout)
+		ctl.timer = time.AfterFunc(timeout, func() { ctl.cancel(errRequestTimeout) })
+	}
+	if c.long {
+		ctl.watch = newProgressWatch(DefaultProgressTimeout, ctl.cancel)
 	}
 	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(t.cfg.root, c.path, c.query), body)
 	if err != nil {
@@ -289,6 +327,9 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	}
 	if c.body != nil && c.contentLength > 0 {
 		req.ContentLength = c.contentLength
+	}
+	if ctl.watch != nil {
+		ctl.watch.wrapRequest(req)
 	}
 	h := make(http.Header, len(t.cfg.headers)+6)
 	for name, values := range t.cfg.headers {
@@ -351,16 +392,52 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 	if err != nil {
 		return nil, nil, err
 	}
-	resp, err := t.cfg.client.Do(req)
+	idem := c.idempotent()
+	replay := replayable(req)
+	for attempt := 1; ; attempt++ {
+		resp, failure := t.attempt(ctl, req, c, attempt, idem)
+		if failure == nil {
+			return resp, ctl, nil
+		}
+		wait, again := ctl.retryWait(failure, attempt, replay)
+		if !again {
+			ctl.release()
+			return nil, nil, failure
+		}
+		if err := ctl.sleep(wait); err != nil {
+			sdkErr := ctl.classify(err)
+			ctl.release()
+			return nil, nil, sdkErr
+		}
+	}
+}
+
+func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, attempt int, idem bool) (*http.Response, *SdkError) {
+	sent, probe, err := attemptRequest(req, attempt, idem)
 	if err != nil {
-		sdkErr := ctl.classify(err)
-		ctl.release()
-		return nil, nil, sdkErr
+		return nil, invalidRequestError("Failed to replay request body: "+err.Error(), err)
+	}
+	resp, err := t.cfg.client.Do(sent)
+	if err != nil {
+		failure := ctl.classify(err)
+		failure.unreached = probe.unreached()
+		return nil, failure.markOutcome(idem)
 	}
 	if values := resp.Header[canonBookmark]; len(values) > 0 {
 		t.bookmark.Observe(values[0])
 	}
-	return resp, ctl, nil
+	if ctl.watch != nil {
+		resp.Body = ctl.watch.wrap(resp.Body)
+	}
+	if !retryableStatus(resp.StatusCode) || allowed(c.allow, resp.StatusCode) {
+		return resp, nil
+	}
+	buf, err := t.readBody(resp, ctl)
+	if err != nil {
+		return nil, rtSdkError(err).markOutcome(idem)
+	}
+	defer putBuffer(buf)
+	return nil, httpError(resp, buf.Bytes()).markOutcome(idem)
 }
 
 func (t *transport) readBody(resp *http.Response, ctl *reqCtl) (*bytes.Buffer, error) {
@@ -386,11 +463,11 @@ func (t *transport) doWithHeaders(ctx context.Context, c *call, out any) (http.H
 	buf, err := t.readBody(resp, ctl)
 	ctl.release()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, rtSdkError(err).markOutcome(c.idempotent())
 	}
 	defer putBuffer(buf)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, resp.StatusCode, httpError(resp, buf.Bytes())
+		return nil, resp.StatusCode, httpError(resp, buf.Bytes()).markOutcome(c.idempotent())
 	}
 	if err := decodeBody(buf.Bytes(), resp.StatusCode, out); err != nil {
 		return nil, resp.StatusCode, err
@@ -438,7 +515,7 @@ func (t *transport) stream(ctx context.Context, c *call) (*http.Response, error)
 		return nil, err
 	}
 	defer putBuffer(buf)
-	return nil, httpError(resp, buf.Bytes())
+	return nil, httpError(resp, buf.Bytes()).markOutcome(c.idempotent())
 }
 
 func allowed(list []int, status int) bool {

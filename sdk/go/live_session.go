@@ -8,12 +8,13 @@ import (
 )
 
 type liveEntry struct {
-	store   *LiveStore
-	handle  *LiveQuery
-	input   LiveQueryInput
-	invalid *SdkError
-	resume  bool
-	touched bool
+	store    *LiveStore
+	handle   *LiveQuery
+	input    LiveQueryInput
+	invalid  *SdkError
+	resume   bool
+	touched  bool
+	diverged bool
 }
 
 type LiveSession struct {
@@ -30,7 +31,6 @@ type LiveSession struct {
 	schedTimer *time.Timer
 	schedGen   uint64
 	connCancel context.CancelFunc
-	verify     bool
 	status     LiveStatus
 	err        *SdkError
 	watermark  *LiveWatermark
@@ -50,7 +50,6 @@ func newLiveSession(t *transport, dbPath func(rest ...string) (string, error), o
 		cfg:     cfg,
 		disp:    &liveDispatcher{onPanic: cfg.onPanic},
 		entries: make(map[string]*liveEntry),
-		verify:  cfg.verify,
 		status:  LiveStatusConnecting,
 		done:    make(chan struct{}),
 	}
@@ -164,7 +163,7 @@ func (s *LiveSession) Reconnect() {
 	if !s.closed {
 		s.connectLocked()
 	}
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (s *LiveSession) Resync() {
@@ -172,13 +171,13 @@ func (s *LiveSession) Resync() {
 	if !s.closed && len(s.entries) > 0 {
 		s.connectLocked()
 	}
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (s *LiveSession) Close() {
 	s.mu.Lock()
 	s.closeLocked()
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (s *LiveSession) closeLocked() {
@@ -212,21 +211,18 @@ func (s *LiveSession) maybeDoneLocked() {
 	}
 }
 
-func (s *LiveSession) unlockAndFlush() {
+func (s *LiveSession) unlockAndDispatch() {
 	fired := s.fired
 	s.fired = nil
 	s.mu.Unlock()
-	for _, fn := range fired {
-		fn()
-	}
-	s.disp.flush()
+	s.disp.post(fired)
 }
 
 func (s *LiveSession) exit() {
 	s.mu.Lock()
 	s.active--
 	s.maybeDoneLocked()
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (s *LiveSession) add(requested string, kind LiveQueryKind, collection string, input LiveQueryInput, invalid *SdkError) (*LiveQuery, error) {
@@ -251,14 +247,14 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 	handle := &LiveQuery{store: store, session: s}
 	if s.closed {
 		store.MarkClosed(nil)
-		s.unlockAndFlush()
+		s.unlockAndDispatch()
 		return handle, nil
 	}
-	if invalid == nil && s.cfg.maxQueries > 0 && s.validEntriesLocked() >= s.cfg.maxQueries {
+	if invalid == nil && s.validEntriesLocked() >= s.cfg.maxQueries {
 		capErr := liveCapacityError(s.cfg.maxQueries)
 		store.SetStatus(LiveStatusError, capErr)
 		store.Refresh()
-		s.unlockAndFlush()
+		s.unlockAndDispatch()
 		return handle, capErr
 	}
 	entry := &liveEntry{store: store, handle: handle, input: input, invalid: invalid}
@@ -269,11 +265,11 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 	if invalid != nil {
 		store.SetStatus(LiveStatusError, invalid)
 		store.Refresh()
-		s.unlockAndFlush()
+		s.unlockAndDispatch()
 		return handle, invalid
 	}
 	s.scheduleLocked()
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 	return handle, nil
 }
 
@@ -290,7 +286,7 @@ func (s *LiveSession) validEntriesLocked() int {
 func (s *LiveSession) release(store *LiveStore) {
 	s.mu.Lock()
 	s.releaseLocked(store)
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (s *LiveSession) releaseLocked(store *LiveStore) {
@@ -322,7 +318,7 @@ func (s *LiveSession) scheduleLocked() {
 		s.scheduled = false
 		s.schedTimer = nil
 		s.connectLocked()
-		s.unlockAndFlush()
+		s.unlockAndDispatch()
 	})
 }
 
@@ -388,7 +384,7 @@ func (s *LiveSession) broadcast(ctx context.Context, status LiveStatus, err *Sdk
 			}
 		}
 	}
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (s *LiveSession) openedLocked(resumed map[string]struct{}) {

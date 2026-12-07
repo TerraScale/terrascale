@@ -3,6 +3,7 @@ package terrascale
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 )
@@ -146,6 +147,8 @@ const (
 	CodeDeliveryInProgress       = "delivery_in_progress"
 	CodeUserNotFound             = "user_not_found"
 	CodeServerShuttingDown       = "server_shutting_down"
+	CodeDigestMismatch           = "digest_mismatch"
+	CodeSettleTimeout            = "settle_timeout"
 )
 
 type SdkError struct {
@@ -157,8 +160,10 @@ type SdkError struct {
 	RequestID         string
 	RetryAfterSeconds int
 	HasRetryAfter     bool
+	OutcomeUnknown    bool
 	Body              []byte
 	Cause             error
+	unreached         bool
 }
 
 func (e *SdkError) Error() string {
@@ -188,13 +193,53 @@ func (e *SdkError) Unwrap() error {
 }
 
 func (e *SdkError) Retryable() bool {
-	switch e.Code {
-	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled:
+	if e.OutcomeUnknown || neverRetryable(e.Code) {
 		return false
 	}
-	switch e.Category {
-	case CategoryRateLimited, CategoryServiceUnavailable, CategoryServer, CategoryNetwork, CategoryTimeout:
+	switch e.Kind {
+	case KindNetwork, KindTimeout:
 		return true
+	case KindHTTP:
+		return retryableStatus(e.Status)
+	}
+	return false
+}
+
+func neverRetryable(code string) bool {
+	switch code {
+	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled:
+		return true
+	}
+	return false
+}
+
+func retryableStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+func (e *SdkError) markOutcome(idempotent bool) *SdkError {
+	if idempotent || e.unreached || neverRetryable(e.Code) {
+		return e
+	}
+	switch e.Kind {
+	case KindNetwork, KindTimeout:
+		e.OutcomeUnknown = true
+	case KindHTTP:
+		e.OutcomeUnknown = e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout
+	}
+	return e
+}
+
+func streamReconnectable(e *SdkError) bool {
+	switch e.Kind {
+	case KindNetwork, KindTimeout:
+		return true
+	case KindHTTP:
+		return e.Status >= http.StatusInternalServerError || e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests
 	}
 	return false
 }
@@ -310,8 +355,21 @@ func networkError(cause error) *SdkError {
 	return NewSdkError(KindNetwork, CodeNetworkError, msg, 0, cause)
 }
 
-func timeoutError(timeoutText string, cause error) *SdkError {
-	return NewSdkError(KindTimeout, CodeTimeout, "Request timed out after "+timeoutText+".", 0, cause)
+type timeoutCause struct {
+	text string
+}
+
+func (c *timeoutCause) Error() string { return c.text }
+
+func (c *timeoutCause) Is(target error) bool { return target == context.DeadlineExceeded }
+
+var (
+	errRequestTimeout = &timeoutCause{text: "terrascale: request timeout"}
+	errNoProgress     = &timeoutCause{text: "terrascale: request made no progress"}
+)
+
+func timeoutError(message string, cause error) *SdkError {
+	return NewSdkError(KindTimeout, CodeTimeout, message, 0, cause)
 }
 
 func abortedError(cause error) *SdkError {

@@ -299,9 +299,10 @@ func (c *Collection[T]) Upsert(ctx context.Context, id string, doc T, opts *Writ
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodPut, path: path, json: json.RawMessage(body)}
+	cl := &call{method: http.MethodPut, path: path, json: json.RawMessage(body), idem: true}
 	if opts != nil {
 		cl.query = expectedQuery(opts.ExpectedUpdatedAt)
+		cl.idem = cl.query == nil
 	}
 	return fetchJSON[StoredDocument[T]](ctx, c.ref.t, cl)
 }
@@ -311,9 +312,10 @@ func (c *Collection[T]) Delete(ctx context.Context, id string, opts *WriteOption
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodDelete, path: path}
+	cl := &call{method: http.MethodDelete, path: path, idem: true}
 	if opts != nil {
 		cl.query = expectedQuery(opts.ExpectedUpdatedAt)
+		cl.idem = cl.query == nil
 	}
 	return fetchJSON[DeletedResponse](ctx, c.ref.t, cl)
 }
@@ -377,7 +379,7 @@ func (c *Collection[T]) RunQuery(ctx context.Context, req QueryRequest) (*QueryR
 	if err != nil {
 		return nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
 	}
-	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: json.RawMessage(body)})
+	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: json.RawMessage(body), idem: true})
 }
 
 func normalizeAggregate(req AggregateRequest) AggregateRequest {
@@ -402,7 +404,7 @@ func (c *Collection[T]) Aggregate(ctx context.Context, req AggregateRequest) (*A
 		return nil, err
 	}
 	normalized := normalizeAggregate(req)
-	return fetchJSON[AggregateResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: &normalized})
+	return fetchJSON[AggregateResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: &normalized, idem: true})
 }
 
 func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOptions) (*QueryResponse[T], error) {
@@ -426,7 +428,7 @@ func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOp
 			req.Select = opts.Select
 		}
 	}
-	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: req})
+	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: req, idem: true})
 }
 
 func (c *Collection[T]) Subscribe(ctx context.Context, opts *SubscribeOptions) (*CollectionSubscription[T], error) {

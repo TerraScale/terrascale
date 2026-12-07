@@ -116,7 +116,7 @@ func (w *WebhooksClient) Delete(ctx context.Context, webhookID string) (*Webhook
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[WebhookDeletedResponse](ctx, w.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[WebhookDeletedResponse](ctx, w.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (w *WebhooksClient) Test(ctx context.Context, webhookID string) (*WebhookDeliveryInfo, error) {

@@ -120,5 +120,5 @@ func (d *DatabasesClient) Delete(ctx context.Context, name string) (*DeletedResp
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, d.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, d.t, &call{method: http.MethodDelete, path: path, idem: true})
 }

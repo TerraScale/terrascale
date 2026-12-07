@@ -44,7 +44,7 @@ func (r collRef) definitionCall(ctx context.Context, method string, body any, re
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[CollectionDefinition](ctx, r.t, &call{method: method, path: path, json: body})
+	return fetchJSON[CollectionDefinition](ctx, r.t, &call{method: method, path: path, json: body, idem: method == http.MethodDelete})
 }
 
 func (r collRef) deletedCall(ctx context.Context, rest ...string) (*DeletedResponse, error) {
@@ -52,7 +52,7 @@ func (r collRef) deletedCall(ctx context.Context, rest ...string) (*DeletedRespo
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, r.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, r.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (r collRef) describe(ctx context.Context) (*CollectionDefinition, error) {

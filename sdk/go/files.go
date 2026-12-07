@@ -186,7 +186,7 @@ func (f *FilesClient) DeleteBucket(ctx context.Context, name string) (*DeletedRe
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (f *FilesClient) ListObjects(ctx context.Context, bucket string, opts *ListObjectsOptions) ([]ObjectInfo, error) {
@@ -222,7 +222,7 @@ func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io
 	if err != nil {
 		return nil, err
 	}
-	c := &call{method: http.MethodPut, path: path, contentType: inferred}
+	c := &call{method: http.MethodPut, path: path, contentType: inferred, idem: true, long: true}
 	if opts != nil {
 		if opts.ContentType != "" {
 			c.contentType = opts.ContentType
@@ -232,6 +232,7 @@ func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io
 				return nil, validationError("PutObjectOptions.IfNoneMatch only supports \"*\".")
 			}
 			c.headers = http.Header{canonIfNoneMatch: []string{IfNoneMatchAny}}
+			c.idem = false
 		}
 		if opts.Size > 0 {
 			c.contentLength = opts.Size
@@ -249,7 +250,7 @@ func (f *FilesClient) GetObject(ctx context.Context, bucket, key string, opts *G
 	if err != nil {
 		return nil, err
 	}
-	c := &call{method: http.MethodGet, path: path, allow: notModifiedOnly}
+	c := &call{method: http.MethodGet, path: path, allow: notModifiedOnly, long: true}
 	if opts != nil {
 		if opts.Disposition != "" {
 			c.query = &queryParams{}
@@ -311,7 +312,7 @@ func (f *FilesClient) DeleteObject(ctx context.Context, bucket, key string) (*De
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 type BucketHandle struct {

@@ -124,7 +124,15 @@ func dbFetch[T any](ctx context.Context, db *Database, method string, body any, 
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[T](ctx, db.t, &call{method: method, path: path, json: body})
+	return fetchJSON[T](ctx, db.t, &call{method: method, path: path, json: body, idem: method == http.MethodDelete})
+}
+
+func dbLong[T any](ctx context.Context, db *Database, body any, rest ...string) (*T, error) {
+	path, err := db.path(rest...)
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[T](ctx, db.t, &call{method: http.MethodPost, path: path, json: body, long: true})
 }
 
 func (db *Database) GetStorage(ctx context.Context) (*DatabaseStorageStatus, error) {
@@ -132,11 +140,11 @@ func (db *Database) GetStorage(ctx context.Context) (*DatabaseStorageStatus, err
 }
 
 func (db *Database) Evict(ctx context.Context) (*EvictDatabaseResponse, error) {
-	return dbFetch[EvictDatabaseResponse](ctx, db, http.MethodPost, nil, "evict")
+	return dbLong[EvictDatabaseResponse](ctx, db, nil, "evict")
 }
 
 func (db *Database) Hydrate(ctx context.Context) (*HydrateDatabaseResponse, error) {
-	return dbFetch[HydrateDatabaseResponse](ctx, db, http.MethodPost, nil, "hydrate")
+	return dbLong[HydrateDatabaseResponse](ctx, db, nil, "hydrate")
 }
 
 var emptyObjectBody = json.RawMessage(`{}`)
@@ -149,7 +157,7 @@ func (db *Database) CreateBackup(ctx context.Context, label string) (*BackupInfo
 		b = appendJSONString(b, label)
 		body = append(b, '}')
 	}
-	return dbFetch[BackupInfo](ctx, db, http.MethodPost, body, "backups")
+	return dbLong[BackupInfo](ctx, db, body, "backups")
 }
 
 func (db *Database) ListBackups(ctx context.Context) ([]BackupInfo, error) {
@@ -169,7 +177,7 @@ func (db *Database) DownloadBackup(ctx context.Context, backupID string) (*Downl
 	if err != nil {
 		return nil, err
 	}
-	resp, err := db.t.stream(ctx, &call{method: http.MethodGet, path: path})
+	resp, err := db.t.stream(ctx, &call{method: http.MethodGet, path: path, long: true})
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +187,7 @@ func (db *Database) DownloadBackup(ctx context.Context, backupID string) (*Downl
 }
 
 func (db *Database) RestoreBackup(ctx context.Context, backupID string) (*RestoreBackupResponse, error) {
-	return dbFetch[RestoreBackupResponse](ctx, db, http.MethodPost, nil, "backups", backupID, "restore")
+	return dbLong[RestoreBackupResponse](ctx, db, nil, "backups", backupID, "restore")
 }
 
 func (db *Database) DeleteBackup(ctx context.Context, backupID string) (*BackupDeletedResponse, error) {

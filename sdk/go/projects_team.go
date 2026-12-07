@@ -47,7 +47,7 @@ func (p *ProjectsClient) RemoveMember(ctx context.Context, projectID, userID str
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (p *ProjectsClient) RevokeInvite(ctx context.Context, projectID, inviteID string) (*DeletedResponse, error) {
@@ -55,7 +55,7 @@ func (p *ProjectsClient) RevokeInvite(ctx context.Context, projectID, inviteID s
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (p *ProjectsClient) ListAuditLogs(ctx context.Context, projectID string, opts *ListAuditLogsOptions) (*Page[AuditLogEntry], error) {

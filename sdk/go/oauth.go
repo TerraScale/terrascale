@@ -147,7 +147,7 @@ func (o *OAuthClientsClient) Delete(ctx context.Context, projectID, clientID str
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, o.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, o.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (o *OAuthClientsClient) postForm(ctx context.Context, path string, form []byte, out any) error {

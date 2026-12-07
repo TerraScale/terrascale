@@ -82,7 +82,7 @@ func (p *ProjectsClient) Delete(ctx context.Context, projectID string) (*Deleted
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (p *ProjectsClient) ListKeys(ctx context.Context, projectID string, opts *PageOptions) ([]ApiKeyInfo, error) {
@@ -148,7 +148,7 @@ func (p *ProjectsClient) DeleteKey(ctx context.Context, projectID, keyID string)
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path, idem: true})
 }
 
 func (p *ProjectsClient) RevokeKey(ctx context.Context, projectID, keyID string) (*DeletedResponse, error) {
@@ -192,5 +192,5 @@ func (p *ProjectsClient) DeleteDatabase(ctx context.Context, projectID, database
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path})
+	return fetchJSON[DeletedResponse](ctx, p.t, &call{method: http.MethodDelete, path: path, idem: true})
 }

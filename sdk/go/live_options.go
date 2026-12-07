@@ -101,6 +101,7 @@ func resolveLiveConfig(opts *LiveSessionOptions) liveConfig {
 		idle:          DefaultIdleTimeout,
 		verify:        true,
 		settleTimeout: DefaultSettleTimeout,
+		maxQueries:    DefaultMaxQueriesPerSession,
 	}
 	if opts == nil {
 		return cfg
@@ -141,7 +142,11 @@ func (c *liveConfig) backoff(err *SdkError, attempts int, base time.Duration) ti
 		}
 		return min(time.Duration(err.RetryAfterSeconds)*time.Second, limit)
 	}
-	if base <= 0 {
+	return streamBackoff(attempts, base, limit)
+}
+
+func streamBackoff(attempts int, base, limit time.Duration) time.Duration {
+	if base <= 0 || limit <= 0 {
 		return 0
 	}
 	shift := min(attempts, 16)
@@ -149,7 +154,7 @@ func (c *liveConfig) backoff(err *SdkError, attempts int, base time.Duration) ti
 	if base <= limit>>shift {
 		d = min(base<<shift, limit)
 	}
-	return time.Duration(float64(d) * (0.8 + rand.Float64()*0.4))
+	return time.Duration(rand.Int64N(int64(d) + 1))
 }
 
 func liveSleep(ctx context.Context, d time.Duration) {
@@ -178,6 +183,16 @@ func liveWireError(e LiveWireError, data string) *SdkError {
 
 func liveIdleError(idle time.Duration) *SdkError {
 	return NewSdkError(KindTimeout, CodeIdleTimeout, "No data or heartbeat received on the live stream for "+strconv.FormatInt(idle.Milliseconds(), 10)+"ms.", 0, nil)
+}
+
+func liveDigestError(name string) *SdkError {
+	return NewSdkError(KindParse, CodeDigestMismatch, "The live query "+name+" diverged from the server digest; it is being resynced.", 0, nil)
+}
+
+func liveSettleError(timeout time.Duration) *SdkError {
+	err := NewSdkError(KindTimeout, CodeSettleTimeout, "The write was not confirmed by the live stream within "+timeout.String()+"; the optimistic change was rolled back.", 0, nil)
+	err.OutcomeUnknown = true
+	return err
 }
 
 func liveCapacityError(limit int) *SdkError {

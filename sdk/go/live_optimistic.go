@@ -90,13 +90,13 @@ func (s *LiveSession) upsert(ctx context.Context, collection, id string, data Do
 	m.at = at
 	payload := liveClone(data, "", false, 0)
 	path, err := s.path("collections", collection, "documents", id)
-	return s.begin(ctx, m, &call{method: http.MethodPut, path: path, json: payload}, err)
+	return s.begin(ctx, m, &call{method: http.MethodPut, path: path, json: payload, idem: true}, err)
 }
 
 func (s *LiveSession) remove(ctx context.Context, collection, id string, hooks *liveHooks) *LiveMutation {
 	m := newLiveMutation(LiveMutationDelete, collection, id, hooks)
 	path, err := s.path("collections", collection, "documents", id)
-	return s.begin(ctx, m, &call{method: http.MethodDelete, path: path}, err)
+	return s.begin(ctx, m, &call{method: http.MethodDelete, path: path, idem: true}, err)
 }
 
 func (s *LiveSession) begin(ctx context.Context, m *LiveMutation, c *call, err error) *LiveMutation {
@@ -112,7 +112,7 @@ func (s *LiveSession) begin(ctx context.Context, m *LiveMutation, c *call, err e
 	default:
 		s.layer.startLocked(ctx, m, c)
 	}
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 	return m
 }
 
@@ -153,13 +153,13 @@ func (l *liveLayer) startLocked(ctx context.Context, m *LiveMutation, c *call) {
 	s := l.s
 	l.pending = append(l.pending, m)
 	s.refreshLocked(m.collection)
-	m.timer = time.AfterFunc(s.cfg.settleTimeout, func() {
-		m.mu.Lock()
-		if m.status == LiveMutationPending || m.status == LiveMutationWritten {
-			m.status = LiveMutationStale
-		}
-		m.mu.Unlock()
-	})
+	if s.cfg.settleTimeout > 0 {
+		m.timer = time.AfterFunc(s.cfg.settleTimeout, func() {
+			s.mu.Lock()
+			l.expireLocked(m)
+			s.unlockAndDispatch()
+		})
+	}
 	s.active++
 	go l.write(ctx, m, c)
 }
@@ -188,7 +188,7 @@ func (l *liveLayer) write(ctx context.Context, m *LiveMutation, c *call) {
 	l.writtenLocked(m, res, bookmark, sdkErr)
 	s.active--
 	s.maybeDoneLocked()
-	s.unlockAndFlush()
+	s.unlockAndDispatch()
 }
 
 func (l *liveLayer) writtenLocked(m *LiveMutation, res LiveWriteResult, bookmark string, err *SdkError) {
@@ -204,7 +204,7 @@ func (l *liveLayer) writtenLocked(m *LiveMutation, res LiveWriteResult, bookmark
 	status := m.status
 	m.mu.Unlock()
 	l.resolveWrittenLocked(m)
-	if status == LiveMutationFailed || status == LiveMutationSettled {
+	if status == LiveMutationFailed || status == LiveMutationSettled || status == LiveMutationStale {
 		return
 	}
 	if err != nil {
@@ -224,6 +224,18 @@ func (l *liveLayer) writtenLocked(m *LiveMutation, res LiveWriteResult, bookmark
 		l.finishLocked(m, LiveMutationSettled, nil)
 		s.refreshLocked(m.collection)
 	}
+}
+
+func (l *liveLayer) expireLocked(m *LiveMutation) {
+	m.mu.Lock()
+	open := m.status == LiveMutationPending || m.status == LiveMutationWritten
+	m.mu.Unlock()
+	if !open {
+		return
+	}
+	l.dropLocked(m)
+	l.finishLocked(m, LiveMutationStale, liveSettleError(l.s.cfg.settleTimeout))
+	l.s.refreshLocked(m.collection)
 }
 
 func liveCovered(m *LiveMutation, w *LiveWatermark) bool {

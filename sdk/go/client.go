@@ -14,6 +14,7 @@ type ClientOptions struct {
 	HTTPClient       *http.Client
 	Headers          http.Header
 	Timeout          time.Duration
+	MaxAttempts      int
 	Bookmark         string
 	ForwardBookmarks *bool
 }
@@ -35,7 +36,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	if opts.ForwardBookmarks != nil {
 		forward = *opts.ForwardBookmarks
 	}
-	cfg := newTransportConfig(raw, opts.HTTPClient, opts.Headers, opts.Timeout, forward)
+	cfg := newTransportConfig(raw, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
 	return &Client{t: newTransport(cfg, opts.Token, opts.APIKey, opts.Bookmark)}, nil
 }
 

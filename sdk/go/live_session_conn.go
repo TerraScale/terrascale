@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,12 +20,12 @@ const (
 )
 
 type liveOutcome struct {
-	kind      liveOutcomeKind
-	err       *SdkError
-	status    LiveStatus
-	delivered bool
-	retry     time.Duration
-	shutdown  bool
+	kind     liveOutcomeKind
+	err      *SdkError
+	status   LiveStatus
+	verified bool
+	retry    time.Duration
+	shutdown bool
 }
 
 type liveSent struct {
@@ -89,7 +90,7 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 			return
 		}
 		attemptCtx, attemptCancel := context.WithCancel(ctx)
-		resp, err := s.t.stream(attemptCtx, &call{method: http.MethodPost, path: path, json: sent.body, accept: liveAcceptEventStream, headers: s.cfg.headers})
+		resp, err := s.t.stream(attemptCtx, &call{method: http.MethodPost, path: path, json: sent.body, accept: liveAcceptEventStream, headers: s.cfg.headers, idem: true})
 		if ctx.Err() != nil {
 			if err == nil {
 				resp.Body.Close()
@@ -100,7 +101,7 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 		if err != nil {
 			attemptCancel()
 			sdkErr := rtSdkError(err)
-			if !sdkErr.Retryable() || s.cfg.attemptsExhausted(attempts) {
+			if !streamReconnectable(sdkErr) || s.cfg.attemptsExhausted(attempts) {
 				s.broadcast(ctx, LiveStatusError, sdkErr)
 				return
 			}
@@ -109,12 +110,13 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 			attempts++
 			continue
 		}
+		attempts = 0
 		s.mu.Lock()
 		if ctx.Err() == nil {
 			s.openedLocked(sent.resumed)
 		}
-		s.unlockAndFlush()
-		out := s.consume(ctx, attemptCtx, attemptCancel, resp)
+		s.unlockAndDispatch()
+		out := s.consume(ctx, attemptCtx, attemptCancel, resp, resyncs)
 		resp.Body.Close()
 		attemptCancel()
 		if ctx.Err() != nil || out.kind == liveOutcomeAborted {
@@ -124,17 +126,13 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 			s.broadcast(ctx, out.status, out.err)
 			return
 		}
-		if out.delivered {
-			attempts = 0
+		if out.verified {
+			resyncs = 0
 		}
 		if out.kind == liveOutcomeResync {
 			resyncs++
-			if resyncs > 2 {
-				liveSleep(ctx, s.cfg.backoff(nil, min(resyncs-3, 16), base))
-			}
 			continue
 		}
-		resyncs = 0
 		if s.cfg.attemptsExhausted(attempts) {
 			s.broadcast(ctx, LiveStatusError, out.err)
 			return
@@ -149,7 +147,7 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 	}
 }
 
-func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel context.CancelFunc, resp *http.Response) liveOutcome {
+func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel context.CancelFunc, resp *http.Response, resyncs int) liveOutcome {
 	if rtNullBody(resp) {
 		err := NewSdkError(KindParse, CodeInvalidEventStream, "The live stream response had no body.", resp.StatusCode, nil)
 		return liveOutcome{kind: liveOutcomeEnded, err: err}
@@ -157,10 +155,17 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	parser := SSEParser{lazy: true}
 	guard := newSSEIdleGuard(s.cfg.idle, attemptCancel)
 	defer guard.disarm()
-	delivered := false
+	verified := false
 	var retry time.Duration
 	hasRetry := false
-	var outcome *liveOutcome
+	var outcome, pending *liveOutcome
+	var due atomic.Bool
+	var resyncTimer *time.Timer
+	defer func() {
+		if resyncTimer != nil {
+			resyncTimer.Stop()
+		}
+	}()
 	pumpErr := pumpSSE(attemptCtx, resp.Body, &parser, guard, func(ev SSEEvent) bool {
 		if ev.HasRetry {
 			retry, hasRetry = ev.Retry, true
@@ -170,25 +175,35 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 			s.mu.Unlock()
 			return false
 		}
-		out, reconnect := s.eventLocked(ev.Event, parser.eventData(&ev), delivered, retry, hasRetry)
-		if reconnect {
-			s.connectLocked()
+		out, clean := s.eventLocked(ev.Event, parser.eventData(&ev), retry, hasRetry)
+		s.unlockAndDispatch()
+		if clean {
+			verified = true
 		}
-		s.unlockAndFlush()
-		if ev.Event == "live" {
-			delivered = true
+		if out == nil || pending != nil && out.kind == liveOutcomeResync {
+			return true
 		}
-		if out != nil {
-			outcome = out
-			return false
+		if out.kind == liveOutcomeResync && resyncs > 0 && !verified {
+			pending = out
+			resyncTimer = time.AfterFunc(s.cfg.backoff(nil, min(resyncs-1, 16), s.cfg.baseDelay), func() {
+				due.Store(true)
+				attemptCancel()
+			})
+			return true
 		}
-		return !reconnect
+		outcome = out
+		return false
 	})
 	if outcome != nil {
+		outcome.verified = verified
 		return *outcome
 	}
 	if ctx.Err() != nil {
 		return liveOutcome{kind: liveOutcomeAborted}
+	}
+	if due.Load() {
+		pending.verified = verified
+		return *pending
 	}
 	if errors.Is(pumpErr, errSSEOverflow) {
 		return liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusError, err: sseOverflowError()}
@@ -202,31 +217,30 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	default:
 		err = rtSdkError(pumpErr)
 	}
-	return liveOutcome{kind: liveOutcomeEnded, err: err, delivered: delivered, retry: retry}
+	return liveOutcome{kind: liveOutcomeEnded, err: err, verified: verified, retry: retry}
 }
 
-func (s *LiveSession) eventLocked(event string, data []byte, delivered bool, retry time.Duration, hasRetry bool) (*liveOutcome, bool) {
+func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration, hasRetry bool) (*liveOutcome, bool) {
 	switch event {
 	case "live":
 		w, queries, ok := parseLiveFrame(data, s.storeFor)
 		var resync []*liveEntry
-		reconnect := false
 		if !ok {
 			resync = make([]*liveEntry, 0, len(s.entries))
 			for _, e := range s.entries {
 				resync = append(resync, e)
 			}
 		} else {
-			resync, reconnect = s.applyLocked(w, queries)
+			resync = s.applyLocked(w, queries)
 		}
 		if len(resync) == 0 {
-			return nil, reconnect
+			return nil, !s.divergedLocked()
 		}
 		for _, e := range resync {
 			e.resume = false
 			e.store.Invalidate()
 		}
-		return &liveOutcome{kind: liveOutcomeResync, delivered: true}, reconnect
+		return &liveOutcome{kind: liveOutcomeResync}, false
 	case "error":
 		wire := ParseWireError(data)
 		if wire.Q != "" {
@@ -238,7 +252,7 @@ func (s *LiveSession) eventLocked(event string, data []byte, delivered bool, ret
 		}
 		err := liveWireError(wire, string(data))
 		if wire.Retryable {
-			return &liveOutcome{kind: liveOutcomeEnded, err: err, delivered: delivered, retry: retry}, false
+			return &liveOutcome{kind: liveOutcomeEnded, err: err, retry: retry}, false
 		}
 		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusError, err: err}, false
 	case "revoked":
@@ -256,33 +270,33 @@ func (s *LiveSession) eventLocked(event string, data []byte, delivered bool, ret
 		if hasRetry {
 			wait = retry
 		}
-		return &liveOutcome{kind: liveOutcomeEnded, err: err, delivered: delivered, retry: wait, shutdown: true}, false
+		return &liveOutcome{kind: liveOutcomeEnded, err: err, retry: wait, shutdown: true}, false
 	}
 	return nil, false
 }
 
-func (s *LiveSession) applyLocked(w *LiveWatermark, queries []liveFrameQuery) ([]*liveEntry, bool) {
+func (s *LiveSession) applyLocked(w *LiveWatermark, queries []liveFrameQuery) []*liveEntry {
 	s.watermark = w
 	s.status = LiveStatusLive
 	s.err = nil
 	var resync []*liveEntry
-	reconnect := false
 	for _, q := range queries {
 		e := s.entries[q.name]
 		if e == nil || e.invalid != nil {
 			continue
 		}
-		outcome, digest, reset := liveApplyWire(e.store, q.raw, q.wire, w)
+		outcome, digest := liveApplyWire(e.store, q.raw, q.wire, w)
 		if outcome == LiveDeltaResync {
+			resync = append(resync, e)
+			continue
+		}
+		e.touched = true
+		if !s.checkLocked(e, digest) {
 			resync = append(resync, e)
 			continue
 		}
 		e.resume = true
 		e.store.SetStatus(LiveStatusLive, nil)
-		e.touched = true
-		if s.checkLocked(e, digest, reset) {
-			reconnect = true
-		}
 	}
 	settled := s.layer.observeLocked(w)
 	for _, e := range s.entries {
@@ -291,23 +305,26 @@ func (s *LiveSession) applyLocked(w *LiveWatermark, queries []liveFrameQuery) ([
 			e.store.Refresh()
 		}
 	}
-	return resync, reconnect
+	return resync
 }
 
-func (s *LiveSession) checkLocked(e *liveEntry, digest string, reset bool) bool {
-	if !s.verify || e.store.Kind() == LiveKindAggregate || digest == "" {
-		return false
+func (s *LiveSession) checkLocked(e *liveEntry, digest string) bool {
+	if !s.cfg.verify || e.store.Kind() == LiveKindAggregate || digest == "" || e.store.VerifyDigest(digest) {
+		e.diverged = false
+		return true
 	}
-	if e.store.VerifyDigest(digest) {
-		return false
+	e.diverged = true
+	e.store.SetStatus(LiveStatusReconnecting, liveDigestError(e.store.Name()))
+	return false
+}
+
+func (s *LiveSession) divergedLocked() bool {
+	for _, e := range s.entries {
+		if e.diverged {
+			return true
+		}
 	}
-	if reset {
-		s.verify = false
-		return false
-	}
-	e.resume = false
-	e.store.Invalidate()
-	return true
+	return false
 }
 
 func (s *LiveSession) storeFor(name string) *LiveStore {
@@ -317,17 +334,17 @@ func (s *LiveSession) storeFor(name string) *LiveStore {
 	return nil
 }
 
-func liveApplyWire(store *LiveStore, raw json.RawMessage, w *deltaWire, at *LiveWatermark) (LiveDeltaOutcome, string, bool) {
+func liveApplyWire(store *LiveStore, raw json.RawMessage, w *deltaWire, at *LiveWatermark) (LiveDeltaOutcome, string) {
 	if store.Closed() {
-		return LiveDeltaApplied, "", false
+		return LiveDeltaApplied, ""
 	}
 	if w == nil {
 		var ok bool
 		if w, ok = decodeDeltaWire(raw); !ok {
-			return store.resync(), "", false
+			return store.resync(), ""
 		}
 	}
-	return store.apply(w, at), string(w.D), bool(w.Reset)
+	return store.apply(w, at), string(w.D)
 }
 
 func liveContains(list []string, s string) bool {
