@@ -3,6 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_only:
+        description: Publish and mirror linux/arm64 OCIR image without calling orch.terrascale.tech/api/deploy
+        type: boolean
+        default: false
 
 concurrency:
   group: terrascale-${{ github.ref }}
@@ -132,21 +138,31 @@ jobs:
 
   deploy-server:
     needs: [verify, docker]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     concurrency:
       group: terrascale-cd-server
       cancel-in-progress: false
     permissions:
       contents: read
-      packages: write
+      id-token: write
     steps:
-      - name: Require deploy secrets
+      - name: Require OCIR deploy configuration
         env:
-          TS_ORCH_TOKEN: ${{ secrets.TS_ORCH_TOKEN }}
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          OCI_IDENTITY_DOMAIN_URL: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
+          OCI_TOKEN_EXCHANGE_CLIENT_ID: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
+          OCI_TOKEN_EXCHANGE_CLIENT_SECRET: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
         run: |
-          if [ -z "$TS_ORCH_TOKEN" ]; then
-            echo "::error title=Missing secret::TS_ORCH_TOKEN is not configured; refusing to build and publish an image that would never be deployed."
+          set -euo pipefail
+          missing=()
+          [[ -n "${OCIR_NAMESPACE:-}" ]] || missing+=(vars.OCIR_NAMESPACE)
+          [[ -n "${OCI_IDENTITY_DOMAIN_URL:-}" ]] || missing+=(vars.OCI_IDENTITY_DOMAIN_URL)
+          [[ -n "${OCI_TOKEN_EXCHANGE_CLIENT_ID:-}" ]] || missing+=(vars.OCI_TOKEN_EXCHANGE_CLIENT_ID)
+          [[ -n "${OCI_TOKEN_EXCHANGE_CLIENT_SECRET:-}" ]] || missing+=(secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET)
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error title=Missing OCIR configuration::deploy-server requires: ${missing[*]}"
             exit 1
           fi
 
@@ -156,32 +172,59 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to GHCR
-        uses: docker/login-action@v3
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          version: 1.3.6
 
-      - name: Build and push terrascale image
+      - name: Authenticate to OCIR with GitHub OIDC
+        uses: ./.github/actions/ocir-login
+        with:
+          regions: sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1
+          domain-url: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
+          client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
+          client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
+
+      - name: Build and push linux/arm64 image to OCIR
         id: build
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/arm64
           push: true
-          tags: |
-            ghcr.io/terrascale/terrascale:${{ github.sha }}
-            ghcr.io/terrascale/terrascale:latest
+          tags: sa-saopaulo-1.ocir.io/${{ vars.OCIR_NAMESPACE }}/terrascale/terrascale:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Trigger ts-orchestrator deploy
+      - name: Verify published linux/arm64 digest
+        id: digest
         env:
-          GH_TOKEN: ${{ secrets.TS_ORCH_TOKEN }}
-          IMAGE: ghcr.io/terrascale/terrascale@${{ steps.build.outputs.digest }}
-          SHA: ${{ github.sha }}
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          INDEX: ${{ steps.build.outputs.digest }}
         run: |
-          jq -n --arg image "$IMAGE" --arg sha "$SHA" \
-            '{event_type: "deploy-terrascale", client_payload: {service: "terrascale", image: $image, sha: $sha}}' \
-            | gh api --method POST repos/TerraScale/ts-orchestrator/dispatches --input -
+          set -euo pipefail
+          image="sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale"
+          manifest=$(docker buildx imagetools inspect "${image}@${INDEX}" --format '{{json .Manifest}}')
+          arm64=$(jq -r 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest) else empty end' <<< "$manifest")
+          arm64=${arm64:-$INDEX}
+          [[ $arm64 =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "${image}@${arm64}" --format '{{json .Image}}' |
+            jq -e --arg revision "$GITHUB_SHA" '.architecture == "arm64" and .os == "linux" and .config.Labels["org.opencontainers.image.revision"] == $revision'
+          echo "arm64=${arm64}" >> "$GITHUB_OUTPUT"
+          echo "terrascale revision=${GITHUB_SHA} image=${image}@${arm64}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Mirror image to all OCIR regions
+        env:
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          ARM64: ${{ steps.digest.outputs.arm64 }}
+        run: bash .github/scripts/publish-ocir.sh "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${ARM64}" "${GITHUB_SHA},main"
+
+      - name: Deploy through ts-orch
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.publish_only }}
+        env:
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          ARM64: ${{ steps.digest.outputs.arm64 }}
+        run: bash .github/scripts/deploy-ts-orch.sh terrascale "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${ARM64}"
