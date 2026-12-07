@@ -196,10 +196,12 @@ internal static partial class QueryCompiler
         var isNull = bound[i] is null;
         if (key.Descending)
         {
-            return isNull ? "0" : $"({key.Sql} < @_c{i} OR {key.Sql} IS NULL)";
+            return isNull ? "0" : NeverNull(key) ? $"{key.Sql} < @_c{i}" : $"({key.Sql} < @_c{i} OR {key.Sql} IS NULL)";
         }
         return isNull ? $"{key.Sql} IS NOT NULL" : $"{key.Sql} > @_c{i}";
     }
+
+    private static bool NeverNull(SortKey key) => key.Field is "id" or "createdAt" or "updatedAt";
 
     private static string KeysetEqual(IReadOnlyList<SortKey> keys, object?[] bound, int i) =>
         bound[i] is null ? $"{keys[i].Sql} IS NULL" : $"{keys[i].Sql} = @_c{i}";

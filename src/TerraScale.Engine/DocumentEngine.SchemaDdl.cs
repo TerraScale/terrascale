@@ -20,7 +20,7 @@ public sealed partial class DocumentEngine
 
     internal static CollectionDdlOutcome BuildCollectionDdl(CollectionDefinition schema)
     {
-        var statements = new List<string>(schema.Indexes.Count + 2);
+        var statements = new List<string>(schema.Indexes.Count + schema.Fields.Count + 3);
         var tableError = SchemaCompiler.BuildCreateTableSql(schema) switch
         {
             DdlSql ddl => AddStatement(statements, ddl.Sql),
@@ -32,10 +32,24 @@ public sealed partial class DocumentEngine
         }
 
         statements.Add(SchemaCompiler.BuildCreateFtsSql(schema.Name));
-
-        for (var i = 0; i < schema.Indexes.Count; i++)
+        if (AddIndexStatements(statements, schema, schema.Indexes) is { } failedIndex)
         {
-            var indexError = SchemaCompiler.BuildCreateIndexSql(schema, schema.Indexes[i]) switch
+            return failedIndex;
+        }
+
+        foreach (var index in DefaultIndexes.For(schema))
+        {
+            statements.Add(index.Sql);
+        }
+
+        return statements;
+    }
+
+    private static SchemaValidationError? AddIndexStatements(List<string> statements, CollectionDefinition schema, IReadOnlyList<IndexDefinition> indexes)
+    {
+        for (var i = 0; i < indexes.Count; i++)
+        {
+            var indexError = SchemaCompiler.BuildCreateIndexSql(schema, indexes[i]) switch
             {
                 DdlSql ddl => AddStatement(statements, ddl.Sql),
                 SchemaValidationError err => err,
@@ -46,7 +60,7 @@ public sealed partial class DocumentEngine
             }
         }
 
-        return statements;
+        return null;
     }
 
     private static SchemaValidationError? AddStatement(List<string> statements, string sql)
@@ -127,6 +141,38 @@ public sealed partial class DocumentEngine
         string now,
         CancellationToken cancellationToken)
     {
+        var promoted = updated.Mode == CollectionMode.Hybrid
+            ? updated.Indexes.Where(index => index.Fields.Any(path => string.Equals(path.Split('.')[0], field.Name, StringComparison.Ordinal))).ToArray()
+            : [];
+        var rebuilt = new List<string>(promoted.Length);
+        if (AddIndexStatements(rebuilt, updated, promoted) is { } rebuildError)
+        {
+            return rebuildError;
+        }
+
+        var dropped = await RunWriteStepsAsync(
+            [.. promoted.Select(index => (Func<ValueTask<SqliteWriteOutcome>>)(() => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropIndexSql(updated.Name, index.Name), [], cancellationToken)))],
+            0).ConfigureAwait(false);
+        return dropped switch
+        {
+            int => await BackfillAndRebuildAsync(conn, tx, updated, field, rebuilt, now, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<SchemaDdlOutcome> BackfillAndRebuildAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition updated,
+        FieldDefinition field,
+        IReadOnlyList<string> rebuilt,
+        string now,
+        CancellationToken cancellationToken)
+    {
         var backfilled = updated.Mode == CollectionMode.Hybrid
             ? await BackfillHybridFieldAsync(conn, tx, updated.Name, field, cancellationToken).ConfigureAwait(false)
             : 0;
@@ -135,6 +181,7 @@ public sealed partial class DocumentEngine
         {
             int => FromWrite(await RunWriteStepsAsync(
                 [
+                    .. rebuilt.Select(sql => (Func<ValueTask<SqliteWriteOutcome>>)(() => SqliteAdapter.ExecuteAsync(conn, tx, sql, [], cancellationToken))),
                     .. field.Unique
                         ? new Func<ValueTask<SqliteWriteOutcome>>[] { () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildUniqueFieldIndexSql(updated.Name, field), [], cancellationToken) }
                         : [],

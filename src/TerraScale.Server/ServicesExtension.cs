@@ -120,6 +120,12 @@ public static class ServicesExtension
                 WalCheckpointWorker.ReadInterval(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
+            services.AddHostedService(sp => new DefaultIndexWorker(
+                sp.GetRequiredService<DocumentEngine>(),
+                DefaultIndexWorker.ReadStartDelay(),
+                DefaultIndexWorker.ReadMaxRows(),
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<DefaultIndexWorker>>()));
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();
             services.AddServerInitializer<AuthLedger>();
