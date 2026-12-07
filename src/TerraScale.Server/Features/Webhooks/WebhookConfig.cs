@@ -12,7 +12,7 @@ public sealed record WebhookConfig(
     int MaxPerProject,
     int DeliveryRetentionDays = WebhookConfig.DefaultDeliveryRetentionDays)
 {
-    public const int DefaultMaxConcurrency = 8;
+    public const int DefaultMaxConcurrency = 64;
 
     public const int DefaultTimeoutSeconds = 10;
 

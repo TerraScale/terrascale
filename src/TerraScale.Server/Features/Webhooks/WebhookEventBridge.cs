@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
@@ -7,8 +6,6 @@ using DatabaseDeletedEvent = TerraScale.Server.Infrastructure.DatabaseDeletedEve
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public readonly record struct DocumentBatchSource(string ProjectId, string Database, CommittedOpBatch Batch);
-
 public readonly record struct PlatformSource(PlatformEvent Event);
 
 public readonly record struct LifecycleSource(
@@ -16,13 +13,9 @@ public readonly record struct LifecycleSource(
     string EventType,
     LifecycleEventData Data,
     DateTimeOffset OccurredAt,
-    IReadOnlyList<WebhookRecord>? Hooks);
+    IReadOnlyList<WebhookRecord> Hooks);
 
-public readonly union WebhookSource(DocumentBatchSource, PlatformSource, LifecycleSource);
-
-public sealed record DocumentSnapshotShape(string? Id, string? CreatedAt, string? UpdatedAt, Dictionary<string, JsonElement>? Data);
-
-public sealed record DocumentWebhookEvent(string EventType, string DocumentId, DocumentSnapshotShape? Snapshot, int PayloadBytes);
+public readonly union WebhookSource(PlatformSource, LifecycleSource);
 
 public sealed partial class WebhookEventBridge(
     DocumentEngine engine,
@@ -31,17 +24,16 @@ public sealed partial class WebhookEventBridge(
     WebhookStore store,
     WebhookDispatcher dispatcher,
     WebhookConfig config,
+    ServerConfig serverConfig,
     TimeProvider time,
     ILogger<WebhookEventBridge> logger) : BackgroundService
 {
     public const int QueueCapacity = 10_000;
 
-    public const int MaxInlineDocumentBytes = 64 * 1024;
-
     public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
 
-    private const string ProjectDatabasePrefix = "p_";
-
+    private readonly WebhookOutboxCursors _outboxCursors = new(Path.Combine(serverConfig.DataDirectory, WebhookOutboxCursors.FileName));
+    private readonly CancellationTokenSource _outboxStop = new();
     private readonly Channel<WebhookSource> _queue = Channel.CreateBounded<WebhookSource>(new BoundedChannelOptions(QueueCapacity)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
@@ -65,6 +57,8 @@ public sealed partial class WebhookEventBridge(
             {
                 _subscriptions.Add(engine.AddLocalCommitListener(OnLocalCommit));
                 _subscriptions.Add(engine.AddRemoteApplyListener(OnRemoteApply));
+                _subscriptions.Add(engine.AddDatabaseDeletedListener(OnDatabaseDeleted));
+                _subscriptions.Add(engine.AddDatabaseRestoredListener(OnDatabaseRestored));
                 _subscriptions.Add(bus.Subscribe(OnPlatformEvent));
             }
         }
@@ -75,6 +69,7 @@ public sealed partial class WebhookEventBridge(
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         ReleaseSubscriptions();
+        await _outboxStop.CancelAsync();
         _queue.Writer.TryComplete();
         if (ExecuteTask is { IsCompleted: false } running)
         {
@@ -91,31 +86,17 @@ public sealed partial class WebhookEventBridge(
     public override void Dispose()
     {
         ReleaseSubscriptions();
+        _outboxStop.Dispose();
         base.Dispose();
     }
 
-    public static bool TryParseDatabaseKey(string databaseKey, out string projectId, out string database)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        projectId = string.Empty;
-        database = string.Empty;
-        if (!databaseKey.StartsWith(ProjectDatabasePrefix, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        var rest = databaseKey.AsSpan(ProjectDatabasePrefix.Length);
-        var separator = rest.IndexOf('_');
-        if (separator <= 0 || separator == rest.Length - 1)
-        {
-            return false;
-        }
-
-        projectId = rest[..separator].ToString();
-        database = rest[(separator + 1)..].ToString();
-        return true;
+        using var outboxToken = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _outboxStop.Token);
+        await Task.WhenAll(RunPlatformAsync(stoppingToken), RunOutboxAsync(outboxToken.Token));
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private async Task RunPlatformAsync(CancellationToken stoppingToken)
     {
         try
         {
@@ -123,12 +104,7 @@ public sealed partial class WebhookEventBridge(
             {
                 try
                 {
-                    var queued = await ProcessAsync(source, stoppingToken);
-                    if (queued > 0)
-                    {
-                        Interlocked.Add(ref _queued, queued);
-                        dispatcher.Nudge();
-                    }
+                    await ProcessAsync(source, stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -152,27 +128,18 @@ public sealed partial class WebhookEventBridge(
             if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 InvalidateOnSystemChange(batch);
-                DetectDatabaseCreated(batch);
+                if (batch.Entries.Any(static entry => string.Equals(entry.Collection, DatabasesCollection, StringComparison.Ordinal)))
+                {
+                    MarkDirty(batch.DatabaseKey);
+                }
+
                 return;
             }
 
-            if (!TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var database))
+            if (TryParseDatabaseKey(batch.DatabaseKey, out _, out _))
             {
-                return;
+                MarkDirty(batch.DatabaseKey);
             }
-
-            DetectCollectionChanges(projectId, database, batch);
-            if (!HasDocumentOps(batch.Entries))
-            {
-                return;
-            }
-
-            if (store.TryGetCached(projectId, out var hooks) && !AnySubscribes(hooks, WebhookEventTypes.Document))
-            {
-                return;
-            }
-
-            Enqueue(new DocumentBatchSource(projectId, database, batch));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -241,55 +208,6 @@ public sealed partial class WebhookEventBridge(
         return false;
     }
 
-    private void DetectDatabaseCreated(CommittedOpBatch batch)
-    {
-        foreach (var entry in batch.Entries)
-        {
-            if (!string.Equals(entry.Collection, "databases", StringComparison.Ordinal)
-                || !string.Equals(entry.Kind, OpLogKinds.DocumentInsert, StringComparison.Ordinal)
-                || ParseSnapshot(entry.Payload)?.Data is not { } data
-                || !TryReadString(data, "project_id", out var projectId)
-                || !TryReadString(data, "name", out var name)
-                || !MayDeliver(projectId, WebhookEventTypes.DatabaseCreated))
-            {
-                continue;
-            }
-
-            Enqueue(new LifecycleSource(projectId, WebhookEventTypes.DatabaseCreated, new LifecycleEventData(Database: name), time.GetUtcNow(), null));
-        }
-    }
-
-    private void DetectCollectionChanges(string projectId, string database, CommittedOpBatch batch)
-    {
-        foreach (var entry in batch.Entries)
-        {
-            var eventType = entry.Kind switch
-            {
-                OpLogKinds.CollectionCreate => WebhookEventTypes.CollectionCreated,
-                OpLogKinds.CollectionDrop => WebhookEventTypes.CollectionDeleted,
-                _ => null,
-            };
-            if (eventType is null || entry.Collection.Length == 0 || !MayDeliver(projectId, eventType))
-            {
-                continue;
-            }
-
-            Enqueue(new LifecycleSource(projectId, eventType, new LifecycleEventData(Database: database, Collection: entry.Collection), time.GetUtcNow(), null));
-        }
-    }
-
-    private static bool TryReadString(Dictionary<string, JsonElement> data, string name, out string value)
-    {
-        value = string.Empty;
-        if (data.TryGetValue(name, out var element) && element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } text)
-        {
-            value = text;
-            return true;
-        }
-
-        return false;
-    }
-
     private void Enqueue(WebhookSource source)
     {
         if (!_queue.Writer.TryWrite(source))
@@ -301,55 +219,20 @@ public sealed partial class WebhookEventBridge(
 
     private async ValueTask<int> ProcessAsync(WebhookSource source, CancellationToken cancellationToken) => source switch
     {
-        DocumentBatchSource documents => await ProcessDocumentsAsync(documents, cancellationToken),
         PlatformSource platform => await ProcessPlatformAsync(platform.Event, cancellationToken),
         LifecycleSource lifecycle => await ProcessLifecycleAsync(lifecycle, cancellationToken),
     };
 
     private async ValueTask<int> ProcessLifecycleAsync(LifecycleSource source, CancellationToken cancellationToken)
     {
-        var hooks = source.Hooks ?? await LoadHooksAsync(source.ProjectId, cancellationToken);
-        if (!AnySubscribes(hooks, [source.EventType]))
+        if (!AnySubscribes(source.Hooks, [source.EventType]))
         {
             return 0;
         }
 
         var eventId = WebhookPayloads.NewEventId(source.OccurredAt);
         var payload = WebhookPayloads.Serialize(eventId, source.EventType, source.ProjectId, source.OccurredAt, source.Data);
-        return await QueueAsync(hooks, source.ProjectId, eventId, source.EventType, payload, cancellationToken);
-    }
-
-    private async ValueTask<int> ProcessDocumentsAsync(DocumentBatchSource source, CancellationToken cancellationToken)
-    {
-        var hooks = await LoadHooksAsync(source.ProjectId, cancellationToken);
-        if (!AnySubscribes(hooks, WebhookEventTypes.Document))
-        {
-            return 0;
-        }
-
-        var queued = 0;
-        foreach (var entry in source.Batch.Entries)
-        {
-            if (MapDocumentEntry(entry) is not { } mapped || !AnySubscribes(hooks, [mapped.EventType]))
-            {
-                continue;
-            }
-
-            var include = mapped.PayloadBytes <= MaxInlineDocumentBytes;
-            var data = new DocumentEventData(
-                source.Database,
-                entry.Collection,
-                mapped.DocumentId,
-                include ? mapped.Snapshot?.Data : null,
-                !include);
-            var occurredAt = DateTimeOffset.TryParse(entry.CreatedAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var committed)
-                ? committed
-                : time.GetUtcNow();
-            var payload = WebhookPayloads.Serialize($"evt_{entry.OpId}", mapped.EventType, source.ProjectId, occurredAt, data);
-            queued += await QueueAsync(hooks, source.ProjectId, $"evt_{entry.OpId}", mapped.EventType, payload, cancellationToken);
-        }
-
-        return queued;
+        return await QueueAsync(source.Hooks, source.ProjectId, eventId, source.EventType, payload, source.OccurredAt, cancellationToken);
     }
 
     private async ValueTask<int> ProcessPlatformAsync(PlatformEvent platformEvent, CancellationToken cancellationToken) => platformEvent switch
@@ -435,7 +318,12 @@ public sealed partial class WebhookEventBridge(
         DateTimeOffset occurredAt,
         CancellationToken cancellationToken)
     {
-        var hooks = await LoadHooksAsync(projectId, cancellationToken);
+        var loaded = await store.GetProjectWebhooksAsync(projectId, cancellationToken);
+        var hooks = loaded switch
+        {
+            IReadOnlyList<WebhookRecord> records => records,
+            WebhookStorageFailure failure => SkipHooks(failure),
+        };
         if (!AnySubscribes(hooks, [eventType]))
         {
             return 0;
@@ -443,7 +331,7 @@ public sealed partial class WebhookEventBridge(
 
         var eventId = WebhookPayloads.NewEventId(occurredAt);
         var payload = WebhookPayloads.Serialize(eventId, eventType, projectId, occurredAt, data);
-        return await QueueAsync(hooks, projectId, eventId, eventType, payload, cancellationToken);
+        return await QueueAsync(hooks, projectId, eventId, eventType, payload, occurredAt, cancellationToken);
     }
 
     private async ValueTask<int> QueueAsync(
@@ -452,19 +340,34 @@ public sealed partial class WebhookEventBridge(
         string eventId,
         string eventType,
         string payload,
+        DateTimeOffset occurredAt,
         CancellationToken cancellationToken)
     {
-        var queued = 0;
+        var deliveries = new List<NewWebhookDelivery>();
+        AddDeliveries(deliveries, hooks, projectId, eventId, eventType, payload, occurredAt);
+        return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
+        {
+            WebhookDeliveriesInserted inserted => inserted.Inserted,
+            WebhookStorageFailure failure => LogQueueFailure(failure),
+        };
+    }
+
+    private void AddDeliveries(
+        List<NewWebhookDelivery> deliveries,
+        IReadOnlyList<WebhookRecord> hooks,
+        string projectId,
+        string eventId,
+        string eventType,
+        string payload,
+        DateTimeOffset occurredAt)
+    {
+        var now = time.GetUtcNow();
         foreach (var hook in hooks)
         {
-            if (!hook.Subscribes(eventType))
+            if (hook.Subscribes(eventType))
             {
-                continue;
-            }
-
-            var inserted = await store.InsertDeliveryAsync(
-                new NewWebhookDelivery(
-                    WebhookPayloads.NewDeliveryId(time.GetUtcNow()),
+                deliveries.Add(new NewWebhookDelivery(
+                    WebhookPayloads.DeliveryIdFor(hook.Id, eventId, occurredAt),
                     hook.Id,
                     projectId,
                     engine.NodeId,
@@ -472,34 +375,40 @@ public sealed partial class WebhookEventBridge(
                     eventType,
                     payload,
                     config.MaxAttempts,
-                    time.GetUtcNow()),
-                cancellationToken);
-            queued += inserted switch
-            {
-                WebhookDeliveryRecord => 1,
-                WebhookLeaseLost => 0,
-                WebhookNotFound => 0,
-                WebhookStorageFailure failure => LogQueueFailure(failure),
-            };
+                    now));
+            }
+        }
+    }
+
+    private async ValueTask<WebhookInsertOutcome> EnqueueDeliveriesAsync(List<NewWebhookDelivery> deliveries, CancellationToken cancellationToken)
+    {
+        if (deliveries.Count == 0)
+        {
+            return new WebhookDeliveriesInserted(0, 0, null);
         }
 
-        return queued;
+        var outcome = await store.InsertDeliveriesAsync(deliveries, cancellationToken);
+        if (outcome is WebhookDeliveriesInserted inserted)
+        {
+            if (inserted.Rejection is { } rejection)
+            {
+                LogDeliveriesRejected(logger, inserted.Rejected, rejection);
+            }
+
+            if (inserted.Inserted > 0)
+            {
+                Interlocked.Add(ref _queued, inserted.Inserted);
+                dispatcher.Nudge();
+            }
+        }
+
+        return outcome;
     }
 
     private int LogQueueFailure(WebhookStorageFailure failure)
     {
         LogStorageFailed(logger, failure.Message);
         return 0;
-    }
-
-    private async ValueTask<IReadOnlyList<WebhookRecord>> LoadHooksAsync(string projectId, CancellationToken cancellationToken)
-    {
-        var loaded = await store.GetProjectWebhooksAsync(projectId, cancellationToken);
-        return loaded switch
-        {
-            IReadOnlyList<WebhookRecord> hooks => hooks,
-            WebhookStorageFailure failure => SkipHooks(failure),
-        };
     }
 
     private WebhookRecord[] SkipHooks(WebhookStorageFailure failure)
@@ -524,57 +433,6 @@ public sealed partial class WebhookEventBridge(
         return false;
     }
 
-    private static bool HasDocumentOps(IReadOnlyList<OpLogEntry> entries)
-    {
-        foreach (var entry in entries)
-        {
-            if (IsDocumentKind(entry.Kind))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsDocumentKind(string kind) =>
-        kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete;
-
-    private static DocumentWebhookEvent? MapDocumentEntry(OpLogEntry entry)
-    {
-        if (!IsDocumentKind(entry.Kind))
-        {
-            return null;
-        }
-
-        if (entry.Kind == OpLogKinds.DocumentDelete)
-        {
-            return new DocumentWebhookEvent(WebhookEventTypes.DocumentDeleted, entry.DocId ?? string.Empty, null, 0);
-        }
-
-        var snapshot = ParseSnapshot(entry.Payload);
-        var documentId = entry.DocId ?? snapshot?.Id ?? string.Empty;
-        var eventType = entry.Kind == OpLogKinds.DocumentInsert
-            || (entry.Kind == OpLogKinds.DocumentUpsert
-                && snapshot is { CreatedAt: { } created, UpdatedAt: { } updated }
-                && string.Equals(created, updated, StringComparison.Ordinal))
-            ? WebhookEventTypes.DocumentCreated
-            : WebhookEventTypes.DocumentUpdated;
-        return new DocumentWebhookEvent(eventType, documentId, snapshot, System.Text.Encoding.UTF8.GetByteCount(entry.Payload));
-    }
-
-    private static DocumentSnapshotShape? ParseSnapshot(string payload)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize<DocumentSnapshotShape>(payload, ServerJson.Options);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
     private void ReleaseSubscriptions()
     {
         IDisposable[] released;
@@ -596,11 +454,14 @@ public sealed partial class WebhookEventBridge(
     [LoggerMessage(EventId = 7611, Level = LogLevel.Error, Message = "Webhook event processing failed")]
     private static partial void LogProcessFailed(ILogger logger, Exception exception);
 
-    [LoggerMessage(EventId = 7612, Level = LogLevel.Warning, Message = "Webhook event queue is full ({Capacity}); dropped {Dropped} events so far")]
+    [LoggerMessage(EventId = 7612, Level = LogLevel.Warning, Message = "Webhook platform event queue is full ({Capacity}); dropped {Dropped} events so far")]
     private static partial void LogQueueFull(ILogger logger, int capacity, long dropped);
 
-    [LoggerMessage(EventId = 7614, Level = LogLevel.Warning, Message = "Webhook event bridge stopped with {Remaining} queued events undrained")]
+    [LoggerMessage(EventId = 7614, Level = LogLevel.Warning, Message = "Webhook event bridge stopped with {Remaining} queued platform events undrained")]
     private static partial void LogDrainIncomplete(ILogger logger, int remaining);
+
+    [LoggerMessage(EventId = 7616, Level = LogLevel.Error, Message = "Webhook outbox rejected {Rejected} invalid deliveries; first: {Rejection}")]
+    private static partial void LogDeliveriesRejected(ILogger logger, int rejected, string rejection);
 
     [LoggerMessage(EventId = 7613, Level = LogLevel.Warning, Message = "Webhook event storage failure: {Detail}")]
     private static partial void LogStorageFailed(ILogger logger, string detail);

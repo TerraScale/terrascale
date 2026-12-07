@@ -52,7 +52,7 @@ public sealed partial class WebhookDispatcher
         };
     }
 
-    private async Task RunAsync(WebhookDeliveryRecord delivery, CancellationToken cancellationToken)
+    private async Task RunAsync(WebhookDueDelivery delivery, CancellationToken cancellationToken)
     {
         try
         {
@@ -78,38 +78,22 @@ public sealed partial class WebhookDispatcher
         }
         finally
         {
-            _concurrency.Release();
-            EndFlight(delivery.Id, delivery.WebhookId);
+            EndFlight(delivery);
         }
     }
 
-    private async ValueTask<WebhookDeliveryOutcome> DispatchAsync(WebhookDeliveryRecord candidate, CancellationToken cancellationToken)
+    private async ValueTask<WebhookDeliveryOutcome> DispatchAsync(WebhookDueDelivery candidate, CancellationToken cancellationToken)
     {
         var current = await _store.GetDeliveryAsync(candidate.Id, cancellationToken);
-        var now = _time.GetUtcNow();
-        if (current is not WebhookDeliveryRecord delivery || !CanTake(delivery, now))
-        {
-            return current;
-        }
-
-        var self = _engine.NodeId;
-        var needsLease = !string.Equals(delivery.OriginNode, self, StringComparison.Ordinal)
-            || (delivery.LeaseOwner is { Length: > 0 } owner && !string.Equals(owner, self, StringComparison.Ordinal));
-        if (!needsLease)
-        {
-            return await AttemptAsync(delivery, cancellationToken);
-        }
-
-        var claimed = await _store.ClaimDeliveryAsync(delivery.Id, self, now + LeaseDuration, delivery.UpdatedAt, cancellationToken);
-        return claimed switch
-        {
-            WebhookDeliveryRecord leased when string.Equals(leased.LeaseOwner, self, StringComparison.Ordinal) => await AttemptAsync(leased, cancellationToken),
-            WebhookDeliveryRecord leased => leased,
-            WebhookLeaseLost lost => lost,
-            WebhookNotFound missing => missing,
-            WebhookStorageFailure failure => failure,
-        };
+        return current is WebhookDeliveryRecord delivery && IsDueHere(delivery, _time.GetUtcNow())
+            ? await AttemptAsync(delivery, cancellationToken)
+            : current;
     }
+
+    private bool IsDueHere(WebhookDeliveryRecord delivery, DateTimeOffset now) =>
+        WebhookDeliveryStatus.IsOpen(delivery.Status)
+        && string.Equals(delivery.OriginNode, NodeId, StringComparison.Ordinal)
+        && (delivery.NextAttemptAt is not { } next || next <= now);
 
     private async ValueTask<WebhookDeliveryOutcome> AttemptAsync(WebhookDeliveryRecord delivery, CancellationToken cancellationToken)
     {
@@ -277,10 +261,11 @@ public sealed partial class WebhookDispatcher
                 new WebhookAttemptUpdate(WebhookDeliveryStatus.Failed, attempt, null, Truncate(errored.Error), errored.DurationMs, null, null),
             WebhookAttemptErrored errored => Retry(delivery, attempt, null, Truncate(errored.Error), errored.DurationMs, null, now),
         };
+        var slowMs = (long)SlowResponseThreshold.TotalMilliseconds;
         var healthy = outcome switch
         {
-            WebhookAttemptDelivered => true,
-            WebhookAttemptRejected rejected => rejected.StatusCode < 500 && rejected.StatusCode != 429,
+            WebhookAttemptDelivered ok => ok.DurationMs <= slowMs,
+            WebhookAttemptRejected rejected => rejected.StatusCode < 500 && rejected.StatusCode != 429 && rejected.DurationMs <= slowMs,
             WebhookAttemptErrored errored => errored.Permanent,
         };
         if (!string.Equals(delivery.EventType, WebhookEventTypes.Ping, StringComparison.Ordinal))

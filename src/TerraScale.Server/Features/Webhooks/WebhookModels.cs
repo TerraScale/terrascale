@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -197,10 +199,6 @@ public sealed record WebhookDeliveryRecord(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset CreatedAt)
 {
-    public string? LeaseOwner { get; init; }
-
-    public DateTimeOffset? LeaseUntil { get; init; }
-
     public DateTimeOffset UpdatedAt { get; init; }
 
     public WebhookDeliveryInfo ToInfo() => new(
@@ -230,6 +228,10 @@ public sealed record NewWebhookDelivery(
     string Payload,
     int MaxAttempts,
     DateTimeOffset NextAttemptAt);
+
+public sealed record WebhookDueHook(string WebhookId, string ProjectId, DateTimeOffset NextAttemptAt);
+
+public sealed record WebhookDueDelivery(string Id, string WebhookId, string ProjectId);
 
 public sealed record WebhookAttemptUpdate(
     string Status,
@@ -308,6 +310,18 @@ public readonly union WebhookDeliveriesOutcome(IReadOnlyList<WebhookDeliveryReco
 
 public readonly union WebhookPruneOutcome(int, WebhookStorageFailure);
 
+public readonly union WebhookBatchOutcome(int, WebhookStorageFailure);
+
+public readonly record struct WebhookDeliveriesInserted(int Inserted, int Rejected, string? Rejection);
+
+public readonly union WebhookInsertOutcome(WebhookDeliveriesInserted, WebhookStorageFailure);
+
+public readonly union WebhookDueHooksOutcome(IReadOnlyList<WebhookDueHook>, WebhookStorageFailure);
+
+public readonly union WebhookDueDeliveriesOutcome(IReadOnlyList<WebhookDueDelivery>, WebhookStorageFailure);
+
+public readonly union WebhookOriginsOutcome(IReadOnlyList<string>, WebhookStorageFailure);
+
 public readonly union WebhookAttemptOutcome(WebhookAttemptDelivered, WebhookAttemptRejected, WebhookAttemptErrored);
 
 public static class WebhookPayloads
@@ -315,6 +329,22 @@ public static class WebhookPayloads
     public static string NewEventId(DateTimeOffset now) => $"evt_{Ulid.NewUlid(now)}";
 
     public static string NewDeliveryId(DateTimeOffset now) => Ulid.NewUlid(now).ToString();
+
+    public static string DeliveryIdFor(string webhookId, string eventId, DateTimeOffset occurredAt)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        var milliseconds = Math.Max(0, occurredAt.ToUnixTimeMilliseconds());
+        for (var i = 5; i >= 0; i--)
+        {
+            bytes[i] = (byte)(milliseconds & 0xFF);
+            milliseconds >>= 8;
+        }
+
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{webhookId}\n{eventId}"), digest);
+        digest[..10].CopyTo(bytes[6..]);
+        return new Ulid(bytes).ToString();
+    }
 
     public static string Serialize<TData>(string eventId, string eventType, string projectId, DateTimeOffset createdAt, TData data) =>
         JsonSerializer.Serialize(

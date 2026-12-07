@@ -1,13 +1,12 @@
 using System.Threading.Channels;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Features.Webhooks;
 
 public sealed partial class WebhookDispatcher : BackgroundService
 {
     public const int MaxErrorLength = 1024;
-
-    public const int MaxBatch = 256;
 
     public const int PingMaxAttempts = 1;
 
@@ -16,6 +15,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
     public const int MaxPruneBatchesPerPass = 20;
 
     public const int MaxPerWebhookConcurrency = 2;
+
+    public const int MaxPerProjectConcurrency = 4;
 
     public const int BreakerThreshold = 5;
 
@@ -28,8 +29,6 @@ public sealed partial class WebhookDispatcher : BackgroundService
     public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
 
     public static readonly TimeSpan RetryAfterCap = TimeSpan.FromHours(1);
-
-    public static readonly TimeSpan TakeoverGrace = TimeSpan.FromMinutes(2);
 
     public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
 
@@ -48,10 +47,10 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly WebhookSsrfGuard _guard;
     private readonly WebhookConfig _config;
     private readonly DocumentEngine _engine;
+    private readonly PeerDiscovery? _discovery;
     private readonly TimeProvider _time;
     private readonly ILogger<WebhookDispatcher> _logger;
     private readonly HttpClient _client;
-    private readonly SemaphoreSlim _concurrency;
     private readonly SemaphoreSlim _pingGate = new(MaxConcurrentPings, MaxConcurrentPings);
     private readonly CancellationTokenSource _deliveryCancellation = new();
     private readonly Channel<bool> _wakeup = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
@@ -62,10 +61,14 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly Lock _inFlightGate = new();
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _inFlightPerHook = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _inFlightPerProject = new(StringComparer.Ordinal);
     private readonly Dictionary<string, BreakerState> _breakers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _lastPing = new(StringComparer.Ordinal);
     private readonly HashSet<Task> _dispatches = [];
+    private int _deliveryFlights;
+    private int _refreshDue = 1;
     private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextAdoptAt = DateTimeOffset.MinValue;
 
     public WebhookDispatcher(
         WebhookStore store,
@@ -74,7 +77,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
         WebhookConfig config,
         DocumentEngine engine,
         TimeProvider time,
-        ILogger<WebhookDispatcher> logger)
+        ILogger<WebhookDispatcher> logger,
+        PeerDiscovery? discovery = null)
     {
         ArgumentNullException.ThrowIfNull(guard);
         ArgumentNullException.ThrowIfNull(config);
@@ -83,15 +87,15 @@ public sealed partial class WebhookDispatcher : BackgroundService
         _guard = guard;
         _config = config;
         _engine = engine;
+        _discovery = discovery;
         _time = time;
         _logger = logger;
         _client = new HttpClient(guard.CreateHandler(), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
-        _concurrency = new SemaphoreSlim(config.MaxConcurrency, config.MaxConcurrency);
     }
 
     public string NodeId => _engine.NodeId;
 
-    public TimeSpan LeaseDuration => _config.Timeout + _config.Timeout + TimeSpan.FromSeconds(30);
+    public TimeSpan SlowResponseThreshold => _config.Timeout / 2;
 
     public int InFlightCount
     {
@@ -127,7 +131,11 @@ public sealed partial class WebhookDispatcher : BackgroundService
         }
     }
 
-    public void Nudge() => _wakeup.Writer.TryWrite(true);
+    public void Nudge()
+    {
+        Volatile.Write(ref _refreshDue, 1);
+        _wakeup.Writer.TryWrite(true);
+    }
 
     public TimeSpan BackoffFor(int attempt)
     {
@@ -156,7 +164,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
         var total = 0;
         for (var batch = 0; batch < MaxPruneBatchesPerPass; batch++)
         {
-            var pruned = await _store.PruneDeliveriesAsync(cutoff, PruneBatch, cancellationToken);
+            var pruned = await _store.PruneDeliveriesAsync(NodeId, cutoff, PruneBatch, cancellationToken);
             var removed = pruned switch
             {
                 int count => count,
@@ -221,7 +229,6 @@ public sealed partial class WebhookDispatcher : BackgroundService
         _client.Dispose();
         if (idle)
         {
-            _concurrency.Dispose();
             _pingGate.Dispose();
             _deliveryCancellation.Dispose();
         }
@@ -239,6 +246,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
             {
                 await PumpAsync(stoppingToken);
                 await PruneIfDueAsync(stoppingToken);
+                await AdoptIfDueAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -260,97 +268,13 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 {
                 }
             }
+            else
+            {
+                Volatile.Write(ref _refreshDue, 1);
+            }
 
             await delayCancellation.CancelAsync();
         }
-    }
-
-    private async Task PumpAsync(CancellationToken stoppingToken)
-    {
-        var now = _time.GetUtcNow();
-        var due = await _store.ListDueDeliveriesAsync(now, MaxBatch, stoppingToken);
-        var deliveries = due switch
-        {
-            IReadOnlyList<WebhookDeliveryRecord> list => list,
-            WebhookStorageFailure failure => LogStorageFailure(failure),
-        };
-        foreach (var delivery in FairOrder(deliveries, now))
-        {
-            if (IsBreakerOpen(delivery.WebhookId, now) || !TryBeginFlight(delivery.Id, delivery.WebhookId))
-            {
-                continue;
-            }
-
-            try
-            {
-                await _concurrency.WaitAsync(stoppingToken);
-            }
-            catch
-            {
-                EndFlight(delivery.Id, delivery.WebhookId);
-                throw;
-            }
-
-            var token = _deliveryCancellation.Token;
-            Track(Task.Run(() => RunAsync(delivery, token), CancellationToken.None));
-        }
-    }
-
-    private List<WebhookDeliveryRecord> FairOrder(IReadOnlyList<WebhookDeliveryRecord> deliveries, DateTimeOffset now)
-    {
-        var queues = new Dictionary<string, Queue<WebhookDeliveryRecord>>(StringComparer.Ordinal);
-        var order = new List<string>();
-        foreach (var delivery in deliveries)
-        {
-            if (!CanTake(delivery, now))
-            {
-                continue;
-            }
-
-            if (!queues.TryGetValue(delivery.WebhookId, out var queue))
-            {
-                queue = new Queue<WebhookDeliveryRecord>();
-                queues[delivery.WebhookId] = queue;
-                order.Add(delivery.WebhookId);
-            }
-
-            queue.Enqueue(delivery);
-        }
-
-        var fair = new List<WebhookDeliveryRecord>(deliveries.Count);
-        var remaining = true;
-        while (remaining)
-        {
-            remaining = false;
-            foreach (var hookId in order)
-            {
-                if (queues[hookId].TryDequeue(out var next))
-                {
-                    fair.Add(next);
-                    remaining = true;
-                }
-            }
-        }
-
-        return fair;
-    }
-
-    private bool CanTake(WebhookDeliveryRecord delivery, DateTimeOffset now)
-    {
-        if (!WebhookDeliveryStatus.IsOpen(delivery.Status) || delivery.NextAttemptAt is { } next && next > now)
-        {
-            return false;
-        }
-
-        var self = _engine.NodeId;
-        if (delivery.LeaseOwner is { Length: > 0 } owner && !string.Equals(owner, self, StringComparison.Ordinal)
-            && delivery.LeaseUntil is { } leaseUntil && leaseUntil > now)
-        {
-            return false;
-        }
-
-        return string.Equals(delivery.OriginNode, self, StringComparison.Ordinal)
-            || (delivery.NextAttemptAt ?? delivery.CreatedAt) <= now - TakeoverGrace;
     }
 
     private async Task PruneIfDueAsync(CancellationToken cancellationToken)
@@ -397,51 +321,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
         }
     }
 
-    private WebhookDeliveryRecord[] LogStorageFailure(WebhookStorageFailure failure)
-    {
-        LogStorageFailed(_logger, failure.Message);
-        return [];
-    }
-
-    private bool TryBeginFlight(string deliveryId, string webhookId)
-    {
-        lock (_inFlightGate)
-        {
-            var current = _inFlightPerHook.GetValueOrDefault(webhookId);
-            if (current >= MaxPerWebhookConcurrency || !_inFlight.Add(deliveryId))
-            {
-                return false;
-            }
-
-            _inFlightPerHook[webhookId] = current + 1;
-            return true;
-        }
-    }
-
-    private void EndFlight(string deliveryId, string webhookId)
-    {
-        lock (_inFlightGate)
-        {
-            _inFlight.Remove(deliveryId);
-            var current = _inFlightPerHook.GetValueOrDefault(webhookId);
-            if (current <= 1)
-            {
-                _inFlightPerHook.Remove(webhookId);
-            }
-            else
-            {
-                _inFlightPerHook[webhookId] = current - 1;
-            }
-        }
-    }
-
-    private bool IsBreakerOpen(string webhookId, DateTimeOffset now)
-    {
-        lock (_inFlightGate)
-        {
-            return _breakers.TryGetValue(webhookId, out var state) && state.OpenUntil > now;
-        }
-    }
+    private bool IsBreakerOpen(string webhookId, DateTimeOffset now) =>
+        _breakers.TryGetValue(webhookId, out var state) && state.OpenUntil > now;
 
     private void RecordBreaker(string webhookId, bool healthy)
     {
@@ -497,4 +378,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     [LoggerMessage(EventId = 7707, Level = LogLevel.Warning, Message = "Webhook {WebhookId} circuit opened after {Failures} consecutive failures for {CooldownSeconds}s")]
     private static partial void LogBreakerOpened(ILogger logger, string webhookId, int failures, double cooldownSeconds);
+
+    [LoggerMessage(EventId = 7708, Level = LogLevel.Warning, Message = "Adopted {Count} open webhook deliveries from departed node {Origin}")]
+    private static partial void LogAdopted(ILogger logger, int count, string origin);
 }

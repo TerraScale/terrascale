@@ -13,23 +13,10 @@ public sealed partial class WebhookStore
     public async ValueTask<WebhookDeliveryOutcome> InsertDeliveryAsync(NewWebhookDelivery delivery, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(delivery);
-        var values = new Dictionary<string, object?>
-        {
-            ["webhook_id"] = delivery.WebhookId,
-            ["project_id"] = delivery.ProjectId,
-            ["origin_node"] = delivery.OriginNode,
-            ["event_id"] = delivery.EventId,
-            ["event_type"] = delivery.EventType,
-            ["payload"] = delivery.Payload,
-            ["status"] = WebhookDeliveryStatus.Pending,
-            ["attempt_count"] = 0,
-            ["max_attempts"] = delivery.MaxAttempts,
-            ["next_attempt_at"] = FormatTimestamp(delivery.NextAttemptAt),
-        };
         var inserted = await engine.InsertDocumentAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
-            SystemDocuments.BuildJson(values),
+            DeliveryJson(delivery),
             delivery.Id,
             cancellationToken);
         return inserted switch
@@ -62,34 +49,6 @@ public sealed partial class WebhookStore
         };
     }
 
-    public async ValueTask<WebhookDeliveriesOutcome> ListDueDeliveriesAsync(
-        DateTimeOffset now,
-        int limit,
-        CancellationToken cancellationToken)
-    {
-        var filter = new FilterNode(
-            FilterOperator.And,
-            Children:
-            [
-                new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(
-                    new[] { WebhookDeliveryStatus.Pending, WebhookDeliveryStatus.Retrying },
-                    ServerJson.Options)),
-                new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now))),
-            ]);
-        var listed = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            DeliveriesCollection,
-            new QueryRequest(Where: filter, Sort: [new SortSpec("next_attempt_at")], Limit: limit),
-            cancellationToken);
-        return listed switch
-        {
-            QueryResponse response => response.Items.Select(ToDelivery).ToArray(),
-            CollectionNotFound => Array.Empty<WebhookDeliveryRecord>(),
-            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
-            StorageFailure s => new WebhookStorageFailure(s.Detail),
-        };
-    }
-
     public async ValueTask<WebhookDeliveriesOutcome> ListWebhookDeliveriesAsync(string webhookId, int limit, string? before, CancellationToken cancellationToken)
     {
         var where = before is { Length: > 0 } cursor
@@ -112,7 +71,7 @@ public sealed partial class WebhookStore
         };
     }
 
-    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(DateTimeOffset cutoff, int limit, CancellationToken cancellationToken)
+    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(string originNode, DateTimeOffset cutoff, int limit, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(
             FilterOperator.And,
@@ -122,11 +81,12 @@ public sealed partial class WebhookStore
                     new[] { WebhookDeliveryStatus.Delivered, WebhookDeliveryStatus.Failed },
                     ServerJson.Options)),
                 new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
+                Eq("origin_node", originNode),
             ]);
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
-            new QueryRequest(Where: filter, Select: ["id"], Limit: Math.Max(1, limit)),
+            new QueryRequest(Where: filter, Select: ["id"], Limit: Math.Max(1, limit), IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
@@ -153,27 +113,9 @@ public sealed partial class WebhookStore
             ["last_duration_ms"] = update.DurationMs,
             ["next_attempt_at"] = update.NextAttemptAt is { } next ? FormatTimestamp(next) : null,
             ["delivered_at"] = update.DeliveredAt is { } delivered ? FormatTimestamp(delivered) : null,
-            ["lease_owner"] = null,
-            ["lease_until"] = null,
         };
         return await UpdateDeliveryAsync(deliveryId, expectedUpdatedAt, values, cancellationToken);
     }
-
-    public ValueTask<WebhookDeliveryOutcome> ClaimDeliveryAsync(
-        string deliveryId,
-        string owner,
-        DateTimeOffset leaseUntil,
-        DateTimeOffset expectedUpdatedAt,
-        CancellationToken cancellationToken) =>
-        UpdateDeliveryAsync(
-            deliveryId,
-            expectedUpdatedAt,
-            new Dictionary<string, object?>
-            {
-                ["lease_owner"] = owner,
-                ["lease_until"] = FormatTimestamp(leaseUntil),
-            },
-            cancellationToken);
 
     private async ValueTask<WebhookDeliveryOutcome> UpdateDeliveryAsync(
         string deliveryId,
@@ -234,6 +176,21 @@ public sealed partial class WebhookStore
         return deleted;
     }
 
+    private static JsonElement DeliveryJson(NewWebhookDelivery delivery) =>
+        SystemDocuments.BuildJson(new Dictionary<string, object?>
+        {
+            ["webhook_id"] = delivery.WebhookId,
+            ["project_id"] = delivery.ProjectId,
+            ["origin_node"] = delivery.OriginNode,
+            ["event_id"] = delivery.EventId,
+            ["event_type"] = delivery.EventType,
+            ["payload"] = delivery.Payload,
+            ["status"] = WebhookDeliveryStatus.Pending,
+            ["attempt_count"] = 0,
+            ["max_attempts"] = delivery.MaxAttempts,
+            ["next_attempt_at"] = FormatTimestamp(delivery.NextAttemptAt),
+        });
+
     private static WebhookDeliveryRecord ToDelivery(StoredDocument document) => new(
         document.Id,
         SystemDocuments.ReadRequiredString(document, "webhook_id"),
@@ -252,8 +209,6 @@ public sealed partial class WebhookStore
         SystemDocuments.ReadTimestamp(document, "delivered_at"),
         document.CreatedAt)
     {
-        LeaseOwner = SystemDocuments.ReadString(document, "lease_owner"),
-        LeaseUntil = SystemDocuments.ReadTimestamp(document, "lease_until"),
         UpdatedAt = document.UpdatedAt,
     };
 }

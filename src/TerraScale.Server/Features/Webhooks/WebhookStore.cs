@@ -31,6 +31,8 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
 
     public const string PruneDeliveriesIndex = "webhook_deliveries_prune";
 
+    public const string HookDueDeliveriesIndex = "webhook_deliveries_hook_due";
+
     public const int CacheCapacity = BoundedLruCache<WebhookRecord[]>.DefaultCapacity;
 
     private readonly Lock _cacheGate = new();
@@ -174,7 +176,13 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
         };
     }
 
-    public async ValueTask<WebhookRecordsOutcome> ListWebhookRecordsAsync(string projectId, CancellationToken cancellationToken)
+    public ValueTask<WebhookRecordsOutcome> ListWebhookRecordsAsync(string projectId, CancellationToken cancellationToken) =>
+        ListMatchingWebhookRecordsAsync(Eq("project_id", projectId), cancellationToken);
+
+    public ValueTask<WebhookRecordsOutcome> ListAllWebhookRecordsAsync(CancellationToken cancellationToken) =>
+        ListMatchingWebhookRecordsAsync(null, cancellationToken);
+
+    private async ValueTask<WebhookRecordsOutcome> ListMatchingWebhookRecordsAsync(FilterNode? where, CancellationToken cancellationToken)
     {
         var records = new List<WebhookRecord>();
         while (true)
@@ -182,7 +190,7 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
             var listed = await engine.QueryAsync(
                 SystemStore.SystemDb,
                 WebhooksCollection,
-                new QueryRequest(Where: Eq("project_id", projectId), Sort: [new SortSpec("id")], Limit: MaxListed, Offset: records.Count),
+                new QueryRequest(Where: where, Sort: [new SortSpec("id")], Limit: MaxListed, Offset: records.Count, IncludeTotal: false),
                 cancellationToken);
             var page = listed switch
             {
@@ -356,6 +364,7 @@ public sealed partial class WebhookStore(DocumentEngine engine) : IServerInitial
     [
         new IndexDefinition(RecentDeliveriesIndex, ["webhook_id", "id"]),
         new IndexDefinition(PruneDeliveriesIndex, ["status", "updatedAt"]),
+        new IndexDefinition(HookDueDeliveriesIndex, ["webhook_id", "origin_node", "status", "next_attempt_at"]),
     ];
 
     private static CreateCollectionRequest WebhooksDefinition() => new(
