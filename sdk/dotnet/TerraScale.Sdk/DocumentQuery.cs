@@ -165,8 +165,14 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
     internal DocumentQuery(CollectionClient collection) => _collection = collection;
 
     internal static QueryRequest? NextPage(QueryRequest current, string? nextCursor) =>
-        nextCursor is { Length: > 0 } cursor && !string.Equals(cursor, current.Cursor, StringComparison.Ordinal)
-            ? current with { Cursor = cursor, Offset = 0 }
+        nextCursor is { Length: > 0 } cursor ? current with { Cursor = cursor, Offset = 0 } : null;
+
+    internal static ApiFailure? RepeatedCursor(HashSet<string> sent, QueryRequest? request) =>
+        request?.Cursor is { } cursor && !sent.Add(cursor)
+            ? new UnexpectedResponse(
+                200,
+                ApiErrorCodes.InvalidCursor,
+                $"The server returned cursor '{cursor}' a second time, so the page stream stopped instead of looping. The pages read so far are not the complete result.")
             : null;
 
     public Task<QueryDocumentsOutcome> RunAsync(CancellationToken cancellationToken = default) =>
@@ -185,11 +191,17 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
     public async IAsyncEnumerable<QueryDocumentsOutcome> StreamPagesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         QueryRequest? request = ToRequest();
+        HashSet<string> sent = request.Cursor is { } first ? new(StringComparer.Ordinal) { first } : new(StringComparer.Ordinal);
         while (request is not null)
         {
             var outcome = await _collection.QueryAsync(request, cancellationToken).ConfigureAwait(false);
             yield return outcome;
             request = NextRequest(request, outcome);
+            if (DocumentQuery.RepeatedCursor(sent, request) is { } repeated)
+            {
+                yield return repeated;
+                yield break;
+            }
         }
     }
 
@@ -223,11 +235,17 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         QueryRequest? request = ToRequest();
+        HashSet<string> sent = request.Cursor is { } first ? new(StringComparer.Ordinal) { first } : new(StringComparer.Ordinal);
         while (request is not null)
         {
             var outcome = await _collection.QueryAsync(request, cancellationToken).ConfigureAwait(false);
             yield return outcome;
             request = NextRequest(request, outcome);
+            if (DocumentQuery.RepeatedCursor(sent, request) is { } repeated)
+            {
+                yield return repeated;
+                yield break;
+            }
         }
     }
 

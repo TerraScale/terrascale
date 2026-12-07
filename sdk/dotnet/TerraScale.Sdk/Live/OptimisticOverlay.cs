@@ -296,7 +296,7 @@ internal sealed partial class LiveRowsCore
         {
             written = await SendAsync(change, method, path, content, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch
         {
             Rollback(pending);
             throw;

@@ -24,7 +24,9 @@ internal readonly union SseOpenOutcome(SseConnection, ApiFailure) : ISdkOutcome<
 
 internal readonly record struct SseStreamEnded(string Reason);
 
-internal readonly union SseReadOutcome(ServerSentEvent, SseStreamEnded, TransportFailure);
+internal readonly record struct SseEventTooLarge(int LimitBytes);
+
+internal readonly union SseReadOutcome(ServerSentEvent, SseStreamEnded, SseEventTooLarge, TransportFailure);
 
 internal readonly record struct ChangeParseFailed(string Message);
 
@@ -32,7 +34,9 @@ internal readonly union ChangeParseOutcome(CollectionChangeEvent, ChangeParseFai
 
 internal sealed class ServerSentEventReader : IDisposable
 {
-    public const int MaxEventBytes = 8 * 1024 * 1024;
+    public const int DefaultMaxEventBytes = SubscribeOptions.DefaultMaxEventBytes;
+
+    public const int MinimumEventBytes = 64 * 1024;
 
     private const byte LineFeed = (byte)'\n';
 
@@ -40,14 +44,13 @@ internal sealed class ServerSentEventReader : IDisposable
 
     private const string DefaultEventType = "message";
 
-    private const string TooLargeMessage = "event stream line or event too large";
-
     private const int InitialBufferSize = 16 * 1024;
 
     private const int MinimumReadSize = 4 * 1024;
 
     private readonly Stream _stream;
     private readonly Action? _onActivity;
+    private readonly int _maxEventBytes;
     private readonly PooledBufferWriter _data = new();
     private byte[] _buffer = new byte[InitialBufferSize];
     private int _start;
@@ -64,11 +67,12 @@ internal sealed class ServerSentEventReader : IDisposable
     private int? _retry;
     private string? _lastEventId;
 
-    public ServerSentEventReader(Stream stream, Action? onActivity = null)
+    public ServerSentEventReader(Stream stream, Action? onActivity = null, int maxEventBytes = DefaultMaxEventBytes)
     {
         ArgumentNullException.ThrowIfNull(stream);
         _stream = stream;
         _onActivity = onActivity;
+        _maxEventBytes = Math.Max(maxEventBytes, MinimumEventBytes);
     }
 
     public string? LastEventId => _lastEventId;
@@ -114,7 +118,7 @@ internal sealed class ServerSentEventReader : IDisposable
             }
             if (!PrepareSpace())
             {
-                return new TransportFailure(TooLargeMessage);
+                return new SseEventTooLarge(_maxEventBytes);
             }
             int read;
             try
@@ -140,6 +144,10 @@ internal sealed class ServerSentEventReader : IDisposable
             catch (InvalidOperationException) when (_disposed)
             {
                 return new SseStreamEnded("disposed");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return new TransportFailure($"The response stream failed: {ex.GetType().Name}: {ex.Message}") { Code = ApiErrorCodes.CallbackPanicked };
             }
             if (read <= 0)
             {
@@ -177,14 +185,14 @@ internal sealed class ServerSentEventReader : IDisposable
             return true;
         }
         var pending = _end - _start;
-        if (pending + MinimumReadSize > MaxEventBytes)
+        if (pending + MinimumReadSize > _maxEventBytes)
         {
             return false;
         }
         var target = _buffer;
         if (pending + MinimumReadSize > _buffer.Length)
         {
-            target = new byte[Math.Min(Math.Max(_buffer.Length * 2, pending + MinimumReadSize), MaxEventBytes)];
+            target = new byte[Math.Min(Math.Max(_buffer.Length * 2, pending + MinimumReadSize), _maxEventBytes)];
         }
         _buffer.AsSpan(_start, pending).CopyTo(target);
         _scanned = Math.Max(_scanned - _start, 0);
@@ -254,7 +262,7 @@ internal sealed class ServerSentEventReader : IDisposable
             }
             if (_overflow)
             {
-                return (SseReadOutcome?)new TransportFailure(TooLargeMessage);
+                return (SseReadOutcome?)new SseEventTooLarge(_maxEventBytes);
             }
         }
         return null;
@@ -307,7 +315,7 @@ internal sealed class ServerSentEventReader : IDisposable
         if (name.SequenceEqual("data"u8))
         {
             var separator = _hasData ? 1 : 0;
-            if (_data.WrittenCount + separator + value.Length > MaxEventBytes)
+            if (_data.WrittenCount + separator + value.Length > _maxEventBytes)
             {
                 _overflow = true;
                 return null;
@@ -352,6 +360,9 @@ internal sealed class ServerSentEventReader : IDisposable
             _ when value.SequenceEqual("closed"u8) => ChangeEventTypes.Closed,
             _ => Encoding.UTF8.GetString(value),
         };
+
+    public static string TooLargeMessage(int limitBytes, string option) =>
+        string.Create(CultureInfo.InvariantCulture, $"A server-sent event exceeded the {limitBytes}-byte limit, so the stream reconnects with backoff. Raise {option} to accept larger events.");
 
     public static ChangeParseOutcome ToChangeEvent(ServerSentEvent sse, ReadOnlySpan<byte> utf8Data, string? fallbackId)
     {

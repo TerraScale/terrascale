@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace TerraScale.Sdk;
 
 public static class ProjectRoles
@@ -26,9 +28,20 @@ public sealed record ProjectMembersResponse(IReadOnlyList<ProjectMemberInfo> Mem
 
 public sealed record InviteProjectMemberRequest(string Email, string Role);
 
-public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, string Token, string AcceptUrl);
+public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, string Token, string AcceptUrl)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Invite), Invite),
+        (nameof(Token), SdkRedaction.Secret(Token)),
+        (nameof(AcceptUrl), SdkRedaction.Secret(AcceptUrl)));
+}
 
-public sealed record AcceptProjectInviteRequest(string Token);
+public sealed record AcceptProjectInviteRequest(string Token)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Token), SdkRedaction.Secret(Token)));
+}
 
 public sealed record AcceptedProjectInviteResponse(string ProjectId, string Role);
 

@@ -121,6 +121,15 @@ internal sealed partial class SdkTransport
                 }
                 return new TransportFailure($"{target} failed: {ex.Message}", !call.Idempotent);
             }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+            {
+                response?.Dispose();
+                if (call.Idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
+                {
+                    continue;
+                }
+                return new TransportFailure($"{target} failed inside the HTTP handler: {ex.GetType().Name}: {ex.Message}", !call.Idempotent) { Code = ApiErrorCodes.CallbackPanicked };
+            }
         }
     }
 
@@ -414,6 +423,11 @@ internal sealed partial class SdkTransport
             response.Dispose();
             return (TOutcome.FromFailure(new TransportFailure(ex.Message, !call.Idempotent)), false);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            response.Dispose();
+            return (TOutcome.FromFailure(new TransportFailure($"The response stream failed: {ex.GetType().Name}: {ex.Message}", !call.Idempotent) { Code = ApiErrorCodes.CallbackPanicked }), false);
+        }
 
         if (string.Equals(accept, CollectionClient.EventStreamMediaType, StringComparison.Ordinal))
         {
@@ -495,7 +509,7 @@ internal sealed partial class SdkTransport
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
         }
         return Encoding.UTF8.GetString(buffer, 0, total);

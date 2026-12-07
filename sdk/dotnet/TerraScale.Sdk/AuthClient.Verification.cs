@@ -1,6 +1,12 @@
+using System.Text;
+
 namespace TerraScale.Sdk;
 
-public sealed record VerifyEmailRequest(string Token);
+public sealed record VerifyEmailRequest(string Token)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Token), SdkRedaction.Secret(Token)));
+}
 
 public sealed record EmailVerifiedResponse(bool Verified);
 
@@ -10,7 +16,11 @@ public sealed record ForgotPasswordRequest(string Email);
 
 public sealed record ForgotPasswordResponse(bool Accepted, string Message);
 
-public sealed record ResetPasswordRequest(string Token, string NewPassword);
+public sealed record ResetPasswordRequest(string Token, string NewPassword)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Token), SdkRedaction.Secret(Token)), (nameof(NewPassword), SdkRedaction.Secret(NewPassword)));
+}
 
 public sealed record PasswordResetResponse(bool Reset, int RevokedSessions);
 

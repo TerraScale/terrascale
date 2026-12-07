@@ -1,22 +1,55 @@
+using System.Text;
+
 namespace TerraScale.Sdk;
 
-public readonly record struct MfaChallengeRequired(string ChallengeToken);
+public readonly record struct MfaChallengeRequired(string ChallengeToken)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(ChallengeToken), SdkRedaction.Secret(ChallengeToken)));
+}
 
 public sealed record MfaStatus(bool Enabled, int RecoveryCodesRemaining, DateTimeOffset? EnabledAt);
 
-public sealed record MfaSetup(string Secret, string OtpauthUri, IReadOnlyList<string> RecoveryCodes);
+public sealed record MfaSetup(string Secret, string OtpauthUri, IReadOnlyList<string> RecoveryCodes)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Secret), SdkRedaction.Secret(Secret)),
+        (nameof(OtpauthUri), SdkRedaction.Secret(OtpauthUri)),
+        (nameof(RecoveryCodes), SdkRedaction.Secrets(RecoveryCodes)));
+}
 
 public sealed record MfaConfirmation(bool Enabled, int RecoveryCodesRemaining);
 
 public sealed record MfaDisabled(bool Enabled);
 
-public sealed record MfaCodeRequest(string Code);
+public sealed record MfaCodeRequest(string Code)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Code), SdkRedaction.Secret(Code)));
+}
 
-public sealed record MfaDisableRequest(string? Password, string Code);
+public sealed record MfaDisableRequest(string? Password, string Code)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Password), SdkRedaction.Secret(Password)), (nameof(Code), SdkRedaction.Secret(Code)));
+}
 
-public sealed record MfaChallengeRequest(string ChallengeToken, string Code);
+public sealed record MfaChallengeRequest(string ChallengeToken, string Code)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(ChallengeToken), SdkRedaction.Secret(ChallengeToken)), (nameof(Code), SdkRedaction.Secret(Code)));
+}
 
-public sealed record LoginWireResponse(string? Token, UserInfo? User, bool MfaRequired = false, string? ChallengeToken = null);
+public sealed record LoginWireResponse(string? Token, UserInfo? User, bool MfaRequired = false, string? ChallengeToken = null)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Token), SdkRedaction.Secret(Token)),
+        (nameof(User), User),
+        (nameof(MfaRequired), MfaRequired),
+        (nameof(ChallengeToken), SdkRedaction.Secret(ChallengeToken)));
+}
 
 public sealed record AccountDataExport(
     DateTimeOffset ExportedAt,

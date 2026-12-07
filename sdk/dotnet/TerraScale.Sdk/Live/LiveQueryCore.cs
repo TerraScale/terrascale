@@ -164,13 +164,14 @@ internal abstract class LiveQueryCore
         return true;
     });
 
-    public void OnDisconnected() => Transition(() =>
+    public void OnDisconnected(LiveError? error) => Transition(() =>
     {
         if (_excluded)
         {
             return false;
         }
         Status = LiveStatus.Reconnecting;
+        Error = error ?? Error;
         return true;
     });
 

@@ -26,6 +26,8 @@ public sealed partial class LiveClient
 
     private int _attempt;
 
+    private bool _oversized;
+
     public void Reconnect()
     {
         lock (_gate)
@@ -196,7 +198,7 @@ public sealed partial class LiveClient
             MarkOpened(plan);
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
             using var watchdog = new IdleWatchdog(TimeProvider, Options.IdleTimeout, idle);
-            using var reader = new ServerSentEventReader(stream.Stream, watchdog.Touch);
+            using var reader = new ServerSentEventReader(stream.Stream, watchdog.Touch, Options.MaxEventBytes);
             while (true)
             {
                 var outcome = await reader.NextAsync(idle.Token).ConfigureAwait(false);
@@ -204,6 +206,7 @@ public sealed partial class LiveClient
                 {
                     ServerSentEvent received => Dispatch(received),
                     SseStreamEnded ended => Ended(connection, watchdog, ended.Reason),
+                    SseEventTooLarge tooLarge => TooLarge(connection, tooLarge.LimitBytes),
                     TransportFailure failure => Ended(connection, watchdog, failure.Message),
                 };
                 if (stop is { } result)
@@ -252,6 +255,9 @@ public sealed partial class LiveClient
     {
         List<LiveQueryCore> cores;
         LiveWatermark? watermark;
+        var recovered = _oversized;
+        _attempt = 0;
+        _oversized = false;
         lock (_gate)
         {
             if (frame.Watermark is { } observed)
@@ -260,6 +266,17 @@ public sealed partial class LiveClient
             }
             watermark = _watermark;
             cores = [.. _queries];
+            if (recovered)
+            {
+                _status = LiveStatus.Live;
+            }
+        }
+        if (recovered)
+        {
+            foreach (var core in cores)
+            {
+                core.OnOpened();
+            }
         }
         string? integrity = null;
         foreach (var (name, queryFrame) in frame.Queries)
@@ -345,6 +362,17 @@ public sealed partial class LiveClient
         return new LiveReconnect(new LiveError(StreamInterrupted, message, Retryable: true), null);
     }
 
+    private LiveStop TooLarge(CancellationTokenSource connection, int limitBytes)
+    {
+        if (connection.IsCancellationRequested)
+        {
+            return Interrupted();
+        }
+        _oversized = true;
+        var message = ServerSentEventReader.TooLargeMessage(limitBytes, "LiveSessionOptions.MaxEventBytes");
+        return new LiveReconnect(new LiveError(LiveErrorCodes.EventTooLarge, message, Retryable: true), null);
+    }
+
     private LiveStop Interrupted() =>
         _disposedToken.IsCancellationRequested ? new LiveStopped() : new LiveQuerySetChanged();
 
@@ -366,14 +394,15 @@ public sealed partial class LiveClient
                 Retryable: false);
             return Reject(exhausted, plan);
         }
-        Broadcast(LiveStatus.Reconnecting, static core => core.OnDisconnected());
+        var shown = _oversized ? reconnect.Error : null;
+        Broadcast(LiveStatus.Reconnecting, core => core.OnDisconnected(shown));
         return new LiveDecision(Backoff(reconnect.RetryAfterSeconds), null, Stop: false);
     }
 
     private LiveDecision Shutdown(LiveShutdown shutdown)
     {
         _attempt = 0;
-        Broadcast(LiveStatus.Reconnecting, static core => core.OnDisconnected());
+        Broadcast(LiveStatus.Reconnecting, static core => core.OnDisconnected(null));
         var delay = shutdown.RetryMilliseconds is { } milliseconds and > 0
             ? TimeSpan.FromMilliseconds(milliseconds)
             : Options.ReconnectDelay;
@@ -407,6 +436,10 @@ public sealed partial class LiveClient
 
     private void MarkOpened(LivePlan plan)
     {
+        if (_oversized)
+        {
+            return;
+        }
         _attempt = 0;
         lock (_gate)
         {

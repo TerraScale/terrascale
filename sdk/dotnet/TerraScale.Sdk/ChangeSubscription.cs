@@ -18,6 +18,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
     private SseConnection? _connection;
     private string? _lastEventId;
     private SubscriptionEnd? _end;
+    private ApiFailure? _error;
     private bool _fromNow;
     private string? _deserializationError;
     private int _reading;
@@ -63,6 +64,17 @@ public sealed class ChangeSubscription : IAsyncDisposable
         }
     }
 
+    public ApiFailure? Error
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _error;
+            }
+        }
+    }
+
     public string? DeserializationError
     {
         get
@@ -90,6 +102,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         var retryDelay = _options.ReconnectDelay;
         var parser = new ChangeEventParser();
         var resyncs = _options.ResyncOnOverflow && _options.Reconnect;
+        var oversized = false;
         ApiFailure? lastFailure = null;
         ChangeResync? resync = null;
         while (CurrentConnection() is { } connection)
@@ -97,7 +110,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
             var stop = StreamStop.Reconnect;
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var watchdog = new IdleWatchdog(_transport.TimeProvider, _options.IdleTimeout, idle))
-            using (var reader = new ServerSentEventReader(connection.Stream, watchdog.Touch))
+            using (var reader = new ServerSentEventReader(connection.Stream, watchdog.Touch, _options.MaxEventBytes))
             {
                 while (stop == StreamStop.Reconnect)
                 {
@@ -107,6 +120,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                     if (read.Failure is { } transportFailure)
                     {
                         lastFailure = transportFailure;
+                        oversized |= read.TooLarge;
                     }
                     if (next is not { } received)
                     {
@@ -133,6 +147,9 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         continue;
                     }
                     lastFailure = null;
+                    attempts = 0;
+                    oversized = false;
+                    RecordError(null);
                     if (item.IsOverflow && resyncs)
                     {
                         resync = new ChangeResync(item.OverflowReason ?? string.Empty, previousEventId);
@@ -159,6 +176,10 @@ public sealed class ChangeSubscription : IAsyncDisposable
             }
 
             await ReleaseConnectionAsync(connection).ConfigureAwait(false);
+            if (lastFailure is { } ended)
+            {
+                RecordError(ended);
+            }
             if (stop == StreamStop.Overflow)
             {
                 Finish(new SubscriptionClosed(SubscriptionCloseReasons.Overflow, LastEventId));
@@ -202,6 +223,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         yield break;
                     }
                     lastFailure = rejected;
+                    RecordError(rejected);
                     delay = Backoff(rejected.RetryAfterSeconds, attempts, retryDelay);
                 }
                 fresh = opened;
@@ -221,7 +243,10 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 await fresh.DisposeAsync().ConfigureAwait(false);
                 yield break;
             }
-            attempts = 0;
+            if (!oversized)
+            {
+                attempts = 0;
+            }
             if (resync is { } signal)
             {
                 resync = null;
@@ -284,6 +309,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         SubscribeOptions options,
         CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxEventBytes, ServerSentEventReader.MinimumEventBytes, nameof(options));
         var attempts = 0;
         while (true)
         {
@@ -397,6 +423,14 @@ public sealed class ChangeSubscription : IAsyncDisposable
         }
     }
 
+    private void RecordError(ApiFailure? error)
+    {
+        lock (_gate)
+        {
+            _error = error;
+        }
+    }
+
     private void Finish(SubscriptionEnd end)
     {
         lock (_gate)
@@ -447,9 +481,13 @@ public sealed class ChangeSubscription : IAsyncDisposable
 
     private static ReadStep ToStep(SseReadOutcome outcome) => outcome switch
     {
-        ServerSentEvent sse => new ReadStep(sse, null),
-        SseStreamEnded => new ReadStep(null, null),
-        TransportFailure transport => new ReadStep(null, transport),
+        ServerSentEvent sse => new ReadStep(sse, null, false),
+        SseStreamEnded => new ReadStep(null, null, false),
+        SseEventTooLarge tooLarge => new ReadStep(
+            null,
+            new TransportFailure(ServerSentEventReader.TooLargeMessage(tooLarge.LimitBytes, "SubscribeOptions.MaxEventBytes")) { Code = ApiErrorCodes.EventTooLarge },
+            true),
+        TransportFailure transport => new ReadStep(null, transport, false),
     };
 
     private static ParseStep ToStep(ChangeParseOutcome outcome) => outcome switch
@@ -464,7 +502,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         ApiFailure failure => new OpenStep(null, failure),
     };
 
-    private readonly record struct ReadStep(ServerSentEvent? Event, ApiFailure? Failure);
+    private readonly record struct ReadStep(ServerSentEvent? Event, ApiFailure? Failure, bool TooLarge);
 
     private readonly record struct ParseStep(CollectionChangeEvent? Change, string? Error);
 

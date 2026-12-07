@@ -19,7 +19,7 @@ internal static class BulkInsertContent
             ? null
             : new ValidationFailed(
                 ApiErrorCodes.ValidationError,
-                $"A bulk insert takes between 1 and {CollectionClient.MaxBulkInsertDocuments} documents and commits them atomically; {documents.Count} were given. Split larger inputs into separate calls.");
+                $"BulkInsertAsync accepts between 1 and {CollectionClient.MaxBulkInsertDocuments} documents per call and commits them atomically; got {documents.Count}. Nothing was sent. Insert in chunks of at most {CollectionClient.MaxBulkInsertDocuments} and handle each chunk's result.");
     }
 
     public static HttpContent Dictionaries(IReadOnlyList<IReadOnlyDictionary<string, object?>> documents)

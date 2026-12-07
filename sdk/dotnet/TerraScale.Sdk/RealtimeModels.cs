@@ -39,6 +39,10 @@ public sealed record SubscribeOptions
 
     public string? DocumentId { get; init; }
 
+    public const int DefaultMaxEventBytes = 8 * 1024 * 1024;
+
+    public int MaxEventBytes { get; init; } = DefaultMaxEventBytes;
+
     public static TimeSpan DefaultIdleTimeout { get; } = TimeSpan.FromSeconds(60);
 }
 

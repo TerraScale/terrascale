@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Serialization;
 
 namespace TerraScale.Sdk;
@@ -76,13 +77,25 @@ public sealed record JsonWebKey(
 
 public sealed record JsonWebKeySet([property: JsonPropertyName("keys")] IReadOnlyList<JsonWebKey> Keys);
 
-public sealed record RegisterRequest(string Email, string Password, string Name);
+public sealed record RegisterRequest(string Email, string Password, string Name)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Email), Email), (nameof(Password), SdkRedaction.Secret(Password)), (nameof(Name), Name));
+}
 
-public sealed record LoginRequest(string Email, string Password);
+public sealed record LoginRequest(string Email, string Password)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Email), Email), (nameof(Password), SdkRedaction.Secret(Password)));
+}
 
 public sealed record UserInfo(string Id, string Email, string Name, DateTimeOffset CreatedAt, bool EmailVerified = false);
 
-public sealed record AuthResponse(string Token, UserInfo User);
+public sealed record AuthResponse(string Token, UserInfo User)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Token), SdkRedaction.Secret(Token)), (nameof(User), User));
+}
 
 public sealed record LogoutResponse(bool SignedOut);
 
@@ -111,7 +124,11 @@ public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string
     public DateTimeOffset? LastUsedAt { get; init; }
 }
 
-public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
+public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Key), Key), (nameof(Secret), SdkRedaction.Secret(Secret)));
+}
 
 public sealed record CreateOAuthClientRequest(
     string Name,
@@ -129,7 +146,11 @@ public sealed record OAuthClientInfo(
     bool IsPublic,
     DateTimeOffset CreatedAt);
 
-public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? ClientSecret);
+public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? ClientSecret)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Client), Client), (nameof(ClientSecret), SdkRedaction.Secret(ClientSecret)));
+}
 
 public sealed record CreateDatabaseRequest(string Name);
 

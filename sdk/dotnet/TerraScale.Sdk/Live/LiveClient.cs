@@ -32,6 +32,7 @@ public sealed partial class LiveClient : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxReconnectDelay, options.ReconnectDelay, nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxReconnectAttempts, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.MutationTimeout, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxEventBytes, ServerSentEventReader.MinimumEventBytes, nameof(options));
         Database = database;
         Options = options;
         TimeProvider = database.Transport.TimeProvider;

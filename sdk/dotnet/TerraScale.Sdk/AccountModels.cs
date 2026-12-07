@@ -1,8 +1,13 @@
+using System.Text;
 using System.Text.Json.Serialization;
 
 namespace TerraScale.Sdk;
 
-public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(CurrentPassword), SdkRedaction.Secret(CurrentPassword)), (nameof(NewPassword), SdkRedaction.Secret(NewPassword)));
+}
 
 public sealed record PasswordChangedResponse(bool Changed, int RevokedSessions);
 
@@ -59,7 +64,17 @@ public sealed record OAuthTokenResponse(
     [property: JsonPropertyName("expires_in")] long ExpiresIn,
     [property: JsonPropertyName("refresh_token")] string? RefreshToken,
     [property: JsonPropertyName("id_token")] string? IdToken,
-    [property: JsonPropertyName("scope")] string Scope);
+    [property: JsonPropertyName("scope")] string Scope)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(AccessToken), SdkRedaction.Secret(AccessToken)),
+        (nameof(TokenType), TokenType),
+        (nameof(ExpiresIn), ExpiresIn),
+        (nameof(RefreshToken), SdkRedaction.Secret(RefreshToken)),
+        (nameof(IdToken), SdkRedaction.Secret(IdToken)),
+        (nameof(Scope), Scope));
+}
 
 public sealed record OAuthRevokeResponse(bool Revoked);
 

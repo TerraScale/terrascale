@@ -22,7 +22,10 @@ public readonly record struct ServerFailure(int StatusCode, string Code, string 
 
 public readonly record struct UnexpectedResponse(int StatusCode, string Code, string Message, string? RequestId = null);
 
-public readonly record struct TransportFailure(string Message, bool OutcomeUnknown = false);
+public readonly record struct TransportFailure(string Message, bool OutcomeUnknown = false)
+{
+    public string Code { get; init; } = ApiErrorCodes.TransportFailure;
+}
 
 public readonly record struct RequestTimedOut(string Message, bool OutcomeUnknown = false);
 
@@ -146,6 +149,10 @@ public static class ApiErrorCodes
     public const string UnsupportedGrantType = "unsupported_grant_type";
     public const string UnsupportedTokenType = "unsupported_token_type";
     public const string TemporarilyUnavailable = "temporarily_unavailable";
+    public const string TransportFailure = "transport_failure";
+    public const string EventTooLarge = "event_too_large";
+    public const string CallbackPanicked = "callback_panicked";
+    public const string TokenUnavailable = "token_unavailable";
 }
 
 public static class ApiFailureExtensions
@@ -182,7 +189,7 @@ public static class ApiFailureExtensions
             ServiceUnavailable s => s.Code,
             ServerFailure s => s.Code,
             UnexpectedResponse u => u.Code,
-            TransportFailure => "transport_failure",
+            TransportFailure t => t.Code ?? ApiErrorCodes.TransportFailure,
             RequestTimedOut => "timeout",
         };
 

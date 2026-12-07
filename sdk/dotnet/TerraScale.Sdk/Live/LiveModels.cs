@@ -24,6 +24,10 @@ public sealed record LiveSessionOptions
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
 
     public TimeSpan MutationTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
+    public const int DefaultMaxEventBytes = SubscribeOptions.DefaultMaxEventBytes;
+
+    public int MaxEventBytes { get; init; } = DefaultMaxEventBytes;
 }
 
 public sealed record LiveWatermark(long Epoch, string Node, long Seq, IReadOnlyDictionary<string, long> Vector)
@@ -51,6 +55,8 @@ public static class LiveErrorCodes
     public const string SessionFailed = "live_session_failed";
 
     public const string InvalidDocument = ApiErrorCodes.InvalidDocument;
+
+    public const string EventTooLarge = ApiErrorCodes.EventTooLarge;
 }
 
 public sealed record LiveFieldSet(IReadOnlyList<string> Path, JsonElement Value);

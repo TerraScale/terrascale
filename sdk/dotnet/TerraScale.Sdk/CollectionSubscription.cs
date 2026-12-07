@@ -25,6 +25,8 @@ public sealed class CollectionSubscription : IAsyncDisposable
 
     public SubscriptionEnd? End => Stream.End;
 
+    public ApiFailure? Error => Stream.Error;
+
     public string? DeserializationError => Stream.DeserializationError;
 
     public IAsyncEnumerable<ChangeStreamEvent> ReadAllAsync(CancellationToken cancellationToken = default) =>
@@ -53,6 +55,8 @@ public sealed class CollectionSubscription<T> : IAsyncDisposable
     public string? LastEventId => Untyped.LastEventId;
 
     public SubscriptionEnd? End => Untyped.End;
+
+    public ApiFailure? Error => Untyped.Error;
 
     public string? DeserializationError
     {
@@ -108,9 +112,9 @@ public sealed class CollectionSubscription<T> : IAsyncDisposable
         {
             return (default, $"Document '{change.DocumentId}' in event '{change.EventId}' does not match {typeof(T).Name}: {ex.Message}");
         }
-        catch (NotSupportedException ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return (default, $"Document '{change.DocumentId}' in event '{change.EventId}' could not be converted to {typeof(T).Name}: {ex.Message}");
+            return (default, $"Document '{change.DocumentId}' in event '{change.EventId}' could not be converted to {typeof(T).Name}: {ex.GetType().Name}: {ex.Message}");
         }
     }
 }

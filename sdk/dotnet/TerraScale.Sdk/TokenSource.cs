@@ -81,7 +81,7 @@ internal sealed class SdkTokenSource(TerraScaleTokenProvider provider)
         }
         catch (Exception ex)
         {
-            return new TransportFailure($"The token provider failed: {ex.Message}");
+            return new TransportFailure($"The token provider failed: {ex.GetType().Name}: {ex.Message}") { Code = ApiErrorCodes.TokenUnavailable };
         }
         var value = string.IsNullOrEmpty(token) ? null : token;
         Volatile.Write(ref _last, value);

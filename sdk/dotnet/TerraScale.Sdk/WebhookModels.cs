@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -25,7 +26,21 @@ public sealed record CreatedWebhookResponse(
     bool Enabled,
     string? Description,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Id), Id),
+        (nameof(ProjectId), ProjectId),
+        (nameof(Url), Url),
+        (nameof(Secret), SdkRedaction.Secret(Secret)),
+        (nameof(SecretPrefix), SecretPrefix),
+        (nameof(Events), Events),
+        (nameof(Enabled), Enabled),
+        (nameof(Description), Description),
+        (nameof(CreatedAt), CreatedAt),
+        (nameof(UpdatedAt), UpdatedAt));
+}
 
 public sealed record WebhookInfo(
     string Id,
@@ -68,7 +83,15 @@ internal sealed record WebhookListResponse(IReadOnlyList<WebhookInfo> Webhooks);
 
 internal sealed record WebhookDeliveryListResponse(IReadOnlyList<WebhookDeliveryInfo> Deliveries, string? NextCursor = null);
 
-public sealed record RotatedWebhookSecret(string Id, string Secret, string SecretPrefix, DateTimeOffset PreviousSecretExpiresAt);
+public sealed record RotatedWebhookSecret(string Id, string Secret, string SecretPrefix, DateTimeOffset PreviousSecretExpiresAt)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Id), Id),
+        (nameof(Secret), SdkRedaction.Secret(Secret)),
+        (nameof(SecretPrefix), SecretPrefix),
+        (nameof(PreviousSecretExpiresAt), PreviousSecretExpiresAt));
+}
 
 public static class WebhookEventTypes
 {
