@@ -10,6 +10,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         string projectId,
         string requestedBucket,
         string prefix,
+        string cursor,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
@@ -22,13 +23,13 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         }
 
         var files = sdk.Files(projectId);
-        var listed = await files.ListBucketsAsync(cancellationToken);
+        var listed = await PagedListing.BucketsAsync(files, cancellationToken);
         return listed switch
         {
             IReadOnlyList<BucketInfo> buckets => new FilesTabModel(
                 projectId,
                 buckets,
-                await DetailAsync(files, Select(buckets, requestedBucket), prefix, cancellationToken),
+                await DetailAsync(files, Select(buckets, requestedBucket), prefix, cursor, cancellationToken),
                 actionError,
                 now,
                 trigger),
@@ -147,18 +148,19 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         buckets.FirstOrDefault(bucket => string.Equals(bucket.Name, requested, StringComparison.Ordinal))?.Name
             ?? (buckets.Count > 0 ? buckets[0].Name : null);
 
-    private static async Task<BucketDetailModel?> DetailAsync(FilesClient files, string? bucket, string prefix, CancellationToken cancellationToken)
+    private static async Task<BucketDetailModel?> DetailAsync(FilesClient files, string? bucket, string prefix, string cursor, CancellationToken cancellationToken)
     {
         if (bucket is null)
         {
             return null;
         }
 
-        var listed = await files.ListObjectsAsync(bucket, prefix.Length > 0 ? prefix : null, cancellationToken);
+        var page = new PageOptions(FilesRoutes.ObjectPageSize, cursor.Length > 0 ? cursor : null);
+        var listed = await files.ListObjectsAsync(bucket, page, prefix.Length > 0 ? prefix : null, cancellationToken);
         return listed switch
         {
-            IReadOnlyList<ObjectInfo> objects => new BucketDetailModel(bucket, prefix, [.. objects.OrderByDescending(static item => item.UpdatedAt)], null),
-            ApiFailure failure => new BucketDetailModel(bucket, prefix, [], DashboardErrorMapper.Map(failure)),
+            ItemPage<ObjectInfo> objects => new BucketDetailModel(bucket, prefix, cursor, objects.Items, objects.NextCursor, null),
+            ApiFailure failure => new BucketDetailModel(bucket, prefix, cursor, [], null, DashboardErrorMapper.Map(failure)),
         };
     }
 }

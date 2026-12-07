@@ -12,7 +12,9 @@ public static class ExplorerVersion
 {
     public const string FieldName = "expectedUpdatedAt";
 
-    public static string FieldId(string collection, string documentId) => $"docver-{collection}-{documentId}";
+    public const string OriginalFieldName = "original";
+
+    public static string EditorId(string collection, string documentId) => $"doceditor-{collection}-{documentId}";
 
     public static string Format(DateTimeOffset updatedAt) => updatedAt.ToString("O", CultureInfo.InvariantCulture);
 
@@ -29,12 +31,21 @@ public static class ExplorerVersion
     public static bool IsConflict(ApiFailure failure) =>
         string.Equals(DashboardErrorMapper.Map(failure).Code, ApiErrorCodes.PreconditionFailed, StringComparison.Ordinal);
 
-    public static DashboardError ConflictError(ApiFailure failure, string collection, string documentId) =>
+    public static DashboardError ConflictError(ApiFailure failure, string collection, string documentId, ExplorerConflictSummary? summary) =>
         DashboardErrorMapper.Map(failure) with
         {
             Title = "Document changed elsewhere",
-            Message = $"{collection}/{documentId} was changed by another client after you opened it, so your save was not applied. The row now shows the latest version and your edits are still in the editor. Review them and save again to overwrite.",
+            Message = summary is { } changed
+                ? $"{collection}/{documentId} was changed by another client after you opened it, so nothing was saved. They changed {Describe(changed.Theirs)}. Your edits were re-applied on top of the latest version{(changed.Both.Count > 0 ? $"; {Describe(changed.Both)} changed on both sides and keeps your value" : string.Empty)}. Review the editor and save again; only the fields you changed are sent."
+                : $"{collection}/{documentId} was changed or deleted by another client after you opened it, so nothing was saved. Reload the Explorer to edit the latest version.",
             StatusCode = StatusCodes.Status409Conflict,
             Tone = DashboardTones.Warn,
         };
+
+    private static string Describe(IReadOnlyList<string> paths) => paths.Count switch
+    {
+        0 => "nothing you can see in the editor",
+        <= 5 => string.Join(", ", paths),
+        _ => $"{string.Join(", ", paths.Take(5))} and {paths.Count - 5} more fields",
+    };
 }

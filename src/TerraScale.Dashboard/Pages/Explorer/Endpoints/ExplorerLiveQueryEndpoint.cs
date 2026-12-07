@@ -32,6 +32,11 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return WorkspaceResponses.Invalid("Choose a project, database and collection to follow live results.");
         }
 
+        if (state.InputError is { } invalid)
+        {
+            return WorkspaceResponses.Invalid(invalid);
+        }
+
         var target = await ExplorerViewModel.OpenLiveQueryTargetAsync(scope.Client, projectId, state, cancellationToken);
         var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>

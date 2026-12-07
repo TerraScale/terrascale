@@ -46,15 +46,10 @@ public sealed record ExplorerState(
         ("isNotNull", "is not null"),
     ];
 
-    public static IReadOnlyList<(string Value, string Label)> SortOptionsFor(CollectionDefinition? definition)
+    public IReadOnlyList<(string Value, string Label)> SortOptionsFor(CollectionDefinition? definition)
     {
-        if (definition is null)
-        {
-            return SystemSortOptions;
-        }
-
         var options = new List<(string Value, string Label)>(SystemSortOptions);
-        foreach (var field in definition.Fields)
+        foreach (var field in definition?.Fields ?? [])
         {
             if (field.Type is FieldType.Json)
             {
@@ -63,6 +58,11 @@ public sealed record ExplorerState(
 
             options.Add((field.Name, $"{field.Name} ascending"));
             options.Add(($"-{field.Name}", $"{field.Name} descending"));
+        }
+
+        if (!options.Any(option => string.Equals(option.Value, Sort, StringComparison.Ordinal)))
+        {
+            options.Add((Sort, Sort.StartsWith('-') ? $"{Sort[1..]} descending" : $"{Sort} ascending"));
         }
 
         return options;
@@ -76,24 +76,59 @@ public sealed record ExplorerState(
 
     public bool IsFirstPage => Offset == 0;
 
+    public const int MaxIncludes = 8;
+
+    public string? InputError { get; init; }
+
+    public bool CanQuery => InputError is null;
+
     public static ExplorerState From(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        var include = SchemaForms.List(view["include"]).Where(SchemaForms.IsName).Distinct(StringComparer.Ordinal).Take(8).ToArray();
-        var sort = view["sort"];
-        var sortField = sort.TrimStart('-');
+        var requestedIncludes = SchemaForms.List(view["include"]).Distinct(StringComparer.Ordinal).ToArray();
+        var sort = view["sort"].Length > 0 ? view["sort"] : DefaultSort;
+        var sortField = sort.StartsWith('-') ? sort[1..] : sort;
+        var field = view["field"];
+        var problems = new List<string>();
+        if (!FieldPaths.IsValid(sortField))
+        {
+            problems.Add($"Sort field '{sortField}' is not a valid field path.");
+        }
+
+        if (field.Length > 0 && !FieldPaths.IsValid(field))
+        {
+            problems.Add($"Filter field '{field}' is not a valid field path.");
+        }
+
+        if (requestedIncludes.Where(name => !SchemaForms.IsName(name)).ToArray() is { Length: > 0 } invalidIncludes)
+        {
+            problems.Add($"Relation {string.Join(", ", invalidIncludes.Select(static name => $"'{name}'"))} is not a valid relation name.");
+        }
+
+        if (requestedIncludes.Length > MaxIncludes)
+        {
+            problems.Add($"Include at most {MaxIncludes} relations.");
+        }
+
         return new ExplorerState(
             view["db"],
             view["col"],
             view["q"].Length > 200 ? view["q"][..200] : view["q"],
-            include,
-            SchemaForms.IsFieldName(sortField) ? sort : DefaultSort,
+            requestedIncludes,
+            sort,
             view.Number("limit", DefaultLimit, 1, MaxLimit),
             view.Number("offset", 0, 0, 1_000_000),
-            SchemaForms.IsFieldName(view["field"]) ? view["field"] : string.Empty,
+            field,
             FilterOps.Any(o => string.Equals(o.Value, view["op"], StringComparison.Ordinal)) ? view["op"] : "eq",
-            view["value"]);
+            view["value"])
+        {
+            InputError = problems.Count > 0 ? $"{string.Join(" ", problems)} {FieldPaths.Rule}" : null,
+        };
     }
+
+    public DashboardError? InputProblem => InputError is { } message
+        ? new DashboardError("Check the query", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null)
+        : null;
 
     public ExplorerState For(string database, string collection) => this with { Database = database, Collection = collection };
 

@@ -10,11 +10,12 @@ public sealed record ExplorerModel(
     QueryResponse? Page,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
-    DashboardLiveEvent? LastEvent)
+    DashboardLiveEvent? LastEvent,
+    bool Cold = false)
 {
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
 
-    public bool IsLive => Definition is not null && State.IsFirstPage;
+    public bool IsLive => Definition is not null && State.IsFirstPage && State.CanQuery;
 }
 
 public readonly record struct ExplorerResult(QueryResponse? Page, DashboardError? Error);

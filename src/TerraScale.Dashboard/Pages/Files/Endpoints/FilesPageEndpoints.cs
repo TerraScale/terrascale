@@ -14,6 +14,7 @@ internal static class FilesRenderer
         DashboardTabScope scope,
         string requestedBucket,
         string prefix,
+        string cursor,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
@@ -23,6 +24,7 @@ internal static class FilesRenderer
             scope.RequireProjectId,
             requestedBucket,
             prefix,
+            cursor,
             trigger,
             actionError,
             cancellationToken);
@@ -33,7 +35,7 @@ internal static class FilesRenderer
     }
 
     public static WorkspaceRender For(FilesViewModel viewModel, DashboardTabScope scope, string bucket, string prefix) =>
-        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, bucket, prefix, null, error, cancellationToken);
+        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, bucket, prefix, string.Empty, null, error, cancellationToken);
 }
 
 public sealed class FilesTabEndpoint(DashboardTabScopes scopes, FilesViewModel viewModel) : WorkspaceTabEndpoint(scopes)
@@ -41,7 +43,7 @@ public sealed class FilesTabEndpoint(DashboardTabScopes scopes, FilesViewModel v
     protected override string TabKey => FilesRoutes.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        FilesRenderer.RenderAsync(viewModel, writer, scope, view[FilesRoutes.BucketField], FilesRoutes.PrefixOf(view), null, null, cancellationToken);
+        FilesRenderer.RenderAsync(viewModel, writer, scope, view[FilesRoutes.BucketField], FilesRoutes.PrefixOf(view), FilesRoutes.CursorOf(view), null, null, cancellationToken);
 }
 
 public sealed class FilesStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, FilesViewModel viewModel)
@@ -57,5 +59,5 @@ public sealed class FilesStreamEndpoint(DashboardTabScopes scopes, DashboardLive
         WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken) =>
-        FilesRenderer.RenderAsync(viewModel, writer, scope, view[FilesRoutes.BucketField], FilesRoutes.PrefixOf(view), trigger, null, cancellationToken);
+        FilesRenderer.RenderAsync(viewModel, writer, scope, view[FilesRoutes.BucketField], FilesRoutes.PrefixOf(view), FilesRoutes.CursorOf(view), trigger, null, cancellationToken);
 }

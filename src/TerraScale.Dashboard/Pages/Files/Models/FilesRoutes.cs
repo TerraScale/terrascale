@@ -8,6 +8,9 @@ public static class FilesRoutes
     public const string Key = "files";
     public const string BucketField = "bucket";
     public const string PrefixField = "prefix";
+    public const string CursorField = "cursor";
+    public const int ObjectPageSize = 200;
+    public const int MaxCursorLength = 1024;
     public const string UploadFormId = "files-upload";
     public const int MaxPrefixLength = 512;
     public const int MaxKeyLength = 512;
@@ -19,6 +22,19 @@ public static class FilesRoutes
         var prefix = view[PrefixField];
         return prefix.Length > MaxPrefixLength || prefix.Any(char.IsControl) ? string.Empty : prefix;
     }
+
+    public static string CursorOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var cursor = view[CursorField];
+        return cursor.Length > MaxCursorLength || cursor.Any(char.IsControl) ? string.Empty : cursor;
+    }
+
+    public static string PageUrl(string projectId, string bucket, string prefix, string? cursor) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (BucketField, bucket), (PrefixField, prefix), (CursorField, cursor));
+
+    public static string PageFragmentUrl(string projectId, string bucket, string prefix, string? cursor) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (BucketField, bucket), (PrefixField, prefix), (CursorField, cursor));
 
     public static bool Relevant(DashboardLiveEvent live)
     {

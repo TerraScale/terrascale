@@ -89,8 +89,8 @@
                 <CollectionSelect Collections="@mutableCollections" />
                 <label class="field"><span class="field-label">Relation name</span><input class="input" name="name" required placeholder="customer" /></label>
                 <label class="field"><span class="field-label">Target collection</span><input class="input" name="target" required placeholder="customers" /></label>
-                <label class="field"><span class="field-label">Local field</span><input class="input" name="localField" required placeholder="customer_id" /></label>
-                <label class="field"><span class="field-label">Target field</span><input class="input" name="targetField" value="id" /></label>
+                <label class="field"><span class="field-label">Local field</span><input class="input" name="localField" required placeholder="customer_id or meta.owner_id" title="@FieldPaths.Rule" /></label>
+                <label class="field"><span class="field-label">Target field</span><input class="input" name="targetField" value="id" title="@FieldPaths.Rule" /></label>
                 <label class="checkbox-row"><input type="checkbox" name="many" value="true" /> One-to-many</label>
                 <div><SubmitButton Busy="@Model.Busy("add-relation", Detail.Name)" Class="btn btn-secondary btn-sm">Add relation</SubmitButton></div>
             </form>

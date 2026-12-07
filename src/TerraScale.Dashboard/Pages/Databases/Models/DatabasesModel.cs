@@ -7,12 +7,15 @@ public sealed record DatabaseDetail(
     string Name,
     DatabaseStorageStatus? Storage,
     DashboardError? StorageError,
+    bool Cold,
     IReadOnlyList<CollectionDefinition> Collections,
     DashboardError? CollectionsError,
     IReadOnlyList<BackupInfo> Backups,
     BackupSchedule? BackupSchedule,
     DashboardError? BackupsError)
 {
+    public bool Browsable => !Cold && CollectionsError is null;
+
     public string? EvictHint => Storage switch
     {
         null => "Storage status is unavailable.",

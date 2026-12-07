@@ -28,7 +28,7 @@
     <ErrorBanner Error="@Detail.Error" />
     @if (Detail.Objects.Count > 0)
     {
-        <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Filter objects by key or type…" Label="Filter objects" />
+        <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Filter this page by key or type…" Label="Filter objects on this page" />
     }
     <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Objects" EmptyTitle="This bucket is empty" EmptyMessage="Upload a file to store it in TerraScale object storage.">
         <Header>
@@ -60,6 +60,19 @@
             </tr>
         </Row>
     </DataTable>
+    <div class="row-between" id="files-pager">
+        <span class="muted" role="status">@Detail.PageSummary</span>
+        <div class="row">
+            @if (!Detail.IsFirstPage)
+            {
+                <a class="btn btn-ghost btn-sm" href="@Model.PageUrl(Detail, null)" data-on:click="@DashboardNav.InTab(Model.PageFragmentUrl(Detail, null))">First page</a>
+            }
+            @if (Detail.NextCursor is { Length: > 0 } next)
+            {
+                <a class="btn btn-ghost btn-sm" href="@Model.PageUrl(Detail, next)" data-on:click="@DashboardNav.InTab(Model.PageFragmentUrl(Detail, next))">Next page</a>
+            }
+        </div>
+    </div>
 </section>
 
 @code {

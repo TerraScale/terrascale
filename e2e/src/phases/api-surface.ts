@@ -292,12 +292,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     const update = `/app/_/explorer/update?projectId=${projectId}`;
     const fields = { db, col, id: "i1", mode: "patch" };
     const headers = { cookie, origin: http.baseUrl };
-    const version = str(expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1")["updatedAt"], "i1.updatedAt");
-    const conflict = await http.form(update, { ...fields, json: JSON.stringify({ status: "stale" }), expectedUpdatedAt: "2000-01-01T00:00:00.0000000+00:00" }, { headers });
+    const current = expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1");
+    const version = str(current["updatedAt"], "i1.updatedAt");
+    const original = obj(current["data"], "i1.data");
+    const conflict = await http.form(update, { ...fields, original: JSON.stringify(original), json: JSON.stringify({ ...original, status: "stale" }), expectedUpdatedAt: "2000-01-01T00:00:00.0000000+00:00" }, { headers });
     expectStatus(conflict, 200, "explorer stale save");
     ok(conflict.text.includes("Document changed elsewhere"), "explorer stale save must toast a version conflict");
-    ok(conflict.text.includes(`selector #docver-${col}-i1`), "explorer stale save must refresh the row version");
-    const saved = await http.form(update, { ...fields, json: JSON.stringify({ status: "saved" }), expectedUpdatedAt: version }, { headers });
+    ok(conflict.text.includes(`selector #doceditor-${col}-i1`) && conflict.text.includes("data-conflict"), "explorer stale save must rebase the editor onto the latest version");
+    const saved = await http.form(update, { ...fields, original: JSON.stringify(original), json: JSON.stringify({ ...original, status: "saved" }), expectedUpdatedAt: version }, { headers });
     expectStatus(saved, 200, "explorer matching save");
     ok(saved.text.includes("Document updated"), "explorer matching save must succeed");
     equal(obj(expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1 after save")["data"], "i1.data")["status"], "saved", "explorer save applied once");

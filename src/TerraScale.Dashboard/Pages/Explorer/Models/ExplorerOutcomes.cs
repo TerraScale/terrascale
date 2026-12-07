@@ -11,13 +11,24 @@ public sealed record ImportBatch(IReadOnlyList<JsonElement> Documents, string Fo
 
 public readonly union ImportInput(ImportBatch, DocumentInputInvalid);
 
-public sealed record UpdateDocumentInput(string DocumentId, string VersionRaw, string JsonRaw, string Mode);
+public sealed record UpdateDocumentInput(string DocumentId, string VersionRaw, string OriginalRaw, string JsonRaw, string Mode);
+
+public sealed record ExplorerPatch(JsonObject Set, IReadOnlyList<string> Unset)
+{
+    public bool IsEmpty => Set.Count == 0 && Unset.Count == 0;
+}
+
+public sealed record ExplorerConflictSummary(IReadOnlyList<string> Theirs, IReadOnlyList<string> Yours, IReadOnlyList<string> Both);
+
+public sealed record ExplorerRebased(JsonObject Editor, ExplorerConflictSummary Summary);
+
+public sealed record ExplorerEditorState(StoredDocument Document, string? EditorJson, ExplorerConflictSummary? Conflict);
 
 public readonly record struct ExplorerMutated(string Title, string Message, string? ResetFormId = null);
 
-public readonly record struct ExplorerDocumentSaved(string Title, string Message, string Collection, StoredDocument Document);
+public readonly record struct ExplorerDocumentSaved(string Title, string Message, string Collection, ExplorerEditorState Editor);
 
-public readonly record struct ExplorerVersionConflict(DashboardError Error, string Collection, StoredDocument? Latest);
+public readonly record struct ExplorerVersionConflict(DashboardError Error, string Collection, ExplorerEditorState? Editor);
 
 public readonly record struct ExplorerValidationFailed(string Message);
 

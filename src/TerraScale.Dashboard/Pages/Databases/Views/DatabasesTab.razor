@@ -3,7 +3,7 @@
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
     <div class="grid-4">
         <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Tone="@DashboardTones.Accent" Id="databases-count" />
-        <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@($"{Model.Detail?.Collections.Count ?? 0} collections")" Tone="@DashboardTones.Info" Id="databases-selected" />
+        <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@SelectedSubtitle" Tone="@DashboardTones.Info" Id="databases-selected" />
         <StatCard Label="Storage tier" Value="@Model.TierLabel" Subtitle="@Model.CompressionLabel" Tone="@Model.TierTone" Id="databases-tier" />
         <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Muted" Id="databases-live" />
     </div>
@@ -69,6 +69,14 @@
     public DatabasesModel Model { get; set; } = default!;
 
     private const string FilterSignal = "_databasesFilter";
+
+    private string SelectedSubtitle => Model.Detail switch
+    {
+        null => "No database selected",
+        { Cold: true } => "Cold · hydrate to browse",
+        { Browsable: false } => "Collections hidden",
+        { } detail => $"{detail.Collections.Count} collections",
+    };
 
     private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
 }

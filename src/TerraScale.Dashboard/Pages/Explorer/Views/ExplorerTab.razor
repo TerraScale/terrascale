@@ -3,7 +3,7 @@
     <ErrorBanner Error="@Model.Error" Id="explorer-error" />
     <div class="grid-4">
         <StatCard Label="Database" Value="@(Model.State.Database.Length > 0 ? Model.State.Database : "None")" Subtitle="@($"{Model.Databases.Count} in project")" Tone="@DashboardTones.Accent" Id="explorer-db" />
-        <StatCard Label="Collection" Value="@(Model.Definition?.Name ?? "None")" Subtitle="@(Model.Definition is { } shown ? StorageText.ModeLabel(shown.Mode) : "Create one in Databases")" Tone="@(Model.Definition is { } toned ? StorageText.ModeTone(toned.Mode) : DashboardTones.Muted)" Id="explorer-col" />
+        <StatCard Label="Collection" Value="@(Model.Definition?.Name ?? "None")" Subtitle="@(Model.Definition is { } shown ? StorageText.ModeLabel(shown.Mode) : Model.Cold ? "Cold · hydrate to browse" : "Create one in Databases")" Tone="@(Model.Definition is { } toned ? StorageText.ModeTone(toned.Mode) : DashboardTones.Muted)" Id="explorer-col" />
         <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" ValueExpression="@(Model.IsLive ? TotalExpression : null)" Subtitle="@PageSummary" Tone="@DashboardTones.Info" Id="explorer-total" />
         <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
     </div>
@@ -53,17 +53,18 @@
                     </label>
                     <label class="field">
                         <span class="field-label">Sort</span>
-                        <select class="select" name="sort">
-                            @foreach (var (value, label) in ExplorerState.SortOptionsFor(definition))
+                        <input class="input mono" name="sort" value="@Model.State.Sort" placeholder="@ExplorerState.DefaultSort" list="explorer-sorts" title="Prefix a field path with - to sort descending, for example -address.city." />
+                        <datalist id="explorer-sorts">
+                            @foreach (var (value, label) in Model.State.SortOptionsFor(definition))
                             {
-                                <option value="@value" selected="@(value == Model.State.Sort)">@label</option>
+                                <option value="@value">@label</option>
                             }
-                        </select>
+                        </datalist>
                     </label>
                     <label class="field"><span class="field-label">Limit</span><input class="input" name="limit" type="number" min="1" max="@ExplorerState.MaxLimit" value="@Model.State.Limit" /></label>
                     <label class="field">
                         <span class="field-label">Filter field</span>
-                        <input class="input" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" list="explorer-fields" />
+                        <input class="input mono" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" list="explorer-fields" title="@FieldPaths.Rule" />
                         <datalist id="explorer-fields">
                             @foreach (var name in ExplorerRoutes.System)
                             {
@@ -88,7 +89,7 @@
                         <label class="field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" /></label>
                     </div>
                 </div>
-                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Values compare using the field type, so Text fields always match as text. Use commas for "in list"; "is null" and "is not null" need no value. Full-text search ranks matches with the collection index and still applies the filter and relation includes above.</span>
+                <span class="field-hint">System fields are <span class="mono">id</span>, <span class="mono">createdAt</span> and <span class="mono">updatedAt</span>. Filter and sort accept nested paths such as <span class="mono">profile.plan</span>; prefix a sort field with <span class="mono">-</span> for descending. Values compare using the field type, so Text fields always match as text. Use commas for "in list"; "is null" and "is not null" need no value. Full-text search ranks matches with the collection index and still applies the filter and relation includes above.</span>
                 <div class="row">
                     <SubmitButton Busy="@QueryBusy" Class="btn btn-primary btn-sm">Run query</SubmitButton>
                     <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)" data-on:click="@SelectClick(Model.State.Database, Model.State.Collection)">Reset</a>
@@ -132,6 +133,15 @@
         </div>
         <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
     }
+    else if (Model.Cold)
+    {
+        <EmptyState Title="Cold · hydrate to browse" Message="@($"{Model.State.Database} is evicted to S3. The Explorer does not read it while it is cold, so opening it here keeps it there. Hydrate it to browse its collections and documents.")" Icon="❄" Id="explorer-cold">
+            <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@HydrateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
+                <ExplorerStateFields State="@Model.State" />
+                <SubmitButton Busy="@HydrateBusy" Class="btn btn-primary btn-sm">Hydrate to browse</SubmitButton>
+            </form>
+        </EmptyState>
+    }
     else
     {
         <EmptyState Title="No collection selected" Message="Create a collection in Databases & Schema or seed the starter demo from Projects." Icon="⌕">
@@ -156,6 +166,8 @@
         Model.Databases.Any(d => d.IsPlatform && string.Equals(d.Name, Model.State.Database, StringComparison.Ordinal));
 
     private string QueryBusy => ExplorerRoutes.Busy(Model.ProjectId, "query");
+
+    private string HydrateBusy => ExplorerRoutes.Busy(Model.ProjectId, "hydrate", Model.State.Database);
 
     private string InsertBusy => ExplorerRoutes.Busy(Model.ProjectId, "insert", Model.State.Database, Model.State.Collection);
 

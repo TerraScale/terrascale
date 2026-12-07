@@ -2,9 +2,35 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Files.Models;
 
-public sealed record BucketDetailModel(string Name, string Prefix, IReadOnlyList<ObjectInfo> Objects, DashboardError? Error)
+public sealed record BucketDetailModel(
+    string Name,
+    string Prefix,
+    string Cursor,
+    IReadOnlyList<ObjectInfo> Objects,
+    string? NextCursor,
+    DashboardError? Error)
 {
-    public long TotalBytes => Objects.Sum(static item => item.SizeBytes);
+    public long PageBytes => Objects.Sum(static item => item.SizeBytes);
+
+    public bool IsFirstPage => Cursor.Length == 0;
+
+    public bool HasMore => NextCursor is { Length: > 0 };
+
+    public bool IsComplete => IsFirstPage && !HasMore;
+
+    public string Scope => Prefix.Length > 0 ? $"under {Prefix}" : $"in {Name}";
+
+    public string CountValue => DashboardFormat.Count(Objects.Count);
+
+    public string CountSubtitle => IsComplete ? $"All objects {Scope}" : $"This page only · {(HasMore ? "more pages follow" : "last page")}";
+
+    public string BytesSubtitle => IsComplete ? $"All objects {Scope}" : "This page only";
+
+    public string PageSummary => Objects.Count == 0
+        ? IsFirstPage ? "No objects." : "No objects on this page."
+        : IsComplete
+            ? $"All {DashboardFormat.Count(Objects.Count)} objects, sorted by key."
+            : $"Showing {DashboardFormat.Count(Objects.Count)} objects sorted by key, {Objects[0].Key} to {Objects[^1].Key}.{(HasMore ? " More objects follow on the next page." : " This is the last page.")}";
 }
 
 public sealed record FilesTabModel(
@@ -23,6 +49,10 @@ public sealed record FilesTabModel(
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([FilesRoutes.Key, ProjectId, action, .. keys]);
+
+    public string PageUrl(BucketDetailModel detail, string? cursor) => FilesRoutes.PageUrl(ProjectId, detail.Name, detail.Prefix, cursor);
+
+    public string PageFragmentUrl(BucketDetailModel detail, string? cursor) => FilesRoutes.PageFragmentUrl(ProjectId, detail.Name, detail.Prefix, cursor);
 
     public string DownloadUrl(string bucket, string key) => FilesRoutes.DownloadUrl(ProjectId, bucket, key);
 

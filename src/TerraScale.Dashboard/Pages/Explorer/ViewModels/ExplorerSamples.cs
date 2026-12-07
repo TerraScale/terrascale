@@ -88,6 +88,22 @@ public static class ExplorerSamples
         return WorkspaceJson.Format(values);
     }
 
+    public static JsonObject EditableObject(StoredDocument document, IReadOnlyList<string> include)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(include);
+        var editable = new JsonObject();
+        foreach (var (key, value) in document.Data)
+        {
+            if (!include.Contains(key, StringComparer.Ordinal) && !ExplorerRoutes.System.Contains(key, StringComparer.Ordinal))
+            {
+                editable[key] = JsonNode.Parse(value.GetRawText());
+            }
+        }
+
+        return editable;
+    }
+
     public static IReadOnlyList<(string Name, string Json, int Count)> Included(StoredDocument document, IReadOnlyList<string> include)
     {
         ArgumentNullException.ThrowIfNull(document);

@@ -555,6 +555,7 @@ a.tab {
 }
 
 .table-wrap {
+  position: relative;
   width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border);

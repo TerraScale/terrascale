@@ -22,7 +22,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             return new DatabasesModel(projectId, [], null, actionError, now, trigger, null);
         }
 
-        var listedTask = sdk.Projects.ListDatabasesAsync(projectId, cancellationToken);
+        var listedTask = PagedListing.DatabasesAsync(sdk, projectId, cancellationToken);
         var discoveryTask = sdk.Discovery.GetDiscoveryAsync(cancellationToken);
         await Task.WhenAll(listedTask, discoveryTask);
         var capabilities = await discoveryTask switch
@@ -211,28 +211,32 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         }
 
         var db = sdk.Database(projectId, database);
-        var storageTask = db.GetStorageAsync(cancellationToken);
-        var collectionsTask = db.ListCollectionsAsync(cancellationToken);
         var backupsTask = db.GetBackupListAsync(cancellationToken);
-        await Task.WhenAll(storageTask, collectionsTask, backupsTask);
-        var storageOutcome = await storageTask;
-        var collectionsOutcome = await collectionsTask;
+        var probe = await DatabaseTiers.ProbeAsync(db, cancellationToken);
+        var (storage, storageError, cold) = probe switch
+        {
+            DatabaseBrowsable hot => (hot.Storage, (DashboardError?)null, false),
+            DatabaseCold evicted => (evicted.Storage, (DashboardError?)null, true),
+            DatabaseTierUnknown unknown => ((DatabaseStorageStatus?)null, unknown.Error, false),
+        };
+        var (collections, collectionsError) = probe switch
+        {
+            DatabaseBrowsable => CollectionsOf(await db.ListCollectionsAsync(cancellationToken)),
+            DatabaseCold => ((IReadOnlyList<CollectionDefinition>)[], (DashboardError?)null),
+            DatabaseTierUnknown unknown => ((IReadOnlyList<CollectionDefinition>)[], DatabaseTiers.Hidden(unknown.Error)),
+        };
         var backupsOutcome = await backupsTask;
-        var (storage, storageError) = storageOutcome switch
-        {
-            DatabaseStorageStatus status => (status, (DashboardError?)null),
-            ApiFailure failure => ((DatabaseStorageStatus?)null, DashboardErrorMapper.Map(failure)),
-        };
-        var (collections, collectionsError) = collectionsOutcome switch
-        {
-            IReadOnlyList<CollectionDefinition> items => (items, (DashboardError?)null),
-            ApiFailure failure => ((IReadOnlyList<CollectionDefinition>)[], DashboardErrorMapper.Map(failure)),
-        };
         var (backups, schedule, backupsError) = backupsOutcome switch
         {
             BackupList list => (list.Items, list.Schedule, (DashboardError?)null),
             ApiFailure failure => ((IReadOnlyList<BackupInfo>)[], (BackupSchedule?)null, DashboardErrorMapper.Map(failure)),
         };
-        return new DatabaseDetail(database, storage, storageError, collections, collectionsError, backups, schedule, backupsError);
+        return new DatabaseDetail(database, storage, storageError, cold, collections, collectionsError, backups, schedule, backupsError);
     }
+
+    private static (IReadOnlyList<CollectionDefinition> Items, DashboardError? Error) CollectionsOf(ListCollectionsOutcome outcome) => outcome switch
+    {
+        IReadOnlyList<CollectionDefinition> items => (items, null),
+        ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
+    };
 }

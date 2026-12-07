@@ -8,7 +8,7 @@
                     <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
                 }
             </h3>
-            <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate on the next read.</p>
+            <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate on the next data request or when you hydrate them.</p>
         </div>
         <div class="row">
             @if (DatabasesModel.CanHydrate(Detail.Storage))
@@ -20,7 +20,7 @@
             }
             @if (!IsPlatform)
             {
-                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' is snapshotted, Zstd-compressed to S3 and removed from local disk. The next read rehydrates it automatically.", "Evict to cold storage?", "Evict to S3", danger: false)">
+                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' is snapshotted, Zstd-compressed to S3 and removed from local disk. Browsing it in the console stays cold; the next data request or Hydrate brings it back.", "Evict to cold storage?", "Evict to S3", danger: false)">
                     <input type="hidden" name="db" value="@Detail.Name" />
                     <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Evict to S3</SubmitButton>
                 </form>
@@ -31,7 +31,7 @@
     @if (Detail.Storage is { } storage)
     {
         <div class="row">
-            <Badge Tone="@StorageText.TierTone(storage.Tier)" Dot="true" Text="@(storage.Tier == StorageTiers.Cold ? "Cold · S3" : "Hot · local disk")" />
+            <Badge Tone="@StorageText.TierTone(storage.Tier)" Dot="true" Text="@StorageText.Tier(storage.Tier)" />
             <Badge Tone="@(storage.TieringEnabled ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(storage.TieringEnabled ? "S3 tiering enabled" : "S3 tiering disabled")" />
             <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"restore epoch {storage.RestoreEpoch}")" />
         </div>
@@ -43,7 +43,7 @@
         </div>
         @if (storage.S3Key is { Length: > 0 } s3Key)
         {
-            <span class="muted"><span class="field-label">Object key</span> <span class="mono truncate" title="@s3Key">@s3Key</span></span>
+            <div class="muted truncate" title="@s3Key"><span class="field-label">Object key</span> <span class="mono">@s3Key</span></div>
         }
     }
 </section>
@@ -56,7 +56,11 @@
         </div>
     </div>
     <ErrorBanner Error="@Detail.CollectionsError" />
-    @if (Detail.Collections.Count == 0)
+    @if (Detail.Cold)
+    {
+        <EmptyState Title="Cold · hydrate to browse" Message="@($"{Detail.Name} is evicted to S3. The console does not read it while it is cold, so viewing this page keeps it there. Use Hydrate now above to browse its collections.")" Icon="❄" Id="database-cold" />
+    }
+    else if (Detail.Browsable && Detail.Collections.Count == 0)
     {
         <EmptyState Title="No collections yet" Message="Create a schema-full, hybrid or schemaless collection below." Icon="▤" />
     }
@@ -155,7 +159,10 @@
     }
 </section>
 
-<SchemaBuilderPanel Model="@Model" Detail="@Detail" />
+@if (Detail.Browsable)
+{
+    <SchemaBuilderPanel Model="@Model" Detail="@Detail" />
+}
 
 @code {
     [Parameter, EditorRequired]

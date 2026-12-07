@@ -27,20 +27,21 @@ internal static class ExplorerRenderer
             DashboardResponses.Parameters((nameof(ExplorerTab.Model), model)),
             cancellationToken);
 
-    public static ValueTask PatchVersionAsync(
+    public static ValueTask PatchEditorAsync(
         DatastarWriter writer,
         string collection,
-        StoredDocument document,
+        IReadOnlyList<string> include,
+        ExplorerEditorState editor,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        ArgumentNullException.ThrowIfNull(document);
-        return writer.PatchComponentAsync<ExplorerVersionField>(
+        ArgumentNullException.ThrowIfNull(editor);
+        return writer.PatchComponentAsync<ExplorerDocumentEditor>(
             DashboardResponses.Parameters(
-                (nameof(ExplorerVersionField.Collection), collection),
-                (nameof(ExplorerVersionField.DocumentId), document.Id),
-                (nameof(ExplorerVersionField.UpdatedAt), document.UpdatedAt)),
-            $"#{ExplorerVersion.FieldId(collection, document.Id)}",
+                (nameof(ExplorerDocumentEditor.Collection), collection),
+                (nameof(ExplorerDocumentEditor.Editor), editor),
+                (nameof(ExplorerDocumentEditor.Include), include)),
+            $"#{ExplorerVersion.EditorId(collection, editor.Document.Id)}",
             DatastarPatchMode.Replace,
             cancellationToken);
     }

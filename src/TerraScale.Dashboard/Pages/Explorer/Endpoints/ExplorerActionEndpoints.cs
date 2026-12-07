@@ -23,6 +23,11 @@ public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, ExplorerVie
         }
 
         var state = ExplorerState.From(view) with { Offset = 0 };
+        if (state.InputError is { } invalid)
+        {
+            return ValueTask.FromResult(WorkspaceResponses.Invalid(invalid));
+        }
+
         return ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
         {
             var model = await viewModel.LoadAsync(scope, state, null, null, ct);
@@ -51,7 +56,7 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
 
         var state = ExplorerState.From(view);
         var outcome = await ExecuteCommandAsync(scope.Client, projectId, state, form, cancellationToken);
-        return Respond(outcome, ExplorerRenderer.For(viewModel, scope, state));
+        return Respond(outcome, state, ExplorerRenderer.For(viewModel, scope, state));
     }
 
     protected abstract ValueTask<ExplorerCommandOutcome> ExecuteCommandAsync(
@@ -61,34 +66,47 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
         DashboardForm form,
         CancellationToken cancellationToken);
 
-    private static DatastarResponse Respond(ExplorerCommandOutcome outcome, WorkspaceRender render) => outcome switch
+    private static DatastarResponse Respond(ExplorerCommandOutcome outcome, ExplorerState state, WorkspaceRender render) => outcome switch
     {
         ExplorerMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetFormId),
-        ExplorerDocumentSaved saved => Saved(saved, render),
-        ExplorerVersionConflict conflict => Conflict(conflict, render),
+        ExplorerDocumentSaved saved => Saved(saved, state, render),
+        ExplorerVersionConflict conflict => Conflict(conflict, state, render),
         ExplorerValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
         ExplorerApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
     };
 
-    private static DatastarResponse Saved(ExplorerDocumentSaved saved, WorkspaceRender render) =>
+    private static DatastarResponse Saved(ExplorerDocumentSaved saved, ExplorerState state, WorkspaceRender render) =>
         DatastarResults.Stream(async (writer, cancellationToken) =>
         {
             await render(writer, null, cancellationToken);
-            await ExplorerRenderer.PatchVersionAsync(writer, saved.Collection, saved.Document, cancellationToken);
+            await ExplorerRenderer.PatchEditorAsync(writer, saved.Collection, state.Include, saved.Editor, cancellationToken);
             await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, saved.Message, saved.Title, cancellationToken);
         });
 
-    private static DatastarResponse Conflict(ExplorerVersionConflict conflict, WorkspaceRender render) =>
+    private static DatastarResponse Conflict(ExplorerVersionConflict conflict, ExplorerState state, WorkspaceRender render) =>
         DatastarResults.Stream(async (writer, cancellationToken) =>
         {
             await render(writer, conflict.Error, cancellationToken);
-            if (conflict.Latest is { } document)
+            if (conflict.Editor is { } editor)
             {
-                await ExplorerRenderer.PatchVersionAsync(writer, conflict.Collection, document, cancellationToken);
+                await ExplorerRenderer.PatchEditorAsync(writer, conflict.Collection, state.Include, editor, cancellationToken);
             }
 
             await DashboardResponses.PatchToastAsync(writer, conflict.Error.Tone, conflict.Error.Message, conflict.Error.Title, cancellationToken);
         });
+}
+
+public sealed class ExplorerHydrateEndpoint(DashboardTabScopes scopes, ExplorerViewModel viewModel) : ExplorerDocumentEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "hydrate";
+
+    protected override ValueTask<ExplorerCommandOutcome> ExecuteCommandAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        ExplorerState state,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        ExplorerViewModel.HydrateAsync(sdk, projectId, state, cancellationToken);
 }
 
 public sealed class ExplorerInsertEndpoint(DashboardTabScopes scopes, ExplorerViewModel viewModel) : ExplorerDocumentEndpoint(scopes, viewModel)
@@ -118,7 +136,7 @@ public sealed class ExplorerUpdateEndpoint(DashboardTabScopes scopes, ExplorerVi
             sdk,
             projectId,
             state,
-            new UpdateDocumentInput(form["id"], form[ExplorerVersion.FieldName], form.Raw("json"), form["mode"]),
+            new UpdateDocumentInput(form["id"], form[ExplorerVersion.FieldName], form.Raw(ExplorerVersion.OriginalFieldName), form.Raw("json"), form["mode"]),
             cancellationToken);
 }
 

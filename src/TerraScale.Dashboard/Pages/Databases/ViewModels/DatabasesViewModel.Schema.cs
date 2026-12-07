@@ -114,9 +114,14 @@ public sealed partial class DatabasesViewModel
         }
 
         var targetField = input.TargetField is { Length: > 0 } chosen ? chosen : "id";
-        if (!SchemaForms.IsName(input.Name) || !SchemaForms.IsName(input.Target) || !SchemaForms.IsFieldName(input.LocalField) || !SchemaForms.IsFieldName(targetField))
+        if (!SchemaForms.IsName(input.Name) || !SchemaForms.IsName(input.Target))
         {
-            return new DatabaseValidationFailed("Relations need a name, a target collection, a local field and a target field.");
+            return new DatabaseValidationFailed("Relations need a lowercase name and a target collection.");
+        }
+
+        if (!FieldPaths.IsValid(input.LocalField) || !FieldPaths.IsValid(targetField))
+        {
+            return new DatabaseValidationFailed($"Relations need a valid local field and target field. {FieldPaths.Rule}");
         }
 
         return await sdk.Database(projectId, input.Database).AddRelationAsync(input.Collection, input.Name, input.Target, input.LocalField, targetField, input.Many, cancellationToken) switch

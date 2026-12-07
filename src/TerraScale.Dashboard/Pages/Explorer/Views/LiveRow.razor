@@ -31,12 +31,11 @@
         <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
             <ExplorerStateFields State="@State" />
             <input type="hidden" name="id" value="@Document.Id" />
-            <ExplorerVersionField Collection="@State.Collection" DocumentId="@Document.Id" UpdatedAt="@Document.UpdatedAt" />
             <div class="row" role="radiogroup" aria-label="Write mode">
-                <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.PatchMode" checked /> PATCH · merge these fields</label>
+                <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.PatchMode" checked /> PATCH · send only the fields you change</label>
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.ReplaceMode" /> PUT · replace the whole document</label>
             </div>
-            <textarea class="textarea mono" name="json" rows="6" required data-ignore-morph>@ExplorerSamples.Editable(Document, State.Include)</textarea>
+            <ExplorerDocumentEditor Collection="@State.Collection" Editor="@(new ExplorerEditorState(Document, null, null))" Include="@State.Include" />
             <div><SubmitButton Busy="@UpdateBusy" Class="btn btn-secondary btn-sm">Save changes</SubmitButton></div>
         </form>
     </details>

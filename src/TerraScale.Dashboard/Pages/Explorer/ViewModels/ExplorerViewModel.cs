@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using TerraScale.Dashboard.Pages.Databases.ViewModels;
 using TerraScale.Dashboard.Pages.Explorer.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -28,7 +29,7 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
             return empty;
         }
 
-        var databasesOutcome = await scope.Client.Projects.ListDatabasesAsync(projectId, cancellationToken);
+        var databasesOutcome = await PagedListing.DatabasesAsync(scope.Client, projectId, cancellationToken);
         var (databases, databasesError) = databasesOutcome switch
         {
             IReadOnlyList<DatabaseInfo> items => (items, (DashboardError?)null),
@@ -42,6 +43,45 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         }
 
         var db = scope.Client.Database(projectId, database);
+        return await DatabaseTiers.ProbeAsync(db, cancellationToken) switch
+        {
+            DatabaseBrowsable => await BrowseAsync(db, state, empty with { Databases = databases }, database, cancellationToken),
+            DatabaseCold => empty with { State = state.For(database, string.Empty), Databases = databases, Cold = true },
+            DatabaseTierUnknown unknown => empty with { State = state.For(database, string.Empty), Databases = databases, Error = actionError ?? DatabaseTiers.Unknown(unknown.Error) },
+        };
+    }
+
+    public static async ValueTask<ExplorerCommandOutcome> HydrateAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        ExplorerState state,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.Database.Length == 0)
+        {
+            return new ExplorerValidationFailed("Choose a database to hydrate.");
+        }
+
+        return await sdk.Database(projectId, state.Database).HydrateAsync(cancellationToken) switch
+        {
+            HydrateDatabaseResponse result => new ExplorerMutated(
+                result.Hydrated ? "Hydrated from S3" : "Already hot",
+                result.Hydrated
+                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored to local disk."
+                    : $"{result.DatabaseName} was already on local disk."),
+            ApiFailure failure => new ExplorerApiFailed(failure),
+        };
+    }
+
+    private static async ValueTask<ExplorerModel> BrowseAsync(
+        DatabaseClient db,
+        ExplorerState state,
+        ExplorerModel model,
+        string database,
+        CancellationToken cancellationToken)
+    {
         var collectionsOutcome = await db.ListCollectionsAsync(cancellationToken);
         var (collections, collectionsError) = collectionsOutcome switch
         {
@@ -53,8 +93,17 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         var resolved = state.For(database, definition?.Name ?? string.Empty);
         var result = definition is null
             ? new ExplorerResult(null, collectionsError)
-            : await RunQueryAsync(db.Collection(definition.Name), resolved, definition, cancellationToken);
-        return new ExplorerModel(projectId, resolved, databases, collections, definition, result.Page, actionError ?? result.Error, now, trigger);
+            : resolved.InputProblem is { } problem
+                ? new ExplorerResult(null, problem)
+                : await RunQueryAsync(db.Collection(definition.Name), resolved, definition, cancellationToken);
+        return model with
+        {
+            State = resolved,
+            Collections = collections,
+            Definition = definition,
+            Page = result.Page,
+            Error = model.Error ?? result.Error,
+        };
     }
 
     public static async Task<ExplorerResult> RunQueryAsync(
@@ -140,8 +189,8 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
         return ExplorerVersion.Parse(input.VersionRaw) switch
         {
-            DateTimeOffset version => await SaveAsync(collection, input, version, cancellationToken),
-            ExplorerVersionAbsent => await SaveAsync(collection, input, null, cancellationToken),
+            DateTimeOffset version => await ExplorerDocumentSave.SaveAsync(collection, state.Include, input, version, cancellationToken),
+            ExplorerVersionAbsent => await ExplorerDocumentSave.SaveAsync(collection, state.Include, input, null, cancellationToken),
             ExplorerVersionInvalid invalid => new ExplorerValidationFailed(invalid.Message),
         };
     }
@@ -207,6 +256,11 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         if (state.Database.Length == 0 || state.Collection.Length == 0)
         {
             return new ExplorerExportInvalid("Choose a database and collection to export.");
+        }
+
+        if (state.InputError is { } invalid)
+        {
+            return new ExplorerExportInvalid(invalid);
         }
 
         var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
@@ -367,40 +421,6 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         return Guess(text);
     }
 
-    private static async ValueTask<ExplorerCommandOutcome> SaveAsync(
-        CollectionClient collection,
-        UpdateDocumentInput input,
-        DateTimeOffset? expected,
-        CancellationToken cancellationToken)
-    {
-        var parsed = ExplorerSamples.Parse(input.JsonRaw);
-        var replace = string.Equals(input.Mode, ExplorerRoutes.ReplaceMode, StringComparison.Ordinal);
-        return parsed switch
-        {
-            JsonObject document when replace => await MapReplaceAsync(
-                await ReplaceAsync(collection, input.DocumentId, document, expected, cancellationToken),
-                collection,
-                input.DocumentId,
-                cancellationToken),
-            JsonObject changes => await MapUpdateAsync(
-                await collection.UpdateAsync(input.DocumentId, changes, new UpdateOptions { ExpectedUpdatedAt = expected }, cancellationToken),
-                collection,
-                input.DocumentId,
-                cancellationToken),
-            DocumentInputInvalid invalid => new ExplorerValidationFailed(invalid.Message),
-        };
-    }
-
-    private static Task<UpsertDocumentOutcome> ReplaceAsync(
-        CollectionClient collection,
-        string id,
-        JsonObject document,
-        DateTimeOffset? expected,
-        CancellationToken cancellationToken) =>
-        expected is { } version
-            ? collection.UpsertAsync(id, document, version, cancellationToken)
-            : collection.UpsertAsync(id, document, cancellationToken);
-
     private static ExplorerCommandOutcome MapInsert(InsertDocumentOutcome outcome, string collection) => outcome switch
     {
         StoredDocument document => new ExplorerMutated(
@@ -409,54 +429,6 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
             ExplorerRoutes.InsertFormId),
         ApiFailure failure => new ExplorerApiFailed(failure),
     };
-
-    private static ValueTask<ExplorerCommandOutcome> MapReplaceAsync(
-        UpsertDocumentOutcome outcome,
-        CollectionClient collection,
-        string id,
-        CancellationToken cancellationToken) => outcome switch
-    {
-        StoredDocument document => ValueTask.FromResult<ExplorerCommandOutcome>(new ExplorerDocumentSaved(
-            "Document replaced",
-            $"{collection.Name}/{document.Id} replaced with PUT at {DashboardFormat.Time(document.UpdatedAt)}.",
-            collection.Name,
-            document)),
-        ApiFailure failure => MapWriteFailureAsync(failure, collection, id, cancellationToken),
-    };
-
-    private static ValueTask<ExplorerCommandOutcome> MapUpdateAsync(
-        UpdateDocumentOutcome outcome,
-        CollectionClient collection,
-        string id,
-        CancellationToken cancellationToken) => outcome switch
-    {
-        StoredDocument document => ValueTask.FromResult<ExplorerCommandOutcome>(new ExplorerDocumentSaved(
-            "Document updated",
-            $"{collection.Name}/{document.Id} updated at {DashboardFormat.Time(document.UpdatedAt)}.",
-            collection.Name,
-            document)),
-        ApiFailure failure => MapWriteFailureAsync(failure, collection, id, cancellationToken),
-    };
-
-    private static async ValueTask<ExplorerCommandOutcome> MapWriteFailureAsync(
-        ApiFailure failure,
-        CollectionClient collection,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        if (!ExplorerVersion.IsConflict(failure))
-        {
-            return new ExplorerApiFailed(failure);
-        }
-
-        var error = ExplorerVersion.ConflictError(failure, collection.Name, id);
-        StoredDocument? latest = await collection.GetAsync(id, cancellationToken) switch
-        {
-            StoredDocument document => document,
-            ApiFailure => null,
-        };
-        return new ExplorerVersionConflict(error, collection.Name, latest);
-    }
 
     private static ExplorerCommandOutcome MapImport(BulkInsertOutcome outcome, string collection, ImportBatch batch) => outcome switch
     {

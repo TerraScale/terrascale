@@ -1,0 +1,39 @@
+<div class="stack-sm" id="@ExplorerVersion.EditorId(Collection, Editor.Document.Id)" data-ignore-morph>
+    <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Editor.Document.UpdatedAt)" />
+    <input type="hidden" name="@ExplorerVersion.OriginalFieldName" value="@Original" />
+    @if (Editor.Conflict is { } conflict)
+    {
+        <div class="alert alert-warn stack-sm" role="alert" data-conflict>
+            <strong>Changed by someone else while you edited</strong>
+            <span>The editor now holds the latest version with your edits applied on top. Saving sends only the fields you changed.</span>
+            <span>Their changes: @Paths(conflict.Theirs)</span>
+            <span>Your changes: @Paths(conflict.Yours)</span>
+            @if (conflict.Both.Count > 0)
+            {
+                <span>Changed by both, your value kept: @Paths(conflict.Both)</span>
+            }
+        </div>
+    }
+    <textarea class="textarea mono" name="json" rows="6" required aria-label="@($"Document {Editor.Document.Id} JSON")">@(Editor.EditorJson ?? Original)</textarea>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Collection { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public ExplorerEditorState Editor { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Include { get; set; } = [];
+
+    private const int MaxListedPaths = 12;
+
+    private string Original => ExplorerSamples.Editable(Editor.Document, Include);
+
+    private static string Paths(IReadOnlyList<string> paths) => paths.Count == 0
+        ? "none"
+        : paths.Count > MaxListedPaths
+            ? $"{string.Join(", ", paths.Take(MaxListedPaths))} and {paths.Count - MaxListedPaths} more"
+            : string.Join(", ", paths);
+}
