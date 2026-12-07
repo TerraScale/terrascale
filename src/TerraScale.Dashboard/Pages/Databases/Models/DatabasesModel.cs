@@ -45,6 +45,7 @@ public sealed record DatabasesModel(
         "sessions",
         "projects",
         "api_keys",
+        "api_key_ledger",
         "databases",
         "buckets",
         "objects",
@@ -81,6 +82,14 @@ public sealed record DatabasesModel(
 
     public bool IsProtectedCollection(string database, string collection) =>
         IsPlatform(database) && CoreSystemCollections.Contains(collection);
+
+    public IReadOnlyList<CollectionDefinition> MutableCollections(DatabaseDetail detail)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        return !IsPlatform(detail.Name)
+            ? detail.Collections
+            : [.. detail.Collections.Where(c => !IsProtectedCollection(detail.Name, c.Name))];
+    }
 
     public bool IsSelected(DatabaseInfo database) =>
         string.Equals(database?.Name, Detail?.Name, StringComparison.Ordinal);

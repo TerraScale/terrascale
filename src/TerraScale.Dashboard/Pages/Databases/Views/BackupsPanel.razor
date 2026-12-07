@@ -13,56 +13,69 @@
             </form>
         }
     </div>
-    <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "alert alert-ok backup-schedule" : "alert alert-muted backup-schedule")" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
-        <Badge Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")" />
-        <span>@Model.BackupScheduleText(Detail)</span>
-    </div>
+    @if (IsPlatform)
+    {
+        <div class="alert alert-muted backup-schedule" role="status" id="backup-schedule" data-schedule-enabled="false">
+            <Badge Tone="@DashboardTones.Muted" Dot="true" Text="Excluded" />
+            <span>The internal system database is excluded from project snapshots and automatic schedules.</span>
+        </div>
+    }
+    else
+    {
+        <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "alert alert-ok backup-schedule" : "alert alert-muted backup-schedule")" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
+            <Badge Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")" />
+            <span>@Model.BackupScheduleText(Detail)</span>
+        </div>
+    }
     <ErrorBanner Error="@Detail.BackupsError" />
-    <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
-        <Header>
-            <th>Backup</th>
-            <th>Status</th>
-            <th>Size</th>
-            <th>Ratio</th>
-            <th>Epoch</th>
-            <th>Created</th>
-            <th class="sr-only">Actions</th>
-        </Header>
-        <Row Context="backup">
-            <tr data-backup-id="@backup.Id">
-                <td>
-                    <strong>@(backup.Label is { Length: > 0 } label ? label : "Unlabelled")</strong>
-                    <div class="muted mono" title="@backup.Id">@StorageText.ShortId(backup.Id) · @backup.StorageBackend</div>
-                </td>
-                <td><Badge Tone="@(backup.Status == BackupStatuses.Completed ? DashboardTones.Ok : DashboardTones.Danger)" Dot="true" Text="@backup.Status" /></td>
-                <td>
-                    <span>@DashboardFormat.Bytes(backup.CompressedBytes)</span>
-                    <div class="muted">@DashboardFormat.Bytes(backup.RawBytes) raw</div>
-                </td>
-                <td>@StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)</td>
-                <td class="mono">seq @backup.LastSeq · hlc @backup.MaxHlc</td>
-                <td>@DashboardFormat.Date(backup.CreatedAt)</td>
-                <td>
-                    <div class="row">
-                        <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
-                        @if (!IsPlatform)
-                        {
-                            <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"'{Detail.Name}' will be restored from this snapshot. Every write made after it was taken is replaced.", "Restore from backup?", "Restore backup")">
+    @if (!IsPlatform || Detail.Backups.Count > 0)
+    {
+        <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
+            <Header>
+                <th>Backup</th>
+                <th>Status</th>
+                <th>Size</th>
+                <th>Ratio</th>
+                <th>Epoch</th>
+                <th>Created</th>
+                <th class="sr-only">Actions</th>
+            </Header>
+            <Row Context="backup">
+                <tr data-backup-id="@backup.Id">
+                    <td>
+                        <strong>@(backup.Label is { Length: > 0 } label ? label : "Unlabelled")</strong>
+                        <div class="muted mono" title="@backup.Id">@StorageText.ShortId(backup.Id) · @backup.StorageBackend</div>
+                    </td>
+                    <td><Badge Tone="@(backup.Status == BackupStatuses.Completed ? DashboardTones.Ok : DashboardTones.Danger)" Dot="true" Text="@backup.Status" /></td>
+                    <td>
+                        <span>@DashboardFormat.Bytes(backup.CompressedBytes)</span>
+                        <div class="muted">@DashboardFormat.Bytes(backup.RawBytes) raw</div>
+                    </td>
+                    <td>@StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)</td>
+                    <td class="mono">seq @backup.LastSeq · hlc @backup.MaxHlc</td>
+                    <td>@DashboardFormat.Date(backup.CreatedAt)</td>
+                    <td>
+                        <div class="row">
+                            <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
+                            @if (!IsPlatform)
+                            {
+                                <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"'{Detail.Name}' will be restored from this snapshot. Every write made after it was taken is replaced.", "Restore from backup?", "Restore backup")">
+                                    <input type="hidden" name="db" value="@Detail.Name" />
+                                    <input type="hidden" name="backupId" value="@backup.Id" />
+                                    <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
+                                </form>
+                            }
+                            <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), "This snapshot is removed from storage permanently and can no longer be restored.", "Delete this backup?", "Delete backup")">
                                 <input type="hidden" name="db" value="@Detail.Name" />
                                 <input type="hidden" name="backupId" value="@backup.Id" />
-                                <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
+                                <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
                             </form>
-                        }
-                        <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), "This snapshot is removed from storage permanently and can no longer be restored.", "Delete this backup?", "Delete backup")">
-                            <input type="hidden" name="db" value="@Detail.Name" />
-                            <input type="hidden" name="backupId" value="@backup.Id" />
-                            <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
-                        </form>
-                    </div>
-                </td>
-            </tr>
-        </Row>
-    </DataTable>
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    }
 </section>
 
 @code {

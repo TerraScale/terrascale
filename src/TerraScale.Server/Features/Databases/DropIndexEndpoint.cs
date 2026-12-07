@@ -16,6 +16,7 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         Summary("Drop index");
         Description("Removes a secondary index. Requires the admin scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)

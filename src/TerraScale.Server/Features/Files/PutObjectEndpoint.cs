@@ -131,26 +131,36 @@ public sealed class PutObjectEndpoint(
     private async ValueTask<IResult> UploadUnmeteredAsync(UploadTarget target, CancellationToken cancellationToken)
     {
         await using var abortStream = new ClientAbortDetectingStream(HttpContext.Request.Body, leaveOpen: true);
-        var contentType = ObjectContentTypes.Normalize(HttpContext.Request.ContentType);
-        var uploaded = await files.UploadStreamAsync(
-            target.Project.Id,
-            target.Bucket,
-            target.Key,
-            abortStream,
-            contentType,
-            HttpContext.Request.ContentLength,
-            security.MaxObjectBytes,
-            target.CreateOnly,
-            cancellationToken);
-        return uploaded switch
+        try
         {
-            FileObjectRecord rec => Uploaded(target, rec.ToObjectInfo()),
-            FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
-            FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
-            FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
-            FileBlobNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Key),
-            FileBlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
-        };
+            var contentType = ObjectContentTypes.Normalize(HttpContext.Request.ContentType);
+            var uploaded = await files.UploadStreamAsync(
+                target.Project.Id,
+                target.Bucket,
+                target.Key,
+                abortStream,
+                contentType,
+                HttpContext.Request.ContentLength,
+                security.MaxObjectBytes,
+                target.CreateOnly,
+                cancellationToken);
+            return uploaded switch
+            {
+                FileObjectRecord rec => Uploaded(target, rec.ToObjectInfo()),
+                FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
+                FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
+                FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+                FileBlobNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Key),
+                FileBlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
+            };
+        }
+        catch (ClientUploadAbortedException ex)
+        {
+            return RequestAuth.ErrorResult(
+                ex.StatusCode,
+                ex.StatusCode == StatusCodes.Status408RequestTimeout ? "request_timeout" : "client_disconnected",
+                ex.Message);
+        }
     }
 
     private async ValueTask<IResult> ReserveAsync(UploadTarget target, long priorBytes, QuotaWindow window, CancellationToken cancellationToken)

@@ -15,6 +15,7 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         Summary("Bulk delete documents");
         Description("Deletes every document that matches a where filter and returns matched and affected counts. Requires the write scope for API keys.");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(BulkDeleteRequest request, CancellationToken cancellationToken)

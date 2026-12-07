@@ -16,6 +16,7 @@ public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Summary("Create index");
         Description("Creates a secondary index on one or more fields to speed up filters and sorts. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status201Created);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CreateIndexRequest request, CancellationToken cancellationToken)

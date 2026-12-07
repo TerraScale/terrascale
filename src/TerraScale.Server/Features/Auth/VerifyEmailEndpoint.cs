@@ -58,7 +58,7 @@ public sealed class VerifyEmailEndpoint(
         {
             UserInfo verified => await BootstrapAsync(verified, cancellationToken),
             UserNotFound => Results.Json(new EmailVerifiedResponse(true), ServerJson.Options),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
+            SystemStorageError => Results.Json(new EmailVerifiedResponse(true), ServerJson.Options),
         };
     }
 

@@ -17,6 +17,7 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Summary("Update document");
         Description("Partially updates a document by id with the fields in the body. Supports If-Match / expectedUpdatedAt preconditions. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(JsonElement request, CancellationToken cancellationToken)

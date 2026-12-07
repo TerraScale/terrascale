@@ -16,6 +16,7 @@ public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine eng
         Summary("Add field");
         Description("Adds a field to a schema collection. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(AddFieldRequest request, CancellationToken cancellationToken)

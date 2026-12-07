@@ -6,6 +6,7 @@ namespace TerraScale.Server.Features.Auth.Mfa;
 public sealed class MfaChallengeEndpoint(
     SystemStore systemStore,
     MfaStore mfaStore,
+    PlatformBootstrap platformBootstrap,
     LocalRateLimiter limiter,
     TimeProvider timeProvider) : Endpoint<MfaChallengeRequest, IResult>
 {
@@ -72,10 +73,16 @@ public sealed class MfaChallengeEndpoint(
         var issued = await systemStore.IssueSessionForUserAsync(userId, cancellationToken);
         return issued switch
         {
-            AuthResponse auth => await AuthHttp.SignedInAsync(HttpContext, systemStore, auth, cancellationToken),
+            AuthResponse auth => await CompleteSignInAsync(auth, cancellationToken),
             UserNotFound => InvalidChallenge("The account no longer exists."),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
+    }
+
+    private async ValueTask<IResult> CompleteSignInAsync(AuthResponse auth, CancellationToken cancellationToken)
+    {
+        await platformBootstrap.EnsureForUserIfOwnerAsync(auth.User, cancellationToken);
+        return await AuthHttp.SignedInAsync(HttpContext, systemStore, auth, cancellationToken);
     }
 
     private static IResult InvalidChallenge(string reason) =>

@@ -7,6 +7,7 @@ namespace TerraScale.Server.Features.Auth;
 public sealed class LoginEndpoint(
     SystemStore systemStore,
     MfaStore mfaStore,
+    PlatformBootstrap platformBootstrap,
     LocalRateLimiter limiter,
     TimeProvider timeProvider) : Endpoint<LoginRequest, IResult>
 {
@@ -61,6 +62,7 @@ public sealed class LoginEndpoint(
 
     private async ValueTask<IResult> SignInAsync(UserInfo user, CancellationToken cancellationToken)
     {
+        await platformBootstrap.EnsureForUserIfOwnerAsync(user, cancellationToken);
         var issued = await systemStore.IssueSessionAsync(user, cancellationToken);
         return issued switch
         {

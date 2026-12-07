@@ -23,27 +23,38 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ListAsync(granted.Project.Id, request, cancellationToken),
+            AuthorizedProjectAccess granted => await ListAsync(granted.Project, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string projectId, PageQuery query, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListAsync(ProjectInfo project, PageQuery query, CancellationToken cancellationToken)
     {
         var parsed = CursorPagination.Parse(query);
         return parsed switch
         {
             PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            PageRequest page => await ReadPageAsync(projectId, page, cancellationToken),
+            PageRequest page => await ReadPageAsync(project, page, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ReadPageAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReadPageAsync(ProjectInfo project, PageRequest page, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListDatabasesAsync(projectId, page, cancellationToken);
+        var includeSystem = !PlatformIdentity.IsPlatformProject(project.Id) || await IsSignedInOwnerAsync(project, cancellationToken);
+        var res = await systemStore.ListDatabasesAsync(project.Id, page, cancellationToken);
         return res switch
         {
-            ItemPage<DatabaseInfo> items => Results.Json(new DatabaseListResponse(items.Items, items.NextCursor), ServerJson.Options),
+            ItemPage<DatabaseInfo> items => Results.Json(
+                new DatabaseListResponse(
+                    includeSystem ? items.Items : [.. items.Items.Where(static d => !d.IsPlatform)],
+                    items.NextCursor),
+                ServerJson.Options),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
+    }
+
+    private async ValueTask<bool> IsSignedInOwnerAsync(ProjectInfo project, CancellationToken cancellationToken)
+    {
+        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        return caller is AuthenticatedUser user && string.Equals(user.UserId, project.OwnerId, StringComparison.Ordinal);
     }
 }

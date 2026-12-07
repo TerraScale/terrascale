@@ -10,6 +10,7 @@ public sealed partial class ServerDashboardLiveSource(
     ChangeStreamHub hub,
     PlatformEventBus bus,
     MetricsAggregator metrics,
+    PlatformBootstrap platformBootstrap,
     ILogger<ServerDashboardLiveSource> logger) : IDashboardLiveSource
 {
     private static readonly FrozenSet<string> DashboardSystemCollections = new[]
@@ -32,7 +33,12 @@ public sealed partial class ServerDashboardLiveSource(
     public IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent)
     {
         ArgumentNullException.ThrowIfNull(onEvent);
-        var audience = new LiveAudience(projectId is { Length: > 0 } ? projectId : null, userId is { Length: > 0 } ? userId : null);
+        var scopedProject = projectId is { Length: > 0 } ? projectId : null;
+        var scopedUser = userId is { Length: > 0 } ? userId : null;
+        var audience = new LiveAudience(
+            scopedProject,
+            scopedUser,
+            scopedProject is { } pid && PlatformIdentity.IsPlatformProject(pid) && platformBootstrap.IsPlatformOwner(scopedUser));
         var subscription = new LiveSubscription();
         subscription.Add(bus.Subscribe(platformEvent =>
         {
@@ -79,7 +85,7 @@ public sealed partial class ServerDashboardLiveSource(
     {
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(audience);
-        return audience.ProjectId is { } project && PlatformIdentity.IsPlatformProject(project)
+        return audience.IsPlatformOwner && audience.ProjectId is { } project && PlatformIdentity.IsPlatformProject(project)
             ? new DashboardLiveEvent(DocumentKind(payload.EventType), project, PlatformIdentity.SystemDatabaseName, payload.Collection)
             : null;
     }
@@ -148,7 +154,7 @@ public sealed partial class ServerDashboardLiveSource(
     [LoggerMessage(EventId = 7302, Level = LogLevel.Warning, Message = "Dashboard live feed pump stopped")]
     private static partial void LogPumpFailed(ILogger logger, Exception exception);
 
-    public sealed record LiveAudience(string? ProjectId, string? UserId)
+    public sealed record LiveAudience(string? ProjectId, string? UserId, bool IsPlatformOwner = false)
     {
         public bool Accepts(DashboardLiveEvent live)
         {

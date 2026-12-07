@@ -17,6 +17,7 @@ public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         Summary("Drop field");
         Description("Removes a field from a schema collection. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)

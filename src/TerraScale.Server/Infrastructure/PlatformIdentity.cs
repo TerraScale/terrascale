@@ -19,6 +19,7 @@ public static class PlatformIdentity
         "sessions",
         "projects",
         "api_keys",
+        "api_key_ledger",
         "databases",
         "buckets",
         "objects",

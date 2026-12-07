@@ -10,7 +10,7 @@ const projectId = "00000000000000000000000001";
 const databaseId = "00000000000000000000000002";
 const project = `/projects/${projectId}`;
 const system = `${project}/databases/system`;
-const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "mail_outbox", "audit_logs", "plans"];
+const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -23,6 +23,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
   const { http } = ctx;
   const password = "platform-owner-password-1234";
   let token = "";
+  let ownerUserId = "";
+  let initialSystemCollections: string[] = [];
   let verifyToken = "";
 
   const projectIds = async (label: string): Promise<string[]> =>
@@ -31,6 +33,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
   await step("unverified owner cannot claim the platform project", async () => {
     const reg = expectJson(await http.post("/auth/register", { email: PLATFORM_OWNER_EMAIL, password, name: "Platform Owner" }), 201, "register platform owner");
     token = str(reg["token"], "platform owner token");
+    ownerUserId = str(obj(reg["user"], "platform owner user")["id"], "platform owner id");
     ok(!(await projectIds("GET /projects unverified")).includes(projectId), "unverified owner must not see the platform project");
   });
 
@@ -44,6 +47,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const db = obj(dbs.find((d) => d["id"] === databaseId), "system database entry");
     equal([db["name"], db["isPlatform"]], ["system", true], "system database name and flag");
     const names = items(expectJson(await http.get(`${system}/collections`, { token }), 200, "GET system collections"), "collections").map((c) => str(c["name"], "collection.name"));
+    initialSystemCollections = names;
     for (const name of coreCollections) {
       ok(names.includes(name), `terrascale/system must expose ${name}`);
     }
@@ -106,15 +110,23 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
 
     const invite = expectJson(await http.post(`${project}/members/invite`, { email: outsiderEmail, role: "admin" }, { token }), 201, "invite non-owner admin");
     expectJson(await http.post("/projects/invites/accept", { token: str(invite["token"], "invite token") }, { token: outsiderToken }), 200, "accept platform invite");
+    const memberDbs = items(expectJson(await http.get(`${project}/databases`, { token: outsiderToken }), 200, "member list databases"), "member databases");
+    ok(!memberDbs.some((d) => d["name"] === "system"), "non-owner member must not see system in database list");
     const memberDenied = expectJson(await http.get(`${system}/collections`, { token: outsiderToken }), 403, "non-owner member denied on system db");
     equal(memberDenied["code"], "platform_owner_only", "member error code");
+
+    const backupList = expectJson(await http.get(`${system}/backups`, { token }), 200, "list system backups");
+    equal(obj(backupList["schedule"], "system backup schedule")["enabled"], false, "system backup schedule disabled");
+
+    for (const colName of initialSystemCollections) {
+      expectStatus(await http.delete(`${system}/collections/${colName}`, { token }), 409, `drop core collection ${colName}`);
+    }
 
     expectStatus(await http.delete(project, { token }), 409, "DELETE platform project");
     expectStatus(await http.send("PATCH", project, { token, json: { name: "renamed" } }), 409, "PATCH platform project");
     expectStatus(await http.delete(system, { token }), 409, "DELETE system database");
     expectStatus(await http.send("POST", `${system}/evict`, { token }), 409, "evict system database");
     expectStatus(await http.post(`${system}/backups`, { label: "blocked" }, { token }), 409, "backup system database");
-    expectStatus(await http.delete(`${system}/collections/users`, { token }), 409, "drop system users collection");
     expectStatus(await http.post(`${system}/collections/users/fields`, { field: { name: "extra_col", type: "Text" } }, { token }), 409, "add field on core system collection");
     expectStatus(await http.delete(`${system}/collections/users/fields/email`, { token }), 409, "drop field on core system collection");
     expectStatus(await http.post(`${system}/collections/users/indexes`, { name: "bad_idx", fields: ["name"] }, { token }), 409, "create index on core system collection");
@@ -122,8 +134,12 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.delete(`${system}/collections/projects/documents/${projectId}`, { token }), 409, "delete platform project document");
     expectStatus(await http.send("PATCH", `${system}/collections/projects/documents/${projectId}`, { token, json: { owner_id: "hijacked" } }), 409, "patch platform project owner_id");
     expectStatus(await http.send("PATCH", `${system}/collections/projects/documents/${projectId}`, { token, json: { name: "renamed" } }), 409, "patch platform project name");
+    expectStatus(await http.send("PUT", `${system}/collections/projects/documents/${projectId}`, { token, json: { name: "terrascale" } }), 409, "upsert platform project missing owner_id");
     expectStatus(await http.delete(`${system}/collections/databases/documents/${databaseId}`, { token }), 409, "delete system database document");
+    expectStatus(await http.delete(`${system}/collections/users/documents/${ownerUserId}`, { token }), 409, "delete platform owner user document");
+    expectStatus(await http.send("DELETE", "/auth/me", { token, json: { password } }), 409, "DELETE /auth/me for platform owner");
     expectStatus(await http.post(`${system}/collections/projects/bulk/delete`, eq("name", "terrascale"), { token }), 409, "bulk delete system projects");
+    expectStatus(await http.post(`${system}/collections/projects/bulk/update`, { where: { op: "Eq", field: "name", value: "terrascale" }, set: { name: "renamed" } }, { token }), 409, "bulk update system projects");
     ok((await projectIds("GET /projects after guards")).includes(projectId), "platform project survives guarded mutations");
   });
 }

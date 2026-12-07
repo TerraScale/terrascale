@@ -16,6 +16,7 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Summary("Add relation");
         Description("Declares a named relation from this collection to another so queries can include related documents. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(AddRelationRequest request, CancellationToken cancellationToken)

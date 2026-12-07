@@ -15,6 +15,7 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         Summary("Bulk update documents");
         Description("Applies a partial set update to every document that matches a where filter. Requires the write scope for API keys.");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(BulkUpdateRequest request, CancellationToken cancellationToken)

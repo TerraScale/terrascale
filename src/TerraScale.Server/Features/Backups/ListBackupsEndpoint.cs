@@ -52,10 +52,13 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
     {
+        var schedule = PlatformIdentity.IsSystemDatabase(database.Project.Id, database.Database.Name)
+            ? new BackupSchedule(false, 0, 0, 0)
+            : BackupSchedule.From(backups.Config);
         var listed = await backups.ListBackupsAsync(database.Project.Id, database.Database.Name, cancellationToken);
         return listed switch
         {
-            BackupListResponse response => response with { Schedule = BackupSchedule.From(backups.Config) },
+            BackupListResponse response => response with { Schedule = schedule },
             BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
         };
     }

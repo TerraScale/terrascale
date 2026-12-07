@@ -16,6 +16,7 @@ public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine
         Summary("Drop relation");
         Description("Removes a named relation from a collection. Requires the admin scope for API keys.");
         Produces<CollectionDefinition>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)

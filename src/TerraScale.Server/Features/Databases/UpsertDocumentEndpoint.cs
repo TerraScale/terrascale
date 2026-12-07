@@ -17,6 +17,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Summary("Upsert document");
         Description("Creates or fully replaces a document by id. With If-Match / expectedUpdatedAt it only replaces an existing document whose updatedAt matches. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(JsonElement request, CancellationToken cancellationToken)
