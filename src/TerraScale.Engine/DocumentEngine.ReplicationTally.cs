@@ -127,6 +127,8 @@ public sealed partial class DocumentEngine
 
         public bool Waiters { get; set; }
 
+        public bool MoreDue { get; set; }
+
         public long LastProcessedSourceSeq { get; private set; }
 
         public int ProcessedCount { get; private set; }

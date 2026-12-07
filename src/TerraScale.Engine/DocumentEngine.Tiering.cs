@@ -490,7 +490,7 @@ public sealed partial class DocumentEngine
             var fetched = await hydrator(databaseKey, tempPath, cancellationToken).ConfigureAwait(false);
             return fetched switch
             {
-                DbHydrated hydrated => await InstallAndNotifyAsync(path, tempPath, hydrated, cancellationToken).ConfigureAwait(false),
+                DbHydrated hydrated => RequestDrainAfterHydrate(databaseKey, await InstallAndNotifyAsync(path, tempPath, hydrated, cancellationToken).ConfigureAwait(false)),
                 DbNotInColdStore missing => missing,
                 StorageFailure f => f,
             };

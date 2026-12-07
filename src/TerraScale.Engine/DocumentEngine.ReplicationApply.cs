@@ -24,7 +24,7 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, BatchStartRetryOps, cancellationToken).ConfigureAwait(false);
             var appliedBefore = tally.AppliedEntries.Count;
             for (var i = 0; i < entries.Count; i++)
             {
@@ -56,7 +56,12 @@ public sealed partial class DocumentEngine
             if (tally.Failure is null && tally.Waiters && tally.AppliedEntries.Count > appliedBefore)
             {
                 var wake = WakeKeys(tally.AppliedEntries.GetRange(appliedBefore, tally.AppliedEntries.Count - appliedBefore));
-                await RetryParkedOpsAsync(conn, tally, wake, includeDue: false, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                tally.MoreDue |= await RetryParkedOpsAsync(conn, tally, wake, HoldRetryOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (tally.MoreDue)
+            {
+                RequestParkedDrain(databaseKey);
             }
 
             var failure = tally.Failure;
@@ -413,6 +418,7 @@ public sealed partial class DocumentEngine
         }
 
         Clock.Observe(entry.Hlc);
+        BumpTombstoneEpoch(entry);
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
         var staged = await OpLogApplier.StageAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);

@@ -43,6 +43,11 @@ public sealed partial class DocumentEngine
             return loadFailure;
         }
 
+        if (await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false) is { } registryFailure)
+        {
+            return registryFailure;
+        }
+
         return await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 

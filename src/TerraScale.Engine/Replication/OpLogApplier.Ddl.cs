@@ -24,6 +24,66 @@ internal static partial class OpLogApplier
         };
     }
 
+    private const string CreatedSinceDropSql = """
+        SELECT EXISTS (SELECT 1 FROM _ts_oplog WHERE collection = @collection AND kind = @create
+                AND (hlc, origin_node) > (@dropHlc, @dropOrigin) AND (hlc, origin_node) < (@hlc, @origin))
+            OR EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE collection = @collection AND kind = @create
+                AND (hlc, origin_node) > (@dropHlc, @dropOrigin) AND (hlc, origin_node) < (@hlc, @origin))
+            OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE collection = @collection AND kind = @create
+                AND (hlc, origin_node) > (@dropHlc, @dropOrigin) AND (hlc, origin_node) < (@hlc, @origin));
+        """;
+
+    private static async ValueTask<ApplyRemoteOpOutcome?> StaleIncarnationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var drop = await FindLatestDropAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
+        return drop switch
+        {
+            CollectionDropRecord dropped when !IncomingWins(entry, new DocVersionRecord(dropped.Hlc, dropped.OriginNode)) =>
+                await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false),
+            CollectionDropRecord dropped => await SupersededByEarlierDropAsync(conn, tx, entry, dropped, now, cancellationToken).ConfigureAwait(false),
+            CollectionNeverDropped => null,
+            StorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome?> SupersededByEarlierDropAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        CollectionDropRecord dropped,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var created = await SqliteAdapter.ScalarAsync(
+            conn,
+            tx,
+            CreatedSinceDropSql,
+            [
+                ("@collection", entry.Collection),
+                ("@create", OpLogKinds.CollectionCreate),
+                ("@dropHlc", dropped.Hlc),
+                ("@dropOrigin", dropped.OriginNode),
+                ("@hlc", entry.Hlc),
+                ("@origin", entry.OriginNode),
+            ],
+            cancellationToken).ConfigureAwait(false);
+        return created switch
+        {
+            SqliteScalarValue { Value: long flag } when flag != 0 => null,
+            SqliteScalarValue => await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => new StorageFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+            SqliteConstraintViolation c => new StorageFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     private static async ValueTask<ApplyRemoteOpOutcome?> RecreatedAfterAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
@@ -115,7 +175,7 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -152,7 +212,7 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }

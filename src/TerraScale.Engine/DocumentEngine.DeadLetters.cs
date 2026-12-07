@@ -16,7 +16,7 @@ public sealed partial class DocumentEngine
     private const string UpsertDeadLetterSql = """
         INSERT INTO _ts_dead_letters (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at)
         SELECT @letterId, @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @reasonCode, @reason, @attempts, @firstAt, @now
-        WHERE (SELECT COUNT(*) FROM _ts_dead_letters) < @max OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE letter_id = @letterId)
+        WHERE (SELECT COUNT(*) FROM _ts_dead_letters WHERE reason_code = @invalid) < @max OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE letter_id = @letterId)
         ON CONFLICT(letter_id) DO UPDATE SET
             attempts = _ts_dead_letters.attempts + excluded.attempts,
             reason_code = excluded.reason_code,
@@ -53,13 +53,13 @@ public sealed partial class DocumentEngine
 
     private readonly union LetterRoomOutcome(int, StorageFailure);
 
-    public bool RecordReplicationStreamStopped(string databaseKey, string peerNode) =>
-        _stoppedStreams.TryAdd(StreamKey(databaseKey, peerNode), 0);
+    public bool RecordReplicationStreamStopped(string databaseKey, string peerNode, ReplicationStreamDirection direction) =>
+        _stoppedStreams.TryAdd(StreamKey(databaseKey, peerNode, direction), 0);
 
-    public bool RecordReplicationStreamProgress(string databaseKey, string peerNode) =>
-        !_stoppedStreams.IsEmpty && _stoppedStreams.TryRemove(StreamKey(databaseKey, peerNode), out _);
+    public bool RecordReplicationStreamProgress(string databaseKey, string peerNode, ReplicationStreamDirection direction) =>
+        !_stoppedStreams.IsEmpty && _stoppedStreams.TryRemove(StreamKey(databaseKey, peerNode, direction), out _);
 
-    private static string StreamKey(string databaseKey, string peerNode) => $"{databaseKey}\n{peerNode}";
+    private static string StreamKey(string databaseKey, string peerNode, ReplicationStreamDirection direction) => $"{databaseKey}\n{peerNode}\n{direction}";
 
     public async ValueTask<ReplicationBacklogOutcome> GetReplicationBacklogAsync(CancellationToken cancellationToken = default)
     {
@@ -69,12 +69,6 @@ public sealed partial class DocumentEngine
         string? retryFailure = null;
         foreach (var (databaseKey, backlog) in _databaseBacklogs)
         {
-            if (!DatabaseExists(databaseKey))
-            {
-                _databaseBacklogs.TryRemove(databaseKey, out _);
-                continue;
-            }
-
             retryFailure ??= backlog.RetryFailure is { } detail ? $"{databaseKey}: {detail}" : null;
             if (!string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
             {
@@ -314,7 +308,12 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<LetterRoomOutcome> DeadLetterRoomAsync(SqliteConnection conn, int reserved, CancellationToken cancellationToken)
     {
-        var count = await SqliteAdapter.ScalarAsync(conn, null, "SELECT COUNT(*) FROM _ts_dead_letters;", [], cancellationToken).ConfigureAwait(false);
+        var count = await SqliteAdapter.ScalarAsync(
+            conn,
+            null,
+            "SELECT COUNT(*) FROM _ts_dead_letters WHERE reason_code = @invalid;",
+            [("@invalid", DeadLetterReasons.Invalid)],
+            cancellationToken).ConfigureAwait(false);
         return count switch
         {
             SqliteScalarValue { Value: long stored } => (int)Math.Max(0, MaxDeadLetters - stored - reserved),
@@ -361,6 +360,7 @@ public sealed partial class DocumentEngine
                     ("@firstAt", letter.FirstAttemptAt ?? now),
                     ("@now", now),
                     ("@max", MaxDeadLetters),
+                    ("@invalid", DeadLetterReasons.Invalid),
                 ],
                 cancellationToken).ConfigureAwait(false);
             var failure = written is int stored && stored == 0

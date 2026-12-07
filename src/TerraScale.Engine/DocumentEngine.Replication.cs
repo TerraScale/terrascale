@@ -55,6 +55,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
+        var epoch = TombstoneEpoch(databaseKey);
         PeerCursorOutcome tombstoneRead = isSystem ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var tombstoneFailure = tombstoneRead switch
         {
@@ -89,7 +90,8 @@ public sealed partial class DocumentEngine
             return TombstonedResult(entries, tombstoneHlc);
         }
 
-        var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, cancellationToken).ConfigureAwait(false);
+        var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, epoch, cancellationToken).ConfigureAwait(false);
+        await SyncBacklogRegistryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (isSystem && outcome is not StorageFailure)
         {
             await RunPendingDatabaseDeletePassAsync(cancellationToken).ConfigureAwait(false);
@@ -105,9 +107,15 @@ public sealed partial class DocumentEngine
         PeerCursorAdvance cursorAdvance,
         IReadOnlyList<OpLogSkip> skipped,
         long tombstoneHlc,
+        long tombstoneEpoch,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (TombstoneEpoch(databaseKey) != tombstoneEpoch)
+        {
+            return StalledResult(entries, $"A delete of '{databaseKey}' was recorded while this batch waited for the database; the batch is retried from the same cursor.");
+        }
+
         var tally = new RemoteBatchTally(sourcePeerNode);
         tally.AnnounceTo(
             (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),

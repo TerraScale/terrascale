@@ -14,7 +14,14 @@ public sealed partial class ReplicationBacklogWorker(
 
     private string? _unreadable;
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private string? _drainFailure;
+
+    private string? _persistFailure;
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(TickLoopAsync(stoppingToken), DrainRequestLoopAsync(stoppingToken));
+
+    private async Task TickLoopAsync(CancellationToken stoppingToken)
     {
         try
         {
@@ -29,6 +36,33 @@ public sealed partial class ReplicationBacklogWorker(
         }
     }
 
+    private async Task DrainRequestLoopAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                var databaseKey = await engine.WaitForParkedDrainRequestAsync(stoppingToken);
+                await DrainAsync(databaseKey, stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async ValueTask DrainAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        try
+        {
+            ReportDrain(await engine.DrainParkedOpsAsync(databaseKey, cancellationToken), databaseKey);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            LogDrainCrashed(logger, databaseKey, exception);
+        }
+    }
+
     private async ValueTask RunOnceAsync(CancellationToken cancellationToken)
     {
         try
@@ -39,6 +73,8 @@ public sealed partial class ReplicationBacklogWorker(
                 LogPendingDeletesPass(logger, pass.Attempted, pass.Deleted, pass.Resolved, pass.StillPending, pass.DeadLettered);
             }
 
+            ReportDrain(await engine.DrainParkedBacklogAsync(cancellationToken), "all databases with parked ops");
+            ReportPersist(await engine.PersistReplicationBacklogAsync(cancellationToken));
             var backlog = await engine.GetReplicationBacklogAsync(cancellationToken);
             switch (backlog)
             {
@@ -56,6 +92,37 @@ public sealed partial class ReplicationBacklogWorker(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             LogTickCrashed(logger, exception);
+        }
+    }
+
+    private void ReportDrain(DrainParkedOutcome outcome, string scope)
+    {
+        switch (outcome)
+        {
+            case ParkedOpsDrained:
+                Volatile.Write(ref _drainFailure, null);
+                break;
+            case StorageFailure failure when !string.Equals(Volatile.Read(ref _drainFailure), failure.Detail, StringComparison.Ordinal):
+                Volatile.Write(ref _drainFailure, failure.Detail);
+                LogDrainFailed(logger, scope, failure.Detail);
+                break;
+            case StorageFailure:
+                break;
+        }
+    }
+
+    private void ReportPersist(StorageFailure? failure)
+    {
+        if (failure is not { } stopped)
+        {
+            _persistFailure = null;
+            return;
+        }
+
+        if (!string.Equals(_persistFailure, stopped.Detail, StringComparison.Ordinal))
+        {
+            _persistFailure = stopped.Detail;
+            LogPersistFailed(logger, stopped.Detail);
         }
     }
 
@@ -99,4 +166,13 @@ public sealed partial class ReplicationBacklogWorker(
 
     [LoggerMessage(EventId = 7144, Level = LogLevel.Error, Message = "Replication backlog worker tick failed")]
     private static partial void LogTickCrashed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7149, Level = LogLevel.Warning, Message = "Parked ops of {Scope} could not be retried: {Reason}")]
+    private static partial void LogDrainFailed(ILogger logger, string scope, string reason);
+
+    [LoggerMessage(EventId = 7150, Level = LogLevel.Error, Message = "Retrying parked ops of {DatabaseKey} failed")]
+    private static partial void LogDrainCrashed(ILogger logger, string databaseKey, Exception exception);
+
+    [LoggerMessage(EventId = 7151, Level = LogLevel.Warning, Message = "Replication backlog registry could not be saved: {Reason}")]
+    private static partial void LogPersistFailed(ILogger logger, string reason);
 }

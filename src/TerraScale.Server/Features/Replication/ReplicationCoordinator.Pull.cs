@@ -123,7 +123,7 @@ public sealed partial class ReplicationCoordinator
 
     private PullStep StopApplying(PeerDescriptor peer, string databaseKey, string reason, PullStep step)
     {
-        if (_engine.RecordReplicationStreamStopped(databaseKey, peer.Node))
+        if (_engine.RecordReplicationStreamStopped(databaseKey, peer.Node, ReplicationStreamDirection.Pull))
         {
             LogPullStopped(_logger, databaseKey, peer.Node, reason);
         }
@@ -133,7 +133,7 @@ public sealed partial class ReplicationCoordinator
 
     private PullStep ResumeApplying(PeerDescriptor peer, string databaseKey, PullStep step)
     {
-        if (_engine.RecordReplicationStreamProgress(databaseKey, peer.Node))
+        if (_engine.RecordReplicationStreamProgress(databaseKey, peer.Node, ReplicationStreamDirection.Pull))
         {
             LogPullResumed(_logger, databaseKey, peer.Node);
         }

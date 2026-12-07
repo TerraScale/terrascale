@@ -120,7 +120,7 @@ public sealed partial class PushReplicationOpsEndpoint(
 
     private T Stopped<T>(ReplicationPushRequest request, string reason, T response)
     {
-        if (engine.RecordReplicationStreamStopped(request.DatabaseKey, request.SourceNode))
+        if (engine.RecordReplicationStreamStopped(request.DatabaseKey, request.SourceNode, ReplicationStreamDirection.Push))
         {
             LogPushStopped(logger, request.DatabaseKey, request.SourceNode, reason);
         }
@@ -130,7 +130,7 @@ public sealed partial class PushReplicationOpsEndpoint(
 
     private ApplyRemoteBatchResult Progressed(ReplicationPushRequest request, ApplyRemoteBatchResult result)
     {
-        if (engine.RecordReplicationStreamProgress(request.DatabaseKey, request.SourceNode))
+        if (engine.RecordReplicationStreamProgress(request.DatabaseKey, request.SourceNode, ReplicationStreamDirection.Push))
         {
             LogPushResumed(logger, request.DatabaseKey, request.SourceNode);
         }

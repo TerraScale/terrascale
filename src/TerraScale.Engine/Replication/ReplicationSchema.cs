@@ -96,6 +96,12 @@ internal static class ReplicationSchema
             seeded INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_ts_pending_db_deletes_due ON _ts_pending_db_deletes (next_attempt_at);
+        CREATE TABLE IF NOT EXISTS _ts_replication_backlogs (
+            database_key TEXT PRIMARY KEY,
+            parked INTEGER NOT NULL,
+            dead_letters INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS _ts_origin_watermarks (
             origin_node TEXT PRIMARY KEY,
             max_seq INTEGER NOT NULL,

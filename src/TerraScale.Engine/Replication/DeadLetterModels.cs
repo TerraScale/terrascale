@@ -20,6 +20,16 @@ public sealed record ReplicationBacklog(
 
 public readonly union ReplicationBacklogOutcome(ReplicationBacklog, StorageFailure);
 
+public sealed record ParkedOpsDrained(int Applied, int Holds, bool Complete);
+
+public readonly union DrainParkedOutcome(ParkedOpsDrained, StorageFailure);
+
+public enum ReplicationStreamDirection
+{
+    Pull,
+    Push,
+}
+
 internal sealed record PendingDatabaseDeleteInfo(
     string DatabaseKey,
     string OpId,
@@ -27,7 +37,9 @@ internal sealed record PendingDatabaseDeleteInfo(
     string OriginNode,
     int Attempts,
     string FirstAttemptAt,
-    bool Seeded);
+    bool Seeded,
+    bool Due,
+    string Reason);
 
 public sealed record PendingDatabaseDeletesRetried(
     int Attempted,

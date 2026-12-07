@@ -9,11 +9,13 @@ public sealed partial class DocumentEngine
 {
     private const int MaxParkedOps = 10_000;
 
-    private const int WokenRetryBatch = 256;
+    private const int RetryChunk = 64;
 
-    private const int DueRetryBatch = 64;
+    private const int BatchStartRetryOps = 64;
 
-    private const int ParkedRetryPasses = 8;
+    private const int HoldRetryOps = 512;
+
+    private static readonly TimeSpan HoldRetryBudget = TimeSpan.FromMilliseconds(200);
 
     private const int WaitKeyLookupChunk = 400;
 
@@ -165,6 +167,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         RemoteBatchTally tally,
         long tombstoneHlc,
+        int maxOps,
         CancellationToken cancellationToken)
     {
         var read = await SqliteAdapter.QueryAsync(
@@ -195,57 +198,101 @@ public sealed partial class DocumentEngine
         var wake = backlog.InvalidLetters
             ? WakeKeys(await RedriveInvalidLettersAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false))
             : [];
-        if (backlog.Parked)
+        if (backlog.Parked || wake.Count > 0)
         {
-            await RetryParkedOpsAsync(conn, tally, wake, includeDue: true, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            tally.MoreDue |= await RetryParkedOpsAsync(conn, tally, wake, maxOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
         }
 
         return backlog;
     }
 
-    private async ValueTask RetryParkedOpsAsync(
+    private async ValueTask<bool> RetryParkedOpsAsync(
         SqliteConnection conn,
         RemoteBatchTally tally,
         List<string> wake,
-        bool includeDue,
+        int maxOps,
         long tombstoneHlc,
         CancellationToken cancellationToken)
     {
-        for (var pass = 0; pass < ParkedRetryPasses && (wake.Count > 0 || (includeDue && pass == 0)); pass++)
+        var started = timeProvider.GetTimestamp();
+        var done = 0;
+        while (true)
         {
-            var loaded = await LoadRetryCandidatesAsync(conn, wake, includeDue && pass == 0, cancellationToken).ConfigureAwait(false);
-            if (loaded is StorageFailure loadFailure)
+            if (wake.Count > 0 && tally.Waiters && await WakeWaitersAsync(conn, wake, cancellationToken).ConfigureAwait(false) is { } wakeFailure)
             {
-                tally.NoteRetryFailure(loadFailure);
-                return;
+                tally.NoteRetryFailure(wakeFailure);
+                return false;
             }
 
-            var (candidates, saturated) = loaded switch
+            if (done >= maxOps || timeProvider.GetElapsedTime(started) >= HoldRetryBudget)
             {
-                RetryCandidates found => found,
-                StorageFailure => new RetryCandidates([], false),
-            };
+                return true;
+            }
+
+            var loaded = await SqliteAdapter.QueryAsync(
+                conn,
+                null,
+                $"SELECT {ParkedColumns} FROM _ts_deferred_ops WHERE next_attempt_at <= @now ORDER BY hlc ASC, origin_node ASC LIMIT @limit;",
+                [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@limit", Math.Min(RetryChunk, maxOps - done))],
+                ReadParkedOp,
+                cancellationToken).ConfigureAwait(false);
+            if (loaded is not IReadOnlyList<ParkedOp> candidates)
+            {
+                tally.NoteRetryFailure(loaded switch
+                {
+                    SqliteBusy b => new StorageFailure(b.Detail),
+                    SqliteStorageFailure f => new StorageFailure(f.Detail),
+                    IReadOnlyList<ParkedOp> => new StorageFailure("Parked ops could not be read."),
+                });
+                return false;
+            }
+
             if (candidates.Count == 0)
             {
-                return;
+                return false;
             }
 
             var round = new RetryPass();
-            for (var i = 0; i < candidates.Count; i++)
+            var tried = 0;
+            while (tried < candidates.Count && (tried == 0 || timeProvider.GetElapsedTime(started) < HoldRetryBudget))
             {
                 tally.AnnounceIfDue();
-                await RetryCandidateAsync(conn, tally, round, candidates[i], tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                await RetryCandidateAsync(conn, tally, round, candidates[tried], tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                tried++;
             }
 
             await CommitRetryPassAsync(conn, tally, round, cancellationToken).ConfigureAwait(false);
             if (round.Failure is { } failure)
             {
                 tally.NoteRetryFailure(failure);
+                return false;
             }
 
-            var progressed = round.Settled.Count + round.Invalid.Count;
-            wake = saturated && progressed > 0 ? [.. wake.Union(WakeKeys(round.Applied), StringComparer.Ordinal)] : WakeKeys(round.Applied);
+            done += tried < candidates.Count ? maxOps : tried;
+            wake = WakeKeys(round.Applied);
         }
+    }
+
+    private async ValueTask<StorageFailure?> WakeWaitersAsync(SqliteConnection conn, List<string> wake, CancellationToken cancellationToken)
+    {
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        for (var start = 0; start < wake.Count; start += WaitKeyLookupChunk)
+        {
+            var (names, parameters) = InList(wake, start, "@k");
+            parameters.Add(("@now", now));
+            var woken = await SqliteAdapter.ExecuteAsync(
+                conn,
+                null,
+                $"UPDATE _ts_deferred_ops SET wait_key = '', next_attempt_at = @now WHERE wait_key IN ({names});",
+                parameters,
+                cancellationToken).ConfigureAwait(false);
+            if (MapReplicationWriteFailure(woken) is { } failure)
+            {
+                return failure;
+            }
+        }
+
+        return null;
     }
 
     private async ValueTask RetryCandidateAsync(
@@ -423,70 +470,6 @@ public sealed partial class DocumentEngine
         }
 
         return (string.Join(", ", names), parameters);
-    }
-
-    private sealed record RetryCandidates(List<ParkedOp> Ops, bool Saturated);
-
-    private readonly union RetryCandidatesOutcome(RetryCandidates, StorageFailure);
-
-    private async ValueTask<RetryCandidatesOutcome> LoadRetryCandidatesAsync(SqliteConnection conn, List<string> wake, bool includeDue, CancellationToken cancellationToken)
-    {
-        var candidates = new List<ParkedOp>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var start = 0; start < wake.Count && candidates.Count < WokenRetryBatch; start += WaitKeyLookupChunk)
-        {
-            var (names, keys) = InList(wake, start, "@k");
-            var parked = await SqliteAdapter.QueryAsync(
-                conn,
-                null,
-                $"SELECT {ParkedColumns} FROM _ts_deferred_ops WHERE wait_key IN ({names}) LIMIT @limit;",
-                [.. keys, ("@limit", WokenRetryBatch - candidates.Count)],
-                ReadParkedOp,
-                cancellationToken).ConfigureAwait(false);
-            if (Collect(candidates, seen, parked) is { } parkedFailure)
-            {
-                return parkedFailure;
-            }
-        }
-
-        var saturated = candidates.Count >= WokenRetryBatch;
-        if (includeDue)
-        {
-            var due = await SqliteAdapter.QueryAsync(
-                conn,
-                null,
-                $"SELECT {ParkedColumns} FROM _ts_deferred_ops WHERE next_attempt_at <= @now ORDER BY next_attempt_at ASC LIMIT @limit;",
-                [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@limit", DueRetryBatch)],
-                ReadParkedOp,
-                cancellationToken).ConfigureAwait(false);
-            if (Collect(candidates, seen, due) is { } dueFailure)
-            {
-                return dueFailure;
-            }
-        }
-
-        candidates.Sort(static (a, b) => a.Entry.Hlc != b.Entry.Hlc ? a.Entry.Hlc.CompareTo(b.Entry.Hlc) : string.CompareOrdinal(a.Entry.OriginNode, b.Entry.OriginNode));
-        return new RetryCandidates(candidates, saturated);
-    }
-
-    private static StorageFailure? Collect(List<ParkedOp> candidates, HashSet<string> seen, SqliteQueryOutcome<ParkedOp> loaded) => loaded switch
-    {
-        IReadOnlyList<ParkedOp> rows => AddUnseen(candidates, seen, rows),
-        SqliteBusy b => new StorageFailure(b.Detail),
-        SqliteStorageFailure f => new StorageFailure(f.Detail),
-    };
-
-    private static StorageFailure? AddUnseen(List<ParkedOp> candidates, HashSet<string> seen, IReadOnlyList<ParkedOp> rows)
-    {
-        for (var i = 0; i < rows.Count; i++)
-        {
-            if (seen.Add(rows[i].Entry.OpId))
-            {
-                candidates.Add(rows[i]);
-            }
-        }
-
-        return null;
     }
 
     private static bool IsDocumentKind(string? kind) =>

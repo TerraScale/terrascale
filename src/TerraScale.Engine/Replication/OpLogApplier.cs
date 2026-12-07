@@ -248,7 +248,7 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -304,7 +304,7 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -349,7 +349,7 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -390,7 +390,7 @@ internal static partial class OpLogApplier
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
 
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -447,6 +447,10 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
         }
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        {
+            return staleIncarnation;
+        }
 
         var parsed = EngineJson.ParseDocumentSnapshot(entry.Payload);
         return parsed switch
@@ -480,6 +484,10 @@ internal static partial class OpLogApplier
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
             return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        }
+        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        {
+            return staleIncarnation;
         }
 
         var parsed = EngineJson.ParseDocumentDelete(entry.Payload);
@@ -603,15 +611,8 @@ internal static partial class OpLogApplier
         string now,
         CancellationToken cancellationToken)
     {
-        var drop = await FindLatestDropAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
-        return drop switch
-        {
-            CollectionDropRecord dropped when !IncomingWins(entry, new DocVersionRecord(dropped.Hlc, dropped.OriginNode)) =>
-                await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false),
-            CollectionDropRecord => new RemoteOpDeferred(entry.OpId, $"Collection '{entry.Collection}' was dropped and has not been re-created yet."),
-            CollectionNeverDropped => new RemoteOpDeferred(entry.OpId, $"Collection '{entry.Collection}' does not exist yet."),
-            StorageFailure f => f,
-        };
+        var stale = await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        return stale ?? new RemoteOpDeferred(entry.OpId, $"Collection '{entry.Collection}' does not exist yet.");
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> CompleteAsync(

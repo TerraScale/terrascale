@@ -45,6 +45,7 @@ public sealed partial class DocumentEngine
                     StorageFailure => 0L,
                 };
                 RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
+                ForgetReplicationBacklog(databaseKey);
                 removed = true;
             }
             finally
@@ -99,6 +100,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<PeerCursorOutcome> RecordDatabaseTombstoneAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        BumpTombstoneEpoch(databaseKey);
         await using var lease = await _gates.AcquireAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenAndBootstrapLockedAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch

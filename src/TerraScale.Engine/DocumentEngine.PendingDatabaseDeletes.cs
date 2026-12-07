@@ -9,7 +9,21 @@ public sealed partial class DocumentEngine
 {
     private const int PendingDeleteBatch = 64;
 
-    private const string PendingDeleteColumns = "database_key, op_id, hlc, origin_node, attempts, first_attempt_at, seeded";
+    private const string PendingDeleteColumns = "database_key, op_id, hlc, origin_node, attempts, first_attempt_at, seeded, next_attempt_at <= @now, reason";
+
+    private const string UpsertNewerOpsLetterSql = """
+        INSERT INTO _ts_dead_letters (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at)
+        VALUES (@letterId, @opId, '', 0, @origin, @hlc, @kind, @collection, NULL, @payload, @createdAt, @reasonCode, @reason, @attempts, @firstAt, @now)
+        ON CONFLICT(letter_id) DO UPDATE SET
+            op_id = excluded.op_id,
+            origin_node = excluded.origin_node,
+            hlc = excluded.hlc,
+            payload = excluded.payload,
+            created_at = excluded.created_at,
+            reason = excluded.reason,
+            attempts = _ts_dead_letters.attempts + excluded.attempts,
+            last_attempt_at = excluded.last_attempt_at;
+        """;
 
     private const string RemoteDeleteProbeSql = """
         SELECT COALESCE((SELECT MAX(hlc) FROM _ts_oplog), 0),
@@ -58,12 +72,6 @@ public sealed partial class DocumentEngine
 
     private readonly union PendingSettleOutcome(PendingSettled, StorageFailure);
 
-    private readonly record struct LetterStored;
-
-    private readonly record struct DeadLetterTableFull(string Reason);
-
-    private readonly union LetterStoreOutcome(LetterStored, DeadLetterTableFull, StorageFailure);
-
     public ValueTask<RetryPendingDatabaseDeletesOutcome> RetryPendingDatabaseDeletesAsync(CancellationToken cancellationToken = default) =>
         RunPendingDatabaseDeletePassAsync(cancellationToken);
 
@@ -77,8 +85,14 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private void ForgetPendingRemoteDelete(PendingDatabaseDeleteInfo pending) =>
-        _pendingRemoteDeletes.TryRemove(KeyValuePair.Create(pending.DatabaseKey, pending.Hlc));
+    private void ForgetPendingRemoteDelete(PendingDatabaseDeleteInfo pending)
+    {
+        while (_pendingRemoteDeletes.TryGetValue(pending.DatabaseKey, out var known)
+            && known <= pending.Hlc
+            && !_pendingRemoteDeletes.TryRemove(KeyValuePair.Create(pending.DatabaseKey, known)))
+        {
+        }
+    }
 
     private async ValueTask<PendingDeleteGateOutcome> SettlePendingDeleteBeforeNewerOpsAsync(string databaseKey, CancellationToken cancellationToken)
     {
@@ -101,6 +115,12 @@ public sealed partial class DocumentEngine
         if (rows.Count == 0)
         {
             return new PendingDeleteClear();
+        }
+
+        if (!rows[0].Due)
+        {
+            return new PendingDeleteBlocks(
+                $"The remote delete of '{databaseKey}' at HLC {rows[0].Hlc} must be applied before newer ops and waits for its next attempt: {rows[0].Reason}");
         }
 
         var settled = await SettlePendingDeleteAsync(rows[0], new PendingDatabaseDeletesRetried(0, 0, 0, 0, 0), cancellationToken).ConfigureAwait(false);
@@ -174,24 +194,20 @@ public sealed partial class DocumentEngine
         var verdict = await DeleteDatabaseUpToAsync(pending, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
         var attempted = totals with { Attempted = totals.Attempted + 1 };
-        var stored = verdict is RemoteDeleteNewer newer
-            ? await DeadLetterPendingDeleteAsync(pending, newer, now, cancellationToken).ConfigureAwait(false)
-            : new LetterStored();
-        if (stored is StorageFailure letterFailure)
+        if (verdict is RemoteDeleteNewer newer)
         {
-            return letterFailure;
+            ForgetPendingRemoteDelete(pending);
+            if (await DeadLetterPendingDeleteAsync(pending, newer, now, cancellationToken).ConfigureAwait(false) is { } letterFailure)
+            {
+                return letterFailure;
+            }
         }
 
         var stillPending = verdict switch
         {
             RemoteDeleteBusy busy => $"Database has {busy.ActiveReaders} active reader(s).",
             StorageFailure failure => failure.Detail,
-            RemoteDeleteNewer => stored switch
-            {
-                DeadLetterTableFull full => full.Reason,
-                LetterStored => null,
-                StorageFailure => null,
-            },
+            RemoteDeleteNewer => null,
             RemoteDeleteApplied => null,
             RemoteDeleteShellRemoved => null,
             RemoteDeleteSettled => null,
@@ -309,6 +325,7 @@ public sealed partial class DocumentEngine
             if (verdict is RemoteDeleteApplied or RemoteDeleteShellRemoved)
             {
                 RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
+                ForgetReplicationBacklog(databaseKey);
                 removed = true;
             }
 
@@ -403,70 +420,44 @@ public sealed partial class DocumentEngine
                 cancellationToken).ConfigureAwait(false)),
             cancellationToken);
 
-    private async ValueTask<LetterStoreOutcome> DeadLetterPendingDeleteAsync(PendingDatabaseDeleteInfo pending, RemoteDeleteNewer newer, DateTimeOffset now, CancellationToken cancellationToken)
+    private async ValueTask<StorageFailure?> DeadLetterPendingDeleteAsync(PendingDatabaseDeleteInfo pending, RemoteDeleteNewer newer, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var entry = new OpLogEntry(
-            0,
-            pending.OpId,
-            pending.OriginNode,
-            pending.Hlc,
-            OpLogKinds.DatabaseDelete,
-            OpLogKinds.DatabaseDeleteCollection,
-            null,
-            EngineJson.SerializeDatabaseDelete(new DatabaseDeletePayload(pending.DatabaseKey)),
-            pending.FirstAttemptAt);
-        var letter = new PendingDeadLetter(
-            entry,
-            string.Empty,
-            DeadLetterReasons.DatabaseNewerOps,
-            $"Database '{pending.DatabaseKey}' holds live ops at or below HLC {pending.Hlc} and ops up to HLC {newer.MaxHlc}; the delete covers only part of them, so it was not applied.",
-            pending.Attempts + 1,
-            pending.FirstAttemptAt)
+        var at = QueryCompiler.FormatTimestamp(now);
+        var parameters = new List<(string Name, object? Value)>
         {
-            LetterId = string.IsNullOrEmpty(pending.OpId) ? $"{OpLogKinds.DatabaseDelete}:{pending.DatabaseKey}" : pending.OpId,
+            ("@letterId", $"{DeadLetterReasons.DatabaseNewerOps}:{pending.DatabaseKey}"),
+            ("@opId", pending.OpId),
+            ("@origin", pending.OriginNode),
+            ("@hlc", pending.Hlc),
+            ("@kind", OpLogKinds.DatabaseDelete),
+            ("@collection", OpLogKinds.DatabaseDeleteCollection),
+            ("@payload", EngineJson.SerializeDatabaseDelete(new DatabaseDeletePayload(pending.DatabaseKey))),
+            ("@createdAt", pending.FirstAttemptAt),
+            ("@reasonCode", DeadLetterReasons.DatabaseNewerOps),
+            ("@reason", $"Database '{pending.DatabaseKey}' holds live ops at or below HLC {pending.Hlc} and ops up to HLC {newer.MaxHlc}; the delete covers only part of them, so it was not applied."),
+            ("@attempts", pending.Attempts + 1),
+            ("@firstAt", pending.FirstAttemptAt),
+            ("@now", at),
         };
-        await using var lease = await _gates.AcquireAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
-        var opened = await OpenAndBootstrapLockedAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
-        if (opened is not SqliteConnection conn)
+        return await WithSystemConnectionAsync(conn => StoreNewerOpsLetterAsync(conn, pending, parameters, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<StorageFailure?> StoreNewerOpsLetterAsync(
+        SqliteConnection conn,
+        PendingDatabaseDeleteInfo pending,
+        List<(string Name, object? Value)> parameters,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var written = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, UpsertNewerOpsLetterSql, parameters, cancellationToken).ConfigureAwait(false))
+            ?? MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, DeletePendingRowSql, [("@key", pending.DatabaseKey), ("@hlc", pending.Hlc)], cancellationToken).ConfigureAwait(false));
+        if (written is { } failure)
         {
-            return opened switch
-            {
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-                SqliteConnection => new StorageFailure("The system database could not be opened."),
-            };
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return failure;
         }
 
-        await using (conn)
-        {
-            var room = await DeadLetterRoomAsync(conn, 0, cancellationToken).ConfigureAwait(false);
-            if (room is not int free || free <= 0)
-            {
-                return room switch
-                {
-                    StorageFailure roomFailure => roomFailure,
-                    int => new DeadLetterTableFull(
-                        $"The verdict is to keep newer ops, but the dead-letter table is full ({MaxDeadLetters} letters), so the delete stays pending."),
-                };
-            }
-
-            await using var tx = conn.BeginTransaction();
-            var written = await WriteDeadLettersAsync(conn, tx, [letter], QueryCompiler.FormatTimestamp(now), cancellationToken).ConfigureAwait(false)
-                ?? MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, DeletePendingRowSql, [("@key", pending.DatabaseKey), ("@hlc", pending.Hlc)], cancellationToken).ConfigureAwait(false));
-            if (written is { } failure)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failure;
-            }
-
-            if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
-            {
-                return commitFailure;
-            }
-
-            ForgetPendingRemoteDelete(pending);
-            return new LetterStored();
-        }
+        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
 
     private async ValueTask<StorageFailure?> WithSystemConnectionAsync(Func<SqliteConnection, ValueTask<StorageFailure?>> work, CancellationToken cancellationToken)
@@ -505,7 +496,7 @@ public sealed partial class DocumentEngine
         await using (conn)
         {
             var (sql, parameters) = databaseKey is { } key
-                ? ($"SELECT {PendingDeleteColumns} FROM _ts_pending_db_deletes WHERE database_key = @key;", (IReadOnlyList<(string Name, object? Value)>)[("@key", key)])
+                ? ($"SELECT {PendingDeleteColumns} FROM _ts_pending_db_deletes WHERE database_key = @key;", (IReadOnlyList<(string Name, object? Value)>)[("@key", key), ("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))])
                 : (
                     $"SELECT {PendingDeleteColumns} FROM _ts_pending_db_deletes WHERE next_attempt_at <= @now ORDER BY next_attempt_at ASC LIMIT @limit;",
                     [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@limit", limit)]);
@@ -521,7 +512,9 @@ public sealed partial class DocumentEngine
                     reader.GetString(3),
                     reader.GetInt32(4),
                     reader.GetString(5),
-                    reader.GetInt64(6) != 0),
+                    reader.GetInt64(6) != 0,
+                    reader.GetInt64(7) != 0,
+                    reader.GetString(8)),
                 cancellationToken).ConfigureAwait(false);
         }
     }
