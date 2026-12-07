@@ -119,7 +119,7 @@ public sealed partial class StripeWebhookEndpoint(
 
     private async ValueTask<IResult> AppliedAsync(WebhookApplied applied)
     {
-        if (applied.Notice is { } notice)
+        foreach (var notice in applied.Notices)
         {
             ReportNotice(notice);
         }
@@ -158,26 +158,22 @@ public sealed partial class StripeWebhookEndpoint(
 
     private void ReportNotice(SubscriptionNotice notice)
     {
-        var (userId, current, other, duplicate) = notice switch
+        switch (notice)
         {
-            DuplicateSubscriptionRecorded recorded => (recorded.UserId, recorded.CurrentSubscriptionId, recorded.ReplacedSubscriptionId, true),
-            PaidSubscriptionAdopted adopted => (adopted.UserId, adopted.CurrentSubscriptionId, adopted.EndedSubscriptionId ?? "none", false),
-        };
-        if (duplicate)
-        {
-            LogDuplicateSubscription(logger, userId, current, other);
-        }
-        else
-        {
-            LogPaidSubscriptionAdopted(logger, userId, other, current);
+            case DuplicatePaidSubscriptions duplicate:
+                LogDuplicateSubscription(logger, duplicate.UserId, duplicate.KeptSubscriptionId, duplicate.DuplicateSubscriptionId);
+                break;
+            case UnrecognizedSubscriptionPlan unrecognized:
+                LogUnrecognizedPlan(logger, unrecognized.SubscriptionId, unrecognized.Reference);
+                break;
         }
     }
 
-    [LoggerMessage(EventId = 7617, Level = LogLevel.Error, Message = "Account {UserId} holds two live Stripe subscriptions: {CurrentSubscriptionId} is current, {ReplacedSubscriptionId} is recorded as replaced. Cancel and refund {ReplacedSubscriptionId} in Stripe, then clear it from replaced_stripe_subscription_ids")]
-    private static partial void LogDuplicateSubscription(ILogger logger, string userId, string currentSubscriptionId, string replacedSubscriptionId);
+    [LoggerMessage(EventId = 7617, Level = LogLevel.Error, Message = "Account {UserId} pays for two Stripe subscriptions that both grant a paid plan: {KeptSubscriptionId} sets the plan and {DuplicateSubscriptionId} is a duplicate. TerraScale never cancels either; deciding on a refund is an owner action in Stripe")]
+    private static partial void LogDuplicateSubscription(ILogger logger, string userId, string keptSubscriptionId, string duplicateSubscriptionId);
 
-    [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Account {UserId}: Stripe subscription {EndedSubscriptionId} ended while {CurrentSubscriptionId} still grants a paid plan; {CurrentSubscriptionId} is now current. Check it before cancelling or refunding it")]
-    private static partial void LogPaidSubscriptionAdopted(ILogger logger, string userId, string endedSubscriptionId, string currentSubscriptionId);
+    [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Stripe subscription {SubscriptionId} grants a paid status but its price or plan {Reference} matches no TerraScale plan, so it grants nothing. Map the Stripe price to a plan")]
+    private static partial void LogUnrecognizedPlan(ILogger logger, string subscriptionId, string reference);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Billing lifecycle email was not queued: {Reason}")]
     private static partial void LogEmailSkipped(ILogger logger, string reason);

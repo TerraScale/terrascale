@@ -41,14 +41,19 @@ const subscriptionEvent = (type: string, userId: string, customer: string, subsc
 const subscriptionCreated = (userId: string, customer: string, subscription: string): string =>
   subscriptionEvent("customer.subscription.created", userId, customer, subscription, "active");
 
-const paymentFailed = (userId: string, customer: string, subscription: string): string =>
-  stripeEvent("invoice.payment_failed", {
+const invoiceEvent = (type: string, userId: string, customer: string, subscription: string, createdOffset = 0): string =>
+  stripeEvent(type, {
     id: `in_${randomUUID().replaceAll("-", "").slice(0, 14)}`,
     object: "invoice",
     customer,
-    status: "open",
+    status: type === "invoice.paid" ? "paid" : "open",
     parent: { type: "subscription_details", subscription_details: { subscription, metadata: { userId, planSlug: "pro" } } },
-  });
+  }, createdOffset);
+
+const paymentFailed = (userId: string, customer: string, subscription: string): string =>
+  invoiceEvent("invoice.payment_failed", userId, customer, subscription);
+
+const subscriptionId = (): string => `sub_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
 
 const billingLink = (mail: CapturedMail, baseUrl: string): void => {
   ok(mail.text.includes(`${baseUrl}/app/billing`) && mail.html.includes(`${baseUrl}/app/billing`), `${mail.subject}: links to /app/billing`);
@@ -204,11 +209,34 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const shell = await http.get("/app/account", { headers: { cookie: `ts_session=${owner.token}` } });
     expectStatus(shell, 200, "GET /app/account");
     ok(shell.text.includes('id="ts-plan-badge"') && shell.text.includes('id="ts-past-due"'), "shell renders plan badge and past_due alert");
-    const duplicate = `sub_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
-    await postStripe(http, subscriptionEvent("customer.subscription.created", owner.id, customer, duplicate, "active", 1), "duplicate subscription.created webhook");
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", owner.id, customer, subscription, "active", 2), "replaced subscription.updated webhook");
-    await postStripe(http, subscriptionEvent("customer.subscription.deleted", owner.id, customer, subscription, "canceled", 3), "replaced subscription.deleted webhook");
-    const kept = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary after replaced subscription ended");
-    equal([kept["planSlug"], kept["subscriptionStatus"]], ["pro", "active"], "events for a replaced subscription never reactivate or downgrade the account");
+    const plan = async (token: string, label: string): Promise<readonly [unknown, unknown]> => {
+      const summary = expectJson(await http.get("/billing/subscription", { token }), 200, label);
+      return [summary["planSlug"], summary["status"]];
+    };
+    const event = (type: string, sub: string, status: string, offset: number): Promise<void> =>
+      postStripe(http, subscriptionEvent(type, owner.id, customer, sub, status, offset), `${type} ${status} +${offset}`);
+    const second = subscriptionId();
+    await event("customer.subscription.created", second, "active", 1);
+    equal(await plan(owner.token, "duplicate while first is past_due"), ["pro", "active"], "a second paid subscription grants the plan while the first is past_due");
+    await event("customer.subscription.deleted", second, "canceled", 2);
+    equal(await plan(owner.token, "second cancelled"), ["pro", "past_due"], "cancelling the second leaves the past_due first one");
+    await postStripe(http, invoiceEvent("invoice.paid", owner.id, customer, subscription, 3), "first invoice.paid");
+    await event("customer.subscription.updated", subscription, "active", 4);
+    equal(await plan(owner.token, "first recovered"), ["pro", "active"], "B-1 sequence 1: the recovered subscription grants the plan");
+    const third = subscriptionId();
+    await event("customer.subscription.created", third, "active", 5);
+    await event("customer.subscription.updated", third, "past_due", 6);
+    await event("customer.subscription.deleted", subscription, "canceled", 7);
+    equal(await plan(owner.token, "first cancelled, third past_due"), ["pro", "past_due"], "only a past_due subscription is left");
+    await event("customer.subscription.updated", third, "active", 8);
+    equal(await plan(owner.token, "third recovered"), ["pro", "active"], "B-1 sequence 2: the paying account ends on its paid plan");
+    const leaver = await registerFresh(http, "leaver");
+    const leaverCustomer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+    const leaving = subscriptionId();
+    await postStripe(http, subscriptionEvent("customer.subscription.created", leaver.id, leaverCustomer, leaving, "active"), "leaver subscription.created");
+    equal(await plan(leaver.token, "leaver paid"), ["pro", "active"], "leaver starts on pro");
+    await postStripe(http, subscriptionEvent("customer.subscription.deleted", leaver.id, leaverCustomer, leaving, "canceled", 2), "leaver subscription.deleted first");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", leaver.id, leaverCustomer, leaving, "active", 1), "leaver stale subscription.updated after");
+    equal(await plan(leaver.token, "leaver cancelled"), ["free", "active"], "an out-of-order older event never reopens a cancelled subscription");
   });
 }

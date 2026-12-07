@@ -103,14 +103,14 @@ public sealed class CreateCheckoutEndpoint(
         CancellationToken cancellationToken)
     {
         await using var lease = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
-        var subscription = await billingStore.GetOrCreateSubscriptionAsync(user.UserId, cancellationToken);
-        return subscription switch
+        var billing = await billingStore.GetAccountBillingAsync(user.UserId, provision: true, cancellationToken);
+        return billing switch
         {
-            SubscriptionInfo info when BillingStore.HoldsBillableSubscription(info) => RequestAuth.ErrorResult(
+            AccountBilling { BlocksCheckout: true } => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "subscription_exists",
                 "This account already has a Stripe subscription. Use the billing portal to change plans."),
-            SubscriptionInfo info => await EnsureCustomerAsync(user, request, plan, priceId, info, cancellationToken),
+            AccountBilling account => await EnsureCustomerAsync(user, request, plan, priceId, account.Subscription, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

@@ -22,7 +22,6 @@ public sealed partial class MetricsFlushWorker(
     private readonly bool _billingQueue = store.EnableBillingQueue(billing is not null);
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
     private string? _legacyCursor = string.Empty;
-    private bool _legacySweepFailed;
     private long _flushes;
     private long _billedRequests;
     private long _billingFailures;
@@ -184,25 +183,20 @@ public sealed partial class MetricsFlushWorker(
         }
 
         var folded = await billing.FoldLegacyUsagePageAsync(cursor, cancellationToken);
-        var (next, failure) = folded switch
+        switch (folded)
         {
-            LegacyUsageFolded page => (page.NextCursor, page.Failure),
-            BillingStorageError error => (cursor, error.Message),
-        };
-        if (failure is { } reason)
-        {
-            _legacySweepFailed = true;
-            LogLegacyFoldFailed(logger, reason);
-        }
+            case LegacyUsageFolded page:
+                if (page.Failure is { } skipped)
+                {
+                    LogLegacyRowSkipped(logger, skipped);
+                }
 
-        if (next is not null)
-        {
-            _legacyCursor = next;
-            return;
+                _legacyCursor = page.NextCursor;
+                break;
+            case BillingStorageError error:
+                LogLegacyFoldFailed(logger, error.Message);
+                break;
         }
-
-        _legacyCursor = _legacySweepFailed ? string.Empty : null;
-        _legacySweepFailed = false;
     }
 
     private async ValueTask<AnalyticsFlushOutcome> DeferAsync(PendingBillingDelta delta, string failure, CancellationToken cancellationToken)
@@ -273,8 +267,11 @@ public sealed partial class MetricsFlushWorker(
     [LoggerMessage(EventId = 7608, Level = LogLevel.Information, Message = "Metrics flush worker stopping")]
     private static partial void LogStopping(ILogger logger);
 
-    [LoggerMessage(EventId = 7619, Level = LogLevel.Warning, Message = "Legacy usage fold did not finish and will be retried: {Reason}")]
+    [LoggerMessage(EventId = 7619, Level = LogLevel.Warning, Message = "Legacy usage fold page failed and will be retried: {Reason}")]
     private static partial void LogLegacyFoldFailed(ILogger logger, string reason);
+
+    [LoggerMessage(EventId = 7625, Level = LogLevel.Warning, Message = "Legacy usage fold left a row in place until the next start; the quota and usage still count it: {Reason}")]
+    private static partial void LogLegacyRowSkipped(ILogger logger, string reason);
 
     [LoggerMessage(EventId = 7615, Level = LogLevel.Information, Message = "Billing request metering dropped {Requests} requests for deleted project {ProjectId} in {Period}")]
     private static partial void LogBillingProjectGone(ILogger logger, string projectId, string period, long requests);

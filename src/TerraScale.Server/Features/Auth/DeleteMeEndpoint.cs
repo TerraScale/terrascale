@@ -27,23 +27,31 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, 
 
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
-        var subscription = await billingStore.GetSubscriptionAsync(user.UserId, cancellationToken);
-        return subscription switch
+        var billing = await billingStore.GetAccountBillingAsync(user.UserId, provision: false, cancellationToken);
+        return billing switch
         {
-            SubscriptionInfo { StripeSubscriptionId: { Length: > 0 } subscriptionId } info when BillingStore.HoldsBillableSubscription(info) =>
-                await CancelThenDeleteAsync(user, subscriptionId, cancellationToken),
-            SubscriptionInfo => await DeleteAsync(user, cancellationToken),
+            AccountBilling account => await CancelThenDeleteAsync(user, account.LiveSubscriptionIds, Guid.NewGuid().ToString("N"), 0, cancellationToken),
             BillingNotFound => await DeleteAsync(user, cancellationToken),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> CancelThenDeleteAsync(AuthenticatedUser user, string subscriptionId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CancelThenDeleteAsync(
+        AuthenticatedUser user,
+        IReadOnlyList<string> subscriptionIds,
+        string attemptId,
+        int next,
+        CancellationToken cancellationToken)
     {
-        var cancelled = await stripe.CancelSubscriptionAsync(subscriptionId, cancellationToken);
+        if (next >= subscriptionIds.Count)
+        {
+            return await DeleteAsync(user, cancellationToken);
+        }
+
+        var cancelled = await stripe.CancelSubscriptionAsync(subscriptionIds[next], attemptId, cancellationToken);
         return cancelled switch
         {
-            SubscriptionCancelled => await DeleteAsync(user, cancellationToken),
+            SubscriptionCancelled => await CancelThenDeleteAsync(user, subscriptionIds, attemptId, next + 1, cancellationToken),
             StripeNotConfigured => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "subscription_active",

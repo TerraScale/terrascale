@@ -34,7 +34,7 @@ public sealed partial class AnalyticsStore
                     var periodParameter = claim.Parameters.Add(new SqliteParameter("@period", string.Empty));
                     foreach (var row in rows)
                     {
-                        if (row.BatchRequests > 0 && row.BatchId.Length > 0)
+                        if (row.BatchRequests > 0 && row.BatchId.Length > 0 && row.Requests >= row.BatchRequests)
                         {
                             claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.BatchRequests, row.Attempts, row.BatchId));
                             continue;

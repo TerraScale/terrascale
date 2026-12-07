@@ -98,12 +98,18 @@ public sealed partial class BillingStore
     private string CurrentPeriod() =>
         timeProvider.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
-    private ValueTask<CountOutcome> SumProjectRequestsAsync(string projectId, string period, CancellationToken cancellationToken) =>
-        SumFieldAsync(
-            UsageRequestsCol,
-            new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("period", period)]),
-            "requests_count",
-            cancellationToken);
+    private async ValueTask<CountOutcome> SumProjectRequestsAsync(string projectId, string period, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("period", period)]);
+        var nodes = await SumFieldAsync(UsageRequestsCol, filter, "requests_count", cancellationToken);
+        var unfolded = await SumFieldAsync(LegacyUsageCol, filter, "requests_count", cancellationToken);
+        return (nodes, unfolded) switch
+        {
+            (long counted, long legacy) => counted + legacy,
+            (BillingStorageError s, _) => s,
+            (_, BillingStorageError s) => s,
+        };
+    }
 
     public async ValueTask<RequestsIncrementOutcome> ApplyRequestBatchAsync(
         string projectId,

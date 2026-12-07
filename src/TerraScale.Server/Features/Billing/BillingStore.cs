@@ -14,13 +14,13 @@ public readonly record struct BillingNotFound(string Message);
 
 public readonly record struct BillingStorageError(string Message);
 
-public readonly record struct DuplicateSubscriptionRecorded(string UserId, string CurrentSubscriptionId, string ReplacedSubscriptionId);
+public readonly record struct DuplicatePaidSubscriptions(string UserId, string KeptSubscriptionId, string DuplicateSubscriptionId);
 
-public readonly record struct PaidSubscriptionAdopted(string UserId, string? EndedSubscriptionId, string CurrentSubscriptionId);
+public readonly record struct UnrecognizedSubscriptionPlan(string SubscriptionId, string Reference);
 
-public readonly union SubscriptionNotice(DuplicateSubscriptionRecorded, PaidSubscriptionAdopted);
+public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan);
 
-public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition, SubscriptionNotice? Notice);
+public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition, IReadOnlyList<SubscriptionNotice> Notices);
 
 public readonly record struct WebhookAlreadyProcessed(string EventId, string EventType);
 
@@ -40,7 +40,6 @@ public sealed partial class BillingStore(
     DocumentEngine engine,
     FileCatalogStore fileCatalog,
     StorageMeter storageMeter,
-    StripeAdapter stripe,
     ServerConfig config,
     TimeProvider timeProvider)
 {
@@ -91,41 +90,30 @@ public sealed partial class BillingStore(
     public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken) =>
         FindPlanAsync("slug", slug, cancellationToken);
 
-    public async ValueTask<SubscriptionOutcome> GetOrCreateSubscriptionAsync(string userId, CancellationToken cancellationToken)
-    {
-        var ensured = await EnsureSubscriptionDocAsync(userId, cancellationToken);
-        return ensured switch
+    public async ValueTask<SubscriptionOutcome> GetOrCreateSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
+        ToSubscriptionOutcome(await GetAccountBillingAsync(userId, provision: true, cancellationToken));
+
+    public async ValueTask<SubscriptionOutcome> GetSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
+        ToSubscriptionOutcome(await GetAccountBillingAsync(userId, provision: false, cancellationToken));
+
+    private static SubscriptionOutcome ToSubscriptionOutcome(AccountBillingOutcome billing) =>
+        billing switch
         {
-            StoredDocument doc => ToSubscriptionInfo(doc),
+            AccountBilling account => account.Subscription,
             BillingNotFound nf => nf,
             BillingStorageError s => s,
         };
-    }
-
-    public async ValueTask<SubscriptionOutcome> GetSubscriptionAsync(string userId, CancellationToken cancellationToken)
-    {
-        var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
-        return found switch
-        {
-            StoredDocument doc => ToSubscriptionInfo(doc),
-            BillingNotFound nf => nf,
-            BillingStorageError s => s,
-        };
-    }
-
-    public static bool HoldsBillableSubscription(SubscriptionInfo info) =>
-        HoldsLiveSubscription(info.Status, info.StripeSubscriptionId);
 
     public async ValueTask<SubscriptionOutcome> SetStripeCustomerIdAsync(
         string userId,
         string stripeCustomerId,
         CancellationToken cancellationToken)
     {
-        var current = await GetOrCreateSubscriptionAsync(userId, cancellationToken);
-        return current switch
+        var account = await EnsureSubscriptionDocAsync(userId, cancellationToken);
+        return account switch
         {
-            SubscriptionInfo info when info.StripeCustomerId == stripeCustomerId => info,
-            SubscriptionInfo info => await WriteCustomerIdAsync(info, stripeCustomerId, cancellationToken),
+            StoredDocument doc when OptionalString(doc.Data, "stripe_customer_id") == stripeCustomerId => await GetSubscriptionAsync(userId, cancellationToken),
+            StoredDocument doc => await WriteCustomerIdAsync(userId, doc.Id, stripeCustomerId, cancellationToken),
             BillingNotFound nf => nf,
             BillingStorageError s => s,
         };
@@ -218,15 +206,16 @@ public sealed partial class BillingStore(
     }
 
     private async ValueTask<SubscriptionOutcome> WriteCustomerIdAsync(
-        SubscriptionInfo info,
+        string userId,
+        string accountId,
         string stripeCustomerId,
         CancellationToken cancellationToken)
     {
         var payload = BuildObject(writer => writer.WriteString("stripe_customer_id", stripeCustomerId));
-        var updated = await engine.UpdateDocumentAsync(Db, SubscriptionsCol, info.Id, payload, partial: true, cancellationToken: cancellationToken);
+        var updated = await engine.UpdateDocumentAsync(Db, SubscriptionsCol, accountId, payload, partial: true, cancellationToken: cancellationToken);
         return updated switch
         {
-            StoredDocument => info with { StripeCustomerId = stripeCustomerId },
+            StoredDocument => await GetSubscriptionAsync(userId, cancellationToken),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound dnf => Failed(dnf),
             EngineValidationFailure v => Failed(v),
@@ -234,22 +223,6 @@ public sealed partial class BillingStore(
             ForeignKeyFailure fk => Failed(fk),
             StorageFailure s => Failed(s),
         };
-    }
-
-    private static SubscriptionInfo ToSubscriptionInfo(StoredDocument doc)
-    {
-        var plan = IncludedPlan(doc);
-        return new SubscriptionInfo(
-            doc.Id,
-            RequiredString(doc.Data, "user_id"),
-            plan.Slug,
-            plan.Name,
-            RequiredString(doc.Data, "status"),
-            OptionalString(doc.Data, "stripe_customer_id"),
-            OptionalString(doc.Data, "stripe_subscription_id"),
-            OptionalDate(doc.Data, "current_period_end"),
-            RequiredBool(doc.Data, "cancel_at_period_end"),
-            plan.Limits);
     }
 
     private static PlanInfo IncludedPlan(StoredDocument subscription)

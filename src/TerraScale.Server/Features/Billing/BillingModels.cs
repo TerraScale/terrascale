@@ -104,4 +104,5 @@ public sealed record VerifiedStripeEvent(
     DateTimeOffset? CurrentPeriodEnd,
     bool? CancelAtPeriodEnd,
     string? PaymentStatus = null,
-    DateTimeOffset? Created = null);
+    DateTimeOffset? Created = null,
+    DateTimeOffset? SubscriptionCreated = null);

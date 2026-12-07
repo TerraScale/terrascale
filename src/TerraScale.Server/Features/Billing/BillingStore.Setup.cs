@@ -58,12 +58,32 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition(LastEventCreatedField, FieldType.Whole),
                 new FieldDefinition(LastEventIdField, FieldType.Text),
                 new FieldDefinition(LastEventTypeField, FieldType.Text),
-                new FieldDefinition(ReplacedSubscriptionsField, FieldType.Json),
             ]), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventCreatedField, FieldType.Whole), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventIdField, FieldType.Text), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventTypeField, FieldType.Text), cancellationToken);
-        await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(ReplacedSubscriptionsField, FieldType.Json), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            StripeSubscriptionsCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("stripe_subscription_id", FieldType.Text, Required: true),
+                new FieldDefinition("user_id", FieldType.Ref, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("stripe_customer_id", FieldType.Text),
+                new FieldDefinition("plan_id", FieldType.Ref, RefCollection: PlansCol, OnDelete: OnDeleteAction.Restrict),
+                new FieldDefinition("status", FieldType.Text, Required: true),
+                new FieldDefinition("current_period_end", FieldType.DateTime),
+                new FieldDefinition("cancel_at_period_end", FieldType.Bool, Required: true),
+                new FieldDefinition(SubscriptionCreatedField, FieldType.Whole, Required: true),
+                new FieldDefinition(LastEventCreatedField, FieldType.Whole, Required: true),
+                new FieldDefinition(LastEventIdField, FieldType.Text),
+                new FieldDefinition(LastEventTypeField, FieldType.Text),
+                new FieldDefinition(DuplicateLoggedField, FieldType.Text),
+            ],
+            [
+                new IndexDefinition("stripe_subscriptions_user", ["user_id"]),
+                new IndexDefinition("stripe_subscriptions_customer", ["stripe_customer_id"]),
+            ]), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             BillingEventsCol,

@@ -128,12 +128,11 @@ public sealed partial class BillingStore
 
     private async ValueTask<PlanLookupOutcome> ResolveEffectivePlanAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
-        return found switch
+        var billing = await ReadAccountBillingAsync(userId, cancellationToken);
+        return billing switch
         {
-            StoredDocument doc when GrantsPaidPlan(RequiredString(doc.Data, "status")) => IncludedPlan(doc),
-            StoredDocument => await GetPlanBySlugAsync(FreePlanSlug, cancellationToken),
-            BillingNotFound => await GetPlanBySlugAsync(FreePlanSlug, cancellationToken),
+            AccountBilling account => account.Effective,
+            BillingNotFound nf => nf,
             BillingStorageError s => s,
         };
     }

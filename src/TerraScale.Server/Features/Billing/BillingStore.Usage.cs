@@ -41,42 +41,11 @@ public sealed partial class BillingStore
 
     private async ValueTask<AccountPlanOutcome> ReadAccountPlanAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
-        return found switch
+        var billing = await ReadAccountBillingAsync(userId, cancellationToken);
+        return billing switch
         {
-            StoredDocument doc when GrantsPaidPlan(RequiredString(doc.Data, "status")) =>
-                new AccountPlan(ToSubscriptionInfo(doc), IncludedPlan(doc)),
-            StoredDocument doc => await WithFreePlanAsync(ToSubscriptionInfo(doc), cancellationToken),
-            BillingNotFound => await WithFreePlanAsync(null, userId, cancellationToken),
-            BillingStorageError s => s,
-        };
-    }
-
-    private ValueTask<AccountPlanOutcome> WithFreePlanAsync(SubscriptionInfo subscription, CancellationToken cancellationToken) =>
-        WithFreePlanAsync(subscription, subscription.UserId, cancellationToken);
-
-    private async ValueTask<AccountPlanOutcome> WithFreePlanAsync(
-        SubscriptionInfo? subscription,
-        string userId,
-        CancellationToken cancellationToken)
-    {
-        var free = await GetPlanBySlugAsync(FreePlanSlug, cancellationToken);
-        return free switch
-        {
-            PlanInfo plan => new AccountPlan(
-                subscription ?? new SubscriptionInfo(
-                    string.Empty,
-                    userId,
-                    plan.Slug,
-                    plan.Name,
-                    ActiveStatus,
-                    StripeCustomerId: null,
-                    StripeSubscriptionId: null,
-                    CurrentPeriodEnd: null,
-                    CancelAtPeriodEnd: false,
-                    plan.Limits),
-                plan),
-            BillingNotFound => new BillingStorageError("Default free plan is missing."),
+            AccountBilling account => new AccountPlan(account.Subscription, account.Effective),
+            BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
     }
@@ -149,6 +118,17 @@ public sealed partial class BillingStore
             return requests is BillingStorageError requestFailure ? requestFailure : new BillingStorageError("Request count failed.");
         }
 
+        var unfolded = await SumByProjectAsync(
+            LegacyUsageCol,
+            projectIds,
+            filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
+            new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
+            cancellationToken);
+        if (unfolded is not Dictionary<string, long> legacyCounts)
+        {
+            return unfolded is BillingStorageError legacyFailure ? legacyFailure : new BillingStorageError("Legacy request count failed.");
+        }
+
         var items = new List<ProjectUsageResponse>(projectIds.Length);
         foreach (var projectId in projectIds)
         {
@@ -162,7 +142,7 @@ public sealed partial class BillingStore
                 ToInt(project.Files.ObjectCount),
                 project.TotalBytes,
                 ToInt(keyCounts.GetValueOrDefault(projectId)),
-                requestCounts.GetValueOrDefault(projectId),
+                requestCounts.GetValueOrDefault(projectId) + legacyCounts.GetValueOrDefault(projectId),
                 account.Effective.Limits,
                 account.Subscription.Status,
                 account.Effective.Slug,
