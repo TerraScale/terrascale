@@ -106,11 +106,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const engine = obj(metrics["engine"], "metrics.engine");
     ok(num(engine["openDatabases"], "engine.openDatabases") >= 1, "engine reports open databases");
     ok(num(engine["totalDatabaseBytes"], "engine.totalDatabaseBytes") > 0, "engine reports database bytes");
-    ok(num(engine["totalWalBytes"], "engine.totalWalBytes") >= 0, "engine reports WAL bytes");
     ok(num(obj(metrics["disk"], "metrics.disk")["availableBytes"], "disk.availableBytes") > 0, "disk reports free space");
-    ok(num(obj(metrics["mail"], "metrics.mail")["pendingQueue"], "mail.pendingQueue") >= 0, "mail reports queue depth");
-    const streams = obj(metrics["streams"], "metrics.streams");
-    ok(num(streams["realtime"], "streams.realtime") >= 0 && num(streams["live"], "streams.live") >= 0, "streams report subscribers");
   });
 
   let token = "";

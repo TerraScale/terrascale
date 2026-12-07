@@ -1,4 +1,4 @@
-import { arr, equal, num, obj, ok, str } from "../assert.ts";
+import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
@@ -8,9 +8,10 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
   let token = "";
   let base = "";
 
-  const snapshot = async (): Promise<readonly string[]> => {
+  const snapshot = async (): Promise<readonly JsonObject[]> => {
     const body = expectJson(await http.post(`${base}/collections/ledger/query`, { limit: 100 }, { token }), 200, "query ledger");
-    return arr(body["items"], "ledger.items").map((item, i) => str(obj(item, `ledger[${i}]`)["id"], `ledger[${i}].id`)).sort();
+    const items = arr(body["items"], "ledger.items").map((item, i) => obj(item, `ledger[${i}]`));
+    return items.map((item, i) => ({ id: str(item["id"], `ledger[${i}].id`), item })).sort((x, y) => (x.id < y.id ? -1 : 1)).map(({ item }) => item);
   };
 
   await step("tiering: evict to cold Zstd and transparently hydrate back to hot", async () => {
@@ -22,19 +23,21 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     expectJson(await http.post(`${base}/collections`, { name: "ledger", mode: "Schemaless" }, { token }), 201, "POST ledger");
     for (let i = 0; i < 15; i += 1) {
       expectJson(
-        await http.post(`${base}/collections/ledger/documents`, { id: `led_${String(i).padStart(2, "0")}`, memo: "repeating tiering payload ".repeat(10) }, { token }),
+        await http.post(`${base}/collections/ledger/documents`, { id: `led_${String(i).padStart(2, "0")}`, memo: `repeating tiering payload ${i} `.repeat(10), n: i }, { token }),
         201,
         `insert led_${i}`,
       );
     }
+    const hot = await snapshot();
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage hot")["tier"], "hot", "initial hot");
     const evicted = expectJson(await http.post(`${base}/evict`, {}, { token }), 200, "POST /evict");
     equal(evicted["tier"], "cold", "evict tier");
     ok(num(evicted["compressedBytes"], "compressedBytes") < num(evicted["rawBytes"], "rawBytes"), "Zstd must compress below rawBytes");
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage cold")["tier"], "cold", "cold storage");
     const doc = expectJson(await http.get(`${base}/collections/ledger/documents/led_05`, { token }), 200, "hydrate read");
-    equal(doc["id"], "led_05", "hydrated id");
+    equal(doc, hot[5], "hydrated led_05 body");
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after hydrate")["tier"], "hot", "rehydrated hot");
+    equal(await snapshot(), hot, "every hydrated document body");
   });
 
   await step("backups: create, mutate and restore exact pre-mutation state", async () => {
@@ -53,7 +56,7 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     expectJson(await http.post(`${base}/collections/ledger/documents`, { id: "led_extra", memo: "after backup" }, { token }), 201, "insert led_extra");
     const restored = expectJson(await http.post(`${base}/backups/${backupId}/restore`, {}, { token }), 200, "POST restore");
     ok(num(restored["restoreEpoch"], "restoreEpoch") >= 1, "restoreEpoch >= 1");
-    equal(await snapshot(), before, "restored snapshot");
+    equal(await snapshot(), before, "restored document bodies");
     expectStatus(await http.get(`${base}/collections/ledger/documents/led_extra`, { token }), 404, "led_extra gone after restore");
   });
 }

@@ -11,9 +11,7 @@ verify:
 	./scripts/verify.sh
 
 e2e:
-	dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release
-	@if [ ! -d e2e/node_modules ]; then cd e2e && npm install; fi
-	cd e2e && npm run e2e
+	./scripts/verify.sh --e2e
 
 sdk-build:
 	@for project in $$(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print 2>/dev/null | sort); do dotnet build "$$project" -c Release || exit 1; done

@@ -210,14 +210,26 @@ if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
   trap 'rm -rf "$pack_dir"' EXIT
   dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$pack_dir" --no-build
-  nupkg_path="$(compgen -G "$pack_dir/TerraScale.Sdk.*.nupkg" | grep -v '\.snupkg$' | head -n 1 || true)"
-  if [[ -z "$nupkg_path" ]] || ! compgen -G "$pack_dir/TerraScale.Sdk.*.snupkg" > /dev/null; then
+  nupkg_path=""
+  snupkg_path=""
+  for candidate in "$pack_dir"/TerraScale.Sdk.*.nupkg; do
+    if [[ -f "$candidate" ]]; then
+      nupkg_path="$candidate"
+    fi
+  done
+  for candidate in "$pack_dir"/TerraScale.Sdk.*.snupkg; do
+    if [[ -f "$candidate" ]]; then
+      snupkg_path="$candidate"
+    fi
+  done
+  if [[ -z "$nupkg_path" || -z "$snupkg_path" ]]; then
     ls -la "$pack_dir" >&2
     echo "verify: dotnet pack did not produce TerraScale.Sdk .nupkg and .snupkg" >&2
     exit 1
   fi
-  if ! unzip -l "$nupkg_path" | grep -q 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll'; then
-    unzip -l "$nupkg_path" >&2
+  nupkg_listing="$(unzip -l "$nupkg_path")"
+  if ! grep -qF 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll' <<< "$nupkg_listing"; then
+    printf '%s\n' "$nupkg_listing" >&2
     echo "verify: TerraScale.Sdk .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
     exit 1
   fi

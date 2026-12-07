@@ -1,7 +1,5 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { equal, ok, str, type JsonObject } from "../assert.ts";
+import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import { linkToken, waitForMail, type CapturedMail } from "../mail.ts";
@@ -118,8 +116,10 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal(expectJson(encoded, 400, "encoded traversal")["code"], "invalid_key", "encoded traversal code");
     const dotted = await http.raw("PUT", `${bucket}/objects/docs/../../../escape.txt`, token, "escape");
     ok(dotted.status >= 400 && dotted.status < 500, `raw traversal must fail, got ${dotted.status}`);
-    const escaped = fs.readdirSync(ctx.dataDir, { recursive: true, encoding: "utf8" }).filter((entry) => path.basename(entry).includes("escape"));
-    equal(escaped, [], "no escaped files");
+    const buckets = arr(expectJson(await http.get(`/projects/${a.id}/buckets`, { token }), 200, "GET buckets")["items"], "buckets.items");
+    const listings = await Promise.all(buckets.map((item, i) => http.get(`/projects/${a.id}/buckets/${str(obj(item, `bucket[${i}]`)["name"], `bucket[${i}].name`)}/objects`, { token })));
+    const keys = listings.flatMap((res, i) => arr(expectJson(res, 200, `GET bucket[${i}] objects`)["items"], `bucket[${i}].items`).map((item, j) => str(obj(item, `object[${j}]`)["key"], `object[${j}].key`)));
+    equal(keys.filter((key) => key.includes("escape")), [], "no bucket lists an escaped key");
   });
 
   await step("billing: Free plan hard cap (402) and Stripe webhook activation guard", async () => {

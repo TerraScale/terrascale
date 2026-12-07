@@ -57,6 +57,25 @@ export class LogBuffer {
   }
 }
 
+const buildInputs = new Set([".cs", ".razor", ".csproj"]);
+const skippedDirs = new Set(["bin", "obj", "node_modules"]);
+
+type Stamp = { readonly file: string; readonly mtimeMs: number };
+
+const newest = (dir: string, accept: (name: string) => boolean, recurse: boolean): Stamp | undefined => {
+  let best: Stamp | undefined;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const candidate = entry.isDirectory()
+      ? (recurse && !skippedDirs.has(entry.name) ? newest(full, accept, recurse) : undefined)
+      : entry.isFile() && accept(entry.name) ? { file: full, mtimeMs: fs.statSync(full).mtimeMs } : undefined;
+    if (candidate !== undefined && (best === undefined || candidate.mtimeMs > best.mtimeMs)) {
+      best = candidate;
+    }
+  }
+  return best;
+};
+
 const findBuiltBinary = (): string | undefined => {
   if (!fs.existsSync(releaseDir)) {
     return undefined;
@@ -65,9 +84,31 @@ const findBuiltBinary = (): string | undefined => {
     .readdirSync(releaseDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => path.join(releaseDir, entry.name, binaryName))
-    .filter((candidate) => fs.existsSync(candidate))
-    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    .filter((candidate) => fs.existsSync(candidate));
+  if (candidates.length > 1) {
+    throw new Error(`found ${candidates.length} server builds (${candidates.join(", ")}); remove the stale ones or set TS_SERVER_BIN`);
+  }
   return candidates[0];
+};
+
+const serverProjectDirs = (): string[] => {
+  const projectDir = path.dirname(serverProject);
+  const references = [...fs.readFileSync(serverProject, "utf8").matchAll(/<ProjectReference Include="([^"]+)"/g)]
+    .map((match) => path.dirname(path.resolve(projectDir, (match[1] ?? "").replaceAll("\\", "/"))));
+  return [projectDir, ...references];
+};
+
+const requireFresh = (binary: string): string => {
+  const output = newest(path.dirname(binary), () => true, false);
+  const source = serverProjectDirs()
+    .map((dir) => newest(dir, (name) => buildInputs.has(path.extname(name)), true))
+    .reduce<Stamp | undefined>((best, next) => (next !== undefined && (best === undefined || next.mtimeMs > best.mtimeMs) ? next : best), undefined);
+  if (output !== undefined && source !== undefined && source.mtimeMs > output.mtimeMs) {
+    throw new Error(
+      `server build ${path.relative(repoRoot, path.dirname(binary))} (${new Date(output.mtimeMs).toISOString()}) is older than ${path.relative(repoRoot, source.file)} (${new Date(source.mtimeMs).toISOString()}); run "dotnet build TerraScale.slnx -c Release" or set TS_SERVER_BIN`,
+    );
+  }
+  return binary;
 };
 
 export function resolveServerBinary(): string {
@@ -81,7 +122,7 @@ export function resolveServerBinary(): string {
   }
   const existing = findBuiltBinary();
   if (existing !== undefined) {
-    return existing;
+    return requireFresh(existing);
   }
   console.log(`building ${path.relative(repoRoot, serverProject)} (Release)`);
   const build = spawnSync("dotnet", ["build", serverProject, "-c", "Release", "--nologo"], {
@@ -98,7 +139,7 @@ export function resolveServerBinary(): string {
   if (built === undefined) {
     throw new Error(`dotnet build succeeded but no ${binaryName} was found under ${releaseDir}`);
   }
-  return built;
+  return requireFresh(built);
 }
 
 export function resolveDotnetRoot(): string | undefined {
