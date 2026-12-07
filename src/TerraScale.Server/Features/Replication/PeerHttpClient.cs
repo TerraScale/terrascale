@@ -2,8 +2,9 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using ZstdSharp;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
+using ZstdSharp;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -17,13 +18,19 @@ public readonly union PushOpsOutcome(ReplicationPushResponse, PeerUnreachable, P
 
 public readonly union PullOpsOutcome(ReplicationPullResponse, PeerUnreachable, PeerRejected);
 
+public readonly union FileOpLogPullOutcome(FileOpLogPageResponse, PeerUnreachable, PeerRejected);
+
 public readonly union PeerStatusOutcome(ReplicationStatusResponse, PeerUnreachable, PeerRejected);
 
 public readonly union SnapshotDownloadOutcome(SnapshotDownloaded, PeerUnreachable, PeerRejected);
 
 public readonly record struct BlobDownloaded(string TempPath, long SizeBytes, string Sha256);
 
-public readonly union BlobDownloadOutcome(BlobDownloaded, BlobNotFound, BlobIoFailure, PeerUnreachable, PeerRejected);
+public readonly record struct PeerBlobNotFound(string Key);
+
+public readonly record struct PeerBlobIoFailure(string Message);
+
+public readonly union BlobDownloadOutcome(BlobDownloaded, PeerBlobNotFound, PeerBlobIoFailure, PeerUnreachable, PeerRejected);
 
 public readonly union PeerDecodeOutcome(DecodedPayload, PeerRejected);
 
@@ -33,14 +40,12 @@ public sealed class PeerHttpClient : IDisposable
 
     private readonly HttpClient _http;
     private readonly ReplicationConfig _config;
-    private readonly FileBlobStore _blobs;
     private readonly ReplicationWireMetrics _metrics;
     private readonly TimeProvider _timeProvider;
 
-    public PeerHttpClient(ReplicationConfig config, FileBlobStore blobs, ReplicationWireMetrics metrics, TimeProvider timeProvider)
+    public PeerHttpClient(ReplicationConfig config, ReplicationWireMetrics metrics, TimeProvider timeProvider)
     {
         _config = config;
-        _blobs = blobs;
         _metrics = metrics;
         _timeProvider = timeProvider;
         var handler = new SocketsHttpHandler
@@ -138,6 +143,53 @@ public sealed class PeerHttpClient : IDisposable
             return decoded switch
             {
                 DecodedPayload body => Receive<ReplicationPullResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
+                PeerRejected rejected => rejected,
+            };
+        }
+        catch (HttpRequestException ex)
+        {
+            return new PeerUnreachable(peer.Node, ex.Message);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new PeerUnreachable(peer.Node, TimeoutReason);
+        }
+        catch (JsonException ex)
+        {
+            return new PeerRejected(peer.Node, 0, ex.Message);
+        }
+        catch (IOException ex)
+        {
+            return new PeerUnreachable(peer.Node, ex.Message);
+        }
+    }
+
+    public async ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(
+        PeerDescriptor peer,
+        long afterHlc,
+        long afterSeq,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        var token = linked.Token;
+        try
+        {
+            var path = string.Create(
+                CultureInfo.InvariantCulture,
+                $"internal/replication/files/oplog?afterHlc={afterHlc}&afterSeq={afterSeq}&limit={limit}");
+            using var message = CreateRequest(HttpMethod.Get, peer, path);
+            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return Rejected(peer, response);
+            }
+
+            var decoded = await DecodeAsync(peer, response, token);
+            return decoded switch
+            {
+                DecodedPayload body => Receive<FileOpLogPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
                 PeerRejected rejected => rejected,
             };
         }
@@ -290,7 +342,7 @@ public sealed class PeerHttpClient : IDisposable
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                return new BlobNotFound(key);
+                return new PeerBlobNotFound(key);
             }
 
             if (!response.IsSuccessStatusCode)
@@ -309,7 +361,7 @@ public sealed class PeerHttpClient : IDisposable
             await using var decoder = encoding == WireEncoding.Zstd ? ReplicationCompression.CreateDecompressionStream(counting) : null;
             await using var decoded = new BoundedReadStream(decoder ?? counting, _config.MaxBlobBytes, Timeout.InfiniteTimeSpan, _timeProvider);
             Directory.CreateDirectory(_config.TempDirectory);
-            var copied = await Infrastructure.ObjectStorage.S3Streams.CopyBoundedAsync(decoded, tempPath, long.MaxValue, token);
+            var copied = await StorageStreams.CopyBoundedAsync(decoded, tempPath, long.MaxValue, token);
             if (decoded.State is BoundedReadOverLimit over)
             {
                 DiscardFile(tempPath);
@@ -319,7 +371,7 @@ public sealed class PeerHttpClient : IDisposable
             if (copied is not { } file)
             {
                 DiscardFile(tempPath);
-                return new BlobIoFailure("Blob download could not be buffered.");
+                return new PeerBlobIoFailure("Blob download could not be buffered.");
             }
 
             _metrics.RecordReceived(file.SizeBytes, counting.BytesRead);
@@ -348,7 +400,7 @@ public sealed class PeerHttpClient : IDisposable
         catch (UnauthorizedAccessException ex)
         {
             DiscardFile(tempPath);
-            return new BlobIoFailure(ex.Message);
+            return new PeerBlobIoFailure(ex.Message);
         }
         catch
         {

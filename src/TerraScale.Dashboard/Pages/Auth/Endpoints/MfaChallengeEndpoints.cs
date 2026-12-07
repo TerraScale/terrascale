@@ -1,0 +1,72 @@
+using TerraScale.Dashboard.Pages.Auth.Models;
+using TerraScale.Dashboard.Pages.Auth.ViewModels;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints;
+
+namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
+
+public sealed class MfaChallengePageEndpoint : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get(DashboardUrls.LoginMfa);
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var next = AuthRequest.NextFrom(HttpContext);
+        return ValueTask.FromResult(DashboardCookies.Read(HttpContext, DashboardCookies.MfaChallenge) is null
+            ? AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next))
+            : AuthRenderer.MfaChallenge(new MfaChallengePageModel(next)));
+    }
+}
+
+public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Post(DashboardUrls.LoginMfa);
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        var next = AuthRequest.NextFrom(HttpContext, form);
+        if (DashboardCookies.Read(HttpContext, DashboardCookies.MfaChallenge) is not { } challengeToken)
+        {
+            return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next));
+        }
+
+        var outcome = await AuthViewModel.CompleteMfaAsync(
+            sdk.Anonymous(HttpContext),
+            challengeToken,
+            form["code"].Trim(),
+            next,
+            cancellationToken);
+        return outcome switch
+        {
+            AuthSignedIn signedIn => Complete(signedIn),
+            MfaChallengeExpired expired => Expired(expired, next),
+            AuthFailed failed => AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, failed.Error)),
+        };
+    }
+
+    private IResult Complete(AuthSignedIn signedIn)
+    {
+        DashboardCookies.ClearMfaChallenge(HttpContext);
+        DashboardSession.SignIn(HttpContext, signedIn.Token);
+        return AuthRenderer.SeeOther(signedIn.Next);
+    }
+
+    private IResult Expired(MfaChallengeExpired expired, string next)
+    {
+        DashboardCookies.ClearMfaChallenge(HttpContext);
+        return AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, expired.Error));
+    }
+}

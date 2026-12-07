@@ -48,35 +48,34 @@ public sealed class ReplicationStreamResult(
     long length,
     bool compress,
     ReplicationWireKind kind,
-    ReplicationWireMetrics metrics) : IResult
+    ReplicationWireMetrics metrics,
+    IAsyncDisposable? owner = null) : IResult
 {
     private const int BufferBytes = 81920;
 
     public async Task ExecuteAsync(HttpContext httpContext)
     {
-        await using (source)
+        await using var lifetime = owner ?? (IAsyncDisposable)source;
+        var response = httpContext.Response;
+        var cancellationToken = httpContext.RequestAborted;
+        response.StatusCode = StatusCodes.Status200OK;
+        response.ContentType = "application/octet-stream";
+        response.Headers.Vary = "Accept-Encoding";
+        if (!compress)
         {
-            var response = httpContext.Response;
-            var cancellationToken = httpContext.RequestAborted;
-            response.StatusCode = StatusCodes.Status200OK;
-            response.ContentType = "application/octet-stream";
-            response.Headers.Vary = "Accept-Encoding";
-            if (!compress)
-            {
-                response.ContentLength = length;
-                await source.CopyToAsync(response.Body, BufferBytes, cancellationToken);
-                metrics.RecordSent(kind, length, length);
-                return;
-            }
-
-            response.Headers.ContentEncoding = ReplicationCompression.Encoding;
-            await using var counting = new CountingStream(response.Body);
-            await using (var encoder = ReplicationCompression.CreateCompressionStream(counting))
-            {
-                await source.CopyToAsync(encoder, BufferBytes, cancellationToken);
-            }
-
-            metrics.RecordSent(kind, length, counting.BytesWritten);
+            response.ContentLength = length;
+            await source.CopyToAsync(response.Body, BufferBytes, cancellationToken);
+            metrics.RecordSent(kind, length, length);
+            return;
         }
+
+        response.Headers.ContentEncoding = ReplicationCompression.Encoding;
+        await using var counting = new CountingStream(response.Body);
+        await using (var encoder = ReplicationCompression.CreateCompressionStream(counting))
+        {
+            await source.CopyToAsync(encoder, BufferBytes, cancellationToken);
+        }
+
+        metrics.RecordSent(kind, length, counting.BytesWritten);
     }
 }

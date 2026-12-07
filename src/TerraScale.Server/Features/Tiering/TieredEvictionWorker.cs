@@ -1,11 +1,10 @@
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
 public sealed partial class TieredEvictionWorker(
     TieredStorageService tiering,
-    TieredBlobStore blobs,
-    S3ObjectClient s3,
+    ObjectStoreClient s3,
     ILogger<TieredEvictionWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -48,12 +47,6 @@ public sealed partial class TieredEvictionWorker(
             LogPurgePass(logger, purges.Completed, purges.Failed);
         }
 
-        var mirrors = await blobs.RetryPendingMirrorsAsync(stoppingToken);
-        if (mirrors.Processed > 0)
-        {
-            LogMirrorPass(logger, mirrors.Completed, mirrors.Failed);
-        }
-
         if (!tiering.IsEnabled)
         {
             return;
@@ -64,15 +57,6 @@ public sealed partial class TieredEvictionWorker(
         {
             LogPass(logger, pass.Scanned, pass.Evicted, pass.Failed, pass.Deferred, pass.HotBytesAfter);
         }
-
-        if (blobs.IsEnabled)
-        {
-            var blobPass = await blobs.EvictIdleAsync(stoppingToken);
-            if (blobPass.Evicted > 0)
-            {
-                LogBlobPass(logger, blobPass.Evicted, blobPass.BytesFreed);
-            }
-        }
     }
 
     [LoggerMessage(EventId = 7440, Level = LogLevel.Information, Message = "Tiered eviction idle: tiered storage is disabled")]
@@ -81,15 +65,9 @@ public sealed partial class TieredEvictionWorker(
     [LoggerMessage(EventId = 7441, Level = LogLevel.Information, Message = "Tiered eviction pass scanned {Scanned} databases, evicted {Evicted}, failed {Failed}, deferred {Deferred}; hot bytes now {HotBytes}")]
     private static partial void LogPass(ILogger logger, int scanned, int evicted, int failed, int deferred, long hotBytes);
 
-    [LoggerMessage(EventId = 7442, Level = LogLevel.Information, Message = "Tiered blob pass evicted {Evicted} local blobs ({BytesFreed} bytes)")]
-    private static partial void LogBlobPass(ILogger logger, int evicted, long bytesFreed);
-
     [LoggerMessage(EventId = 7443, Level = LogLevel.Error, Message = "Tiered eviction pass failed")]
     private static partial void LogPassFailed(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 7444, Level = LogLevel.Information, Message = "Pending S3 purge pass completed {Completed}, failed {Failed}")]
     private static partial void LogPurgePass(ILogger logger, int completed, int failed);
-
-    [LoggerMessage(EventId = 7445, Level = LogLevel.Information, Message = "Pending blob mirror pass completed {Completed}, failed {Failed}")]
-    private static partial void LogMirrorPass(ILogger logger, int completed, int failed);
 }

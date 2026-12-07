@@ -1,0 +1,98 @@
+@inject DashboardAssets StaticAssets
+<DocumentShell Title="@($"{Title} · TerraScale")" Description="@Description" BodyClass="legal-page">
+    <ChildContent>
+        <header class="site-header">
+            <div class="container site-nav">
+                <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+                <nav class="site-links" aria-label="Primary">
+                    <a href="@DashboardUrls.Docs">Docs</a>
+                    <a href="@DashboardUrls.ApiDocs">API reference</a>
+                </nav>
+                <details class="site-menu">
+                    <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</summary>
+                    <nav class="site-menu-panel" aria-label="Mobile">
+                        <a href="/">Home</a>
+                        <a href="@DashboardUrls.Docs">Docs</a>
+                        <a href="@DashboardUrls.ApiDocs">API reference</a>
+                        @if (SignedIn)
+                        {
+                            <a href="@DashboardUrls.AppHome">Open console</a>
+                        }
+                        else
+                        {
+                            <a href="@DashboardUrls.Login">Sign in</a>
+                            <a href="@DashboardUrls.Register">Start free</a>
+                        }
+                    </nav>
+                </details>
+                <div class="site-actions">
+                    @if (SignedIn)
+                    {
+                        <a class="btn btn-primary btn-sm" href="@DashboardUrls.AppHome">Open console</a>
+                    }
+                    else
+                    {
+                        <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Login">Sign in</a>
+                        <a class="btn btn-primary btn-sm" href="@DashboardUrls.Register">Start free</a>
+                    }
+                </div>
+            </div>
+        </header>
+
+        <main class="legal-main">
+            <div class="container">
+                <div class="legal-article">
+                    <nav class="legal-tabs" aria-label="Legal and trust">
+                        <a class="@TabClass(DashboardUrls.Terms)" href="@DashboardUrls.Terms" aria-current="@Current(DashboardUrls.Terms)">Terms of Service</a>
+                        <a class="@TabClass(DashboardUrls.Privacy)" href="@DashboardUrls.Privacy" aria-current="@Current(DashboardUrls.Privacy)">Privacy Policy</a>
+                        <a class="@TabClass(DashboardUrls.Security)" href="@DashboardUrls.Security" aria-current="@Current(DashboardUrls.Security)">Security</a>
+                    </nav>
+                    <article class="legal-prose" data-legal-page="@Path.TrimStart('/')">
+                        <h1>@Title</h1>
+                        <p class="legal-updated">Last updated @LastUpdated</p>
+                        @ChildContent
+                    </article>
+                </div>
+            </div>
+        </main>
+
+        <footer class="site-footer">
+            <div class="container row-between legal-footer">
+                <span>© TerraScale</span>
+                <nav class="row legal-footer-links" aria-label="Footer">
+                    <a href="@DashboardUrls.Terms">Terms</a>
+                    <a href="@DashboardUrls.Privacy">Privacy</a>
+                    <a href="@DashboardUrls.Security">Security</a>
+                    <a href="@DashboardUrls.Status" rel="noopener">Status</a>
+                    <a href="@DashboardUrls.Support">Support</a>
+                </nav>
+            </div>
+        </footer>
+    </ChildContent>
+</DocumentShell>
+
+@code {
+    public const string LastUpdated = "December 6, 2026";
+    public const string SupportEmail = "support@terrascale.tech";
+    public const string PrivacyEmail = "privacy@terrascale.tech";
+    public const string SecurityEmail = "security@terrascale.tech";
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Description { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Path { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool SignedIn { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string TabClass(string href) => string.Equals(href, Path, StringComparison.Ordinal) ? "legal-tab active" : "legal-tab";
+
+    private string? Current(string href) => string.Equals(href, Path, StringComparison.Ordinal) ? "page" : null;
+}

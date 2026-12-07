@@ -23,7 +23,8 @@ public interface IServerInitializer
 
 public sealed class TerraScaleStartupService(
     ProductionConfigValid productionConfig,
-    SmtpConfig smtpConfig,
+    MailConfig mailConfig,
+    IReadOnlyList<IMailTransport> mailProviders,
     IEnumerable<IServerInitializer> initializers,
     IServiceProvider services,
     IHostApplicationLifetime lifetime,
@@ -65,7 +66,7 @@ public sealed class TerraScaleStartupService(
         services.GetRequiredService<ChangeStreamHub>();
 
         var mailLogger = loggerFactory.CreateLogger(typeof(MailStartupLog).FullName ?? nameof(MailStartupLog));
-        MailStartupLog.Report(mailLogger, smtpConfig);
+        MailStartupLog.Report(mailLogger, mailConfig, mailProviders);
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;

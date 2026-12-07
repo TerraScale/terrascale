@@ -8,7 +8,7 @@ public static class MailMime
 {
     private const int Base64LineLength = 76;
 
-    public static string Compose(OutgoingMail mail, SmtpConfig config, DateTimeOffset now)
+    public static string Compose(OutgoingMail mail, MailConfig config, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(mail);
         ArgumentNullException.ThrowIfNull(config);
@@ -17,11 +17,21 @@ public static class MailMime
         var builder = new StringBuilder(mail.Text.Length * 2 + mail.Html.Length * 2 + 1024);
         Header(builder, "From", $"{MailHeaders.EncodeDisplayName(config.FromName)} <{config.From}>");
         Header(builder, "To", $"<{mail.To}>");
+        if (config.ReplyTo is { Length: > 0 } replyTo && MailHeaders.ValidateAddress(replyTo) is null)
+        {
+            Header(builder, "Reply-To", $"<{replyTo}>");
+        }
+
         Header(builder, "Subject", MailHeaders.EncodeText(mail.Subject));
         Header(builder, "Date", now.ToUniversalTime().ToString("ddd, dd MMM yyyy HH:mm:ss '+0000'", CultureInfo.InvariantCulture));
         Header(builder, "Message-ID", $"<{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))}@{domain}>");
         Header(builder, "MIME-Version", "1.0");
         Header(builder, "Auto-Submitted", "auto-generated");
+        if (mail.IdempotencyKey is { Length: > 0 } idempotencyKey && MailHeaders.IsSafeHeaderToken(idempotencyKey))
+        {
+            Header(builder, "X-Entity-Ref-ID", idempotencyKey);
+        }
+
         Header(builder, "Content-Type", $"multipart/alternative; boundary=\"{boundary}\"");
         builder.Append("\r\n");
         Part(builder, boundary, "text/plain; charset=utf-8", mail.Text);

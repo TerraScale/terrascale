@@ -1,0 +1,29 @@
+<div class="modal-backdrop" id="projects-seed-report" role="dialog" aria-modal="true" aria-labelledby="projects-seed-title" data-on:keydown__window="@DashboardResponses.EscapeCloses">
+    <div class="modal">
+        <div class="modal-header">
+            <strong id="projects-seed-title">Starter demo ready in database '@Report.Database'</strong>
+            <Badge Tone="@DashboardTones.Ok" Text="Seeded" Dot="true" />
+        </div>
+        <div class="modal-body stack-sm">
+            <span>@Report.Customers customers · @Report.Orders orders linked by customer_id → customers · @Report.Events schemaless events</span>
+            @if (Report.Created.Count > 0)
+            {
+                <span class="muted">Created: @string.Join(", ", Report.Created)</span>
+            }
+        </div>
+        <div class="modal-footer">
+            <a class="btn btn-secondary btn-sm" href="@ExplorerUrl" data-on:click="@($"{DashboardNav.Page}; evt.defaultPrevented && el.closest('.modal-backdrop').remove()")">Open orders with customer included</a>
+            <button type="button" class="btn btn-primary btn-sm" data-on:click="el.closest('.modal-backdrop').remove()">Close</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public StarterSeedReport Report { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    private string ExplorerUrl => ProjectsRoutes.SeedExplorerUrl(ProjectId);
+}

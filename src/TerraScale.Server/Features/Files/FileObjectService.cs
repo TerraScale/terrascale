@@ -1,0 +1,638 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Storage;
+
+namespace TerraScale.Server.Features.Files;
+
+public sealed class OpenedFileBlob(Stream content, long length, byte[] head, IAsyncDisposable? owner) : IAsyncDisposable
+{
+    public Stream Content => content;
+
+    public long Length => length;
+
+    public byte[] Head => head;
+
+    public async ValueTask DisposeAsync()
+    {
+        await content.DisposeAsync();
+        if (owner is not null)
+        {
+            await owner.DisposeAsync();
+        }
+    }
+}
+
+[SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Domain handle wrapping a streaming download response and its lifetime.")]
+public sealed class FileDownloadStream(
+    Stream content,
+    long contentLength,
+    long totalLength,
+    ContentRangeInfo? contentRange,
+    bool isPartial,
+    bool isSeekableLocal,
+    IAsyncDisposable? owner) : IAsyncDisposable
+{
+    public Stream Content => content;
+
+    public long ContentLength => contentLength;
+
+    public long TotalLength => totalLength;
+
+    public ContentRangeInfo? ContentRange => contentRange;
+
+    public bool IsPartial => isPartial;
+
+    public bool IsSeekableLocal => isSeekableLocal;
+
+    public async ValueTask DisposeAsync()
+    {
+        await content.DisposeAsync();
+        if (owner is not null)
+        {
+            await owner.DisposeAsync();
+        }
+    }
+}
+
+public readonly record struct FileBlobNotFound(string Key);
+
+public readonly record struct FileBlobInvalidKey(string Message);
+
+public readonly record struct FileBlobTooLarge(long MaxBytes);
+
+public readonly record struct FileBlobPreconditionFailed(string Key);
+
+public readonly record struct FileBlobRangeNotSatisfiable(long TotalLength);
+
+public readonly record struct FileBlobIoFailure(string Message);
+
+public readonly union FileUploadOutcome(
+    FileObjectRecord,
+    FileBlobTooLarge,
+    FileBlobPreconditionFailed,
+    FileBlobInvalidKey,
+    FileBlobNotFound,
+    FileBlobIoFailure);
+
+public readonly union FileStreamReadOutcome(
+    FileDownloadStream,
+    FileBlobNotFound,
+    FileBlobRangeNotSatisfiable,
+    FileBlobInvalidKey,
+    FileBlobIoFailure);
+
+public readonly union FileHeadReadOutcome(
+    OpenedFileBlob,
+    FileBlobNotFound,
+    FileBlobInvalidKey,
+    FileBlobIoFailure);
+
+public readonly union FileStoreWriteOutcome(
+    ObjectPutResult,
+    FileBlobInvalidKey,
+    FileBlobIoFailure);
+
+public sealed partial class FileObjectService : IDisposable
+{
+    public const long MaxCachedBlobBytes = 16L * 1024 * 1024;
+    public const long DefaultMaxCacheBytes = 1024L * 1024 * 1024;
+
+    private readonly FileCatalogStore _catalog;
+    private readonly ObjectStoreClient _blobClient;
+    private readonly bool _ownsBlobClient;
+    private readonly string _cacheDirectory;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<FileObjectService> _logger;
+    private readonly SemaphoreSlim _jobSignal = new(0, 1);
+    private long _cachedBytesEstimate;
+    private int _disposed;
+
+    public FileObjectService(
+        FileCatalogStore catalog,
+        ObjectStoreClient sharedClient,
+        ServerConfig serverConfig,
+        TimeProvider timeProvider,
+        ILogger<FileObjectService> logger)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(sharedClient);
+        ArgumentNullException.ThrowIfNull(serverConfig);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+        _catalog = catalog;
+        _timeProvider = timeProvider;
+        _logger = logger;
+        _cacheDirectory = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files-cache"));
+        MaxCacheBytes = ParseMaxCacheBytes();
+
+        if (sharedClient.IsEnabled)
+        {
+            _blobClient = sharedClient;
+            _ownsBlobClient = false;
+            IsRemoteEnabled = sharedClient.Mode == StorageBackendMode.RemoteS3;
+        }
+        else
+        {
+            var localConfig = StorageConfig.Disabled with
+            {
+                Mode = StorageBackendMode.LocalDisk,
+                Bucket = "blobs",
+                LocalDirectory = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files")),
+            };
+            _blobClient = new ObjectStoreClient(localConfig, timeProvider);
+            _ownsBlobClient = true;
+            IsRemoteEnabled = false;
+        }
+
+        catalog.SetJobSignal(SignalJobs);
+    }
+
+    public ObjectStoreClient BlobClient => _blobClient;
+
+    public bool IsRemoteEnabled { get; }
+
+    public long MaxCacheBytes { get; }
+
+    public void SetCachedBytesEstimate(long totalBytes) =>
+        Interlocked.Exchange(ref _cachedBytesEstimate, Math.Max(0L, totalBytes));
+
+    public void AdjustCachedBytesEstimate(long deltaBytes)
+    {
+        while (true)
+        {
+            var current = Interlocked.Read(ref _cachedBytesEstimate);
+            var updated = deltaBytes > 0 && current > long.MaxValue - deltaBytes
+                ? long.MaxValue
+                : Math.Max(0L, current + deltaBytes);
+            if (Interlocked.CompareExchange(ref _cachedBytesEstimate, updated, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    public void SignalJobs()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_jobSignal.CurrentCount == 0)
+            {
+                _jobSignal.Release();
+            }
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public async ValueTask WaitForJobSignalAsync(TimeSpan interval, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = await _jobSignal.WaitAsync(interval, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public async ValueTask<FileUploadOutcome> UploadStreamAsync(
+        string projectId,
+        FileBucketRecord bucket,
+        string key,
+        Stream body,
+        string contentType,
+        long? declaredLength,
+        long maxBytes,
+        bool createOnly,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ArgumentNullException.ThrowIfNull(bucket);
+        ArgumentNullException.ThrowIfNull(body);
+
+        if (createOnly)
+        {
+            var existing = await _catalog.GetObjectAsync(bucket.Id, key, cancellationToken);
+            var precheckFailure = existing switch
+            {
+                FileObjectRecord => (FileUploadOutcome?)new FileBlobPreconditionFailed(key),
+                FileCatalogNotFound => null,
+                FileCatalogStorageError err => new FileBlobIoFailure(err.Message),
+            };
+            if (precheckFailure is { } failed)
+            {
+                return failed;
+            }
+        }
+
+        var blobId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
+        var storageKey = $"blobs/{projectId}/{blobId}";
+        var putOptions = new ObjectPutOptions(
+            contentType,
+            declaredLength,
+            maxBytes,
+            Metadata: null,
+            ComputeCrc32C: true);
+
+        ObjectPutOutcome uploaded;
+        try
+        {
+            uploaded = await _blobClient.PutStreamAsync(storageKey, body, putOptions, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            await CleanupOrphanedBlobAsync(storageKey, blobId);
+            throw;
+        }
+        return uploaded switch
+        {
+            ObjectPutResult put => await CommitUploadedBlobAsync(
+                projectId,
+                bucket,
+                key,
+                blobId,
+                storageKey,
+                contentType,
+                put,
+                createOnly),
+            StorageError { Code: StorageError.TooLargeCode } => new FileBlobTooLarge(maxBytes),
+            StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
+            StorageError err => LogAndFailWrite(bucket.Name, key, $"{err.Code}: {err.Detail}"),
+        };
+    }
+
+    public async ValueTask<FileStreamReadOutcome> OpenReadStreamAsync(
+        FileObjectRecord obj,
+        ByteRange? range,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(obj);
+
+        if (IsRemoteEnabled)
+        {
+            var cachedStream = await TryOpenCachedAsync(obj, cancellationToken);
+            if (cachedStream is not null)
+            {
+                return cachedStream;
+            }
+        }
+
+        var opened = await _blobClient.OpenReadAsync(obj.StorageKey, new ObjectGetOptions(Range: range), cancellationToken);
+        return opened switch
+        {
+            ObjectStreamReader reader => BuildDownloadStream(obj, range, reader),
+            ObjectNotFound => new FileBlobNotFound(obj.Key),
+            ObjectRangeNotSatisfiable r => new FileBlobRangeNotSatisfiable(r.TotalLength),
+            ObjectNotModified => new FileBlobIoFailure("Unexpected not-modified response from storage backend."),
+            ObjectPreconditionFailed => new FileBlobIoFailure("Unexpected precondition-failed response from storage backend."),
+            StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
+            StorageError err => new FileBlobIoFailure($"{err.Code}: {err.Detail}"),
+        };
+    }
+
+    public async ValueTask<FileHeadReadOutcome> OpenReadWithHeadAsync(
+        string projectId,
+        string bucketName,
+        string key,
+        int headLength,
+        CancellationToken cancellationToken)
+    {
+        var lookedUp = await _catalog.GetObjectByNameAsync(projectId, bucketName, key, cancellationToken);
+        return lookedUp switch
+        {
+            FileObjectRecord obj => await ReadHeadFromObjectAsync(obj, headLength, cancellationToken),
+            FileCatalogNotFound => new FileBlobNotFound(key),
+            FileCatalogStorageError err => new FileBlobIoFailure(err.Message),
+        };
+    }
+
+    public async ValueTask<FileStoreWriteOutcome> StoreReplicatedBlobAsync(
+        string storageKey,
+        Stream content,
+        string contentType,
+        long? contentLength,
+        string? expectedSha256,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var options = new ObjectPutOptions(
+            contentType,
+            contentLength,
+            long.MaxValue,
+            ExpectedSha256: expectedSha256);
+        var put = await _blobClient.PutStreamAsync(storageKey, content, options, cancellationToken);
+        return put switch
+        {
+            ObjectPutResult ok => ok,
+            StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
+            StorageError err => new FileBlobIoFailure($"{err.Code}: {err.Detail}"),
+        };
+    }
+
+    public async ValueTask<bool> BlobExistsLocallyOrRemotelyAsync(string storageKey, CancellationToken cancellationToken)
+    {
+        var head = await _blobClient.HeadAsync(storageKey, cancellationToken);
+        return head switch
+        {
+            ObjectHead => true,
+            ObjectNotFound => false,
+            StorageError => false,
+        };
+    }
+
+    public void DeleteLocalCacheFile(string localPath)
+    {
+        if (string.IsNullOrEmpty(localPath))
+        {
+            return;
+        }
+
+        try
+        {
+            if (File.Exists(localPath))
+            {
+                File.Delete(localPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogLocalCacheDeleteFailed(_logger, localPath, ex.Message);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (_ownsBlobClient)
+        {
+            _blobClient.Dispose();
+        }
+
+        _jobSignal.Dispose();
+    }
+
+    private async ValueTask<FileUploadOutcome> CommitUploadedBlobAsync(
+        string projectId,
+        FileBucketRecord bucket,
+        string key,
+        string blobId,
+        string storageKey,
+        string contentType,
+        ObjectPutResult put,
+        bool createOnly)
+    {
+        var shaBytes = Convert.FromHexString(put.Sha256);
+        var etag = $"\"{put.Sha256}\"";
+        var input = new CommitObjectInput(
+            projectId,
+            bucket.Id,
+            bucket.Name,
+            key,
+            blobId,
+            storageKey,
+            contentType,
+            put.SizeBytes,
+            shaBytes,
+            put.Sha256,
+            etag,
+            put.Crc32C,
+            IsRemoteEnabled,
+            createOnly);
+
+        var committed = await _catalog.CommitObjectAsync(input, CancellationToken.None);
+        return committed switch
+        {
+            CommitObjectResult res => FinishCommit(res),
+            FileCatalogPreconditionFailed => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobPreconditionFailed(key)),
+            FileCatalogNotFound nf => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobNotFound(nf.Message)),
+            FileCatalogStorageError err => await CleanupAndFailCommitAsync(bucket.Name, key, storageKey, blobId, err.Message),
+        };
+    }
+
+    private FileUploadOutcome FinishCommit(CommitObjectResult committed)
+    {
+        if (committed.ReplacedStorageKey is not null)
+        {
+            SignalJobs();
+        }
+
+        return committed.Object;
+    }
+
+    private async ValueTask<FileUploadOutcome> CleanupAndReturnAsync(
+        string storageKey,
+        string blobId,
+        FileUploadOutcome outcome)
+    {
+        await CleanupOrphanedBlobAsync(storageKey, blobId);
+        return outcome;
+    }
+
+    private async ValueTask<FileUploadOutcome> CleanupAndFailCommitAsync(
+        string bucketName,
+        string key,
+        string storageKey,
+        string blobId,
+        string reason)
+    {
+        FileLog.MetadataCommitFailed(_logger, bucketName, key, reason);
+        await CleanupOrphanedBlobAsync(storageKey, blobId);
+        return new FileBlobIoFailure(reason);
+    }
+
+    private async ValueTask CleanupOrphanedBlobAsync(string storageKey, string blobId)
+    {
+        var deleted = await _blobClient.DeleteAsync(storageKey, CancellationToken.None);
+        var failure = deleted switch
+        {
+            ObjectDeleted => null,
+            StorageError err => $"{err.Code}: {err.Detail}",
+        };
+        if (failure is null)
+        {
+            return;
+        }
+
+        LogOrphanDeleteDeferred(_logger, storageKey, failure);
+        _ = await _catalog.EnqueueJobAsync(StorageJobKind.DeleteBlob, storageKey, blobId, CancellationToken.None);
+        SignalJobs();
+    }
+
+    private FileUploadOutcome LogAndFailWrite(string bucketName, string key, string reason)
+    {
+        FileLog.BlobWriteFailed(_logger, bucketName, key, reason);
+        return new FileBlobIoFailure(reason);
+    }
+
+    private async ValueTask<FileDownloadStream?> TryOpenCachedAsync(
+        FileObjectRecord obj,
+        CancellationToken cancellationToken)
+    {
+        var cachedOutcome = await _catalog.TryGetCachedBlobAsync(obj.BlobId, cancellationToken);
+        var cached = cachedOutcome switch
+        {
+            LocalCacheRecord rec => rec,
+            FileCatalogNotFound => null,
+            FileCatalogStorageError => null,
+        };
+        if (cached is null || !File.Exists(cached.LocalPath))
+        {
+            return null;
+        }
+
+        FileStream? fs = null;
+        try
+        {
+            fs = new FileStream(
+                cached.LocalPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                StorageStreams.BufferBytes,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (fs.Length != obj.SizeBytes)
+            {
+                await fs.DisposeAsync();
+                fs = null;
+                DeleteLocalCacheFile(cached.LocalPath);
+                _ = await _catalog.RemoveCachedBlobAsync(obj.BlobId, CancellationToken.None);
+                AdjustCachedBytesEstimate(-cached.SizeBytes);
+                return null;
+            }
+
+            _catalog.TouchCachedBlob(obj.BlobId);
+            return new FileDownloadStream(fs, fs.Length, fs.Length, null, isPartial: false, isSeekableLocal: true, owner: null);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            if (fs is not null)
+            {
+                await fs.DisposeAsync();
+            }
+
+            return null;
+        }
+    }
+
+    private FileDownloadStream BuildDownloadStream(FileObjectRecord obj, ByteRange? range, ObjectStreamReader reader)
+    {
+        Stream stream = reader.Content;
+        if (IsRemoteEnabled
+            && range is null
+            && obj.SizeBytes > 0
+            && obj.SizeBytes <= MaxCachedBlobBytes
+            && MaxCacheBytes > 0
+            && obj.SizeBytes <= MaxCacheBytes - Interlocked.Read(ref _cachedBytesEstimate))
+        {
+            stream = new CacheTeeStream(
+                reader.Content,
+                _catalog,
+                _cacheDirectory,
+                obj.BlobId,
+                obj.StorageKey,
+                obj.SizeBytes,
+                obj.Sha256,
+                _timeProvider,
+                AdjustCachedBytesEstimate);
+        }
+
+        if (range is not null && reader.Head.ContentRange is { } cr)
+        {
+            return new FileDownloadStream(stream, reader.Head.SizeBytes, cr.TotalLength, cr, isPartial: true, isSeekableLocal: false, owner: reader);
+        }
+
+        return new FileDownloadStream(stream, reader.Head.SizeBytes, obj.SizeBytes, null, isPartial: false, isSeekableLocal: false, owner: reader);
+    }
+
+    private async ValueTask<FileHeadReadOutcome> ReadHeadFromObjectAsync(
+        FileObjectRecord obj,
+        int headLength,
+        CancellationToken cancellationToken)
+    {
+        var opened = await OpenReadStreamAsync(obj, null, cancellationToken);
+        return opened switch
+        {
+            FileDownloadStream download => await ReadHeadBytesAsync(obj, download, headLength, cancellationToken),
+            FileBlobNotFound nf => nf,
+            FileBlobRangeNotSatisfiable => new FileBlobIoFailure("Unexpected range error while reading object head."),
+            FileBlobInvalidKey invalid => invalid,
+            FileBlobIoFailure io => io,
+        };
+    }
+
+    private static async ValueTask<FileHeadReadOutcome> ReadHeadBytesAsync(
+        FileObjectRecord obj,
+        FileDownloadStream download,
+        int headLength,
+        CancellationToken cancellationToken)
+    {
+        var target = (int)Math.Min(Math.Max(0, headLength), Math.Min(obj.SizeBytes, Array.MaxLength));
+        try
+        {
+            var head = target == 0 ? [] : new byte[target];
+            var totalRead = 0;
+            while (totalRead < target)
+            {
+                var read = await download.Content.ReadAsync(head.AsMemory(totalRead, target - totalRead), cancellationToken);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+            }
+
+            if (totalRead != head.Length)
+            {
+                head = head[..totalRead];
+            }
+
+            var prepended = new PrependedStream(head, download.Content, leaveOpen: true);
+            return new OpenedFileBlob(prepended, obj.SizeBytes, head, download);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            await download.DisposeAsync();
+            return new FileBlobIoFailure(ex.Message);
+        }
+        catch
+        {
+            await download.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static long ParseMaxCacheBytes() =>
+        long.TryParse(
+            Environment.GetEnvironmentVariable("TS_FILES_CACHE_MAX_BYTES"),
+            NumberStyles.Integer,
+            CultureInfo.InvariantCulture,
+            out var parsed)
+            ? Math.Max(0L, parsed)
+            : DefaultMaxCacheBytes;
+
+    [LoggerMessage(EventId = 4161, Level = LogLevel.Warning, Message = "Deferred orphaned blob deletion for {StorageKey} to background queue: {Reason}")]
+    private static partial void LogOrphanDeleteDeferred(ILogger logger, string storageKey, string reason);
+
+    [LoggerMessage(EventId = 4162, Level = LogLevel.Warning, Message = "Failed to delete local cache file {Path}: {Reason}")]
+    private static partial void LogLocalCacheDeleteFailed(ILogger logger, string path, string reason);
+}

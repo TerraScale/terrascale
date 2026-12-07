@@ -1,0 +1,33 @@
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Keys.Models;
+
+public sealed record KeysTabModel(
+    string ProjectId,
+    IReadOnlyList<ApiKeyInfo> ApiKeys,
+    DashboardError? ApiKeysError,
+    IReadOnlyList<OAuthClientInfo> OAuthClients,
+    DashboardError? OAuthError,
+    string LiveLabel)
+{
+    public string CreateApiKeyUrl => KeysRoutes.ActionUrl("api-keys/create", ProjectId);
+
+    public string Busy(string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([KeysRoutes.Key, ProjectId, action, .. keys]);
+
+    public string RevokeApiKeyUrl => KeysRoutes.ActionUrl("api-keys/revoke", ProjectId);
+
+    public string RotateApiKeyUrl => KeysRoutes.ActionUrl("api-keys/rotate", ProjectId);
+
+    public string UpdateOAuthUrl => KeysRoutes.ActionUrl("oauth/update", ProjectId);
+
+    public string RotateOAuthUrl => KeysRoutes.ActionUrl("oauth/rotate-secret", ProjectId);
+
+    public string CreateOAuthUrl => KeysRoutes.ActionUrl("oauth/create", ProjectId);
+
+    public string DeleteOAuthUrl => KeysRoutes.ActionUrl("oauth/delete", ProjectId);
+
+    public int ConfidentialCount => OAuthClients.Count(static client => !client.IsPublic);
+
+    public int UsedApiKeysCount => ApiKeys.Count(static key => key.LastUsedAt is not null);
+}

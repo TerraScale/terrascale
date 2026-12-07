@@ -1,9 +1,13 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/TerraScale.Ui/TerraScale.Ui.csproj" />
     <Project Path="src/TerraScale.Dashboard/TerraScale.Dashboard.csproj" />
+    <Project Path="src/TerraScale.Docs/TerraScale.Docs.csproj" />
+    <Project Path="src/TerraScale.Landing/TerraScale.Landing.csproj" />
     <Project Path="src/TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
     <Project Path="src/TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" />
     <Project Path="src/TerraScale.Engine/TerraScale.Engine.csproj" />
+    <Project Path="src/TerraScale.Storage/TerraScale.Storage.csproj" />
     <Project Path="src/TerraScale.Server/TerraScale.Server.csproj" />
     <Project Path="src/TerraScale.AppHost/TerraScale.AppHost.csproj" />
   </Folder>

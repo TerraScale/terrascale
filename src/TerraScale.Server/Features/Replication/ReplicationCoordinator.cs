@@ -547,6 +547,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
         }
+
+        if (!await _blobSync.SyncPeerFilesAsync(peer, cancellationToken))
+        {
+            Volatile.Write(ref _blobHealRequested, 1);
+        }
     }
 
     private List<DatabaseReplicationSummary>? RecordFailure(PeerDescriptor peer, string error)

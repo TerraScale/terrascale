@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
@@ -8,10 +9,13 @@ namespace TerraScale.Server.Features.Files;
 public sealed record ListObjectsRequest(
     [property: Description("Only list object keys that start with this prefix, e.g. invoices/2026/.")] string? Prefix = null,
     [property: Description(CursorPagination.LimitDescription)] int? Limit = null,
-    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null);
+    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null,
+    [property: Description("Optional hierarchy delimiter, e.g. '/'.")] string? Delimiter = null);
 
-public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<ListObjectsRequest, IResult>
+public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catalog) : Endpoint<ListObjectsRequest, IResult>
 {
+    private const int MaxDelimiterLength = 64;
+
     public override void Configure()
     {
         Get("/projects/{projectId}/buckets/{bucket}/objects");
@@ -39,38 +43,99 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, SystemStore systemStor
     private async ValueTask<IResult> ValidateAsync(string projectId, string bucketName, ListObjectsRequest query, CancellationToken cancellationToken)
     {
         var prefix = ObjectKeys.ValidatePrefix(query.Prefix);
-        var page = CursorPagination.Parse(query.Limit, query.Cursor);
-        return (prefix, page) switch
+        var validPrefix = prefix switch
         {
-            (InvalidObjectKey invalid, _) => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            (ValidObjectKey, PageRequestInvalid invalid) => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            (ValidObjectKey valid, PageRequest request) => await ResolveAndListAsync(projectId, bucketName, valid.Value, request, cancellationToken),
+            ValidObjectKey valid => valid.Value,
+            InvalidObjectKey => null,
         };
+        if (prefix is InvalidObjectKey invalidPrefix)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalidPrefix.Message);
+        }
+
+        if (query.Limit is < 1 or > CursorPagination.MaxLimit)
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "validation_error",
+                $"limit must be an integer between 1 and {CursorPagination.MaxLimit}.");
+        }
+
+        if (query.Cursor is { Length: > 0 } && !FileCatalogStore.TryDecodeCursor(query.Cursor, out _, out _))
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "cursor is invalid.");
+        }
+
+        if (ValidateDelimiter(query.Delimiter) is { } delimiterError)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", delimiterError);
+        }
+
+        var limit = query.Limit ?? CursorPagination.DefaultLimit;
+        var delimiter = query.Delimiter is { Length: > 0 } d ? d : null;
+        return await ResolveAndListAsync(projectId, bucketName, validPrefix!, delimiter, limit, query.Cursor, cancellationToken);
     }
 
     private async ValueTask<IResult> ResolveAndListAsync(
         string projectId,
         string bucketName,
         string prefix,
-        PageRequest page,
+        string? delimiter,
+        int limit,
+        string? cursor,
         CancellationToken cancellationToken)
     {
-        var bucket = await systemStore.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
+        var bucket = await catalog.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
         return bucket switch
         {
-            BucketInfo info => await ListAsync(info.Id, prefix, page, cancellationToken),
-            SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            FileBucketRecord rec => await ListAsync(rec.Id, prefix, delimiter, limit, cursor, cancellationToken),
+            FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
+            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string bucketId, string prefix, PageRequest page, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ListAsync(
+        string bucketId,
+        string prefix,
+        string? delimiter,
+        int limit,
+        string? cursor,
+        CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListObjectsAsync(bucketId, prefix.Length > 0 ? prefix : null, page, cancellationToken);
+        var res = await catalog.ListObjectsAsync(
+            bucketId,
+            prefix.Length > 0 ? prefix : null,
+            delimiter,
+            limit,
+            cursor,
+            cancellationToken);
         return res switch
         {
-            ObjectPage listed => Results.Json(new ObjectListResponse(listed.Items, listed.NextCursor), ServerJson.Options),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            FileObjectListPage listed => Results.Json(listed.ToObjectListResponse(), ServerJson.Options),
+            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
+    }
+
+    private static string? ValidateDelimiter(string? delimiter)
+    {
+        if (delimiter is not { Length: > 0 })
+        {
+            return null;
+        }
+
+        if (delimiter.Length > MaxDelimiterLength)
+        {
+            return $"delimiter must be at most {MaxDelimiterLength} characters.";
+        }
+
+        foreach (var ch in delimiter)
+        {
+            if (char.IsControl(ch))
+            {
+                return "delimiter must not contain control characters.";
+            }
+        }
+
+        return null;
     }
 }

@@ -62,7 +62,7 @@ These rules apply to `TerraScale.Sdk` and `TerraScale.Sdk.Generators`. They exte
 ## Public API rules
 
 - Every SDK outcome is a `readonly union` whose failure case is `ApiFailure`. A new failure mode is a new union case.
-- Docs and samples switch exhaustively with no `_ =>` arm. Public API changes update `src/TerraScale.Dashboard/Pages/Docs/SdkDotnetPage.razor` and `SdkDotnetSnippets.cs` in the same change.
+- Docs and samples switch exhaustively with no `_ =>` arm. Public API changes update `src/TerraScale.Docs/Pages/Views/SdkDotnetPage.razor` and `src/TerraScale.Docs/Pages/ViewModels/SdkDotnetSnippets.cs` in the same change.
 - Every `.cs` file is at most 800 lines, including generator source.
 - Use `TimeProvider` for time and `System.Threading.Lock` for locking.
 

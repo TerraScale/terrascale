@@ -1,3 +1,5 @@
+using TerraScale.Server.Infrastructure.Mail;
+
 namespace TerraScale.Server.Features.Health;
 
 public sealed record SaturationReport(
@@ -60,6 +62,13 @@ public sealed record ObjectStorageSaturation(string Status, double? LatencyMs, D
 
 public sealed record EngineSaturation(int OpenDatabases, long TotalDatabaseBytes, long TotalWalBytes);
 
-public sealed record MailSaturation(bool Configured, int PendingQueue);
+public sealed record MailSaturation(
+    bool Configured,
+    string Strategy,
+    int PendingQueue,
+    int RetryingCount,
+    int InFlightCount,
+    int FailedCount,
+    IReadOnlyList<MailProviderHealth> Providers);
 
 public sealed record StreamSaturation(int Realtime, int Live);

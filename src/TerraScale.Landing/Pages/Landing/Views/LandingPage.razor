@@ -1,0 +1,164 @@
+@inject DashboardAssets StaticAssets
+<DocumentShell Title="TerraScale — Hybrid document & SQL platform" BodyClass="landing-page">
+    <header class="site-header">
+        <div class="container site-nav">
+            <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+            <nav class="site-links" aria-label="Primary">
+                <a href="#platform">Platform</a>
+                <a href="#sdks">SDKs</a>
+                <a href="#pricing">Pricing</a>
+                <a href="@DashboardUrls.Docs">Docs</a>
+                <a href="@DashboardUrls.ApiDocs">API reference</a>
+            </nav>
+            <details class="site-menu">
+                <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</summary>
+                <nav class="site-menu-panel" aria-label="Mobile">
+                    <a href="#platform">Platform</a>
+                    <a href="#sdks">SDKs</a>
+                    <a href="#pricing">Pricing</a>
+                    <a href="@DashboardUrls.Docs">Docs</a>
+                    <a href="@DashboardUrls.ApiDocs">API reference</a>
+                    @if (Model.SignedIn)
+                    {
+                        <a href="@DashboardUrls.AppHome">Open console</a>
+                    }
+                    else
+                    {
+                        <a href="@DashboardUrls.Login">Sign in</a>
+                        <a href="@DashboardUrls.Register">Start free</a>
+                    }
+                </nav>
+            </details>
+            <div class="site-actions">
+                @if (Model.SignedIn)
+                {
+                    <a class="btn btn-primary btn-sm" href="@DashboardUrls.AppHome">Open console</a>
+                }
+                else
+                {
+                    <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Login">Sign in</a>
+                    <a class="btn btn-primary btn-sm" href="@DashboardUrls.Register">Start free</a>
+                }
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <section class="hero">
+            <div class="container hero-grid">
+                <div class="stack-lg">
+                    <LiveRegion Id="@LandingViewModel.HealthTargetId" PollUrl="@LandingViewModel.HealthPollRoute" PollFallback="@LandingViewModel.HealthPollInterval" Class="hero-status">
+                        <LandingHealthPill Health="@Model.Health" />
+                    </LiveRegion>
+                    <h1 class="hero-title">Schema when you want it. Freedom when you don't.</h1>
+                    <p class="hero-lead">TerraScale is a multi-region document and SQL platform: schema-full collections with typed fields and relations, schemaless documents, files, auth, realtime and analytics behind one API and two first-party SDKs.</p>
+                    <div class="hero-ctas">
+                        <a class="btn btn-primary" href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">@(Model.SignedIn ? "Open console" : "Create a free account")</a>
+                        <a class="btn btn-secondary" href="@DashboardUrls.Docs">Read the docs</a>
+                    </div>
+                    <div class="hero-stats">
+                        <StatCard Label="Live regions" Value="@Model.Health.Regions.ToString(CultureInfo.InvariantCulture)" Subtitle="@($"{Model.Health.Healthy} healthy right now")" Tone="@Model.Health.Tone" />
+                        <StatCard Label="Collection modes" Value="3" Subtitle="Schema · Hybrid · Schemaless" Tone="@DashboardTones.Accent" />
+                        <StatCard Label="Starting at" Value="@Model.StartingPrice" Subtitle="No card required" Tone="@DashboardTones.Ok" />
+                    </div>
+                </div>
+                <div class="hero-panel">
+                    <CodeSnippet Title="Program.cs" Language="C#" Code="@Model.DotnetSnippet" Id="hero-snippet" />
+                </div>
+            </div>
+        </section>
+
+        <section class="section" id="platform">
+            <div class="container">
+                <div class="section-head">
+                    <span class="section-kicker">Platform</span>
+                    <h2 class="section-title">One API for structured and unstructured data</h2>
+                    <p class="section-lead">Every capability below is served by the same TerraScale node that renders this page, and the console you sign in to uses the public SDK end to end.</p>
+                </div>
+                <div class="grid-3">
+                    @foreach (var feature in LandingViewModel.Features)
+                    {
+                        <article class="feature-card">
+                            <span class="feature-icon" aria-hidden="true">@feature.Icon</span>
+                            <h3>@feature.Title</h3>
+                            <p>@feature.Body</p>
+                        </article>
+                    }
+                </div>
+            </div>
+        </section>
+
+        <section class="section" id="sdks">
+            <div class="container" data-signals="{_sdkLang: 'dotnet'}">
+                <div class="section-head">
+                    <span class="section-kicker">SDKs</span>
+                    <h2 class="section-title">Typed clients with exhaustive results</h2>
+                    <p class="section-lead">The .NET SDK returns <code>readonly union</code> outcomes you consume with exhaustive <code>switch</code> expressions. The TypeScript SDK returns a discriminated <code>Result</code> union. Neither throws for expected failures.</p>
+                </div>
+                <div class="tabs" role="tablist">
+                    <button type="button" class="tab active" role="tab" data-class:active="$_sdkLang === 'dotnet'" data-on:click="$_sdkLang = 'dotnet'">.NET</button>
+                    <button type="button" class="tab" role="tab" data-class:active="$_sdkLang === 'ts'" data-on:click="$_sdkLang = 'ts'">TypeScript</button>
+                </div>
+                <div class="sdk-panels">
+                    <div data-show="$_sdkLang === 'dotnet'">
+                        <CodeSnippet Title="Schema-full, hybrid and schemaless collections" Language="C#" Code="@Model.DotnetSnippet" Id="sdk-dotnet" />
+                    </div>
+                    <div data-show="$_sdkLang === 'ts'" style="display: none">
+                        <CodeSnippet Title="Typed collections with f.text() and f.ref()" Language="TypeScript" Code="@Model.TypeScriptSnippet" Id="sdk-ts" />
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="section" id="pricing">
+            <div class="container">
+                <div class="section-head">
+                    <span class="section-kicker">Pricing</span>
+                    <h2 class="section-title">Simple monthly plans</h2>
+                    <p class="section-lead">Plans and limits below are loaded live from the billing API.</p>
+                </div>
+                <ErrorBanner Error="@Model.PlansError" RetryUrl="/#pricing" />
+                <div class="pricing-grid">
+                    @foreach (var plan in Model.Plans)
+                    {
+                        <article class="@(plan.Slug == "pro" ? "pricing-card featured" : "pricing-card")" data-plan="@plan.Slug">
+                            <h3>@plan.Name</h3>
+                            <div class="pricing-price">@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</div>
+                            <ul class="pricing-list">
+                                <li>@LandingPageModel.Limit(plan.Limits.MaxProjects, "project", "projects")</li>
+                                <li>@LandingPageModel.Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
+                                <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
+                                <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
+                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month")</li>
+                            </ul>
+                            <a class="@(plan.Slug == "pro" ? "btn btn-primary btn-block" : "btn btn-secondary btn-block")" href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
+                        </article>
+                    }
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container row-between">
+            <span>© TerraScale · @Model.Options.Region · @Model.Options.Node</span>
+            <nav class="row" aria-label="Footer">
+                <a href="@DashboardUrls.Docs">Docs</a>
+                <a href="@DashboardUrls.ApiDocs">API reference</a>
+                <a href="/openapi/terrascale.json">OpenAPI</a>
+                <a href="/discovery">Discovery</a>
+                <a href="@DashboardUrls.Terms">Terms</a>
+                <a href="@DashboardUrls.Privacy">Privacy</a>
+                <a href="@DashboardUrls.Security">Security</a>
+                <a href="@DashboardUrls.Status" rel="noopener">Status</a>
+                <a href="@DashboardUrls.Support">Support</a>
+                <a href="@DashboardUrls.Login">Sign in</a>
+            </nav>
+        </div>
+    </footer>
+</DocumentShell>
+
+@code {
+    [Parameter, EditorRequired]
+    public LandingPageModel Model { get; set; } = default!;
+}

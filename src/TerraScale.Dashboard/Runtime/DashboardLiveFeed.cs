@@ -129,15 +129,10 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         return writer.PatchSignalsAsync(LiveSignals, cancellationToken: cancellationToken);
     }
 
-    public static ValueTask MarkRenderedAsync(DatastarWriter writer, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        return writer.PatchSignalsAsync(RenderedSignals, cancellationToken: cancellationToken);
-    }
+    public static ValueTask MarkRenderedAsync(DatastarWriter writer, CancellationToken cancellationToken) =>
+        DashboardResponses.TabLoadedAsync(writer, cancellationToken);
 
     private static readonly string LiveSignals = $"{{\"{DashboardTabs.LiveSignal}\":true}}";
-
-    private static readonly string RenderedSignals = $"{{\"{DashboardTabs.LoadingSignal}\":false}}";
 
     private static async ValueTask<bool> WaitAsync(ChannelReader<DashboardLiveEvent> reader, CancellationToken wait, CancellationToken request)
     {

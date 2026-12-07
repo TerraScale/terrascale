@@ -18,7 +18,8 @@ public sealed record SmtpReply(int Code, IReadOnlyList<string> Lines)
         [.. Lines.Skip(1)
             .Where(static line => Keyword(line).Equals("AUTH", StringComparison.OrdinalIgnoreCase))
             .SelectMany(static line => line[4..].Split([' ', '='], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Select(static mechanism => mechanism.ToUpperInvariant())];
+            .Select(static mechanism => mechanism.ToUpperInvariant())
+            .Distinct(StringComparer.Ordinal)];
 
     private static string Keyword(string line)
     {
@@ -85,7 +86,16 @@ public sealed class SmtpSession : IAsyncDisposable
     {
         _timeout.CancelAfter(_stepTimeout);
         var ssl = new SslStream(_stream, leaveInnerStreamOpen: false);
-        await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = _host }, cancellationToken);
+        try
+        {
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = _host }, cancellationToken);
+        }
+        catch
+        {
+            await ssl.DisposeAsync();
+            throw;
+        }
+
         _stream = ssl;
         _start = 0;
         _end = 0;

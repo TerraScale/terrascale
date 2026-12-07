@@ -1,5 +1,6 @@
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Webhooks;
@@ -11,6 +12,7 @@ public readonly union AccountExportOutcome(AccountExport, UserNotFound, SystemSt
 
 public sealed class AccountExportBuilder(
     SystemStore systemStore,
+    FileCatalogStore fileCatalog,
     AuthStore authStore,
     MfaStore mfaStore,
     BillingStore billingStore,
@@ -180,10 +182,10 @@ public sealed class AccountExportBuilder(
             return databaseFailure;
         }
 
-        var buckets = await systemStore.ListBucketsAsync(project.Id, AllItems, cancellationToken);
-        if (buckets is SystemStorageError bucketFailure)
+        var buckets = await fileCatalog.ListAllBucketsAsync(project.Id, cancellationToken);
+        if (buckets is FileCatalogStorageError bucketFailure)
         {
-            return bucketFailure;
+            return new SystemStorageError(bucketFailure.Message);
         }
 
         var webhooks = await webhookStore.ListWebhookRecordsAsync(project.Id, cancellationToken);
@@ -192,13 +194,19 @@ public sealed class AccountExportBuilder(
             return new SystemStorageError(webhookFailure.Message);
         }
 
+        var exportedBuckets = buckets switch
+        {
+            FileBucketListPage bucketPage => bucketPage.Items.Select(static b => new AccountExportBucket(b.Id, b.Name, b.CreatedAt)).ToList(),
+            FileCatalogStorageError => [],
+        };
+
         return new AccountExportProject(
             project.Id,
             project.Name,
             project.CreatedAt,
             [.. (keys is IReadOnlyList<ApiKeyInfo> keyList ? keyList : []).Select(static k => new AccountExportApiKey(k.Id, k.Name, k.Prefix, k.Scopes, k.CreatedAt, k.ExpiresAt, k.LastUsedAt))],
             [.. (databases is IReadOnlyList<DatabaseInfo> dbList ? dbList : []).Select(static d => new AccountExportDatabase(d.Id, d.Name, d.CreatedAt))],
-            [.. (buckets is BucketPage bucketPage ? bucketPage.Items : []).Select(static b => new AccountExportBucket(b.Id, b.Name, b.CreatedAt))],
+            exportedBuckets,
             [.. (webhooks is IReadOnlyList<WebhookRecord> hooks ? hooks : []).Select(static w => new AccountExportWebhook(w.Id, w.Url, w.Events, w.Enabled, w.Description, w.CreatedAt, w.UpdatedAt))]);
     }
 }

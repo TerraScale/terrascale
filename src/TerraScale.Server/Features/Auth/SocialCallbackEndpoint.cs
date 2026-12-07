@@ -1,4 +1,4 @@
-using TerraScale.Dashboard.Runtime;
+using TerraScale.Ui.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;

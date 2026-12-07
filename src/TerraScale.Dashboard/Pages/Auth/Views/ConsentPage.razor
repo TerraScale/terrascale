@@ -1,0 +1,32 @@
+<AuthLayout PageTitle="Authorize application · TerraScale" Heading="@($"Authorize {Model.View.ClientName}")" Subtitle="This application is requesting access to your TerraScale account.">
+    <div class="consent-meta">
+        <span>Signed in as <strong class="text-secondary">@Model.User.DisplayName</strong> · @Model.User.Email</span>
+        <span>Application <strong>@Model.View.ClientName</strong> <span class="mono">@Model.View.ClientId</span></span>
+        <span>Redirects to @if (Model.RedirectHost is { } host)
+            {
+                <span class="mono">@host</span>
+            }
+            else
+            {
+                <span class="text-danger">an invalid redirect URI</span>
+            }</span>
+    </div>
+    <ul class="consent-scopes">
+        @foreach (var scope in Model.View.Scopes)
+        {
+            <li class="consent-scope-item"><div><strong>@scope</strong><span>@ConsentPageModel.DescribeScope(scope)</span></div></li>
+        }
+    </ul>
+    <form class="stack-sm" method="post" action="/oauth/consent">
+        <input type="hidden" name="request" value="@Model.View.RequestToken" />
+        <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
+        <button type="submit" class="btn btn-primary btn-block" name="decision" value="approve">Authorize application</button>
+        <button type="submit" class="btn btn-ghost btn-block" name="decision" value="deny">Deny access</button>
+    </form>
+    <p class="auth-footer"><a href="@DashboardUrls.Privacy">Privacy</a> · <a href="@DashboardUrls.Terms">Terms</a></p>
+</AuthLayout>
+
+@code {
+    [Parameter, EditorRequired]
+    public ConsentPageModel Model { get; set; } = default!;
+}

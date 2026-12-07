@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
+public sealed class ListBucketsEndpoint(RequestAuth auth, FileCatalogStore catalog) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
@@ -25,21 +26,31 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, SystemStore systemStor
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => CursorPagination.Parse(request) switch
-            {
-                PageRequest page => await ListAsync(granted.Project.Id, page, cancellationToken),
-                PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            },
+            AuthorizedProjectAccess granted => await ValidateAndListAsync(granted.Project.Id, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ListAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ValidateAndListAsync(string projectId, PageQuery request, CancellationToken cancellationToken)
     {
-        var res = await systemStore.ListBucketsAsync(projectId, page, cancellationToken);
+        if (request.Limit is < 1 or > CursorPagination.MaxLimit)
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "validation_error",
+                $"limit must be an integer between 1 and {CursorPagination.MaxLimit}.");
+        }
+
+        if (request.Cursor is { Length: > 0 } && (!FileCatalogStore.TryDecodeCursor(request.Cursor, out _, out var isPrefix) || isPrefix))
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "cursor is invalid.");
+        }
+
+        var limit = request.Limit ?? CursorPagination.DefaultLimit;
+        var res = await catalog.ListBucketsAsync(projectId, limit, request.Cursor, cancellationToken);
         return res switch
         {
-            BucketPage listed => Results.Json(new BucketListResponse(listed.Items, listed.NextCursor), ServerJson.Options),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            FileBucketListPage listed => Results.Json(listed.ToBucketListResponse(), ServerJson.Options),
+            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 }

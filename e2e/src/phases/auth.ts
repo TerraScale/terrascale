@@ -80,7 +80,9 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const reg = expectJson(await http.post("/auth/register", { email, password: firstPassword, name: "Mail Runner" }), 201, "register mail account");
     const session = str(reg["token"], "mail register token");
     equal(field(reg, "user.emailVerified", "mail register"), false, "register emailVerified");
-    const verifyToken = linkToken(await waitForMail(ctx.mailDir, email, "Verify", seen), "/verify-email");
+    const verifyMail = await waitForMail(ctx.mailDir, email, "Verify", seen);
+    ok(verifyMail.html.includes("Verify email address"), `${verifyMail.subject}: html includes Verify email address CTA`);
+    const verifyToken = linkToken(verifyMail, "/verify-email");
     const confirmPage = await http.get(`/verify-email?token=${verifyToken}`);
     expectStatus(confirmPage, 200, "GET /verify-email?token");
     ok(confirmPage.text.includes(`value="${verifyToken}"`), "verify page posts the token on confirm");
@@ -92,7 +94,9 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const unknown = expectJson(await http.post("/auth/forgot-password", { email: `nobody-${randomUUID().slice(0, 8)}@example.com` }), 202, "forgot unknown email");
     equal(unknown, accepted, "forgot-password response must not reveal whether the account exists");
     equal(accepted["message"], ForgotAccepted, "forgot-password message");
-    const resetToken = linkToken(await waitForMail(ctx.mailDir, email, "Reset", seen), "/reset-password");
+    const resetMail = await waitForMail(ctx.mailDir, email, "Reset", seen);
+    ok(resetMail.html.includes("Reset password"), `${resetMail.subject}: html includes Reset password CTA`);
+    const resetToken = linkToken(resetMail, "/reset-password");
     expectStatus(await http.get(`/reset-password?token=${resetToken}`), 200, "GET /reset-password?token");
     equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: "short" }), 400, "reset weak password")["code"], "validation_error", "weak password code");
     equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: nextPassword }), 200, "POST /auth/reset-password")["reset"], true, "reset");

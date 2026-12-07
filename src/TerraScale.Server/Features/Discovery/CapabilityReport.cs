@@ -5,7 +5,7 @@ using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Discovery;
 
@@ -25,7 +25,7 @@ public static class CapabilityReport
             new OAuthCapability(true, config.Oidc.Issuer, SocialProviders(config)),
             Limits(services),
             Live(services),
-            services.GetService<IMailer>()?.IsConfigured ?? false);
+            services.GetService<IMailTransport>()?.IsConfigured ?? false);
     }
 
     public static IReadOnlyList<string> Warnings(ServerConfig config) =>
@@ -34,10 +34,10 @@ public static class CapabilityReport
     private static TieringCapability Tiering(IServiceProvider services)
     {
         var tiering = services.GetService<TieredStorageService>();
-        var mode = services.GetService<S3Config>()?.Mode ?? S3BackendMode.Disabled;
-        var coldStore = mode == S3BackendMode.RemoteS3
+        var mode = services.GetService<StorageConfig>()?.Mode ?? StorageBackendMode.Disabled;
+        var coldStore = mode == StorageBackendMode.RemoteS3
             ? "s3"
-            : mode == S3BackendMode.LocalDisk
+            : mode == StorageBackendMode.LocalDisk
                 ? "local"
                 : "none";
         return new TieringCapability(tiering?.IsEnabled ?? false, coldStore);

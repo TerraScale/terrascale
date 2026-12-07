@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fail, obj, str } from "./assert.ts";
+import { fail, obj, ok, str } from "./assert.ts";
 
 export type CapturedMail = {
   readonly file: string;
@@ -24,6 +24,13 @@ const read = (dir: string, file: string): CapturedMail => {
   };
 };
 
+export function assertSliceHtml(mail: CapturedMail): void {
+  ok(mail.html.trimStart().startsWith("<!DOCTYPE html>"), `${mail.subject}: html starts with <!DOCTYPE html>`);
+  ok(mail.html.includes("TerraScale"), `${mail.subject}: html includes TerraScale`);
+  ok(!mail.html.includes("<!--!-->"), `${mail.subject}: html has no Blazor markers`);
+  ok(mail.html.includes("display:none"), `${mail.subject}: html includes hidden preheader`);
+}
+
 export async function waitForMail(dir: string, to: string, subject: string, seen: Set<string>, timeoutMs = 5_000): Promise<CapturedMail> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -32,6 +39,7 @@ export async function waitForMail(dir: string, to: string, subject: string, seen
       const mail = read(dir, file);
       if (mail.to === to && mail.subject.includes(subject)) {
         seen.add(file);
+        assertSliceHtml(mail);
         return mail;
       }
     }

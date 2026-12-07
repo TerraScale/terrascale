@@ -1,0 +1,43 @@
+<section class="card stack" id="account-social">
+    <SectionHeader Title="Connected accounts" Kicker="Sign-in" Subtitle="Google and GitHub accounts that can sign in to this TerraScale account. A provider links when its verified email matches yours." />
+    @if (Model.Social is not { } social)
+    {
+        <span class="muted">Connected accounts are unavailable right now. Reload the page to try again.</span>
+    }
+    else if (social.AvailableProviders.Count == 0 && social.Items.Count == 0)
+    {
+        <span class="muted" id="account-social-disabled">Google and GitHub sign-in are not configured on this deployment.</span>
+    }
+    else
+    {
+        <ul class="stack-sm" id="account-social-list">
+            @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
+            {
+                var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
+                var label = ConnectedAccountsPanelModel.Label(provider);
+                <li class="row" data-provider="@provider">
+                    <strong>@label</strong>
+                    @if (linked is not null)
+                    {
+                        <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Linked" />
+                        <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
+                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"You will no longer be able to sign in with {label}. Your password and other linked providers keep working.", $"Unlink {label}?", "Unlink")">
+                            <input type="hidden" name="provider" value="@provider" />
+                            <SubmitButton Busy="@Model.UnlinkBusy(provider)" Class="btn btn-ghost btn-sm">Unlink</SubmitButton>
+                        </form>
+                    }
+                    else
+                    {
+                        <Badge Tone="@DashboardTones.Muted" Text="Not linked" />
+                        <a class="btn btn-secondary btn-sm" href="@ConnectedAccountsPanelModel.LinkUrl(provider)">Link @label</a>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public ConnectedAccountsPanelModel Model { get; set; } = default!;
+}

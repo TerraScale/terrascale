@@ -1,10 +1,11 @@
+using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
@@ -24,8 +25,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     private readonly TieredStorageConfig _config;
     private readonly ServerConfig _serverConfig;
-    private readonly S3ObjectClient _s3;
-    private readonly SqliteSnapshotCodec _codec;
+    private readonly ObjectStoreClient _s3;
+    private readonly SnapshotStreamCodec _codec;
     private readonly DocumentEngine _engine;
     private readonly TieredStorageStore _store;
     private readonly PendingS3TaskStore _pending;
@@ -42,8 +43,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     public TieredStorageService(
         TieredStorageConfig config,
         ServerConfig serverConfig,
-        S3ObjectClient s3,
-        SqliteSnapshotCodec codec,
+        ObjectStoreClient s3,
+        SnapshotStreamCodec codec,
         DocumentEngine engine,
         TieredStorageStore store,
         PendingS3TaskStore pending,
@@ -173,22 +174,36 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return invalid;
         }
 
-        Directory.CreateDirectory(WorkDirectory);
-        var zstPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.sqlite.zst");
-        try
+        if (File.Exists(rawSnapshotPath) && new FileInfo(rawSnapshotPath).Length > _config.MaxSnapshotBytes)
         {
-            var compressed = await _codec.CompressFileAsync(rawSnapshotPath, zstPath, cancellationToken);
-            return compressed switch
-            {
-                CompressedSnapshotInfo info => await PublishColdSnapshotAsync(
-                    databaseKey, projectId, databaseName, info, lastSeq, maxHlc, restoreEpoch, cancellationToken),
-                SnapshotCodecError error => new TierStorageFailure($"Snapshot compression failed: {error.Reason}"),
-            };
+            return new TierStorageFailure(
+                string.Create(CultureInfo.InvariantCulture, $"Database snapshot exceeds the {_config.MaxSnapshotBytes}-byte tiering limit."));
         }
-        finally
+
+        var evictedAt = _timeProvider.GetUtcNow();
+        var snapshotKey = SnapshotKey(NodeId, databaseKey, restoreEpoch, maxHlc, Ulid.NewUlid(evictedAt));
+        var uploaded = await SnapshotStreamCodec.CompressAndUploadAsync(
+            _s3,
+            snapshotKey,
+            rawSnapshotPath,
+            new ObjectPutOptions(ContentType: SnapshotContentType, MaxBytes: _config.MaxSnapshotBytes),
+            cancellationToken);
+        return uploaded switch
         {
-            S3Streams.DeleteQuietly(zstPath);
-        }
+            UploadedSnapshotInfo info => await PublishColdSnapshotAsync(
+                databaseKey,
+                projectId,
+                databaseName,
+                snapshotKey,
+                info,
+                lastSeq,
+                maxHlc,
+                restoreEpoch,
+                evictedAt,
+                cancellationToken),
+            SnapshotCodecError error => new TierStorageFailure($"Snapshot compression failed: {error.Reason}"),
+            StorageError putError => new TierStorageFailure($"Uploading {snapshotKey} failed: {putError.Code} {putError.Detail}"),
+        };
     }
 
     public ValueTask<TierHydrateOutcome> HydrateUnderEngineLockAsync(
@@ -243,7 +258,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         }
 
         if (!Identifiers.IsValidDocumentId(databaseKey)
-            || S3KeyRules.ValidateKey(SnapshotKey(nodeId, databaseKey, 0, 0, Ulid.Empty)) is not null)
+            || StorageKeyRules.ValidateKey(SnapshotKey(nodeId, databaseKey, 0, 0, Ulid.Empty)) is not null)
         {
             return new TierInvalidDatabase(databaseKey, $"Database key '{databaseKey}' is not eligible for tiering.");
         }
@@ -255,40 +270,27 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         string databaseKey,
         string projectId,
         string databaseName,
-        CompressedSnapshotInfo info,
+        string snapshotKey,
+        UploadedSnapshotInfo info,
         long lastSeq,
         long maxHlc,
         long restoreEpoch,
+        DateTimeOffset evictedAt,
         CancellationToken cancellationToken)
     {
-        var evictedAt = _timeProvider.GetUtcNow();
-        var snapshotKey = SnapshotKey(NodeId, databaseKey, restoreEpoch, maxHlc, Ulid.NewUlid(evictedAt));
-        var previous = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
-        var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["sha256"] = info.CompressedSha256 };
-        var put = await _s3.PutObjectAsync(snapshotKey, info.Path, SnapshotContentType, metadata, cancellationToken);
-        var putFailure = put switch
+        var previousRead = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        if (previousRead is ManifestReadFailed readFailed)
         {
-            S3ObjectPut => (TierStorageFailure?)null,
-            S3Error putError => new TierStorageFailure($"Uploading {snapshotKey} failed: {putError.Code} {putError.Detail}"),
-        };
-        if (putFailure is { } failedPut)
-        {
-            return failedPut;
+            await RemoveSnapshotOrEnqueueAsync(snapshotKey, cancellationToken);
+            return new TierStorageFailure($"Reading the previous tier manifest failed: {readFailed.Message}");
         }
 
-        var head = await _s3.HeadObjectAsync(snapshotKey, cancellationToken);
-        var verified = head switch
+        var previous = previousRead switch
         {
-            S3ObjectMeta meta when meta.SizeBytes == info.CompressedBytes => (TierStorageFailure?)null,
-            S3ObjectMeta meta => new TierStorageFailure(
-                $"Uploaded {snapshotKey} is {meta.SizeBytes} bytes; expected {info.CompressedBytes}."),
-            S3NotFound => new TierStorageFailure($"Uploaded {snapshotKey} is not visible in object storage."),
-            S3Error error => new TierStorageFailure($"Verifying {snapshotKey} failed: {error.Code} {error.Detail}"),
+            TieredManifest found => found,
+            ManifestMissing => null,
+            ManifestReadFailed => null,
         };
-        if (verified is { } verifyFailure)
-        {
-            return verifyFailure;
-        }
 
         var manifest = new TieredManifest(
             databaseKey,
@@ -305,15 +307,25 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             SnapshotKey = snapshotKey,
         };
         var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, ServerJson.Options);
-        var manifestPut = await _s3.PutBytesAsync(ManifestKey(databaseKey), manifestBytes, ManifestContentType, cancellationToken);
+        var manifestPut = await _s3.PutBytesAsync(
+            ManifestKey(databaseKey),
+            manifestBytes,
+            new ObjectPutOptions(ContentType: ManifestContentType),
+            cancellationToken);
         var manifestFailure = manifestPut switch
         {
-            S3ObjectPut => (TierStorageFailure?)null,
-            S3Error manifestError => new TierStorageFailure($"Writing the tier manifest failed: {manifestError.Code} {manifestError.Detail}"),
+            ObjectPutResult => (TierStorageFailure?)null,
+            StorageError manifestError => new TierStorageFailure($"Writing the tier manifest failed: {manifestError.Code} {manifestError.Detail}"),
         };
         if (manifestFailure is { } failedManifest)
         {
+            await RemoveSnapshotOrEnqueueAsync(snapshotKey, cancellationToken);
             return failedManifest;
+        }
+
+        if (previous?.SnapshotKey is { Length: > 0 } stale && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
+        {
+            await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
         }
 
         var state = new DatabaseStorageState(
@@ -335,11 +347,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             ManifestKey = ManifestKey(databaseKey),
         };
         var saved = await _store.SaveAsync(state, cancellationToken);
-        if (saved is TierStateSaved && previous?.SnapshotKey is { Length: > 0 } stale && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
-        {
-            await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
-        }
-
         return saved switch
         {
             TierStateSaved => new EvictDatabaseResponse(
@@ -378,9 +385,9 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var manifestRead = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
         return manifestRead switch
         {
-            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
-            S3NotFound => await HydrateLegacyAsync(databaseKey, destination, cancellationToken),
-            S3Error error => new TierStorageFailure($"Reading the tier manifest failed: {error.Code} {error.Detail}"),
+            ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
+            ObjectNotFound => await HydrateLegacyAsync(databaseKey, destination, cancellationToken),
+            StorageError error => new TierStorageFailure($"Reading the tier manifest failed: {error.Code} {error.Detail}"),
         };
     }
 
@@ -406,20 +413,28 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var manifestRead = await _s3.GetBytesAsync(LegacyManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
         return manifestRead switch
         {
-            S3ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
-            S3NotFound => new TierSnapshotCorrupt(databaseKey, "The legacy cold manifest is missing."),
-            S3Error error => new TierStorageFailure($"Reading the legacy tier manifest failed: {error.Code} {error.Detail}"),
+            ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
+            ObjectNotFound => new TierSnapshotCorrupt(databaseKey, "The legacy cold manifest is missing."),
+            StorageError error => new TierStorageFailure($"Reading the legacy tier manifest failed: {error.Code} {error.Detail}"),
         };
     }
 
-    private async ValueTask<TieredManifest?> ReadManifestAsync(string manifestKey, string databaseKey, CancellationToken cancellationToken)
+    private readonly record struct ManifestMissing;
+
+    private readonly record struct ManifestReadFailed(string Message);
+
+    private readonly union ReadManifestOutcome(TieredManifest, ManifestMissing, ManifestReadFailed);
+
+    private async ValueTask<ReadManifestOutcome> ReadManifestAsync(string manifestKey, string databaseKey, CancellationToken cancellationToken)
     {
         var read = await _s3.GetBytesAsync(manifestKey, MaxManifestBytes, cancellationToken);
         return read switch
         {
-            S3ObjectBytes bytes => ParseManifest(databaseKey, bytes.Content),
-            S3NotFound => null,
-            S3Error => null,
+            ObjectBytes bytes => ParseManifest(databaseKey, bytes.Content) is { } parsed
+                ? parsed
+                : new ManifestMissing(),
+            ObjectNotFound => new ManifestMissing(),
+            StorageError error => new ManifestReadFailed($"{error.Code} {error.Detail}"),
         };
     }
 
@@ -472,61 +487,41 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         }
 
         var snapshotKey = manifest.SnapshotKey is { Length: > 0 } recorded ? recorded : fallbackSnapshotKey;
-        Directory.CreateDirectory(WorkDirectory);
-        var zstPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.download.zst");
-        try
+        var downloaded = await _codec.DownloadAndDecompressAsync(
+            _s3,
+            snapshotKey,
+            destination,
+            manifest.RawSha256,
+            manifest.CompressedSha256,
+            manifest.RawBytes,
+            manifest.CompressedBytes,
+            cancellationToken);
+        return downloaded switch
         {
-            var limit = Math.Min(manifest.CompressedBytes, _config.MaxSnapshotBytes);
-            var downloaded = await _s3.GetObjectToFileAsync(snapshotKey, zstPath, limit, cancellationToken);
-            return downloaded switch
-            {
-                S3ObjectDownloaded file => await VerifyAndInflateAsync(manifest, file, destination, cancellationToken),
-                S3NotFound => new TierSnapshotCorrupt(databaseKey, "The tier manifest exists but the snapshot object is missing."),
-                S3Error { Code: S3Error.TooLargeCode } => new TierSnapshotCorrupt(databaseKey, "The snapshot object is larger than its manifest."),
-                S3Error error => new TierStorageFailure($"Downloading the snapshot failed: {error.Code} {error.Detail}"),
-            };
-        }
-        finally
-        {
-            S3Streams.DeleteQuietly(zstPath);
-        }
+            DecompressedSnapshotInfo info when info.CompressedBytes != manifest.CompressedBytes =>
+                RejectCompressedSize(manifest, info),
+            DecompressedSnapshotInfo info when info.RawBytes != manifest.RawBytes =>
+                RejectInflated(manifest, info),
+            DecompressedSnapshotInfo info => CompleteHydration(manifest, info),
+            Storage.SnapshotNotFound => new TierSnapshotCorrupt(databaseKey, "The tier manifest exists but the snapshot object is missing."),
+            SnapshotCorrupt corrupt => new TierSnapshotCorrupt(databaseKey, corrupt.Reason),
+            StorageError { Code: StorageError.TooLargeCode } =>
+                new TierSnapshotCorrupt(databaseKey, "The snapshot object is larger than its manifest."),
+            StorageError error => new TierStorageFailure($"Downloading the snapshot failed: {error.Code} {error.Detail}"),
+        };
     }
 
-    private async ValueTask<TierHydrateOutcome> VerifyAndInflateAsync(
-        TieredManifest manifest,
-        S3ObjectDownloaded file,
-        string destination,
-        CancellationToken cancellationToken)
+    private static TierSnapshotCorrupt RejectCompressedSize(TieredManifest manifest, DecompressedSnapshotInfo info)
     {
-        if (file.SizeBytes != manifest.CompressedBytes)
-        {
-            return new TierSnapshotCorrupt(
-                manifest.DatabaseKey,
-                $"Snapshot is {file.SizeBytes} bytes; manifest expects {manifest.CompressedBytes}.");
-        }
-
-        var sha = file.Sha256.Length > 0 ? file.Sha256 : await S3Streams.HashFileAsync(file.FilePath, cancellationToken);
-        if (!string.Equals(sha, manifest.CompressedSha256, StringComparison.OrdinalIgnoreCase))
-        {
-            return new TierSnapshotCorrupt(
-                manifest.DatabaseKey,
-                $"Snapshot SHA-256 {sha} does not match manifest {manifest.CompressedSha256}.");
-        }
-
-        var limit = Math.Min(manifest.RawBytes, _config.MaxSnapshotBytes);
-        var inflated = await _codec.DecompressAndVerifyAsync(file.FilePath, destination, manifest.RawSha256, limit, cancellationToken);
-        return inflated switch
-        {
-            DecompressedSnapshotInfo info when info.RawBytes == manifest.RawBytes =>
-                CompleteHydration(manifest, info),
-            DecompressedSnapshotInfo info => RejectInflated(manifest, info),
-            SnapshotCorrupt corrupt => new TierSnapshotCorrupt(manifest.DatabaseKey, corrupt.Reason),
-        };
+        StorageStreams.DeleteQuietly(info.Path);
+        return new TierSnapshotCorrupt(
+            manifest.DatabaseKey,
+            $"Snapshot is {info.CompressedBytes} bytes; manifest expects {manifest.CompressedBytes}.");
     }
 
     private static TierSnapshotCorrupt RejectInflated(TieredManifest manifest, DecompressedSnapshotInfo info)
     {
-        S3Streams.DeleteQuietly(info.Path);
+        StorageStreams.DeleteQuietly(info.Path);
         return new TierSnapshotCorrupt(
             manifest.DatabaseKey,
             $"Decompressed snapshot is {info.RawBytes} bytes; manifest expects {manifest.RawBytes}.");

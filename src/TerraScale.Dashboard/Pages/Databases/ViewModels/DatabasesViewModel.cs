@@ -1,0 +1,238 @@
+using TerraScale.Dashboard.Pages.Databases.Models;
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Databases.ViewModels;
+
+public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
+{
+    public async ValueTask<DatabasesModel> LoadAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string requestedDatabase,
+        DashboardLiveEvent? trigger,
+        DashboardError? actionError,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(projectId);
+        ArgumentNullException.ThrowIfNull(requestedDatabase);
+        var now = timeProvider.GetUtcNow();
+        if (projectId.Length == 0)
+        {
+            return new DatabasesModel(projectId, [], null, actionError, now, trigger, null);
+        }
+
+        var listedTask = sdk.Projects.ListDatabasesAsync(projectId, cancellationToken);
+        var discoveryTask = sdk.Discovery.GetDiscoveryAsync(cancellationToken);
+        await Task.WhenAll(listedTask, discoveryTask);
+        var capabilities = await discoveryTask switch
+        {
+            DiscoveryResponse discovery => discovery.Capabilities,
+            ApiFailure => null,
+        };
+        return await listedTask switch
+        {
+            IReadOnlyList<DatabaseInfo> databases => new DatabasesModel(
+                projectId,
+                databases,
+                await DetailAsync(sdk, projectId, Select(databases, requestedDatabase), cancellationToken),
+                actionError,
+                now,
+                trigger,
+                capabilities),
+            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, capabilities),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> CreateAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        CreateDatabaseInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (!SchemaForms.IsName(input.Name))
+        {
+            return new DatabaseValidationFailed("Database names start with a lowercase letter and use a-z, 0-9 or _.");
+        }
+
+        return await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, cancellationToken) switch
+        {
+            DatabaseInfo database => new DatabaseRedirected(DatabasesRoutes.SelectUrl(projectId, database.Name)),
+            ApiFailure failure => new DatabaseApiFailed(input.SelectedDatabase, failure),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> DeleteAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string database,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(database);
+        if (database.Length == 0)
+        {
+            return new DatabaseValidationFailed("Choose a database to delete.");
+        }
+
+        return await sdk.Projects.DeleteDatabaseAsync(projectId, database, cancellationToken) switch
+        {
+            DeletedResponse => new DatabaseMutated(string.Empty, "Database deleted", $"{database} and its collections were removed."),
+            ApiFailure failure => new DatabaseApiFailed(database, failure),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> EvictAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string database,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(database);
+        if (database.Length == 0)
+        {
+            return new DatabaseValidationFailed("Choose a database to evict.");
+        }
+
+        return await sdk.Database(projectId, database).EvictAsync(cancellationToken) switch
+        {
+            EvictDatabaseResponse result => new DatabaseMutated(
+                database,
+                "Evicted to S3",
+                $"{result.DatabaseName} is now {result.Tier}: {DashboardFormat.Bytes(result.RawBytes)} raw → {DashboardFormat.Bytes(result.CompressedBytes)} zstd."),
+            ApiFailure failure => new DatabaseApiFailed(database, failure),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> HydrateAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string database,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(database);
+        if (database.Length == 0)
+        {
+            return new DatabaseValidationFailed("Choose a database to hydrate.");
+        }
+
+        return await sdk.Database(projectId, database).HydrateAsync(cancellationToken) switch
+        {
+            HydrateDatabaseResponse result => new DatabaseMutated(
+                database,
+                result.Hydrated ? "Hydrated from S3" : "Already hot",
+                result.Hydrated
+                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored to local disk."
+                    : $"{result.DatabaseName} was already on local disk."),
+            ApiFailure failure => new DatabaseApiFailed(database, failure),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> CreateBackupAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        CreateBackupInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Database.Length == 0 || input.Label.Length > 120)
+        {
+            return new DatabaseValidationFailed("Choose a database and keep the label under 120 characters.");
+        }
+
+        return await sdk.Database(projectId, input.Database).CreateBackupAsync(input.Label.Length > 0 ? input.Label : null, cancellationToken) switch
+        {
+            BackupInfo backup => new DatabaseMutated(
+                input.Database,
+                "Backup created",
+                $"{DashboardFormat.Bytes(backup.CompressedBytes)} snapshot at seq {backup.LastSeq} ({backup.Id}).",
+                DatabasesRoutes.BackupFormId),
+            ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> RestoreBackupAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        BackupTargetInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Database.Length == 0 || input.BackupId.Length == 0)
+        {
+            return new DatabaseValidationFailed("Choose a backup to restore.");
+        }
+
+        return await sdk.Database(projectId, input.Database).RestoreBackupAsync(input.BackupId, cancellationToken) switch
+        {
+            RestoreBackupResponse result => new DatabaseMutated(
+                input.Database,
+                "Backup restored",
+                $"{result.DatabaseName} restored to seq {result.LastSeq} (epoch {result.RestoreEpoch})."),
+            ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
+        };
+    }
+
+    public static async ValueTask<DatabaseCommandOutcome> DeleteBackupAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        BackupTargetInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Database.Length == 0 || input.BackupId.Length == 0)
+        {
+            return new DatabaseValidationFailed("Choose a backup to delete.");
+        }
+
+        return await sdk.Database(projectId, input.Database).DeleteBackupAsync(input.BackupId, cancellationToken) switch
+        {
+            BackupDeletedResponse => new DatabaseMutated(input.Database, "Backup deleted", $"Backup {input.BackupId} was removed."),
+            ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
+        };
+    }
+
+    private static string? Select(IReadOnlyList<DatabaseInfo> databases, string requested) =>
+        databases.FirstOrDefault(d => string.Equals(d.Name, requested, StringComparison.Ordinal))?.Name
+            ?? (databases.Count > 0 ? databases[0].Name : null);
+
+    private static async Task<DatabaseDetail?> DetailAsync(TerraScaleClient sdk, string projectId, string? database, CancellationToken cancellationToken)
+    {
+        if (database is null)
+        {
+            return null;
+        }
+
+        var db = sdk.Database(projectId, database);
+        var storageTask = db.GetStorageAsync(cancellationToken);
+        var collectionsTask = db.ListCollectionsAsync(cancellationToken);
+        var backupsTask = db.GetBackupListAsync(cancellationToken);
+        await Task.WhenAll(storageTask, collectionsTask, backupsTask);
+        var storageOutcome = await storageTask;
+        var collectionsOutcome = await collectionsTask;
+        var backupsOutcome = await backupsTask;
+        var (storage, storageError) = storageOutcome switch
+        {
+            DatabaseStorageStatus status => (status, (DashboardError?)null),
+            ApiFailure failure => ((DatabaseStorageStatus?)null, DashboardErrorMapper.Map(failure)),
+        };
+        var (collections, collectionsError) = collectionsOutcome switch
+        {
+            IReadOnlyList<CollectionDefinition> items => (items, (DashboardError?)null),
+            ApiFailure failure => ((IReadOnlyList<CollectionDefinition>)[], DashboardErrorMapper.Map(failure)),
+        };
+        var (backups, schedule, backupsError) = backupsOutcome switch
+        {
+            BackupList list => (list.Items, list.Schedule, (DashboardError?)null),
+            ApiFailure failure => ((IReadOnlyList<BackupInfo>)[], (BackupSchedule?)null, DashboardErrorMapper.Map(failure)),
+        };
+        return new DatabaseDetail(database, storage, storageError, collections, collectionsError, backups, schedule, backupsError);
+    }
+}

@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace TerraScale.Server.Features.Files;
 
 public readonly record struct ValidObjectKey(string Value);
@@ -26,6 +28,11 @@ public static class ObjectKeys
         if (key.Length > MaxLength)
         {
             return new InvalidObjectKey($"Object key must be at most {MaxLength} characters.");
+        }
+
+        if (Encoding.UTF8.GetByteCount(key) > MaxLength)
+        {
+            return new InvalidObjectKey($"Object key must be at most {MaxLength} UTF-8 bytes.");
         }
 
         if (key.Contains('\\', StringComparison.Ordinal))
@@ -85,9 +92,19 @@ public static class ObjectKeys
     public static ObjectKeyOutcome ValidatePrefix(string? candidate)
     {
         var prefix = candidate ?? string.Empty;
+        if (!IsWellFormedUtf16(prefix))
+        {
+            return new InvalidObjectKey("prefix must be valid Unicode text.");
+        }
+
         if (prefix.Length > MaxPrefixLength)
         {
             return new InvalidObjectKey($"prefix must be at most {MaxPrefixLength} characters.");
+        }
+
+        if (Encoding.UTF8.GetByteCount(prefix) > MaxPrefixLength)
+        {
+            return new InvalidObjectKey($"prefix must be at most {MaxPrefixLength} UTF-8 bytes.");
         }
 
         foreach (var ch in prefix)
@@ -96,11 +113,6 @@ public static class ObjectKeys
             {
                 return new InvalidObjectKey("prefix must not contain control characters.");
             }
-        }
-
-        if (!IsWellFormedUtf16(prefix))
-        {
-            return new InvalidObjectKey("prefix must be valid Unicode text.");
         }
 
         return new ValidObjectKey(prefix);

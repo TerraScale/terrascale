@@ -1,0 +1,443 @@
+using System.Globalization;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
+
+namespace TerraScale.Server.Features.Files.Catalog;
+
+public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, IAsyncDisposable
+{
+    private const int BlobStateLocal = 0;
+    private const int BlobStateRemote = 1;
+    private const int BlobStatePendingDelete = 3;
+    private const int StatsChunkSize = 500;
+    private const int DefaultOpLogKeepMinRows = 10_000;
+    private static readonly TimeSpan DefaultOpLogRetention = TimeSpan.FromDays(7);
+
+    private readonly ServerConfig _serverConfig;
+    private readonly FileCatalogDb _db;
+    private readonly DocumentEngine _engine;
+    private readonly ObjectStoreClient _objectStore;
+    private readonly StorageConfig _storageConfig;
+    private readonly PlatformEventBus _events;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger<FileCatalogStore> _logger;
+    private readonly HybridLogicalClock _clock;
+    private readonly string _nodeId;
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private IDisposable? _eventSubscription;
+    private Action? _jobSignal;
+    private int _disposed;
+
+    public FileCatalogStore(
+        ServerConfig serverConfig,
+        DocumentEngine engine,
+        ObjectStoreClient objectStore,
+        StorageConfig storageConfig,
+        PlatformEventBus events,
+        TimeProvider timeProvider,
+        ILogger<FileCatalogStore> logger)
+    {
+        ArgumentNullException.ThrowIfNull(serverConfig);
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(objectStore);
+        ArgumentNullException.ThrowIfNull(storageConfig);
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+        _serverConfig = serverConfig;
+        _db = new FileCatalogDb(serverConfig);
+        _engine = engine;
+        _objectStore = objectStore;
+        _storageConfig = storageConfig;
+        _events = events;
+        _timeProvider = timeProvider;
+        _logger = logger;
+        _clock = new HybridLogicalClock(timeProvider);
+        _nodeId = serverConfig.Node;
+    }
+
+    public string DatabasePath => _db.DatabasePath;
+
+    public void SetJobSignal(Action signal)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        Volatile.Write(ref _jobSignal, signal);
+    }
+
+    int IServerInitializer.Order => 5;
+
+    public async ValueTask<StartupOutcome> InitializeServerAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _db.InitializeAsync(cancellationToken);
+            await SeedClockAsync(cancellationToken);
+            var migrated = await MigrateFromSystemStoreAsync(cancellationToken);
+            var migrationFailure = migrated switch
+            {
+                bool => null,
+                FileCatalogStorageError err => err.Message,
+            };
+            if (migrationFailure is not null)
+            {
+                return new StartupFailed(nameof(FileCatalogStore), migrationFailure);
+            }
+
+            if (Volatile.Read(ref _eventSubscription) is null)
+            {
+                var sub = _events.Subscribe(HandlePlatformEvent);
+                if (Interlocked.CompareExchange(ref _eventSubscription, sub, null) is not null)
+                {
+                    sub.Dispose();
+                }
+            }
+
+            return new StartupReady();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+        {
+            return new StartupFailed(nameof(FileCatalogStore), ex.Message);
+        }
+    }
+
+    public async ValueTask<CatalogUnitOutcome> CheckpointAsync(CancellationToken cancellationToken, bool truncate = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return true;
+        }
+
+        var pruned = await PruneOpLogAsync(DefaultOpLogRetention, DefaultOpLogKeepMinRows, cancellationToken);
+        var pruneError = pruned switch
+        {
+            bool => null,
+            FileCatalogStorageError err => err.Message,
+        };
+        if (pruneError is not null)
+        {
+            LogCatalogReadWarning(_logger, nameof(PruneOpLogAsync), pruneError);
+        }
+
+        return await _db.CheckpointAsync(cancellationToken, truncate);
+    }
+
+    public ValueTask<CatalogProjectStatsOutcome> GetProjectStatsAsync(
+        string projectId,
+        CancellationToken cancellationToken) =>
+        _db.ReadAsync<CatalogProjectStatsOutcome>(
+            async (conn, ct) =>
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT bucket_count, object_count, total_bytes
+                    FROM project_storage_stats
+                    WHERE project_id = @projectId
+                    LIMIT 1;
+                    """;
+                cmd.Parameters.AddWithValue("@projectId", projectId);
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                return await reader.ReadAsync(ct)
+                    ? new ProjectFileStats(projectId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2))
+                    : new ProjectFileStats(projectId, 0, 0, 0);
+            },
+            msg => new FileCatalogStorageError(msg),
+            cancellationToken);
+
+    public ValueTask<CatalogProjectsStatsOutcome> GetProjectsStatsAsync(
+        IReadOnlyList<string> projectIds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(projectIds);
+        if (projectIds.Count == 0)
+        {
+            return ValueTask.FromResult<CatalogProjectsStatsOutcome>(Array.Empty<ProjectFileStats>());
+        }
+
+        return _db.ReadAsync<CatalogProjectsStatsOutcome>(
+            async (conn, ct) =>
+            {
+                var found = new Dictionary<string, ProjectFileStats>(StringComparer.Ordinal);
+                for (var offset = 0; offset < projectIds.Count; offset += StatsChunkSize)
+                {
+                    var count = Math.Min(StatsChunkSize, projectIds.Count - offset);
+                    await using var cmd = conn.CreateCommand();
+                    var sb = new StringBuilder("SELECT project_id, bucket_count, object_count, total_bytes FROM project_storage_stats WHERE project_id IN (");
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (i > 0)
+                        {
+                            sb.Append(", ");
+                        }
+
+                        var paramName = "@p" + i.ToString(CultureInfo.InvariantCulture);
+                        sb.Append(paramName);
+                        cmd.Parameters.AddWithValue(paramName, projectIds[offset + i]);
+                    }
+
+                    sb.Append(");");
+                    cmd.CommandText = sb.ToString();
+                    await using var reader = await cmd.ExecuteReaderAsync(ct);
+                    while (await reader.ReadAsync(ct))
+                    {
+                        var id = reader.GetString(0);
+                        found[id] = new ProjectFileStats(id, reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+                    }
+                }
+
+                var results = new ProjectFileStats[projectIds.Count];
+                for (var i = 0; i < projectIds.Count; i++)
+                {
+                    var id = projectIds[i];
+                    results[i] = found.TryGetValue(id, out var stats) ? stats : new ProjectFileStats(id, 0, 0, 0);
+                }
+
+                return results;
+            },
+            msg => new FileCatalogStorageError(msg),
+            cancellationToken);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _eventSubscription, null)?.Dispose();
+        _shutdownCts.Cancel();
+        _db.Dispose();
+        _shutdownCts.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _eventSubscription, null)?.Dispose();
+        try
+        {
+            _ = await FlushPendingTouchesAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogTouchFlushFailed(_logger, ex);
+        }
+
+        await _shutdownCts.CancelAsync();
+        await _db.DisposeAsync();
+        _shutdownCts.Dispose();
+    }
+
+    private async ValueTask SeedClockAsync(CancellationToken cancellationToken)
+    {
+        var maxHlc = await _db.ReadAsync(
+            async (conn, ct) =>
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT MAX(hlc) FROM (
+                        SELECT COALESCE(MAX(hlc), 0) AS hlc FROM file_oplog
+                        UNION ALL
+                        SELECT COALESCE(MAX(hlc), 0) AS hlc FROM objects
+                        UNION ALL
+                        SELECT COALESCE(MAX(hlc), 0) AS hlc FROM object_tombstones
+                    );
+                    """;
+                var scalar = await cmd.ExecuteScalarAsync(ct);
+                return scalar is null or DBNull ? 0L : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
+            },
+            static _ => 0L,
+            cancellationToken);
+        if (maxHlc > 0)
+        {
+            _clock.SeedFrom(maxHlc);
+        }
+    }
+
+    private void NotifyJobsEnqueued()
+    {
+        Volatile.Read(ref _jobSignal)?.Invoke();
+    }
+
+    private void HandlePlatformEvent(PlatformEvent platformEvent)
+    {
+        var deletedProjectId = platformEvent switch
+        {
+            ProjectDeletedEvent deleted => deleted.ProjectId,
+            FileUploadedEvent => null,
+            FileDeletedEvent => null,
+            BackupCompletedEvent => null,
+            BackupFailedEvent => null,
+            BackupRestoredEvent => null,
+            BackupDeletedEvent => null,
+            BillingUpdatedEvent => null,
+            Infrastructure.DatabaseDeletedEvent => null,
+        };
+        if (deletedProjectId is null || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _ = PurgeDeletedProjectBackgroundAsync(deletedProjectId);
+    }
+
+    private async Task PurgeDeletedProjectBackgroundAsync(string projectId)
+    {
+        try
+        {
+            var outcome = await DeleteProjectFilesAsync(projectId, _shutdownCts.Token);
+            var failure = outcome switch
+            {
+                bool => null,
+                FileCatalogStorageError err => err.Message,
+            };
+            if (failure is not null)
+            {
+                LogProjectPurgeFailed(_logger, projectId, failure);
+            }
+            else
+            {
+                NotifyJobsEnqueued();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProjectPurgeFailed(_logger, projectId, ex.Message);
+        }
+    }
+
+    private async ValueTask<bool> DecrementBlobAndQueueDeleteAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string blobId,
+        int decrementBy,
+        long nowMs,
+        CancellationToken cancellationToken)
+    {
+        long remaining;
+        string storageKey;
+        int state;
+        await using (var decCmd = conn.CreateCommand())
+        {
+            decCmd.Transaction = tx;
+            decCmd.CommandText =
+                """
+                UPDATE blobs
+                SET ref_count = MAX(0, ref_count - @dec)
+                WHERE blob_id = @blobId
+                RETURNING ref_count, storage_key, state;
+                """;
+            decCmd.Parameters.AddWithValue("@dec", decrementBy);
+            decCmd.Parameters.AddWithValue("@blobId", blobId);
+            await using var reader = await decCmd.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return false;
+            }
+
+            remaining = reader.GetInt64(0);
+            storageKey = reader.GetString(1);
+            state = reader.GetInt32(2);
+        }
+
+        if (remaining > 0 || state == BlobStatePendingDelete)
+        {
+            return false;
+        }
+
+        await using (var markCmd = conn.CreateCommand())
+        {
+            markCmd.Transaction = tx;
+            markCmd.CommandText = "UPDATE blobs SET state = @state WHERE blob_id = @blobId;";
+            markCmd.Parameters.AddWithValue("@state", BlobStatePendingDelete);
+            markCmd.Parameters.AddWithValue("@blobId", blobId);
+            await markCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await EnqueueJobLockedAsync(conn, tx, StorageJobKind.DeleteBlob, storageKey, blobId, nowMs, cancellationToken);
+        return true;
+    }
+
+    private async ValueTask EnqueueJobLockedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        StorageJobKind kind,
+        string targetKey,
+        string? payload,
+        long nextAttemptMs,
+        CancellationToken cancellationToken)
+    {
+        var jobId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText =
+            """
+            INSERT INTO storage_jobs (job_id, kind, target_key, payload, attempts, next_attempt_ms, last_error)
+            VALUES (@jobId, @kind, @targetKey, @payload, 0, @nextAttemptMs, NULL);
+            """;
+        cmd.Parameters.AddWithValue("@jobId", jobId);
+        cmd.Parameters.AddWithValue("@kind", (int)kind);
+        cmd.Parameters.AddWithValue("@targetKey", targetKey);
+        cmd.Parameters.AddWithValue("@payload", payload is null ? DBNull.Value : payload);
+        cmd.Parameters.AddWithValue("@nextAttemptMs", nextAttemptMs);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async ValueTask AppendOpLogAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long hlc,
+        string originNode,
+        FileOpKind kind,
+        string projectId,
+        string bucketId,
+        string? objectKey,
+        string? blobId,
+        string? storageKey,
+        string? payloadJson,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText =
+            """
+            INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json)
+            VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson);
+            """;
+        cmd.Parameters.AddWithValue("@hlc", hlc);
+        cmd.Parameters.AddWithValue("@originNode", originNode);
+        cmd.Parameters.AddWithValue("@opKind", (int)kind);
+        cmd.Parameters.AddWithValue("@projectId", projectId);
+        cmd.Parameters.AddWithValue("@bucketId", bucketId);
+        cmd.Parameters.AddWithValue("@objectKey", objectKey is null ? DBNull.Value : objectKey);
+        cmd.Parameters.AddWithValue("@blobId", blobId is null ? DBNull.Value : blobId);
+        cmd.Parameters.AddWithValue("@storageKey", storageKey is null ? DBNull.Value : storageKey);
+        cmd.Parameters.AddWithValue("@payloadJson", payloadJson is null ? DBNull.Value : payloadJson);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    [LoggerMessage(EventId = 4151, Level = LogLevel.Error, Message = "Failed to purge files for deleted project {ProjectId}: {Reason}")]
+    private static partial void LogProjectPurgeFailed(ILogger logger, string projectId, string reason);
+
+    [LoggerMessage(EventId = 4152, Level = LogLevel.Warning, Message = "Failed to flush pending local cache access timestamps during shutdown")]
+    private static partial void LogTouchFlushFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 4153, Level = LogLevel.Information, Message = "Migrated {Buckets} buckets and {Objects} objects from legacy system store into file catalog")]
+    private static partial void LogLegacyMigrationCompleted(ILogger logger, int buckets, int objects);
+
+    [LoggerMessage(EventId = 4154, Level = LogLevel.Warning, Message = "File catalog metric query {Operation} failed: {Reason}")]
+    private static partial void LogCatalogReadWarning(ILogger logger, string operation, string reason);
+}

@@ -21,7 +21,7 @@ public readonly union DashboardTabScopeOutcome(DashboardTabScope, DashboardAnony
 
 public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFactory sdk)
 {
-    public const string ProjectQuery = "projectId";
+    public const string ProjectQuery = DashboardTabs.ProjectQuery;
 
     public async ValueTask<DashboardTabScopeOutcome> ResolveAsync(HttpContext context, string tabKey, CancellationToken cancellationToken)
     {

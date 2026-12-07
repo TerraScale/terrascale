@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
 
@@ -6,29 +5,25 @@ namespace TerraScale.Dashboard;
 
 public static class DashboardRegistration
 {
-    public static readonly TimeSpan ApiTimeout = TimeSpan.FromSeconds(30);
-
-    public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(5);
-
-    private static SocketsHttpHandler CookielessHandler() => new() { UseCookies = false };
-
     extension(IServiceCollection services)
     {
         public IServiceCollection AddTerraScaleDashboard(DashboardOptions options)
         {
-            ArgumentNullException.ThrowIfNull(options);
-            services.AddSingleton(options);
-            services.TryAddSingleton(TimeProvider.System);
-            services.AddHttpClient(DashboardSdkFactory.HttpClientName, client => client.Timeout = ApiTimeout)
-                .ConfigurePrimaryHttpMessageHandler(CookielessHandler);
-            services.AddHttpClient(DashboardSdkFactory.UploadHttpClientName, client => client.Timeout = UploadTimeout)
-                .ConfigurePrimaryHttpMessageHandler(CookielessHandler);
-            services.AddSingleton<DashboardSdkFactory>();
-            services.AddSingleton<DashboardSession>();
+            services.AddTerraScaleUi(options);
             services.AddSingleton<DashboardLiveFeed>();
             services.AddSingleton<DashboardTabScopes>();
-            services.AddSingleton<DashboardAssets>();
-            services.AddSingleton<Pages.Landing.LandingHealthCache>();
+            services.AddSingleton<Pages.Account.ViewModels.AccountViewModel>();
+            services.AddSingleton<Pages.Analytics.ViewModels.AnalyticsViewModel>();
+            services.AddSingleton<Pages.Billing.ViewModels.BillingViewModel>();
+            services.AddSingleton<Pages.Databases.ViewModels.DatabasesViewModel>();
+            services.AddSingleton<Pages.Explorer.ViewModels.ExplorerViewModel>();
+            services.AddSingleton<Pages.Files.ViewModels.FilesViewModel>();
+            services.AddSingleton<Pages.Health.ViewModels.HealthViewModel>();
+            services.AddSingleton<Pages.Keys.ViewModels.KeysViewModel>();
+            services.AddSingleton<Pages.Projects.ViewModels.ProjectsViewModel>();
+            services.AddSingleton<Pages.Shell.ViewModels.ShellViewModel>();
+            services.AddSingleton<Pages.Team.ViewModels.TeamViewModel>();
+            services.AddSingleton<Pages.Webhooks.ViewModels.WebhooksViewModel>();
             GeneratedEndpoints.AddTerraScaleEndpoints(services);
             return services;
         }

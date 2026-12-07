@@ -1,0 +1,110 @@
+using TerraScale.Dashboard.Pages.Files.Models;
+using TerraScale.Dashboard.Pages.Files.ViewModels;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints.Datastar;
+
+namespace TerraScale.Dashboard.Pages.Files.Endpoints;
+
+public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewModel viewModel) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => FilesRoutes.Key;
+
+    protected FilesViewModel ViewModel => viewModel;
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken)
+    {
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            return NeedProject();
+        }
+
+        var bucket = form[FilesRoutes.BucketField] is { Length: > 0 } posted ? posted : form["name"];
+        if (FilesViewModel.BucketError(bucket) is { } invalidBucket)
+        {
+            return WorkspaceResponses.Invalid(invalidBucket.Message);
+        }
+
+        var render = FilesRenderer.For(viewModel, scope, bucket, FilesRoutes.PrefixOf(view));
+        var outcome = await ExecuteCommandAsync(FilesFor(scope, projectId), projectId, bucket, form, cancellationToken);
+        return outcome switch
+        {
+            FilesRedirected redirected => DatastarResults.Redirect(redirected.Url),
+            FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetFormId),
+            FilesValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
+            FilesApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
+        };
+    }
+
+    protected virtual FilesClient FilesFor(DashboardTabScope scope, string projectId) => scope.Client.Files(projectId);
+
+    protected abstract ValueTask<FilesCommandOutcome> ExecuteCommandAsync(
+        FilesClient files,
+        string projectId,
+        string bucket,
+        DashboardForm form,
+        CancellationToken cancellationToken);
+}
+
+public sealed class BucketCreateEndpoint(DashboardTabScopes scopes, FilesViewModel viewModel) : FilesActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "buckets/create";
+
+    protected override ValueTask<FilesCommandOutcome> ExecuteCommandAsync(
+        FilesClient files,
+        string projectId,
+        string bucket,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        FilesViewModel.CreateBucketAsync(files, projectId, bucket, cancellationToken);
+}
+
+public sealed class BucketDeleteEndpoint(DashboardTabScopes scopes, FilesViewModel viewModel) : FilesActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "buckets/delete";
+
+    protected override ValueTask<FilesCommandOutcome> ExecuteCommandAsync(
+        FilesClient files,
+        string projectId,
+        string bucket,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        FilesViewModel.DeleteBucketAsync(files, bucket, cancellationToken);
+}
+
+public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdkFactory sdk, FilesViewModel viewModel)
+    : FilesActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "objects/upload";
+
+    protected override FilesClient FilesFor(DashboardTabScope scope, string projectId) => sdk.ForUpload(HttpContext).Files(projectId);
+
+    protected override async ValueTask<FilesCommandOutcome> ExecuteCommandAsync(
+        FilesClient files,
+        string projectId,
+        string bucket,
+        DashboardForm form,
+        CancellationToken cancellationToken)
+    {
+        var upload = HttpContext.Request.HasFormContentType
+            ? (await HttpContext.Request.ReadFormAsync(cancellationToken)).Files.GetFile("file")
+            : null;
+        return await ViewModel.UploadObjectAsync(files, new UploadObjectInput(bucket, form.Raw("key"), upload), cancellationToken);
+    }
+}
+
+public sealed class ObjectDeleteEndpoint(DashboardTabScopes scopes, FilesViewModel viewModel) : FilesActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "objects/delete";
+
+    protected override ValueTask<FilesCommandOutcome> ExecuteCommandAsync(
+        FilesClient files,
+        string projectId,
+        string bucket,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        FilesViewModel.DeleteObjectAsync(files, new DeleteObjectInput(bucket, form["key"]), cancellationToken);
+}

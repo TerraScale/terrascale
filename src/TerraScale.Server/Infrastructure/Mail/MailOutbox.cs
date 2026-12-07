@@ -1,148 +1,576 @@
 using System.Threading.Channels;
+using TerraScale.Engine;
 
 namespace TerraScale.Server.Infrastructure.Mail;
 
-public sealed partial class MailOutbox(IMailer mailer, TimeProvider timeProvider, ILogger<MailOutbox> logger) : BackgroundService
+public sealed partial class MailOutbox : BackgroundService
 {
-    public const int Capacity = 1024;
+    public const int MaxBatch = 128;
+
     public const int BulkLimit = 768;
+
+    public const int PruneBatch = 500;
+
+    public const int MaxPruneBatchesPerPass = 20;
+
+    public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
+
+    public static readonly TimeSpan RetentionPeriod = TimeSpan.FromDays(7);
+
+    public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
+
+    public static readonly TimeSpan TakeoverGrace = TimeSpan.FromMinutes(2);
+
+    public static readonly TimeSpan RetryAfterCap = TimeSpan.FromHours(1);
 
     public static readonly TimeSpan DrainBudget = TimeSpan.FromSeconds(5);
 
-    private readonly CancellationTokenSource _delivery = new(Timeout.InfiniteTimeSpan, timeProvider);
+    private static readonly int[] RetryScheduleSeconds = [10, 30, 120, 600, 1800];
 
-    private int _closed;
-
-    private readonly Channel<OutgoingMail> _queue = Channel.CreateBounded<OutgoingMail>(new BoundedChannelOptions(Capacity)
+    private readonly MailOutboxStore _store;
+    private readonly IMailTransport _transport;
+    private readonly MailConfig _config;
+    private readonly DocumentEngine _engine;
+    private readonly TimeProvider _time;
+    private readonly ILogger<MailOutbox> _logger;
+    private readonly SemaphoreSlim _concurrency;
+    private readonly CancellationTokenSource _deliveryCancellation = new();
+    private readonly Channel<bool> _wakeup = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
         SingleReader = true,
         SingleWriter = false,
     });
+    private readonly Lock _inFlightGate = new();
+    private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
+    private readonly HashSet<Task> _dispatches = [];
+    private int _closed;
+    private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
 
-    public bool IsConfigured => mailer.IsConfigured;
-
-    public int PendingCount => _queue.Reader.Count;
-
-    public bool TryEnqueue(OutgoingMail mail)
+    public MailOutbox(
+        MailOutboxStore store,
+        IMailTransport transport,
+        MailConfig config,
+        DocumentEngine engine,
+        TimeProvider timeProvider,
+        ILogger<MailOutbox> logger)
     {
-        ArgumentNullException.ThrowIfNull(mail);
-        if (_queue.Writer.TryWrite(mail))
-        {
-            return true;
-        }
-
-        if (Volatile.Read(ref _closed) != 0)
-        {
-            LogQueueClosed(logger);
-            return false;
-        }
-
-        LogQueueFull(logger, Capacity);
-        return false;
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+        _store = store;
+        _transport = transport;
+        _config = config;
+        _engine = engine;
+        _time = timeProvider;
+        _logger = logger;
+        _concurrency = new SemaphoreSlim(config.MaxConcurrency, config.MaxConcurrency);
     }
 
-    public bool TryEnqueueBulk(OutgoingMail mail)
+    public bool IsConfigured => _transport.IsConfigured;
+
+    public string NodeId => _engine.NodeId;
+
+    public TimeSpan LeaseDuration => _config.StepTimeout + _config.StepTimeout + TimeSpan.FromSeconds(30);
+
+    public int PendingCount => _store.CachedCounts.Pending;
+
+    public int RetryingCount => _store.CachedCounts.Retrying;
+
+    public int FailedCount => _store.CachedCounts.Failed;
+
+    public int InFlightCount
+    {
+        get
+        {
+            lock (_inFlightGate)
+            {
+                return _inFlight.Count;
+            }
+        }
+    }
+
+    public int PendingDispatchCount
+    {
+        get
+        {
+            lock (_inFlightGate)
+            {
+                return _dispatches.Count;
+            }
+        }
+    }
+
+    public void Nudge() => _wakeup.Writer.TryWrite(true);
+
+    public async ValueTask<MailEnqueueOutcome> EnqueueAsync(OutgoingMail mail, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(mail);
-        if (_queue.Reader.Count >= BulkLimit)
+        if (Volatile.Read(ref _closed) != 0)
         {
-            LogQueueFull(logger, BulkLimit);
+            LogQueueClosed(_logger);
+            return new MailQueueUnavailable("Mail outbox is closed for shutdown.");
+        }
+
+        var counts = _store.CachedCounts;
+        if (mail.Priority == MailPriority.Bulk && counts.Pending + counts.Retrying >= BulkLimit)
+        {
+            LogBulkBackpressure(_logger, BulkLimit);
+            return new MailQueueUnavailable("Bulk mail backlog limit reached.");
+        }
+
+        var inserted = await _store.InsertAsync(mail, _engine.NodeId, _config.MaxAttempts, cancellationToken);
+        return inserted switch
+        {
+            MailOutboxRecord record => OnEnqueued(record.Id),
+            MailOutboxNotFound missing => new MailQueueUnavailable($"Mail outbox entry '{missing.Id}' could not be persisted."),
+            MailOutboxStorageFailure failure => OnEnqueueFailed(failure),
+        };
+    }
+
+    public bool CanTake(MailOutboxRecord record, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (!MailOutboxStatus.IsOpen(record.Status) || record.NextAttemptAt is { } next && next > now)
+        {
             return false;
         }
 
-        return TryEnqueue(mail);
+        var self = _engine.NodeId;
+        if (record.LeaseOwner is { Length: > 0 } owner
+            && !string.Equals(owner, self, StringComparison.Ordinal)
+            && record.LeaseUntil is { } leaseUntil
+            && leaseUntil > now)
+        {
+            return false;
+        }
+
+        return string.Equals(record.OriginNode, self, StringComparison.Ordinal)
+            || (record.NextAttemptAt ?? record.CreatedAt) <= now - TakeoverGrace;
+    }
+
+    public TimeSpan BackoffFor(int attempt)
+    {
+        var index = Math.Clamp(attempt - 1, 0, RetryScheduleSeconds.Length - 1);
+        var jitter = 0.8 + (Random.Shared.NextDouble() * 0.4);
+        var seconds = RetryScheduleSeconds[index] * jitter;
+        return TimeSpan.FromSeconds(Math.Max(1, seconds));
+    }
+
+    public async ValueTask<MailOutboxPruneOutcome> PruneExpiredAsync(CancellationToken cancellationToken)
+    {
+        var cutoff = _time.GetUtcNow() - RetentionPeriod;
+        var total = 0;
+        for (var batch = 0; batch < MaxPruneBatchesPerPass; batch++)
+        {
+            var pruned = await _store.PruneExpiredAsync(cutoff, PruneBatch, cancellationToken);
+            var removed = pruned switch
+            {
+                int count => count,
+                MailOutboxStorageFailure => -1,
+            };
+            if (removed < 0)
+            {
+                return pruned;
+            }
+
+            total += removed;
+            if (removed < PruneBatch)
+            {
+                break;
+            }
+        }
+
+        if (total > 0)
+        {
+            LogPruned(_logger, total);
+        }
+
+        return total;
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         Volatile.Write(ref _closed, 1);
-        _queue.Writer.TryComplete();
-        var pending = _queue.Reader.Count;
-        if (pending > 0)
-        {
-            LogDraining(logger, pending);
-        }
-
-        _delivery.CancelAfter(DrainBudget);
         await base.StopAsync(cancellationToken);
-        if (ExecuteTask is { IsCompleted: false })
+        Task[] pending;
+        lock (_inFlightGate)
         {
-            await _delivery.CancelAsync();
+            pending = [.. _dispatches];
         }
 
-        if (_queue.Reader.Count > 0)
+        if (pending.Length == 0)
         {
-            LogDrainIncomplete(logger, _queue.Reader.Count);
+            return;
+        }
+
+        LogDraining(_logger, pending.Length);
+        using var budget = new CancellationTokenSource(DrainBudget, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+        try
+        {
+            await Task.WhenAll(pending).WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            LogDrainIncomplete(_logger, PendingDispatchCount);
+            await _deliveryCancellation.CancelAsync();
         }
     }
 
     public override void Dispose()
     {
-        _delivery.Dispose();
+        bool idle;
+        lock (_inFlightGate)
+        {
+            idle = _dispatches.Count == 0;
+        }
+
+        _deliveryCancellation.Cancel();
+        if (idle)
+        {
+            _concurrency.Dispose();
+            _deliveryCancellation.Dispose();
+        }
+
         base.Dispose();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var delivery = _delivery.Token;
-        try
+        LogStarted(_logger, _engine.NodeId, _config.MaxConcurrency, _transport.Name);
+        Task<bool>? wake = null;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            await foreach (var mail in _queue.Reader.ReadAllAsync(delivery))
+            try
             {
-                await DeliverAsync(mail, delivery);
+                await PumpAsync(stoppingToken);
+                await PruneIfDueAsync(stoppingToken);
             }
-        }
-        catch (OperationCanceledException) when (delivery.IsCancellationRequested)
-        {
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogPumpFailed(_logger, ex);
+            }
+
+            wake ??= _wakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            var delay = Task.Delay(PollInterval, _time, delayCancellation.Token);
+            var completed = await Task.WhenAny(wake, delay);
+            if (ReferenceEquals(completed, wake))
+            {
+                wake = null;
+                while (_wakeup.Reader.TryRead(out _))
+                {
+                }
+            }
+
+            await delayCancellation.CancelAsync();
         }
     }
 
-    private async Task DeliverAsync(OutgoingMail mail, CancellationToken stoppingToken)
+    private async Task PumpAsync(CancellationToken stoppingToken)
+    {
+        var now = _time.GetUtcNow();
+        var due = await _store.ListDueAsync(now, MaxBatch, stoppingToken);
+        var records = due switch
+        {
+            IReadOnlyList<MailOutboxRecord> list => list,
+            MailOutboxStorageFailure failure => LogListFailure(failure),
+        };
+        foreach (var record in records)
+        {
+            if (!CanTake(record, now) || !TryBeginFlight(record.Id))
+            {
+                continue;
+            }
+
+            try
+            {
+                await _concurrency.WaitAsync(stoppingToken);
+            }
+            catch
+            {
+                EndFlight(record.Id);
+                throw;
+            }
+
+            var token = _deliveryCancellation.Token;
+            Track(Task.Run(() => RunAsync(record, token), CancellationToken.None));
+        }
+    }
+
+    private async Task RunAsync(MailOutboxRecord record, CancellationToken cancellationToken)
     {
         try
         {
-            var outcome = await mailer.SendAsync(mail, stoppingToken);
-            switch (outcome)
-            {
-                case MailSent:
-                    LogSent(logger);
-                    break;
-                case MailDisabled disabled:
-                    LogNotSent(logger, disabled.Reason);
-                    break;
-                case MailRejected rejected:
-                    LogNotSent(logger, rejected.Reason);
-                    break;
-                case MailFailed failed:
-                    LogNotSent(logger, failed.Reason);
-                    break;
-            }
+            await DispatchAsync(record, cancellationToken);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            LogCrashed(logger, exception);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogCrashed(_logger, ex, record.Id);
+        }
+        finally
+        {
+            _concurrency.Release();
+            EndFlight(record.Id);
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Transactional email delivered")]
-    private static partial void LogSent(ILogger logger);
+    private async ValueTask DispatchAsync(MailOutboxRecord candidate, CancellationToken cancellationToken)
+    {
+        var now = _time.GetUtcNow();
+        if (!CanTake(candidate, now))
+        {
+            return;
+        }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Transactional email not delivered: {Reason}")]
-    private static partial void LogNotSent(ILogger logger, string reason);
+        var claimed = await _store.TryAcquireLeaseAsync(
+            candidate.Id,
+            _engine.NodeId,
+            now + LeaseDuration,
+            now,
+            cancellationToken);
+        switch (claimed)
+        {
+            case MailOutboxRecord leased:
+                await AttemptAsync(leased, cancellationToken);
+                break;
+            case MailOutboxLeaseConflict:
+                break;
+            case MailOutboxNotFound:
+                break;
+            case MailOutboxStorageFailure failure:
+                LogStorageFailed(_logger, failure.Message);
+                break;
+        }
+    }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Transactional email queue is full ({Capacity}); message dropped")]
-    private static partial void LogQueueFull(ILogger logger, int capacity);
+    private async ValueTask AttemptAsync(MailOutboxRecord record, CancellationToken cancellationToken)
+    {
+        var mail = new OutgoingMail(
+            record.Recipient,
+            record.Subject,
+            record.TextBody,
+            record.HtmlBody,
+            record.Priority,
+            record.IdempotencyKey);
+        var attempt = record.AttemptCount + 1;
+        MailSendOutcome outcome;
+        try
+        {
+            outcome = await _transport.SendAsync(mail, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogCrashed(_logger, ex, record.Id);
+            outcome = new MailTransientFailure(ex.Message);
+        }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Transactional email queue is closed for shutdown; message dropped")]
+        var now = _time.GetUtcNow();
+        var updated = outcome switch
+        {
+            MailSent sent => await HandleSentAsync(record.Id, attempt, sent, now),
+            MailDisabled disabled => await HandleDisabledAsync(record.Id, attempt, disabled),
+            MailRejected rejected => await HandleRejectedAsync(record.Id, attempt, rejected),
+            MailTransientFailure transient => await HandleTransientFailureAsync(record, attempt, transient, now),
+        };
+        var failure = updated switch
+        {
+            MailOutboxRecord => null,
+            MailOutboxNotFound => null,
+            MailOutboxStorageFailure storage => storage.Message,
+        };
+        if (failure is not null)
+        {
+            LogStorageFailed(_logger, failure);
+        }
+    }
+
+    private async ValueTask<MailOutboxRecordOutcome> HandleSentAsync(
+        string id,
+        int attempt,
+        MailSent sent,
+        DateTimeOffset now)
+    {
+        var updated = await _store.MarkSentAsync(id, attempt, sent.Provider, now, CancellationToken.None);
+        LogSent(_logger, id, sent.Provider, attempt);
+        return updated;
+    }
+
+    private async ValueTask<MailOutboxRecordOutcome> HandleDisabledAsync(
+        string id,
+        int attempt,
+        MailDisabled disabled)
+    {
+        var updated = await _store.MarkFailedAsync(id, attempt, disabled.Reason, CancellationToken.None);
+        LogDisabled(_logger, id, disabled.Reason);
+        return updated;
+    }
+
+    private async ValueTask<MailOutboxRecordOutcome> HandleRejectedAsync(
+        string id,
+        int attempt,
+        MailRejected rejected)
+    {
+        var updated = await _store.MarkFailedAsync(id, attempt, rejected.Reason, CancellationToken.None);
+        LogRejected(_logger, id, rejected.ProviderSide, rejected.Reason);
+        return updated;
+    }
+
+    private async ValueTask<MailOutboxRecordOutcome> HandleTransientFailureAsync(
+        MailOutboxRecord record,
+        int attempt,
+        MailTransientFailure transient,
+        DateTimeOffset now)
+    {
+        var maxAttempts = record.MaxAttempts > 0 ? record.MaxAttempts : _config.MaxAttempts;
+        if (attempt >= maxAttempts)
+        {
+            var failed = await _store.MarkFailedAsync(record.Id, attempt, transient.Reason, CancellationToken.None);
+            LogExhausted(_logger, record.Id, attempt, maxAttempts, transient.Reason);
+            return failed;
+        }
+
+        var delay = transient.RetryAfter is { } hinted && hinted > TimeSpan.Zero
+            ? TimeSpan.FromTicks(Math.Min(hinted.Ticks, RetryAfterCap.Ticks))
+            : BackoffFor(attempt);
+        var nextAttemptAt = now + delay;
+        var retried = await _store.MarkRetryAsync(record.Id, attempt, nextAttemptAt, transient.Reason, CancellationToken.None);
+        LogRetryScheduled(_logger, record.Id, attempt, maxAttempts, Math.Round(delay.TotalSeconds, 1), transient.Reason);
+        return retried;
+    }
+
+    private async Task PruneIfDueAsync(CancellationToken cancellationToken)
+    {
+        var now = _time.GetUtcNow();
+        if (now < _nextPruneAt)
+        {
+            return;
+        }
+
+        var pruned = await PruneExpiredAsync(cancellationToken);
+        var (removed, failure) = pruned switch
+        {
+            int count => (count, (string?)null),
+            MailOutboxStorageFailure storage => (0, storage.Message),
+        };
+        _nextPruneAt = removed >= PruneBatch * MaxPruneBatchesPerPass ? now : now + PruneInterval;
+        if (failure is not null)
+        {
+            LogStorageFailed(_logger, failure);
+        }
+    }
+
+    private MailEnqueueOutcome OnEnqueued(string id)
+    {
+        Nudge();
+        return new MailEnqueued(id);
+    }
+
+    private MailEnqueueOutcome OnEnqueueFailed(MailOutboxStorageFailure failure)
+    {
+        LogStorageFailed(_logger, failure.Message);
+        return new MailQueueUnavailable(failure.Message);
+    }
+
+    private MailOutboxRecord[] LogListFailure(MailOutboxStorageFailure failure)
+    {
+        LogStorageFailed(_logger, failure.Message);
+        return [];
+    }
+
+    private bool TryBeginFlight(string id)
+    {
+        lock (_inFlightGate)
+        {
+            return _inFlight.Add(id);
+        }
+    }
+
+    private void EndFlight(string id)
+    {
+        lock (_inFlightGate)
+        {
+            _inFlight.Remove(id);
+        }
+    }
+
+    private void Track(Task dispatch)
+    {
+        lock (_inFlightGate)
+        {
+            _dispatches.Add(dispatch);
+        }
+
+        _ = dispatch.ContinueWith(
+            static (completed, state) => ((MailOutbox)state!).Untrack(completed),
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private void Untrack(Task dispatch)
+    {
+        lock (_inFlightGate)
+        {
+            _dispatches.Remove(dispatch);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Mail outbox started on node {NodeId} with concurrency {Concurrency} via {Transport}")]
+    private static partial void LogStarted(ILogger logger, string nodeId, int concurrency, string transport);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Mail {MailId} delivered via {Provider} on attempt {Attempt}")]
+    private static partial void LogSent(ILogger logger, string mailId, string provider, int attempt);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} marked failed because transport is disabled: {Reason}")]
+    private static partial void LogDisabled(ILogger logger, string mailId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} permanently rejected (providerSide: {ProviderSide}): {Reason}")]
+    private static partial void LogRejected(ILogger logger, string mailId, bool providerSide, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} attempt {Attempt}/{MaxAttempts} failed; retrying in {DelaySeconds}s: {Reason}")]
+    private static partial void LogRetryScheduled(ILogger logger, string mailId, int attempt, int maxAttempts, double delaySeconds, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} exhausted {Attempt}/{MaxAttempts} attempts: {Reason}")]
+    private static partial void LogExhausted(ILogger logger, string mailId, int attempt, int maxAttempts, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail outbox closed for shutdown; message not enqueued")]
     private static partial void LogQueueClosed(ILogger logger);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Draining {Pending} queued transactional emails before shutdown")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail outbox bulk backlog limit ({Limit}) reached; message not enqueued")]
+    private static partial void LogBulkBackpressure(ILogger logger, int limit);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Draining {Pending} in-flight transactional emails before shutdown")]
     private static partial void LogDraining(ILogger logger, int pending);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown drain left {Pending} transactional emails undelivered")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown drain timed out with {Pending} transactional emails still in flight")]
     private static partial void LogDrainIncomplete(ILogger logger, int pending);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Transactional email delivery crashed")]
-    private static partial void LogCrashed(ILogger logger, Exception exception);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pruned {Count} expired mail outbox entries older than 7 days")]
+    private static partial void LogPruned(ILogger logger, int count);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail outbox storage failure: {Detail}")]
+    private static partial void LogStorageFailed(ILogger logger, string detail);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Mail outbox poll failed")]
+    private static partial void LogPumpFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Mail {MailId} delivery crashed")]
+    private static partial void LogCrashed(ILogger logger, Exception exception, string mailId);
 }

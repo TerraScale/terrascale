@@ -1,5 +1,5 @@
 using System.Globalization;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
@@ -39,11 +39,11 @@ public sealed record TieredStorageConfig(
         TimeSpan.FromSeconds(DefaultBlobIdleSeconds),
         DefaultMaxSnapshotBytes);
 
-    public static TieredStorageConfig FromEnvironment(S3Config s3)
+    public static TieredStorageConfig FromEnvironment(StorageConfig storage)
     {
-        ArgumentNullException.ThrowIfNull(s3);
-        var requested = ParseBool(Read("TS_TIERED_ENABLED"), s3.IsEnabled);
-        var enabled = requested && s3.IsEnabled;
+        ArgumentNullException.ThrowIfNull(storage);
+        var requested = ParseBool(Read("TS_TIERED_ENABLED"), storage.IsEnabled);
+        var enabled = requested && storage.IsEnabled;
         var hotMax = ParseLong(Read("TS_TIERED_HOT_MAX_BYTES"), DefaultHotMaxBytes, 1);
         var idle = ParseLong(Read("TS_TIERED_IDLE_SECONDS"), DefaultIdleSeconds, MinIdleSeconds);
         var scan = ParseLong(Read("TS_TIERED_SCAN_INTERVAL_SECONDS"), DefaultScanIntervalSeconds, MinScanIntervalSeconds);

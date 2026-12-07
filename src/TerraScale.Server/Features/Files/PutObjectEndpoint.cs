@@ -3,25 +3,25 @@ using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
-using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
 public sealed class PutObjectEndpoint(
     RequestAuth auth,
-    SystemStore systemStore,
-    TieredBlobStore blobs,
-    FileBlobStore local,
+    FileCatalogStore catalog,
+    FileObjectService files,
     BillingStore billingStore,
     SecurityConfig security,
     PlatformEventBus events,
-    TimeProvider timeProvider,
-    ILogger<PutObjectEndpoint> logger) : EndpointWithoutRequest<IResult>
+    TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
 {
     public const long BodyLimitHeadroomBytes = 1024L * 1024L;
 
     private readonly record struct QuotaWindow(string Resource, string PlanSlug, long Limit, long Used);
+
+    private readonly record struct UploadTarget(ProjectInfo Project, FileBucketRecord Bucket, string Key, bool CreateOnly);
 
     public override void Configure()
     {
@@ -81,28 +81,30 @@ public sealed class PutObjectEndpoint(
             return TooLarge(security.MaxObjectBytes);
         }
 
-        var bucket = await systemStore.GetBucketByNameAsync(project.Id, bucketName, cancellationToken);
+        var bucket = await catalog.GetBucketByNameAsync(project.Id, bucketName, cancellationToken);
         return bucket switch
         {
-            BucketInfo info => await ResolvePriorAsync(new ObjectUploadTarget(project, info, key, ObjectHttp.IsCreateOnly(HttpContext.Request)), cancellationToken),
-            SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            FileBucketRecord rec => await ResolvePriorAsync(
+                new UploadTarget(project, rec, key, ObjectHttp.IsCreateOnly(HttpContext.Request)),
+                cancellationToken),
+            FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
+            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> ResolvePriorAsync(ObjectUploadTarget target, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ResolvePriorAsync(UploadTarget target, CancellationToken cancellationToken)
     {
-        var prior = await systemStore.GetObjectMetadataAsync(target.Bucket.Id, target.Key, cancellationToken);
+        var prior = await catalog.GetObjectAsync(target.Bucket.Id, target.Key, cancellationToken);
         return prior switch
         {
-            ObjectInfo when target.CreateOnly => ObjectUploadWriter.PreconditionFailed(target.Key),
-            ObjectInfo existing => await CheckQuotaAsync(target, existing.SizeBytes, cancellationToken),
-            SystemNotFound => await CheckQuotaAsync(target, 0L, cancellationToken),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            FileObjectRecord when target.CreateOnly => PreconditionFailed(target.Key),
+            FileObjectRecord existing => await CheckQuotaAsync(target, existing.SizeBytes, cancellationToken),
+            FileCatalogNotFound => await CheckQuotaAsync(target, 0L, cancellationToken),
+            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> CheckQuotaAsync(ObjectUploadTarget target, long priorBytes, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CheckQuotaAsync(UploadTarget target, long priorBytes, CancellationToken cancellationToken)
     {
         var quota = await billingStore.CheckStorageQuotaAsync(target.Project.OwnerId, cancellationToken);
         return quota switch
@@ -121,7 +123,7 @@ public sealed class PutObjectEndpoint(
         };
     }
 
-    private async ValueTask<IResult> ReserveAsync(ObjectUploadTarget target, long priorBytes, QuotaWindow window, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReserveAsync(UploadTarget target, long priorBytes, QuotaWindow window, CancellationToken cancellationToken)
     {
         var remaining = Math.Max(0L, window.Limit - window.Used + priorBytes);
         var declared = HttpContext.Request.ContentLength;
@@ -130,62 +132,104 @@ public sealed class PutObjectEndpoint(
             return PlanQuotaHttp.Exceeded(new PlanLimitExceeded(window.Resource, window.PlanSlug, window.Limit, window.Used + length));
         }
 
-        var reserveBytes = declared ?? Math.Min(security.MaxObjectBytes, remaining);
+        var reserveBytes = declared ?? Math.Min(remaining, Math.Min(security.MaxObjectBytes, QuotaReservingStream.SliceBytes));
         var reserved = await billingStore.ReserveStorageAsync(target.Project.OwnerId, reserveBytes, priorBytes, cancellationToken);
         return reserved switch
         {
-            StorageReservation reservation => await UploadAsync(target, reservation, window, cancellationToken),
+            StorageReservation reservation => await UploadAsync(target, reservation, declared is null, window, cancellationToken),
             PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
 
     private async ValueTask<IResult> UploadAsync(
-        ObjectUploadTarget target,
+        UploadTarget target,
         StorageReservation reservation,
+        bool isChunked,
         QuotaWindow window,
         CancellationToken cancellationToken)
     {
-        using (reservation)
+        await using var abortStream = new ClientAbortDetectingStream(HttpContext.Request.Body, leaveOpen: true);
+        QuotaReservingStream? quotaStream = null;
+        Stream body = abortStream;
+        if (isChunked)
         {
-            var cap = Math.Min(security.MaxObjectBytes, reservation.Bytes);
+            quotaStream = new QuotaReservingStream(
+                abortStream,
+                billingStore,
+                target.Project.OwnerId,
+                security.MaxObjectBytes,
+                reservation,
+                leaveOpen: true);
+            body = quotaStream;
+        }
+
+        try
+        {
+            var cap = isChunked ? security.MaxObjectBytes : Math.Min(security.MaxObjectBytes, reservation.Bytes);
             var contentType = ObjectContentTypes.Normalize(HttpContext.Request.ContentType);
-            var staged = await local.StageAsync(
+            var uploaded = await files.UploadStreamAsync(
                 target.Project.Id,
-                target.Bucket.Name,
+                target.Bucket,
                 target.Key,
-                HttpContext.Request.Body,
+                body,
+                contentType,
+                HttpContext.Request.ContentLength,
                 cap,
+                target.CreateOnly,
                 cancellationToken);
-            return staged switch
+            return uploaded switch
             {
-                StagedBlob blob => await CommitAsync(target, blob, contentType, cancellationToken),
-                BlobTooLarge when cap < security.MaxObjectBytes =>
+                FileObjectRecord rec => Uploaded(target, rec.ToObjectInfo()),
+                FileBlobTooLarge when !isChunked && cap < security.MaxObjectBytes =>
                     PlanQuotaHttp.Exceeded(new PlanLimitExceeded(window.Resource, window.PlanSlug, window.Limit, window.Limit)),
-                BlobTooLarge => TooLarge(security.MaxObjectBytes),
-                BlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
-                BlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
+                FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
+                FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
+                FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+                FileBlobNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Key),
+                FileBlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
             };
+        }
+        catch (StorageLimitExceededException ex)
+        {
+            return PlanQuotaHttp.Exceeded(ex.Exceeded);
+        }
+        catch (StorageReservationErrorException ex)
+        {
+            return PlanQuotaHttp.StorageFailure(ex.Error);
+        }
+        catch (ClientUploadAbortedException ex)
+        {
+            return RequestAuth.ErrorResult(
+                ex.StatusCode,
+                ex.StatusCode == StatusCodes.Status408RequestTimeout ? "request_timeout" : "client_disconnected",
+                ex.Message);
+        }
+        finally
+        {
+            if (quotaStream is not null)
+            {
+                await quotaStream.DisposeAsync();
+            }
+            else
+            {
+                reservation.Dispose();
+            }
         }
     }
 
-    private async ValueTask<IResult> CommitAsync(ObjectUploadTarget target, StagedBlob blob, string contentType, CancellationToken cancellationToken)
-    {
-        var writer = new ObjectUploadWriter(systemStore, blobs, local, logger);
-        var committed = await writer.CommitAsync(target, blob, contentType, cancellationToken);
-        return committed switch
-        {
-            ObjectInfo info => Uploaded(target, info),
-            ObjectUploadRejected rejected => rejected.Result,
-        };
-    }
-
-    private IResult Uploaded(ObjectUploadTarget target, ObjectInfo info)
+    private IResult Uploaded(UploadTarget target, ObjectInfo info)
     {
         ObjectHttp.SetValidators(HttpContext.Response, info);
         events.Publish(new FileUploadedEvent(target.Project.Id, target.Bucket.Name, info.Key, info.SizeBytes, timeProvider.GetUtcNow()));
         return Results.Json(info, ServerJson.Options);
     }
+
+    private static IResult PreconditionFailed(string key) =>
+        RequestAuth.ErrorResult(
+            StatusCodes.Status412PreconditionFailed,
+            "precondition_failed",
+            $"Object '{key}' already exists and If-None-Match: * was requested.");
 
     private static IResult TooLarge(long maxBytes) =>
         RequestAuth.ErrorResult(

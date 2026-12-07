@@ -1,7 +1,7 @@
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -9,8 +9,6 @@ namespace TerraScale.Server.Features.Analytics;
 
 public sealed partial class AnalyticsStore
 {
-    private const string ObjectsCollection = "objects";
-
     private const int ColdStatePageSize = 1000;
 
     private const string DatabasesCollection = "databases";
@@ -136,55 +134,12 @@ public sealed partial class AnalyticsStore
 
     private async ValueTask<BlobBytesOutcome> SumBlobBytesAsync(string projectId, CancellationToken cancellationToken)
     {
-        var buckets = await systemStore.ListBucketsAsync(projectId, cancellationToken);
-        return buckets switch
+        var stats = await fileCatalog.GetProjectStatsAsync(projectId, cancellationToken);
+        return stats switch
         {
-            IReadOnlyList<BucketInfo> list => await SumObjectsAsync(list.Select(static bucket => bucket.Id).ToArray(), cancellationToken),
-            SystemStorageError error => new AnalyticsStorageFailure(error.Message),
+            ProjectFileStats s => s.TotalBytes,
+            FileCatalogStorageError error => new AnalyticsStorageFailure(error.Message),
         };
-    }
-
-    private async ValueTask<BlobBytesOutcome> SumObjectsAsync(string[] bucketIds, CancellationToken cancellationToken)
-    {
-        long total = 0;
-        for (var offset = 0; offset < bucketIds.Length; offset += QueryLimits.MaxInValues)
-        {
-            var chunk = bucketIds.AsSpan(offset, Math.Min(QueryLimits.MaxInValues, bucketIds.Length - offset)).ToArray();
-            var request = new AggregateRequest(
-                Where: new FilterNode(FilterOperator.In, "bucket_id", JsonSerializer.SerializeToElement(chunk, ServerJson.Options)),
-                Metrics: [new AggregateMetric("total_bytes", AggregateFunction.Sum, "size_bytes")]);
-            var result = await engine.AggregateAsync(SystemStore.SystemDb, ObjectsCollection, request, cancellationToken);
-            var step = result switch
-            {
-                AggregateResponse response => (BlobBytesOutcome)ReadSum(response, "total_bytes"),
-                CollectionNotFound => 0L,
-                EngineValidationFailure v => new AnalyticsStorageFailure(v.Message),
-                StorageFailure s => new AnalyticsStorageFailure(s.Detail),
-            };
-            var (bytes, failure) = step switch
-            {
-                long sum => (sum, (AnalyticsStorageFailure?)null),
-                AnalyticsStorageFailure failed => (0L, failed),
-            };
-            if (failure is { } stopped)
-            {
-                return stopped;
-            }
-
-            total += bytes;
-        }
-
-        return total;
-    }
-
-    private static long ReadSum(AggregateResponse response, string metric)
-    {
-        if (response.Rows is not [var row, ..] || !row.TryGetValue(metric, out var element) || element.ValueKind != JsonValueKind.Number)
-        {
-            return 0;
-        }
-
-        return element.TryGetInt64(out var whole) ? whole : (long)element.GetDouble();
     }
 }
 

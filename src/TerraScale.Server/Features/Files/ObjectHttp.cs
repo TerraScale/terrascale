@@ -1,8 +1,16 @@
 using System.Globalization;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
+
+public enum PreconditionEvaluation
+{
+    Proceed,
+    NotModified,
+    PreconditionFailed,
+}
 
 public static class ObjectHttp
 {
@@ -34,34 +42,85 @@ public static class ObjectHttp
         response.Headers[Sha256Header] = info.Sha256;
     }
 
-    public static bool IsNotModified(HttpRequest request, ObjectInfo info)
+    public static PreconditionEvaluation EvaluatePreconditions(HttpRequest request, ObjectInfo info)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(info);
-        var values = request.Headers.IfNoneMatch;
+
+        var ifMatch = request.Headers.IfMatch;
+        if (ifMatch.Count > 0)
+        {
+            if (!MatchesStrongEntityTag(ifMatch, info.Sha256))
+            {
+                return PreconditionEvaluation.PreconditionFailed;
+            }
+        }
+        else if (TryParseHttpDate(request.Headers.IfUnmodifiedSince, out var unmodifiedSince)
+            && TruncateSeconds(info.UpdatedAt) > unmodifiedSince)
+        {
+            return PreconditionEvaluation.PreconditionFailed;
+        }
+
+        var ifNoneMatch = request.Headers.IfNoneMatch;
+        if (ifNoneMatch.Count > 0)
+        {
+            if (MatchesWeakEntityTag(ifNoneMatch, info.Sha256))
+            {
+                return PreconditionEvaluation.NotModified;
+            }
+        }
+        else if (TryParseHttpDate(request.Headers.IfModifiedSince, out var modifiedSince)
+            && TruncateSeconds(info.UpdatedAt) <= modifiedSince)
+        {
+            return PreconditionEvaluation.NotModified;
+        }
+
+        return PreconditionEvaluation.Proceed;
+    }
+
+    public static bool MatchesIfRange(HttpRequest request, ObjectInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(info);
+
+        var values = request.Headers.IfRange;
         if (values.Count == 0)
+        {
+            return true;
+        }
+
+        if (values.Count > 1)
         {
             return false;
         }
 
-        var current = info.Sha256;
-        foreach (var value in values)
+        var raw = values[0]?.Trim();
+        if (string.IsNullOrEmpty(raw))
         {
-            if (value is null)
-            {
-                continue;
-            }
-
-            foreach (var candidate in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (candidate == "*" || string.Equals(Opaque(candidate), current, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
+            return false;
         }
 
-        return false;
+        if (raw.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (raw[0] == '"')
+        {
+            return raw.Length >= 2
+                && raw[^1] == '"'
+                && string.Equals(raw[1..^1], info.Sha256, StringComparison.Ordinal);
+        }
+
+        return HeaderUtilities.TryParseDate(raw, out var parsedDate)
+            && TruncateSeconds(info.UpdatedAt) == TruncateSeconds(parsedDate);
+    }
+
+    public static bool IsNotModified(HttpRequest request, ObjectInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(info);
+        return MatchesWeakEntityTag(request.Headers.IfNoneMatch, info.Sha256);
     }
 
     public static bool IsCreateOnly(HttpRequest request)
@@ -104,6 +163,90 @@ public static class ObjectHttp
         request.Query.TryGetValue("disposition", out var values)
         && values.Count == 1
         && string.Equals(values[0], InlineDisposition, StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesStrongEntityTag(StringValues values, string current)
+    {
+        foreach (var value in values)
+        {
+            if (value is null)
+            {
+                continue;
+            }
+
+            foreach (var candidate in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (candidate == "*")
+                {
+                    return true;
+                }
+
+                if (candidate.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (candidate.Length >= 2
+                    && candidate[0] == '"'
+                    && candidate[^1] == '"'
+                    && string.Equals(candidate[1..^1], current, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesWeakEntityTag(StringValues values, string current)
+    {
+        if (values.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var value in values)
+        {
+            if (value is null)
+            {
+                continue;
+            }
+
+            foreach (var candidate in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (candidate == "*" || string.Equals(Opaque(candidate), current, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryParseHttpDate(StringValues values, out DateTimeOffset result)
+    {
+        result = default;
+        if (values.Count != 1)
+        {
+            return false;
+        }
+
+        var raw = values[0];
+        if (string.IsNullOrWhiteSpace(raw) || !HeaderUtilities.TryParseDate(raw.Trim(), out var parsed))
+        {
+            return false;
+        }
+
+        result = TruncateSeconds(parsed);
+        return true;
+    }
+
+    private static DateTimeOffset TruncateSeconds(DateTimeOffset value)
+    {
+        var utc = value.ToUniversalTime();
+        return new DateTimeOffset(utc.Ticks - (utc.Ticks % TimeSpan.TicksPerSecond), TimeSpan.Zero);
+    }
 
     private static string Opaque(string candidate)
     {

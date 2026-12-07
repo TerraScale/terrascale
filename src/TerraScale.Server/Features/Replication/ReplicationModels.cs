@@ -1,4 +1,5 @@
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Files.Catalog;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -62,5 +63,11 @@ public sealed record ReplicationPushResponse(
     long MaxHlc);
 
 public sealed record PeersFileDocument(IReadOnlyList<PeerDescriptor>? Peers);
+
+public sealed record FileOpLogPageResponse(
+    IReadOnlyList<FileOpLogRecord> Items,
+    long LastHlc,
+    long LastSeq,
+    bool HasMore);
 
 public sealed record ReplicationError(string Code, string Message);

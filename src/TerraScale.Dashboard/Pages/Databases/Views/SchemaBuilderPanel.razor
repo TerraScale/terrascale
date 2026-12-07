@@ -1,0 +1,120 @@
+<section class="card stack" id="schema-builder">
+    <div class="card-header">
+        <div>
+            <h3 class="card-title">Schema builder</h3>
+            <p class="card-sub">Every change runs through the SDK <span class="mono">CollectionSchemaBuilder</span> and <span class="mono">FieldBuilder</span>.</p>
+        </div>
+    </div>
+    <form action="@Model.ActionUrl("collections/create")" method="post" class="stack-sm" id="@DatabasesRoutes.CollectionFormId" data-indicator="@Model.Busy("create-collection", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("collections/create"))">
+        <strong>Create collection</strong>
+        <input type="hidden" name="db" value="@Detail.Name" />
+        <div class="form-grid-3">
+            <label class="field"><span class="field-label">Name</span><input class="input" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" /></label>
+            <label class="field">
+                <span class="field-label">Mode</span>
+                <select class="select" name="mode">
+                    @foreach (var mode in StorageText.Modes)
+                    {
+                        <option value="@mode">@StorageText.ModeLabel(mode)</option>
+                    }
+                </select>
+            </label>
+            <label class="checkbox-row"><input type="checkbox" name="searchableText" value="true" /> Make text fields searchable</label>
+        </div>
+        <label class="field">
+            <span class="field-label">Fields JSON (optional for schemaless)</span>
+            <textarea class="textarea mono" name="fields" rows="5" placeholder="@FieldsPlaceholder"></textarea>
+            <span class="field-hint">Array of fields: name, type (Text, Whole, Real, Bool, DateTime, Json, Ref), required, unique, min, max, minLength, maxLength, allowedValues, refCollection, onDelete.</span>
+        </label>
+        <div><SubmitButton Busy="@Model.Busy("create-collection", Detail.Name)" Class="btn btn-primary btn-sm">Create collection</SubmitButton></div>
+    </form>
+    @if (Detail.Collections.Count > 0)
+    {
+        <div class="divider"></div>
+        <form action="@Model.ActionUrl("fields/add")" method="post" class="stack-sm" id="@DatabasesRoutes.FieldFormId" data-signals="{_schemaFieldType: 'Text'}" data-on:reset="$_schemaFieldType = 'Text'" data-indicator="@Model.Busy("add-field", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("fields/add"))">
+            <strong>Add field</strong>
+            <input type="hidden" name="db" value="@Detail.Name" />
+            <div class="form-grid-3">
+                <CollectionSelect Collections="@Detail.Collections" />
+                <label class="field"><span class="field-label">Field name</span><input class="input" name="name" required placeholder="status" /></label>
+                <label class="field">
+                    <span class="field-label">Type</span>
+                    <select class="select" name="type" data-bind="_schemaFieldType">
+                        @foreach (var type in StorageText.FieldTypes)
+                        {
+                            <option value="@type">@type</option>
+                        }
+                    </select>
+                </label>
+                <label class="field" data-show="@ShowNumeric"><span class="field-label">Min</span><input class="input" name="min" inputmode="decimal" /></label>
+                <label class="field" data-show="@ShowNumeric"><span class="field-label">Max</span><input class="input" name="max" inputmode="decimal" /></label>
+                <label class="field" data-show="@ShowText"><span class="field-label">Allowed values</span><input class="input" name="allowedValues" placeholder="draft, paid, shipped" /></label>
+                <label class="field" data-show="@ShowText"><span class="field-label">Min length</span><input class="input" name="minLength" inputmode="numeric" /></label>
+                <label class="field" data-show="@ShowText"><span class="field-label">Max length</span><input class="input" name="maxLength" inputmode="numeric" /></label>
+                <label class="field" data-show="@ShowDefault"><span class="field-label">Default value</span><input class="input" name="defaultValue" /></label>
+                <label class="field" data-show="@ShowRef"><span class="field-label">Ref collection</span>
+                    <select class="select" name="refCollection">
+                        <option value="">Choose a collection</option>
+                        @foreach (var target in Detail.Collections)
+                        {
+                            <option value="@target.Name">@target.Name</option>
+                        }
+                    </select>
+                </label>
+                <label class="field" data-show="@ShowRef">
+                    <span class="field-label">On delete</span>
+                    <select class="select" name="onDelete">
+                        @foreach (var action in StorageText.DeleteActions)
+                        {
+                            <option value="@action">@action</option>
+                        }
+                    </select>
+                </label>
+                <div class="stack-sm">
+                    <label class="checkbox-row"><input type="checkbox" name="required" value="true" /> Required</label>
+                    <label class="checkbox-row"><input type="checkbox" name="unique" value="true" /> Unique</label>
+                    <label class="checkbox-row" data-show="@ShowText"><input type="checkbox" name="searchable" value="true" /> Searchable</label>
+                </div>
+            </div>
+            <div><SubmitButton Busy="@Model.Busy("add-field", Detail.Name)" Class="btn btn-secondary btn-sm">Add field</SubmitButton></div>
+        </form>
+        <div class="divider"></div>
+        <div class="grid-2">
+            <form action="@Model.ActionUrl("relations/add")" method="post" class="stack-sm" id="@DatabasesRoutes.RelationFormId" data-indicator="@Model.Busy("add-relation", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("relations/add"))">
+                <strong>Add relation</strong>
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <CollectionSelect Collections="@Detail.Collections" />
+                <label class="field"><span class="field-label">Relation name</span><input class="input" name="name" required placeholder="customer" /></label>
+                <label class="field"><span class="field-label">Target collection</span><input class="input" name="target" required placeholder="customers" /></label>
+                <label class="field"><span class="field-label">Local field</span><input class="input" name="localField" required placeholder="customer_id" /></label>
+                <label class="field"><span class="field-label">Target field</span><input class="input" name="targetField" value="id" /></label>
+                <label class="checkbox-row"><input type="checkbox" name="many" value="true" /> One-to-many</label>
+                <div><SubmitButton Busy="@Model.Busy("add-relation", Detail.Name)" Class="btn btn-secondary btn-sm">Add relation</SubmitButton></div>
+            </form>
+            <form action="@Model.ActionUrl("indexes/create")" method="post" class="stack-sm" id="@DatabasesRoutes.IndexFormId" data-indicator="@Model.Busy("create-index", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("indexes/create"))">
+                <strong>Create index</strong>
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <CollectionSelect Collections="@Detail.Collections" />
+                <label class="field"><span class="field-label">Index name</span><input class="input" name="name" required placeholder="by_status" /></label>
+                <label class="field"><span class="field-label">Fields (comma separated)</span><input class="input" name="fields" required placeholder="status, createdAt" /></label>
+                <label class="checkbox-row"><input type="checkbox" name="unique" value="true" /> Unique</label>
+                <div><SubmitButton Busy="@Model.Busy("create-index", Detail.Name)" Class="btn btn-secondary btn-sm">Create index</SubmitButton></div>
+            </form>
+        </div>
+    }
+</section>
+
+@code {
+    private const string ShowNumeric = "$_schemaFieldType === 'Whole' || $_schemaFieldType === 'Real'";
+    private const string ShowText = "$_schemaFieldType === 'Text'";
+    private const string ShowRef = "$_schemaFieldType === 'Ref'";
+    private const string ShowDefault = "$_schemaFieldType !== 'Ref' && $_schemaFieldType !== 'Json'";
+
+    private const string FieldsPlaceholder = "[{\"name\": \"full_name\", \"type\": \"Text\", \"required\": true}, {\"name\": \"email_address\", \"type\": \"Text\", \"unique\": true}]";
+
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DatabaseDetail Detail { get; set; } = default!;
+}

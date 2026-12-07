@@ -163,18 +163,25 @@ if [[ -n "$forbidden" ]]; then
 fi
 echo "ok"
 
-step "dashboard dependency check"
-dashboard_project=src/TerraScale.Dashboard/TerraScale.Dashboard.csproj
-if [[ ! -f "$dashboard_project" ]]; then
-  echo "verify: $dashboard_project is missing" >&2
-  exit 1
-fi
-dashboard_leaks="$(grep -nE 'TerraScale\.(Engine|Server)' "$dashboard_project" || true)"
-if [[ -n "$dashboard_leaks" ]]; then
-  printf '%s\n' "$dashboard_leaks" >&2
-  echo "verify: $dashboard_project must reference TerraScale.Sdk only, never TerraScale.Engine or TerraScale.Server" >&2
-  exit 1
-fi
+step "ui dependency check"
+ui_projects=(
+  src/TerraScale.Ui/TerraScale.Ui.csproj
+  src/TerraScale.Dashboard/TerraScale.Dashboard.csproj
+  src/TerraScale.Docs/TerraScale.Docs.csproj
+  src/TerraScale.Landing/TerraScale.Landing.csproj
+)
+for ui_project in "${ui_projects[@]}"; do
+  if [[ ! -f "$ui_project" ]]; then
+    echo "verify: $ui_project is missing" >&2
+    exit 1
+  fi
+  ui_leaks="$(grep -nE 'TerraScale\.(Engine|Server)' "$ui_project" || true)"
+  if [[ -n "$ui_leaks" ]]; then
+    printf '%s\n' "$ui_leaks" >&2
+    echo "verify: $ui_project must reference TerraScale.Sdk / TerraScale.Ui only, never TerraScale.Engine or TerraScale.Server" >&2
+    exit 1
+  fi
+done
 echo "ok"
 
 npm_install() {

@@ -1,0 +1,39 @@
+<section class="card stack-sm" id="explorer-transfer">
+    <div class="row-between">
+        <div class="stack-sm">
+            <strong>Import &amp; export</strong>
+            <span class="field-hint">Exports stream every document matching the current filter and sort through <span class="mono">GET …/collections/@Model.State.Collection/export</span>, up to @DashboardFormat.Count(CollectionExportOptions.DefaultLimit) documents.</span>
+        </div>
+        <div class="row" id="explorer-export">
+            <a class="btn btn-secondary btn-sm" href="@Model.State.ExportUrl(Model.ProjectId, "ndjson")" download="@($"{Model.State.Collection}.ndjson")" data-export-format="ndjson">Export NDJSON</a>
+            <a class="btn btn-secondary btn-sm" href="@Model.State.ExportUrl(Model.ProjectId, "json")" download="@($"{Model.State.Collection}.json")" data-export-format="json">Export JSON</a>
+        </div>
+    </div>
+    <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
+        <summary class="btn btn-ghost btn-sm">Import JSON / NDJSON</summary>
+        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@ExplorerRoutes.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("import"))">
+            <ExplorerStateFields State="@Model.State" />
+            <label class="field">
+                <span class="field-label">Load a file</span>
+                <input class="input" type="file" accept=".json,.ndjson,.jsonl,application/json,application/x-ndjson" data-on:change="@LoadFile" />
+            </label>
+            <label class="field">
+                <span class="field-label">Documents · JSON array or one JSON object per line</span>
+                <textarea class="textarea mono" name="@ExplorerImport.FieldName" rows="8" required data-ignore-morph placeholder="@Placeholder"></textarea>
+            </label>
+            <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 2 MiB per import. Every document is inserted in one atomic bulk insert: all succeed or none are written.</span>
+            <div><SubmitButton Busy="@ImportBusy" Class="btn btn-primary btn-sm">Import documents</SubmitButton></div>
+        </form>
+    </details>
+</section>
+
+@code {
+    private const string LoadFile = "const file = evt.target.files && evt.target.files[0]; if (file) { file.text().then(text => { el.form.querySelector('textarea').value = text }) }";
+
+    private const string Placeholder = "[{\"title\": \"First\"}, {\"title\": \"Second\"}]\nor\n{\"title\": \"First\"}\n{\"title\": \"Second\"}";
+
+    [Parameter, EditorRequired]
+    public ExplorerModel Model { get; set; } = default!;
+
+    private string ImportBusy => ExplorerRoutes.Busy(Model.ProjectId, "import", Model.State.Database, Model.State.Collection);
+}

@@ -1,12 +1,17 @@
+using System.Globalization;
 using System.Text;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
-using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore, TieredBlobStore blobs) : EndpointWithoutRequest<IResult>
+public sealed class GetObjectEndpoint(
+    RequestAuth auth,
+    FileCatalogStore catalog,
+    FileObjectService files) : EndpointWithoutRequest<IResult>
 {
     private const int MaxFileNameLength = 120;
 
@@ -22,6 +27,8 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         Produces(StatusCodes.Status206PartialContent);
         Produces(StatusCodes.Status304NotModified);
         Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces(StatusCodes.Status412PreconditionFailed);
+        Produces(StatusCodes.Status416RangeNotSatisfiable);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -34,52 +41,165 @@ public sealed class GetObjectEndpoint(RequestAuth auth, SystemStore systemStore,
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
             AuthorizedProjectAccess granted => await ObjectLookup.ResolveAsync(
-                systemStore,
+                catalog,
                 granted.Project.Id,
                 bucketName,
                 key,
-                (bucket, meta) => ReadAsync(granted.Project.Id, bucket, meta, cancellationToken),
+                (_, obj) => ReadAsync(obj, cancellationToken),
                 cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ReadAsync(string projectId, BucketInfo bucket, ObjectInfo meta, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReadAsync(FileObjectRecord obj, CancellationToken cancellationToken)
     {
-        var contentType = ObjectContentTypes.Normalize(meta.ContentType);
-        if (ObjectHttp.IsNotModified(HttpContext.Request, meta))
+        var info = obj.ToObjectInfo();
+        var contentType = ObjectContentTypes.Normalize(obj.ContentType);
+        switch (ObjectHttp.EvaluatePreconditions(HttpContext.Request, info))
         {
-            ObjectHttp.SetValidators(HttpContext.Response, meta);
-            return Results.StatusCode(StatusCodes.Status304NotModified);
+            case PreconditionEvaluation.NotModified:
+                ObjectHttp.SetValidators(HttpContext.Response, info);
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            case PreconditionEvaluation.PreconditionFailed:
+                ObjectHttp.SetValidators(HttpContext.Response, info);
+                return Results.StatusCode(StatusCodes.Status412PreconditionFailed);
+            case PreconditionEvaluation.Proceed:
+                break;
         }
 
-        var opened = await blobs.OpenReadAsync(projectId, bucket.Name, meta.Key, cancellationToken);
+        ByteRange? parsedRange = null;
+        if (ObjectHttp.MatchesIfRange(HttpContext.Request, info)
+            && !TryParseRange(HttpContext.Request, obj.SizeBytes, out parsedRange))
+        {
+            return RangeNotSatisfiable(obj.SizeBytes);
+        }
+
+        var opened = await files.OpenReadStreamAsync(obj, parsedRange, cancellationToken);
         return opened switch
         {
-            Stream stream => Download(stream, contentType, meta),
-            BlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{meta.Key}' not found."),
-            BlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
-            BlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
+            FileDownloadStream download => Download(download, info, contentType, parsedRange is not null),
+            FileBlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{obj.Key}' not found."),
+            FileBlobRangeNotSatisfiable r => RangeNotSatisfiable(r.TotalLength),
+            FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+            FileBlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
     }
 
-    private IResult Download(Stream stream, string contentType, ObjectInfo meta)
+    private IResult Download(FileDownloadStream download, ObjectInfo info, string contentType, bool enableRangeProcessing)
     {
-        try
+        if (download.IsSeekableLocal)
         {
-            ObjectHttp.SetSecurityHeaders(HttpContext.Response, meta, contentType, HttpContext.Request);
-            return Results.File(
-                stream,
-                contentType,
-                fileDownloadName: null,
-                lastModified: meta.UpdatedAt,
-                entityTag: ObjectHttp.EntityTag(meta),
-                enableRangeProcessing: true);
+            try
+            {
+                ObjectHttp.SetSecurityHeaders(HttpContext.Response, info, contentType, HttpContext.Request);
+                if (!enableRangeProcessing)
+                {
+                    HttpContext.Response.Headers.AcceptRanges = "bytes";
+                }
+
+                return Results.File(
+                    download.Content,
+                    contentType,
+                    fileDownloadName: null,
+                    lastModified: info.UpdatedAt,
+                    entityTag: ObjectHttp.EntityTag(info),
+                    enableRangeProcessing: enableRangeProcessing);
+            }
+            catch
+            {
+                download.Content.Dispose();
+                throw;
+            }
         }
-        catch
+
+        return new StreamingObjectResult(download, info, contentType);
+    }
+
+    private IResult RangeNotSatisfiable(long totalLength)
+    {
+        HttpContext.Response.Headers.ContentRange = string.Create(CultureInfo.InvariantCulture, $"bytes */{totalLength}");
+        return Results.StatusCode(StatusCodes.Status416RangeNotSatisfiable);
+    }
+
+    private static bool TryParseRange(HttpRequest request, long totalLength, out ByteRange? range)
+    {
+        range = null;
+        var values = request.Headers.Range;
+        if (values.Count == 0 || values.Count > 1)
         {
-            stream.Dispose();
-            throw;
+            return true;
         }
+
+        var span = values[0].AsSpan().Trim();
+        if (span.IsEmpty || !span.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var spec = span[6..].Trim();
+        if (spec.IsEmpty || spec.Contains(','))
+        {
+            return true;
+        }
+
+        var dash = spec.IndexOf('-');
+        if (dash < 0)
+        {
+            return true;
+        }
+
+        var startSpan = spec[..dash].Trim();
+        var endSpan = spec[(dash + 1)..].Trim();
+        if (startSpan.IsEmpty && endSpan.IsEmpty)
+        {
+            return true;
+        }
+
+        if (startSpan.IsEmpty)
+        {
+            if (!long.TryParse(endSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var suffix))
+            {
+                return true;
+            }
+
+            if (suffix <= 0 || totalLength <= 0)
+            {
+                return false;
+            }
+
+            var start = suffix >= totalLength ? 0L : totalLength - suffix;
+            range = new ByteRange(start, totalLength - 1);
+            return true;
+        }
+
+        if (!long.TryParse(startSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedStart))
+        {
+            return true;
+        }
+
+        if (endSpan.IsEmpty)
+        {
+            if (totalLength <= 0 || parsedStart >= totalLength)
+            {
+                return false;
+            }
+
+            range = new ByteRange(parsedStart, totalLength - 1);
+            return true;
+        }
+
+        if (!long.TryParse(endSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedEnd))
+        {
+            return true;
+        }
+
+        if (parsedStart > parsedEnd || totalLength <= 0 || parsedStart >= totalLength)
+        {
+            return false;
+        }
+
+        var effectiveEnd = Math.Min(parsedEnd, totalLength - 1);
+        range = new ByteRange(parsedStart, effectiveEnd);
+        return true;
     }
 
     public static string SafeFileName(string key)

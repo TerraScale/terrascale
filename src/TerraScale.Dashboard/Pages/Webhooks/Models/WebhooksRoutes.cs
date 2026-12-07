@@ -1,0 +1,70 @@
+using System.Globalization;
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Webhooks.Models;
+
+public static class WebhooksRoutes
+{
+    public const string Key = "webhooks";
+    public const string WebhookQuery = "webhookId";
+    public const string CreateFormId = "webhooks-create-form";
+    public const int DeliveryLimit = 25;
+
+    public static readonly IReadOnlyList<string> Events =
+    [
+        WebhookEventTypes.DocumentCreated,
+        WebhookEventTypes.DocumentUpdated,
+        WebhookEventTypes.DocumentDeleted,
+        WebhookEventTypes.FileUploaded,
+        WebhookEventTypes.FileDeleted,
+        WebhookEventTypes.BackupCompleted,
+        WebhookEventTypes.BackupFailed,
+        WebhookEventTypes.BackupRestored,
+        WebhookEventTypes.BackupDeleted,
+        WebhookEventTypes.DatabaseCreated,
+        WebhookEventTypes.DatabaseDeleted,
+        WebhookEventTypes.CollectionCreated,
+        WebhookEventTypes.CollectionDeleted,
+        WebhookEventTypes.ProjectDeleted,
+        WebhookEventTypes.BillingUpdated,
+    ];
+
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "webhooks", "webhook_deliveries", "projects" };
+
+    private static readonly Dictionary<string, string> StatusTones = new(StringComparer.Ordinal)
+    {
+        [WebhookDeliveryStatuses.Delivered] = DashboardTones.Ok,
+        [WebhookDeliveryStatuses.Pending] = DashboardTones.Info,
+        [WebhookDeliveryStatuses.Retrying] = DashboardTones.Warn,
+        [WebhookDeliveryStatuses.Failed] = DashboardTones.Danger,
+    };
+
+    public static bool Relevant(DashboardLiveEvent live)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        return string.Equals(live.Kind, DashboardLiveKinds.ProjectDeleted, StringComparison.Ordinal)
+            || (string.Equals(live.Kind, DashboardLiveKinds.SystemChange, StringComparison.Ordinal)
+                && live.Collection is { } collection
+                && Collections.Contains(collection));
+    }
+
+    public static string StatusTone(string status) => StatusTones.TryGetValue(status, out var tone) ? tone : DashboardTones.Muted;
+
+    public static string PageUrl(string projectId, string? webhookId) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (WebhookQuery, webhookId));
+
+    public static string FragmentUrl(string projectId, string? webhookId) =>
+        ConsoleActions.Url("tabs", Key, projectId, (WebhookQuery, webhookId));
+
+    public static string ActionUrl(string action, string projectId, string? webhookId) =>
+        ConsoleActions.Url(Key, action, projectId, (WebhookQuery, webhookId));
+
+    public static string DescribeDelivery(WebhookDeliveryInfo delivery)
+    {
+        ArgumentNullException.ThrowIfNull(delivery);
+        var code = delivery.LastStatusCode is { } status ? $"HTTP {status.ToString(CultureInfo.InvariantCulture)}" : "no HTTP response";
+        var duration = delivery.LastDurationMs is { } ms ? $" in {ms.ToString(CultureInfo.InvariantCulture)} ms" : string.Empty;
+        var failure = delivery.LastError is { Length: > 0 } error ? $" · {error}" : string.Empty;
+        return $"Attempt {delivery.AttemptCount.ToString(CultureInfo.InvariantCulture)}/{delivery.MaxAttempts.ToString(CultureInfo.InvariantCulture)}: {code}{duration}{failure}";
+    }
+}

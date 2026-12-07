@@ -1,5 +1,9 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
+    <HeadContent>
+        <link rel="stylesheet" href="@StaticAssets["console.css"]" />
+    </HeadContent>
+    <ChildContent>
     <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState">
         <aside class="sidebar" id="ts-sidebar" data-attr:inert="@($"${DashboardConfirm.OpenSignal}")">
             <div class="sidebar-top">
@@ -74,6 +78,7 @@
     <Toast />
     <ConfirmModal />
     <div id="@DashboardTabs.ModalId"></div>
+    </ChildContent>
 </DocumentShell>
 
 @code {

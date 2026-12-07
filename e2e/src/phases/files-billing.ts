@@ -156,6 +156,14 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
       expectJson(await invite(email), 201, `invite ${email}`);
     }
     expectJson(await invite(invited[0] ?? ""), 201, "re-invite replaces its own seat");
+    const inviteMail = await waitForMail(ctx.mailDir, invited[0] ?? "", "You were invited to seats on TerraScale", seen);
+    ok(inviteMail.html.includes("seats") && inviteMail.text.includes("seats"), `${inviteMail.subject}: includes project name`);
+    ok(inviteMail.html.includes("member") && inviteMail.text.includes("member"), `${inviteMail.subject}: includes role`);
+    ok(
+      inviteMail.html.includes(`${http.baseUrl}/invites/accept?token=`) && inviteMail.text.includes(`${http.baseUrl}/invites/accept?token=`),
+      `${inviteMail.subject}: links to /invites/accept?token=`,
+    );
+    ok(inviteMail.html.includes("Accept project invitation"), `${inviteMail.subject}: html includes CTA`);
     const extra = `seat-d-${randomUUID().slice(0, 8)}@example.com`;
     equal(expectJson(await invite(extra), 402, "fourth seat on free")["code"], "plan_limit_exceeded", "seat cap code");
     const free = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary free");

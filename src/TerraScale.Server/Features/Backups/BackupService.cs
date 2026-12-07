@@ -2,7 +2,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
@@ -25,7 +25,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
     private readonly BackupConfig _config;
     private readonly BackupStore _store;
     private readonly BackupObjectStorage _storage;
-    private readonly SqliteSnapshotCodec _codec;
+    private readonly SnapshotStreamCodec _codec;
     private readonly DocumentEngine _engine;
     private readonly PlatformEventBus _bus;
     private readonly TimeProvider _timeProvider;
@@ -40,7 +40,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         BackupConfig config,
         BackupStore store,
         BackupObjectStorage storage,
-        SqliteSnapshotCodec codec,
+        SnapshotStreamCodec codec,
         DocumentEngine engine,
         PlatformEventBus bus,
         TimeProvider timeProvider,
@@ -131,7 +131,6 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         var backupId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
         Directory.CreateDirectory(_config.WorkDirectory);
         var rawPath = Path.Combine(_config.WorkDirectory, $"{backupId}.sqlite");
-        var zstPath = Path.Combine(_config.WorkDirectory, $"{backupId}.sqlite.zst");
         try
         {
             var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, cancellationToken);
@@ -139,16 +138,15 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             {
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>
                     new BackupTooLarge($"Database snapshot is {snapshot.SizeBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}."),
-                SnapshotExported snapshot => await CompressAndStoreAsync(
-                    new BackupTarget(backupId, projectId, databaseName, databaseKey, trimmedLabel), snapshot, zstPath, cancellationToken),
-                SnapshotNotFound => new BackupConflict("Database has no data to back up yet."),
+                SnapshotExported snapshot => await StreamUploadAndRecordAsync(
+                    new BackupTarget(backupId, projectId, databaseName, databaseKey, trimmedLabel), snapshot, cancellationToken),
+                Engine.Replication.SnapshotNotFound => new BackupConflict("Database has no data to back up yet."),
                 StorageFailure failure => new BackupStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
             };
         }
         finally
         {
-            S3Streams.DeleteQuietly(rawPath);
-            S3Streams.DeleteQuietly(zstPath);
+            StorageStreams.DeleteQuietly(rawPath);
         }
     }
 
@@ -194,29 +192,41 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         _cleanup.Dispose();
     }
 
-    private async ValueTask<BackupCreateOutcome> CompressAndStoreAsync(
+    private async ValueTask<BackupCreateOutcome> StreamUploadAndRecordAsync(
         BackupTarget target,
         SnapshotExported snapshot,
-        string zstPath,
-        CancellationToken cancellationToken)
-    {
-        var compressed = await _codec.CompressFileAsync(snapshot.FilePath, zstPath, cancellationToken);
-        return compressed switch
-        {
-            CompressedSnapshotInfo info when info.CompressedBytes > _config.MaxBytes =>
-                new BackupTooLarge($"Compressed backup is {info.CompressedBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}."),
-            CompressedSnapshotInfo info => await UploadAndRecordAsync(target, snapshot, info, cancellationToken),
-            SnapshotCodecError error => new BackupStorageFailure($"Compressing the snapshot failed: {error.Reason}"),
-        };
-    }
-
-    private async ValueTask<BackupCreateOutcome> UploadAndRecordAsync(
-        BackupTarget target,
-        SnapshotExported snapshot,
-        CompressedSnapshotInfo info,
         CancellationToken cancellationToken)
     {
         var objectKey = BackupObjectStorage.ObjectKey(target.ProjectId, target.DatabaseName, target.BackupId);
+        var uploaded = await SnapshotStreamCodec.CompressAndUploadAsync(
+            _storage.Client,
+            objectKey,
+            snapshot.FilePath,
+            new ObjectPutOptions(ContentType: BackupDownload.ContentType, MaxBytes: _config.MaxBytes),
+            cancellationToken);
+        return uploaded switch
+        {
+            UploadedSnapshotInfo info when info.CompressedBytes > _config.MaxBytes =>
+                await DiscardTooLargeAsync(objectKey, info.CompressedBytes),
+            UploadedSnapshotInfo info => await RecordUploadedAsync(target, snapshot, objectKey, info, cancellationToken),
+            SnapshotCodecError error => new BackupStorageFailure($"Compressing the snapshot failed: {error.Reason}"),
+            StorageError { Code: StorageError.TooLargeCode } =>
+                new BackupTooLarge($"Compressed backup exceeds TS_BACKUPS_MAX_BYTES ({_config.MaxBytes})."),
+            StorageError error => await RecordUploadFailureAsync(
+                target,
+                snapshot,
+                objectKey,
+                $"Uploading {objectKey} failed: {error.Code} {error.Detail}"),
+        };
+    }
+
+    private async ValueTask<BackupCreateOutcome> RecordUploadedAsync(
+        BackupTarget target,
+        SnapshotExported snapshot,
+        string objectKey,
+        UploadedSnapshotInfo info,
+        CancellationToken cancellationToken)
+    {
         var record = new BackupRecord(
             target.BackupId,
             target.ProjectId,
@@ -233,43 +243,53 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             snapshot.MaxHlc,
             _engine.NodeId,
             target.Label);
-        var put = await _storage.Client.PutObjectAsync(objectKey, info.Path, BackupDownload.ContentType, null, cancellationToken);
-        var uploadFailure = put switch
-        {
-            S3ObjectPut => await VerifyUploadAsync(objectKey, info.CompressedBytes, cancellationToken),
-            S3Error error => $"Uploading {objectKey} failed: {error.Code} {error.Detail}",
-        };
-        if (uploadFailure is { } reason)
-        {
-            await RecordFailureAsync(record);
-            return new BackupStorageFailure(reason);
-        }
-
         var inserted = await _store.InsertAsync(record, cancellationToken);
         return inserted switch
         {
             BackupInfo created => Completed(created),
-            BackupStorageFailure failure => await DiscardObjectAsync(objectKey, failure, cancellationToken),
+            BackupStorageFailure failure => await DiscardObjectAsync(objectKey, failure),
         };
     }
 
-    private async ValueTask<string?> VerifyUploadAsync(string objectKey, long expectedBytes, CancellationToken cancellationToken)
+    private async ValueTask<BackupCreateOutcome> DiscardTooLargeAsync(
+        string objectKey,
+        long compressedBytes)
     {
-        var head = await _storage.Client.HeadObjectAsync(objectKey, cancellationToken);
-        return head switch
-        {
-            S3ObjectMeta meta when meta.SizeBytes == expectedBytes => null,
-            S3ObjectMeta meta => $"Uploaded {objectKey} is {meta.SizeBytes} bytes; expected {expectedBytes}.",
-            S3NotFound => $"Uploaded {objectKey} is not visible in backup storage.",
-            S3Error error => $"Verifying {objectKey} failed: {error.Code} {error.Detail}",
-        };
+        using var timeout = new CancellationTokenSource(FailureCleanupTimeout, _timeProvider);
+        await _storage.Client.DeleteAsync(objectKey, timeout.Token);
+        return new BackupTooLarge($"Compressed backup is {compressedBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}.");
     }
 
-    private async ValueTask RecordFailureAsync(BackupRecord record)
+    private async ValueTask<BackupCreateOutcome> RecordUploadFailureAsync(
+        BackupTarget target,
+        SnapshotExported snapshot,
+        string objectKey,
+        string reason)
+    {
+        var failed = new BackupRecord(
+            target.BackupId,
+            target.ProjectId,
+            target.DatabaseName,
+            target.DatabaseKey,
+            BackupStatus.Failed,
+            _storage.Backend,
+            objectKey,
+            snapshot.SizeBytes,
+            0,
+            null,
+            null,
+            snapshot.LastSeq,
+            snapshot.MaxHlc,
+            _engine.NodeId,
+            target.Label);
+        await RecordFailureAsync(failed);
+        return new BackupStorageFailure(reason);
+    }
+
+    private async ValueTask RecordFailureAsync(BackupRecord failed)
     {
         using var timeout = new CancellationTokenSource(FailureCleanupTimeout, _timeProvider);
         var cancellationToken = timeout.Token;
-        var failed = record with { Status = BackupStatus.Failed, RawSha256 = null, CompressedSha256 = null };
         var inserted = await _store.InsertAsync(failed, cancellationToken);
         var insertFailure = inserted switch
         {
@@ -278,16 +298,17 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         };
         if (insertFailure is { } message)
         {
-            LogRecordFailed(_logger, record.Id, message);
+            LogRecordFailed(_logger, failed.Id, message);
         }
 
-        await _storage.Client.DeleteObjectAsync(record.ObjectKey, cancellationToken);
-        _bus.Publish(new BackupFailedEvent(record.ProjectId, record.DatabaseName, record.Id, insertFailure ?? "upload failed", _timeProvider.GetUtcNow()));
+        await _storage.Client.DeleteAsync(failed.ObjectKey, cancellationToken);
+        _bus.Publish(new BackupFailedEvent(failed.ProjectId, failed.DatabaseName, failed.Id, insertFailure ?? "upload failed", _timeProvider.GetUtcNow()));
     }
 
-    private async ValueTask<BackupCreateOutcome> DiscardObjectAsync(string objectKey, BackupStorageFailure failure, CancellationToken cancellationToken)
+    private async ValueTask<BackupCreateOutcome> DiscardObjectAsync(string objectKey, BackupStorageFailure failure)
     {
-        await _storage.Client.DeleteObjectAsync(objectKey, cancellationToken);
+        using var timeout = new CancellationTokenSource(FailureCleanupTimeout, _timeProvider);
+        await _storage.Client.DeleteAsync(objectKey, timeout.Token);
         return failure;
     }
 
@@ -312,77 +333,42 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupCorrupt($"Backup '{info.Id}' has no recorded checksum.");
         }
 
-        var opened = await _storage.Client.OpenReadStreamAsync(info.ObjectKey, info.CompressedBytes, cancellationToken);
+        var opened = await _storage.Client.OpenReadAsync(
+            info.ObjectKey,
+            new ObjectGetOptions(MaxBytes: info.CompressedBytes),
+            cancellationToken);
         return opened switch
         {
-            S3ObjectReader stream when stream.Length != info.CompressedBytes => await RejectStreamAsync(
-                stream, new BackupCorrupt($"Backup object is {stream.Length} bytes; expected {info.CompressedBytes}.")),
-            S3ObjectReader stream => new BackupDownload(stream.Content, stream.Length, expectedSha, $"{info.DatabaseName}-{info.Id}.sqlite.zst", stream),
-            S3NotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
-            S3Error { Code: S3Error.TooLargeCode } => new BackupCorrupt("Backup object is larger than its recorded size."),
-            S3Error error => new BackupStorageFailure($"Opening the backup failed: {error.Code} {error.Detail}"),
+            ObjectStreamReader stream when stream.Head.SizeBytes != info.CompressedBytes => await RejectStreamAsync(
+                stream, new BackupCorrupt($"Backup object is {stream.Head.SizeBytes} bytes; expected {info.CompressedBytes}.")),
+            ObjectStreamReader stream => new BackupDownload(
+                stream.Content,
+                stream.Head.SizeBytes,
+                expectedSha,
+                $"{info.DatabaseName}-{info.Id}.sqlite.zst",
+                stream),
+            ObjectNotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
+            ObjectNotModified => new BackupStorageFailure($"Opening the backup returned unexpected NotModified for '{info.ObjectKey}'."),
+            ObjectPreconditionFailed => new BackupStorageFailure($"Opening the backup returned unexpected PreconditionFailed for '{info.ObjectKey}'."),
+            ObjectRangeNotSatisfiable => new BackupStorageFailure($"Opening the backup returned unexpected RangeNotSatisfiable for '{info.ObjectKey}'."),
+            StorageError { Code: StorageError.TooLargeCode } => new BackupCorrupt("Backup object is larger than its recorded size."),
+            StorageError error => new BackupStorageFailure($"Opening the backup failed: {error.Code} {error.Detail}"),
         };
     }
 
-    private static async ValueTask<BackupDownloadOutcome> RejectStreamAsync(S3ObjectReader stream, BackupCorrupt corrupt)
+    private static async ValueTask<BackupDownloadOutcome> RejectStreamAsync(ObjectStreamReader stream, BackupCorrupt corrupt)
     {
         await stream.DisposeAsync();
         return corrupt;
     }
 
-    private async ValueTask<FetchOutcome> FetchVerifiedAsync(BackupInfo info, CancellationToken cancellationToken)
-    {
-        if (info.CompressedBytes > _config.MaxBytes)
-        {
-            return new BackupTooLarge($"Backup is {info.CompressedBytes} compressed bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}.");
-        }
-
-        Directory.CreateDirectory(_config.WorkDirectory);
-        var path = Path.Combine(_config.WorkDirectory, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.fetch.zst");
-        var limit = info.CompressedBytes;
-        var downloaded = await _storage.Client.GetObjectToFileAsync(info.ObjectKey, path, limit, cancellationToken);
-        var outcome = downloaded switch
-        {
-            S3ObjectDownloaded file => await VerifyFetchedAsync(info, file, cancellationToken),
-            S3NotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
-            S3Error { Code: S3Error.TooLargeCode } => new BackupCorrupt("Backup object is larger than its recorded size."),
-            S3Error error => (FetchOutcome)new BackupStorageFailure($"Downloading the backup failed: {error.Code} {error.Detail}"),
-        };
-        var keep = outcome switch
-        {
-            FetchedBackup => true,
-            BackupTooLarge => false,
-            BackupCorrupt => false,
-            BackupStorageFailure => false,
-        };
-        if (!keep)
-        {
-            S3Streams.DeleteQuietly(path);
-        }
-
-        return outcome;
-    }
-
-    private static async ValueTask<FetchOutcome> VerifyFetchedAsync(BackupInfo info, S3ObjectDownloaded file, CancellationToken cancellationToken)
-    {
-        if (file.SizeBytes != info.CompressedBytes)
-        {
-            return new BackupCorrupt($"Backup object is {file.SizeBytes} bytes; expected {info.CompressedBytes}.");
-        }
-
-        var sha = file.Sha256.Length > 0 ? file.Sha256 : await S3Streams.HashFileAsync(file.FilePath, cancellationToken);
-        return string.Equals(sha, info.CompressedSha256, StringComparison.OrdinalIgnoreCase)
-            ? new FetchedBackup(file.FilePath, file.SizeBytes, sha)
-            : new BackupCorrupt($"Backup SHA-256 {sha} does not match recorded {info.CompressedSha256}.");
-    }
-
     private async ValueTask<BackupDeleteOutcome> DeleteFoundAsync(BackupInfo info, CancellationToken cancellationToken)
     {
-        var deleted = await _storage.Client.DeleteObjectAsync(info.ObjectKey, cancellationToken);
+        var deleted = await _storage.Client.DeleteAsync(info.ObjectKey, cancellationToken);
         var deleteFailure = deleted switch
         {
-            S3Deleted => (BackupStorageFailure?)null,
-            S3Error error => new BackupStorageFailure($"Deleting {info.ObjectKey} failed: {error.Code} {error.Detail}"),
+            ObjectDeleted => (BackupStorageFailure?)null,
+            StorageError error => new BackupStorageFailure($"Deleting {info.ObjectKey} failed: {error.Code} {error.Detail}"),
         };
         if (deleteFailure is { } failed)
         {
@@ -418,8 +404,4 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string DatabaseName,
         string DatabaseKey,
         string? Label);
-
-    private readonly record struct FetchedBackup(string Path, long SizeBytes, string Sha256);
-
-    private readonly union FetchOutcome(FetchedBackup, BackupTooLarge, BackupCorrupt, BackupStorageFailure);
 }

@@ -1,4 +1,4 @@
-using TerraScale.Dashboard.Runtime;
+using TerraScale.Ui.Runtime;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;

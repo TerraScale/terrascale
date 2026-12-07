@@ -2,6 +2,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
@@ -219,7 +220,7 @@ public sealed partial class BackupService
                 var name = Path.GetFileName(file);
                 if (StaleWorkSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.Ordinal)))
                 {
-                    Infrastructure.ObjectStorage.S3Streams.DeleteQuietly(file);
+                    StorageStreams.DeleteQuietly(file);
                 }
             }
         }

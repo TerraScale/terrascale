@@ -1,6 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Files.Catalog;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -63,7 +63,7 @@ public sealed partial class BillingStore
                 BucketsResource,
                 info,
                 info.Limits.MaxBucketsPerProject,
-                await CountAsync(BucketsCol, Eq("project_id", projectId), cancellationToken)),
+                await CountBucketsAsync(projectId, cancellationToken)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -113,26 +113,13 @@ public sealed partial class BillingStore
     private static bool GrantsPaidPlan(string status) =>
         status is ActiveStatus or TrialingStatus;
 
-    private async ValueTask<CountOutcome> SumBucketBytesAsync(
-        string[][] bucketChunks,
-        int index,
-        long total,
-        CancellationToken cancellationToken)
+    private async ValueTask<CountOutcome> CountBucketsAsync(string projectId, CancellationToken cancellationToken)
     {
-        if (index >= bucketChunks.Length)
+        var stats = await fileCatalog.GetProjectStatsAsync(projectId, cancellationToken);
+        return stats switch
         {
-            return total;
-        }
-        var request = new AggregateRequest(
-            Where: new FilterNode(FilterOperator.In, "bucket_id", StringArray(bucketChunks[index])),
-            Metrics: [new AggregateMetric("total_bytes", AggregateFunction.Sum, "size_bytes")]);
-        var res = await engine.AggregateAsync(Db, ObjectsCol, request, cancellationToken);
-        return res switch
-        {
-            AggregateResponse r => await SumBucketBytesAsync(bucketChunks, index + 1, total + AggregateLong(r, "total_bytes"), cancellationToken),
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
+            ProjectFileStats s => s.BucketCount,
+            FileCatalogStorageError e => new BillingStorageError(e.Message),
         };
     }
 

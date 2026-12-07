@@ -3,6 +3,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -34,27 +35,22 @@ public sealed partial class BillingStore
 
     private async ValueTask<StorageSumOutcome> SumProjectsBreakdownAsync(string[] projectIds, CancellationToken cancellationToken)
     {
-        long objectBytes = 0;
+        var statsOutcome = await fileCatalog.GetProjectsStatsAsync(projectIds, cancellationToken);
+        var (objectBytes, statsFailure) = statsOutcome switch
+        {
+            IReadOnlyList<ProjectFileStats> stats => (stats.Sum(static item => item.TotalBytes), (BillingStorageError?)null),
+            FileCatalogStorageError error => (0L, new BillingStorageError(error.Message)),
+        };
+        if (statsFailure is { } fileFailure)
+        {
+            return fileFailure;
+        }
+
         long databaseBytes = 0;
         long backupBytes = 0;
         foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
         {
             var inProjects = new FilterNode(FilterOperator.In, "project_id", StringArray(chunk));
-            var buckets = await ListAllIdsAsync(BucketsCol, inProjects, [], cancellationToken);
-            if (buckets is BillingStorageError bucketFailure)
-            {
-                return bucketFailure;
-            }
-
-            var bucketIds = buckets is string[] ids ? ids : [];
-            var objects = bucketIds.Length == 0
-                ? 0L
-                : await SumBucketBytesAsync(bucketIds.Chunk(QueryLimits.MaxInValues).ToArray(), 0, 0L, cancellationToken);
-            if (objects is BillingStorageError objectFailure)
-            {
-                return objectFailure;
-            }
-
             var databases = await SumDatabaseBytesAsync(inProjects, cancellationToken);
             if (databases is BillingStorageError databaseFailure)
             {
@@ -71,7 +67,6 @@ public sealed partial class BillingStore
                 return backupFailure;
             }
 
-            objectBytes += objects is long o ? o : 0;
             databaseBytes += databases is long d ? d : 0;
             backupBytes += backups is long b ? b : 0;
         }

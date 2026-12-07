@@ -1,7 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Files.Catalog;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -12,10 +12,6 @@ public sealed partial class BillingStore
     private readonly record struct AccountPlan(SubscriptionInfo Subscription, PlanInfo Effective);
 
     private readonly union AccountPlanOutcome(AccountPlan, BillingStorageError);
-
-    private readonly record struct ObjectTotals(long Count, long Bytes);
-
-    private readonly union ObjectTotalsOutcome(ObjectTotals, BillingStorageError);
 
     public async ValueTask<ProjectUsageOutcome> GetProjectUsageAsync(
         string projectId,
@@ -143,13 +139,7 @@ public sealed partial class BillingStore
         var filter = Eq("project_id", projectId);
         var databases = await CountAsync(DatabasesCol, filter, cancellationToken);
         var apiKeys = await CountAsync(ApiKeysCol, filter, cancellationToken);
-        var buckets = await ListAllIdsAsync(BucketsCol, filter, [], cancellationToken);
-        var bucketIds = buckets switch
-        {
-            string[] ids => ids,
-            BillingStorageError => [],
-        };
-        var objects = await SumObjectsAsync(bucketIds, cancellationToken);
+        var fileStats = await fileCatalog.GetProjectStatsAsync(projectId, cancellationToken);
         var databaseBytes = await SumDatabaseBytesAsync(filter, cancellationToken);
         var backupBytes = await SumFieldAsync(
             BackupStore.BackupsCollection,
@@ -162,77 +152,28 @@ public sealed partial class BillingStore
             return countFailure;
         }
 
-        if (buckets is BillingStorageError bucketFailure)
-        {
-            return bucketFailure;
-        }
-
-        var totals = objects switch
-        {
-            ObjectTotals value => value,
-            BillingStorageError => new ObjectTotals(0, 0),
-        };
-        if (objects is BillingStorageError objectFailure)
-        {
-            return objectFailure;
-        }
-
         var dbBytes = Value(databaseBytes);
         var backups = Value(backupBytes);
-        return new ProjectUsageResponse(
-            projectId,
-            period,
-            account.Subscription.PlanSlug,
-            ToInt(Value(databases)),
-            bucketIds.Length,
-            ToInt(totals.Count),
-            totals.Bytes + dbBytes + backups,
-            ToInt(Value(apiKeys)),
-            Value(requests),
-            account.Effective.Limits,
-            account.Subscription.Status,
-            account.Effective.Slug,
-            totals.Bytes,
-            dbBytes,
-            backups);
-    }
-
-    private async ValueTask<ObjectTotalsOutcome> SumObjectsAsync(string[] bucketIds, CancellationToken cancellationToken)
-    {
-        long count = 0;
-        long bytes = 0;
-        foreach (var chunk in bucketIds.Chunk(QueryLimits.MaxInValues))
+        return fileStats switch
         {
-            var request = new AggregateRequest(
-                Where: new FilterNode(FilterOperator.In, "bucket_id", StringArray(chunk)),
-                Metrics:
-                [
-                    new AggregateMetric("object_count", AggregateFunction.Count),
-                    new AggregateMetric("total_bytes", AggregateFunction.Sum, "size_bytes"),
-                ]);
-            var res = await engine.AggregateAsync(Db, ObjectsCol, request, cancellationToken);
-            ObjectTotalsOutcome page = res switch
-            {
-                AggregateResponse r => new ObjectTotals(AggregateLong(r, "object_count"), AggregateLong(r, "total_bytes")),
-                CollectionNotFound nf => Failed(nf),
-                EngineValidationFailure v => Failed(v),
-                StorageFailure s => Failed(s),
-            };
-            if (page is BillingStorageError failure)
-            {
-                return failure;
-            }
-
-            var totals = page switch
-            {
-                ObjectTotals value => value,
-                BillingStorageError => new ObjectTotals(0, 0),
-            };
-            count += totals.Count;
-            bytes += totals.Bytes;
-        }
-
-        return new ObjectTotals(count, bytes);
+            ProjectFileStats stats => new ProjectUsageResponse(
+                projectId,
+                period,
+                account.Subscription.PlanSlug,
+                ToInt(Value(databases)),
+                ToInt(stats.BucketCount),
+                ToInt(stats.ObjectCount),
+                stats.TotalBytes + dbBytes + backups,
+                ToInt(Value(apiKeys)),
+                Value(requests),
+                account.Effective.Limits,
+                account.Subscription.Status,
+                account.Effective.Slug,
+                stats.TotalBytes,
+                dbBytes,
+                backups),
+            FileCatalogStorageError error => new BillingStorageError(error.Message),
+        };
     }
 
     private static BillingStorageError? Collect(List<ProjectUsageResponse> items, ProjectUsageResponse response)

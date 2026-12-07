@@ -30,16 +30,6 @@ public readonly union DatabaseLookupOutcome(DatabaseInfo, SystemNotFound, System
 
 public readonly union DatabaseListOutcome(IReadOnlyList<DatabaseInfo>, SystemStorageError);
 
-public readonly union BucketCreateOutcome(BucketInfo, SystemConflict, SystemValidation, SystemStorageError);
-
-public readonly union BucketLookupOutcome(BucketInfo, SystemNotFound, SystemStorageError);
-
-public readonly union BucketListOutcome(IReadOnlyList<BucketInfo>, SystemStorageError);
-
-public readonly union ObjectRecordOutcome(ObjectInfo, SystemStorageError);
-
-public readonly union ObjectListOutcome(IReadOnlyList<ObjectInfo>, SystemStorageError);
-
 public readonly union DeleteRecordOutcome(bool, SystemNotFound, SystemStorageError);
 
 public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemBusy, SystemStorageError);

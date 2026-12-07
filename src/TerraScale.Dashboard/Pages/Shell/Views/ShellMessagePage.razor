@@ -1,0 +1,29 @@
+@inject DashboardAssets StaticAssets
+<DocumentShell Title="@($"{Model.Heading} · TerraScale Console")" BodyClass="auth-page">
+    <main class="auth-shell">
+        <div class="auth-card stack">
+            <a class="auth-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+            <h1 class="auth-title">@Model.Heading</h1>
+            @if (Model.Error is not null)
+            {
+                <ErrorBanner Error="@Model.Error" />
+            }
+            else
+            {
+                <p class="auth-sub">@Model.Message</p>
+            }
+            <div class="stack-sm">
+                <a class="btn btn-primary btn-block" href="@Model.PrimaryUrl">@Model.PrimaryLabel</a>
+                @if (Model.SecondaryUrl is { Length: > 0 })
+                {
+                    <a class="btn btn-ghost btn-block" href="@Model.SecondaryUrl">@Model.SecondaryLabel</a>
+                }
+            </div>
+        </div>
+    </main>
+</DocumentShell>
+
+@code {
+    [Parameter, EditorRequired]
+    public ShellMessageModel Model { get; set; } = default!;
+}

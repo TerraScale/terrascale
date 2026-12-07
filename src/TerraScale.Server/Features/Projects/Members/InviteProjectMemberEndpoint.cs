@@ -124,7 +124,7 @@ public sealed class InviteProjectMemberEndpoint(
                 created.Invite.Role,
                 acceptUrl,
                 cancellationToken);
-            _ = mailOutbox.TryEnqueueBulk(mail);
+            _ = await mailOutbox.EnqueueAsync(mail, cancellationToken);
         }
 
         return ProjectTeamHttp.Json(new CreatedProjectInviteResponse(created.Invite, created.Token, acceptUrl), StatusCodes.Status201Created);

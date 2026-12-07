@@ -76,7 +76,7 @@ These paths run per request, per SSE line or per live frame. Keep them allocatio
 
 ## Docs
 
-Public API changes update `src/TerraScale.Dashboard/Pages/Docs/SdkTypeScriptPage.razor` and the `SdkTypeScriptSnippets*.cs` files in the same change, and new headings are added to the `sdk-typescript` entry in `DocsCatalog.cs`. Snippets compile against the current API, contain zero comments, and every `.cs` and `.razor` file stays at most 800 lines.
+Public API changes update `src/TerraScale.Docs/Pages/Views/SdkTypeScriptPage.razor` and the `src/TerraScale.Docs/Pages/ViewModels/SdkTypeScriptSnippets*.cs` files in the same change, and new headings are added to the `sdk-typescript` entry in `DocsCatalog.cs`. Snippets compile against the current API, contain zero comments, and every `.cs` and `.razor` file stays at most 800 lines.
 
 ## Verification
 

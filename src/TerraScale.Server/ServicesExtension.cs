@@ -7,9 +7,10 @@ using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Sentry;
 using TerraScale.Dashboard;
-using TerraScale.Dashboard.Runtime;
+using TerraScale.Docs;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Landing;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Auth.Mfa;
@@ -17,6 +18,8 @@ using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Discovery;
+using TerraScale.Server.Features.Files;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Projects.Audit;
@@ -27,7 +30,9 @@ using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
+using TerraScale.Ui;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server;
 
@@ -104,7 +109,8 @@ public static class ServicesExtension
             services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node));
             services.AddHostedService(sp => new TerraScaleStartupService(
                 productionConfig,
-                sp.GetRequiredService<SmtpConfig>(),
+                sp.GetRequiredService<MailConfig>(),
+                sp.GetRequiredService<IReadOnlyList<IMailTransport>>(),
                 sp.GetServices<IServerInitializer>(),
                 sp,
                 sp.GetRequiredService<IHostApplicationLifetime>(),
@@ -116,7 +122,9 @@ public static class ServicesExtension
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
             services.AddSingleton<CryptoService>();
             services.AddServerInitializer<SystemStore>();
-            services.AddSingleton<FileBlobStore>();
+            services.AddServerInitializer<FileCatalogStore>();
+            services.AddSingleton<FileObjectService>();
+            services.AddHostedService<FileStorageWorker>();
             services.AddSingleton<DatabaseAccess>();
             services.AddSingleton(sp => new ReadinessProbe(
                 sp.GetRequiredService<ServerConfig>(),
@@ -124,7 +132,7 @@ public static class ServicesExtension
                 sp.GetRequiredService<IHostApplicationLifetime>(),
                 sp.GetRequiredService<ILogger<ReadinessProbe>>(),
                 sp.GetRequiredService<TimeProvider>(),
-                sp.GetService<S3HealthProbe>()));
+                sp.GetService<ObjectStoreHealthProbe>()));
             return services;
         }
 
@@ -188,15 +196,15 @@ public static class ServicesExtension
         }
 
         public IServiceCollection AddTerraScaleObjectStorage() =>
-            services.AddTerraScaleObjectStorage(S3Config.FromEnvironment());
+            services.AddTerraScaleObjectStorage(StorageConfig.FromEnvironment());
 
-        public IServiceCollection AddTerraScaleObjectStorage(S3Config config)
+        public IServiceCollection AddTerraScaleObjectStorage(StorageConfig config)
         {
             ArgumentNullException.ThrowIfNull(config);
             services.AddSingleton(config);
-            services.AddSingleton(static sp => new S3ObjectClient(sp.GetRequiredService<S3Config>(), sp.GetRequiredService<TimeProvider>()));
-            services.AddSingleton<SqliteSnapshotCodec>();
-            services.AddSingleton<S3HealthProbe>();
+            services.AddSingleton(static sp => new ObjectStoreClient(sp.GetRequiredService<StorageConfig>(), sp.GetRequiredService<TimeProvider>()));
+            services.AddSingleton<SnapshotStreamCodec>();
+            services.AddSingleton<ObjectStoreHealthProbe>();
             return services;
         }
 
@@ -221,7 +229,7 @@ public static class ServicesExtension
 
         public IServiceCollection AddTerraScaleTiering()
         {
-            services.TryAddSingleton(static sp => TieredStorageConfig.FromEnvironment(sp.GetRequiredService<S3Config>()));
+            services.TryAddSingleton(static sp => TieredStorageConfig.FromEnvironment(sp.GetRequiredService<StorageConfig>()));
             return AddTieringServices(services);
         }
 
@@ -332,9 +340,18 @@ public static class ServicesExtension
 
         public IServiceCollection AddTerraScaleMail()
         {
-            services.AddSingleton(SmtpConfig.FromEnvironment());
-            services.AddSingleton<SmtpMailer>();
-            services.AddSingleton<IMailer>(static sp => sp.GetRequiredService<SmtpMailer>());
+            var mailConfig = MailConfig.FromEnvironment();
+            services.AddSingleton(mailConfig);
+            services.AddHttpClient(CloudflareMailTransport.HttpClientName);
+            services.AddSingleton<CloudflareMailTransport>();
+            services.AddSingleton<SmtpMailTransport>();
+            services.AddSingleton<CaptureMailTransport>();
+            services.AddSingleton<IReadOnlyList<IMailTransport>>(sp => BuildMailTransports(sp, mailConfig));
+            services.AddSingleton<MailTransportRouter>();
+            services.AddSingleton<IMailTransport>(static sp => sp.GetRequiredService<MailTransportRouter>());
+            services.AddSingleton<RazorSliceMailRenderer>();
+            services.AddSingleton<IMailRenderer>(static sp => sp.GetRequiredService<RazorSliceMailRenderer>());
+            services.AddServerInitializer<MailOutboxStore>();
             services.AddSingleton<MailOutbox>();
             services.AddHostedService(static sp => sp.GetRequiredService<MailOutbox>());
             services.AddSingleton<AuthMailContent>();
@@ -345,7 +362,7 @@ public static class ServicesExtension
         {
             ArgumentNullException.ThrowIfNull(config);
             ArgumentNullException.ThrowIfNull(security);
-            services.AddTerraScaleDashboard(DashboardOptions.ForLoopback(
+            var options = DashboardOptions.ForLoopback(
                 config.Port,
                 config.PublicUrl,
                 config.Region,
@@ -353,7 +370,11 @@ public static class ServicesExtension
                 config.Google.IsConfigured,
                 config.GitHub.IsConfigured,
                 config.Stripe.IsConfigured,
-                security.MaxObjectBytes));
+                security.MaxObjectBytes);
+            services.AddTerraScaleUi(options);
+            services.AddTerraScaleDashboard(options);
+            services.AddTerraScaleDocs();
+            services.AddTerraScaleLanding();
             services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();
             services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
             return services;
@@ -398,8 +419,8 @@ public static class ServicesExtension
     {
         services.TryAddSingleton<BackupStore>();
         services.TryAddSingleton(static sp => new BackupObjectStorage(
-            sp.GetRequiredService<S3ObjectClient>(),
-            sp.GetRequiredService<S3Config>(),
+            sp.GetRequiredService<ObjectStoreClient>(),
+            sp.GetRequiredService<StorageConfig>(),
             sp.GetRequiredService<BackupConfig>(),
             sp.GetRequiredService<TimeProvider>()));
         services.AddServerInitializer<BackupService>();
@@ -414,7 +435,6 @@ public static class ServicesExtension
         services.TryAddSingleton<PendingS3TaskStore>();
         services.TryAddSingleton<LiveDatabasePin>();
         services.AddServerInitializer<TieredStorageService>();
-        services.TryAddSingleton<TieredBlobStore>();
         services.AddHostedService<TieredEvictionWorker>();
         return services;
     }
@@ -430,6 +450,44 @@ public static class ServicesExtension
         services.AddHostedService(static sp => sp.GetRequiredService<WebhookDispatcher>());
         services.AddHostedService(static sp => sp.GetRequiredService<WebhookEventBridge>());
         return services;
+    }
+
+    private static List<IMailTransport> BuildMailTransports(IServiceProvider sp, MailConfig config)
+    {
+        var list = new List<IMailTransport>(2);
+        if (config.HasLiveProvider)
+        {
+            if (string.Equals(config.PrimaryProvider, "smtp", StringComparison.OrdinalIgnoreCase))
+            {
+                if (config.Smtp.Enabled)
+                {
+                    list.Add(sp.GetRequiredService<SmtpMailTransport>());
+                }
+
+                if (config.Cloudflare.Enabled)
+                {
+                    list.Add(sp.GetRequiredService<CloudflareMailTransport>());
+                }
+            }
+            else
+            {
+                if (config.Cloudflare.Enabled)
+                {
+                    list.Add(sp.GetRequiredService<CloudflareMailTransport>());
+                }
+
+                if (config.Smtp.Enabled)
+                {
+                    list.Add(sp.GetRequiredService<SmtpMailTransport>());
+                }
+            }
+        }
+        else if (config.CaptureEnabled)
+        {
+            list.Add(sp.GetRequiredService<CaptureMailTransport>());
+        }
+
+        return list;
     }
 
     private static IServiceCollection AddAnalyticsServices(IServiceCollection services)

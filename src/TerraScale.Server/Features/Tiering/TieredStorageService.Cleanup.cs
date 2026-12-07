@@ -1,6 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
@@ -73,10 +73,15 @@ public sealed partial class TieredStorageService
 
             foreach (var key in new[] { LegacyManifestKey(databaseKey), LegacySnapshotKey(databaseKey) })
             {
-                var removed = await _s3.DeleteObjectAsync(key, cancellationToken);
-                if (removed is S3Error error)
+                var removed = await _s3.DeleteAsync(key, cancellationToken);
+                var removeFailure = removed switch
                 {
-                    return new TierStorageFailure($"Deleting {key} failed: {error.Code} {error.Detail}");
+                    ObjectDeleted => (TierStorageFailure?)null,
+                    StorageError error => new TierStorageFailure($"Deleting {key} failed: {error.Code} {error.Detail}"),
+                };
+                if (removeFailure is { } failedRemove)
+                {
+                    return failedRemove;
                 }
             }
         }
@@ -121,7 +126,7 @@ public sealed partial class TieredStorageService
 
     public async ValueTask EnqueuePurgeAsync(string prefix, string reason, CancellationToken cancellationToken)
     {
-        if (!_s3.IsEnabled || S3KeyRules.ValidatePrefix(prefix) is not null)
+        if (!_s3.IsEnabled || StorageKeyRules.ValidatePrefix(prefix) is not null)
         {
             return;
         }
@@ -248,41 +253,76 @@ public sealed partial class TieredStorageService
         string? previousFirst = null;
         for (var page = 0; page < MaxPurgePages; page++)
         {
-            var listed = await _s3.ListObjectsAsync(prefix, PurgeListBatch, cancellationToken);
-            if (listed is S3Error listError)
+            var listed = await _s3.ListPageAsync(
+                new ObjectListOptions(Prefix: prefix, MaxKeys: PurgeListBatch),
+                cancellationToken);
+            var listFailure = listed switch
             {
-                return new TierStorageFailure($"Listing {prefix} failed: {listError.Code} {listError.Detail}");
+                ObjectListPage => (TierStorageFailure?)null,
+                StorageError listError => new TierStorageFailure($"Listing {prefix} failed: {listError.Code} {listError.Detail}"),
+            };
+            if (listFailure is { } failedList)
+            {
+                return failedList;
             }
 
             var objects = listed switch
             {
-                S3ObjectList list => list,
-                S3Error => new S3ObjectList([], false),
+                ObjectListPage found => found,
+                StorageError => new ObjectListPage([], [], false, null),
             };
             if (objects.Objects.Count == 0)
             {
                 return new TierPurged(prefix, deleted);
             }
 
-            var ordered = objects.Objects
-                .OrderBy(static o => o.Key.EndsWith("/manifest.json", StringComparison.Ordinal) ? 0 : 1)
-                .ThenBy(static o => o.Key, StringComparer.Ordinal)
-                .ToList();
-            if (string.Equals(previousFirst, ordered[0].Key, StringComparison.Ordinal))
+            var manifests = new List<string>();
+            var remaining = new List<string>(objects.Objects.Count);
+            foreach (var summary in objects.Objects)
             {
-                return new TierStorageFailure($"Purging {prefix} made no progress at {ordered[0].Key}.");
+                if (summary.Key.EndsWith("/manifest.json", StringComparison.Ordinal))
+                {
+                    manifests.Add(summary.Key);
+                }
+                else
+                {
+                    remaining.Add(summary.Key);
+                }
             }
 
-            previousFirst = ordered[0].Key;
-            foreach (var summary in ordered)
+            manifests.Sort(StringComparer.Ordinal);
+            remaining.Sort(StringComparer.Ordinal);
+            var firstKey = manifests.Count > 0 ? manifests[0] : remaining[0];
+            if (string.Equals(previousFirst, firstKey, StringComparison.Ordinal))
             {
-                var removed = await _s3.DeleteObjectAsync(summary.Key, cancellationToken);
-                if (removed is S3Error error)
-                {
-                    return new TierStorageFailure($"Deleting {summary.Key} failed: {error.Code} {error.Detail}");
-                }
+                return new TierStorageFailure($"Purging {prefix} made no progress at {firstKey}.");
+            }
 
-                deleted++;
+            previousFirst = firstKey;
+            if (manifests.Count > 0)
+            {
+                var manifestOutcome = await DeleteKeyBatchAsync(manifests, cancellationToken);
+                switch (manifestOutcome)
+                {
+                    case int manifestDeleted:
+                        deleted += manifestDeleted;
+                        break;
+                    case TierStorageFailure failure:
+                        return failure;
+                }
+            }
+
+            if (remaining.Count > 0)
+            {
+                var remainingOutcome = await DeleteKeyBatchAsync(remaining, cancellationToken);
+                switch (remainingOutcome)
+                {
+                    case int remainingDeleted:
+                        deleted += remainingDeleted;
+                        break;
+                    case TierStorageFailure failure:
+                        return failure;
+                }
             }
 
             if (!objects.IsTruncated)
@@ -294,12 +334,31 @@ public sealed partial class TieredStorageService
         return new TierStorageFailure($"Purging {prefix} exceeded {MaxPurgePages} pages.");
     }
 
+    private readonly union BatchDeleteStepOutcome(int, TierStorageFailure);
+
+    private async ValueTask<BatchDeleteStepOutcome> DeleteKeyBatchAsync(List<string> keys, CancellationToken cancellationToken)
+    {
+        var batch = await _s3.DeleteBatchAsync(keys, cancellationToken);
+        return batch switch
+        {
+            BatchDeleteResult { Failures.Count: 0 } ok => ok.DeletedCount,
+            BatchDeleteResult partial => new TierStorageFailure(
+                $"Deleting {partial.Failures[0].Key} failed: {partial.Failures[0].Code} {partial.Failures[0].Message}"),
+            StorageError error => new TierStorageFailure($"Batch deleting {keys.Count} object(s) failed: {error.Code} {error.Detail}"),
+        };
+    }
+
     private async ValueTask RemoveSnapshotOrEnqueueAsync(string snapshotKey, CancellationToken cancellationToken)
     {
-        var removed = await _s3.DeleteObjectAsync(snapshotKey, cancellationToken);
-        if (removed is S3Error error)
+        var removed = await _s3.DeleteAsync(snapshotKey, cancellationToken);
+        var removeFailure = removed switch
         {
-            LogPurgeFailed(_logger, snapshotKey, $"{error.Code} {error.Detail}; queued for retry");
+            ObjectDeleted => null,
+            StorageError error => $"{error.Code} {error.Detail}; queued for retry",
+        };
+        if (removeFailure is { } reason)
+        {
+            LogPurgeFailed(_logger, snapshotKey, reason);
             await EnqueuePurgeAsync(snapshotKey, "superseded snapshot", cancellationToken);
         }
     }

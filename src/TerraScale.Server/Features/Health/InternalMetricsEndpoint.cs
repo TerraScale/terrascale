@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Net.Http.Headers;
-using TerraScale.Dashboard.Runtime;
+using TerraScale.Ui.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Analytics;
@@ -12,7 +12,7 @@ using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Health;
 
@@ -158,10 +158,23 @@ public sealed class InternalMetricsEndpoint(
         return new EngineSaturation(diagnostics.OpenDatabases, diagnostics.TotalDatabaseBytes, diagnostics.TotalWalBytes);
     }
 
-    private MailSaturation? MailStats() =>
-        services.GetService<MailOutbox>() is { } outbox
-            ? new MailSaturation(outbox.IsConfigured, outbox.PendingCount)
-            : null;
+    private MailSaturation? MailStats()
+    {
+        if (services.GetService<MailOutbox>() is not { } outbox)
+        {
+            return null;
+        }
+
+        var router = services.GetService<MailTransportRouter>();
+        return new MailSaturation(
+            outbox.IsConfigured,
+            router?.StrategyName ?? "disabled",
+            outbox.PendingCount,
+            outbox.RetryingCount,
+            outbox.InFlightCount,
+            outbox.FailedCount,
+            router?.GetProviderHealth() ?? []);
+    }
 
     private StreamSaturation StreamStats() =>
         new(
@@ -170,7 +183,7 @@ public sealed class InternalMetricsEndpoint(
 
     private ObjectStorageSaturation ObjectStorageStats()
     {
-        if (services.GetService<S3HealthProbe>() is not { } probe || !probe.IsEnabled)
+        if (services.GetService<ObjectStoreHealthProbe>() is not { } probe || !probe.IsEnabled)
         {
             return new ObjectStorageSaturation("disabled", null, null);
         }
@@ -180,9 +193,9 @@ public sealed class InternalMetricsEndpoint(
             null => new ObjectStorageSaturation("unknown", null, null),
             { } last => last switch
             {
-                S3ProbeDisabled => new ObjectStorageSaturation("disabled", null, null),
-                S3ProbeHealthy healthy => new ObjectStorageSaturation("healthy", healthy.LatencyMs, healthy.CheckedAt),
-                S3ProbeUnhealthy unhealthy => new ObjectStorageSaturation(unhealthy.Code, null, unhealthy.CheckedAt),
+                StorageProbeDisabled => new ObjectStorageSaturation("disabled", null, null),
+                StorageProbeHealthy healthy => new ObjectStorageSaturation("healthy", healthy.LatencyMs, healthy.CheckedAt),
+                StorageProbeUnhealthy unhealthy => new ObjectStorageSaturation(unhealthy.Code, null, unhealthy.CheckedAt),
             },
         };
     }

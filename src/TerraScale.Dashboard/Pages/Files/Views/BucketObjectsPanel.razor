@@ -1,0 +1,77 @@
+<section class="card stack" id="bucket-objects" data-bucket="@Detail.Name">
+    <div class="card-header">
+        <div>
+            <h3 class="card-title">Objects in <span class="mono">@Detail.Name</span></h3>
+            <p class="card-sub">Downloads are served as attachments with nosniff and sandbox headers using your console session.</p>
+        </div>
+    </div>
+    <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" class="inline-form" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
+        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+        <input type="hidden" name="bucket" value="@Detail.Name" />
+        <label class="field">
+            <span class="field-label">Filter by key prefix</span>
+            <input class="input mono" name="prefix" value="@Detail.Prefix" maxlength="@FilesRoutes.MaxPrefixLength" placeholder="reports/2026/" />
+        </label>
+        <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+        @if (Detail.Prefix.Length > 0)
+        {
+            <a class="btn btn-ghost btn-sm" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Clear</a>
+        }
+    </form>
+    <form action="@Model.ActionUrl("objects/upload")" method="post" class="form-grid-3" id="@FilesRoutes.UploadFormId" enctype="multipart/form-data" data-indicator="@Model.Busy("upload", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
+        <input type="hidden" name="bucket" value="@Detail.Name" />
+        <input type="hidden" name="prefix" value="@Detail.Prefix" />
+        <label class="field"><span class="field-label">File</span><input class="input" type="file" name="file" required /></label>
+        <label class="field"><span class="field-label">Object key (optional)</span><input class="input" name="key" placeholder="reports/2026/summary.pdf" maxlength="@FilesRoutes.MaxKeyLength" /></label>
+        <div class="field"><span class="field-label">&nbsp;</span><SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">Upload</SubmitButton></div>
+    </form>
+    <ErrorBanner Error="@Detail.Error" />
+    @if (Detail.Objects.Count > 0)
+    {
+        <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Filter objects by key or type…" Label="Filter objects" />
+    }
+    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Objects" EmptyTitle="This bucket is empty" EmptyMessage="Upload a file to store it in TerraScale object storage.">
+        <Header>
+            <th>Key</th>
+            <th>Type</th>
+            <th>Size</th>
+            <th>SHA-256</th>
+            <th>Updated</th>
+            <th class="sr-only">Actions</th>
+        </Header>
+        <Row Context="item">
+            <tr data-object-key="@item.Key" data-filter-text="@DashboardFilter.Text(item.Key, item.ContentType)" data-show="@FilterShow">
+                <td class="mono">@item.Key</td>
+                <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@item.ContentType" /></td>
+                <td>@DashboardFormat.Bytes(item.SizeBytes)</td>
+                <td class="mono" title="@item.Sha256">@(item.Sha256.Length > 12 ? item.Sha256[..12] : item.Sha256)</td>
+                <td>@DashboardFormat.Date(item.UpdatedAt)</td>
+                <td>
+                    <div class="row">
+                        <a class="btn btn-ghost btn-sm" href="@Model.DownloadUrl(Detail.Name, item.Key)" download>Download</a>
+                        <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, item.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{item.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
+                            <input type="hidden" name="bucket" value="@Detail.Name" />
+                            <input type="hidden" name="prefix" value="@Detail.Prefix" />
+                            <input type="hidden" name="key" value="@item.Key" />
+                            <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, item.Key)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete {item.Key}")">Delete</SubmitButton>
+                        </form>
+                    </div>
+                </td>
+            </tr>
+        </Row>
+    </DataTable>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public FilesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public BucketDetailModel Detail { get; set; } = default!;
+
+    private const string FilterSignal = "_objectsFilter";
+
+    private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
+
+    private static readonly string PrefixSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(FilesRoutes.Key, null));
+}

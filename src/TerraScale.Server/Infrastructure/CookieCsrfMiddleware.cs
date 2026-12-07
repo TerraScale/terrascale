@@ -1,4 +1,4 @@
-using TerraScale.Dashboard.Runtime;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Infrastructure;
 

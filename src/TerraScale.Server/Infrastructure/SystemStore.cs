@@ -12,7 +12,6 @@ public sealed partial class SystemStore(
     DocumentEngine engine,
     CryptoService crypto,
     TimeProvider timeProvider,
-    FileBlobStore blobs,
     PlatformEventBus events) : IServerInitializer
 {
     public const string SystemDb = "_system";
@@ -30,8 +29,6 @@ public sealed partial class SystemStore(
     private const string ProjectsCol = "projects";
     private const string ApiKeysCol = "api_keys";
     private const string DatabasesCol = "databases";
-    private const string BucketsCol = "buckets";
-    private const string ObjectsCol = "objects";
     private const string EmailVerifiedField = "email_verified";
 
     public const int MaxPasswordLength = 256;
@@ -92,31 +89,6 @@ public sealed partial class SystemStore(
             ],
             [
                 new IndexDefinition("project_db_name", ["project_id", "name"], Unique: true),
-            ]), cancellationToken);
-
-        await EnsureCollectionAsync(new CreateCollectionRequest(
-            BucketsCol,
-            CollectionMode.Schema,
-            [
-                new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
-                new FieldDefinition("name", FieldType.Text, Required: true),
-            ],
-            [
-                new IndexDefinition("project_bucket_name", ["project_id", "name"], Unique: true),
-            ]), cancellationToken);
-
-        await EnsureCollectionAsync(new CreateCollectionRequest(
-            ObjectsCol,
-            CollectionMode.Schema,
-            [
-                new FieldDefinition("bucket_id", FieldType.Ref, Required: true, RefCollection: BucketsCol, OnDelete: OnDeleteAction.Cascade),
-                new FieldDefinition("object_key", FieldType.Text, Required: true),
-                new FieldDefinition("content_type", FieldType.Text, Required: true),
-                new FieldDefinition("size_bytes", FieldType.Whole, Required: true),
-                new FieldDefinition("sha256", FieldType.Text, Required: true),
-            ],
-            [
-                new IndexDefinition("bucket_key", ["bucket_id", "object_key"], Unique: true),
             ]), cancellationToken);
     }
 
@@ -409,19 +381,6 @@ public sealed partial class SystemStore(
     private static DatabaseInfo ToDatabaseInfo(StoredDocument doc) =>
         new(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), doc.CreatedAt);
 
-    private static BucketInfo ToBucketInfo(StoredDocument doc) =>
-        new(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), doc.CreatedAt);
-
-    private static ObjectInfo ToObjectInfo(StoredDocument doc) =>
-        new(
-            doc.Id,
-            GetString(doc, "bucket_id"),
-            GetString(doc, "object_key"),
-            GetString(doc, "content_type"),
-            GetLong(doc, "size_bytes"),
-            GetString(doc, "sha256"),
-            doc.UpdatedAt);
-
     private static string? GetOptionalString(StoredDocument doc, string field) =>
         doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 
@@ -429,11 +388,6 @@ public sealed partial class SystemStore(
         doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.String && el.GetString() is { } s
             ? s
             : throw new UnreachableException($"Missing string field '{field}'.");
-
-    private static long GetLong(StoredDocument doc, string field) =>
-        doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var l)
-            ? l
-            : throw new UnreachableException($"Missing integer field '{field}'.");
 
     private static JsonElement BuildJson(Dictionary<string, object?> dict)
     {

@@ -1,15 +1,13 @@
 using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
-using TerraScale.Server.Features.Tiering;
-using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Features.Files;
 
 namespace TerraScale.Server.Features.Replication;
 
 public sealed class GetReplicationBlobEndpoint(
     PeerAuth peerAuth,
-    FileBlobStore blobs,
-    ReplicationWireMetrics metrics,
-    TieredBlobStore? tiered = null) : EndpointWithoutRequest<IResult>
+    FileObjectService files,
+    ReplicationWireMetrics metrics) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -37,24 +35,22 @@ public sealed class GetReplicationBlobEndpoint(
         var projectId = RouteValue("projectId");
         var bucket = RouteValue("bucket");
         var key = RouteValue("key");
-        var opened = tiered is { } tieredStore
-            ? await tieredStore.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken)
-            : await blobs.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken);
+        var opened = await files.OpenReadWithHeadAsync(projectId, bucket, key, ReplicationCompression.SniffLength, cancellationToken);
         return opened switch
         {
-            OpenedBlob blob => Stream(blob),
-            BlobNotFound => PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{key}' not found."),
-            BlobInvalidKey invalid => PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
-            BlobIoFailure io => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
+            OpenedFileBlob blob => Stream(blob),
+            FileBlobNotFound => PeerAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{key}' not found."),
+            FileBlobInvalidKey invalid => PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+            FileBlobIoFailure io => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
     }
 
-    private ReplicationStreamResult Stream(OpenedBlob blob)
+    private ReplicationStreamResult Stream(OpenedFileBlob blob)
     {
         var compress = ReplicationCompression.AcceptsZstd(HttpContext.Request.Headers.AcceptEncoding)
             && ReplicationCompression.ShouldCompress(blob.Length)
             && !ReplicationCompression.IsIncompressibleContentType(ReplicationCompression.SniffContentType(blob.Head));
-        return new ReplicationStreamResult(blob.Content, blob.Length, compress, ReplicationWireKind.Blob, metrics);
+        return new ReplicationStreamResult(blob.Content, blob.Length, compress, ReplicationWireKind.Blob, metrics, blob);
     }
 
     private string RouteValue(string name) =>

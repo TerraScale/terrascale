@@ -1,0 +1,35 @@
+<AuthLayout PageTitle="Verify email · TerraScale" Heading="Verify your email address" Subtitle="Confirm the address on your TerraScale account.">
+    @if (Model.Done)
+    {
+        <ErrorBanner Title="Email verified" Message="Your email address is verified. You can now also sign in with Google or GitHub accounts that use it." Tone="@DashboardTones.Ok" Id="verify-email-done" />
+        <a class="btn btn-primary btn-block" href="@DashboardUrls.AppHome">Continue to TerraScale</a>
+    }
+    else if (Model.Token is not { Length: > 0 })
+    {
+        <ErrorBanner Error="@(Model.Error ?? MissingLink)" />
+        <a class="btn btn-primary btn-block" href="@DashboardUrls.AppHome">Go to the console</a>
+        <p class="auth-footer">You can send a new verification link from Account settings.</p>
+    }
+    else
+    {
+        <form class="stack" method="post" action="@DashboardUrls.VerifyEmail" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <ErrorBanner Error="@Model.Error" />
+            <input type="hidden" name="token" value="@Model.Token" />
+            <button type="submit" class="btn btn-primary btn-block" id="verify-email-confirm" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Confirm email address'">Confirm email address</button>
+        </form>
+        <p class="auth-footer">Link expired? Send a new one from Account settings.</p>
+    }
+</AuthLayout>
+
+@code {
+    private static readonly DashboardError MissingLink = new(
+        "Verification link missing",
+        "Open the link from your verification email, or send a new one from Account settings.",
+        StatusCodes.Status400BadRequest,
+        DashboardTones.Warn,
+        ApiErrorCodes.InvalidToken,
+        null);
+
+    [Parameter, EditorRequired]
+    public VerifyEmailPageModel Model { get; set; } = default!;
+}

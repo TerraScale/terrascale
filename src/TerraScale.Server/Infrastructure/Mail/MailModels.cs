@@ -1,15 +1,108 @@
 namespace TerraScale.Server.Infrastructure.Mail;
 
-public sealed record OutgoingMail(string To, string Subject, string Text, string Html);
+public enum MailPriority
+{
+    High = 0,
+    Normal = 1,
+    Bulk = 2,
+}
+
+public enum MailRoutingStrategy
+{
+    Failover = 0,
+    RoundRobin = 1,
+}
+
+public enum MailBannerTone
+{
+    Brand = 0,
+    Success = 1,
+    Warning = 2,
+    Neutral = 3,
+}
+
+public sealed record OutgoingMail(
+    string To,
+    string Subject,
+    string Text,
+    string Html,
+    MailPriority Priority = MailPriority.Normal,
+    string? IdempotencyKey = null);
 
 public sealed record CapturedMail(string To, string Subject, string Text, string Html, DateTimeOffset SentAt);
 
-public readonly record struct MailSent(string To);
+public readonly record struct MailSent(string To, string Provider);
 
 public readonly record struct MailDisabled(string Reason);
 
-public readonly record struct MailRejected(string Reason);
+public readonly record struct MailRejected(string Reason, bool ProviderSide = false);
 
-public readonly record struct MailFailed(string Reason);
+public readonly record struct MailTransientFailure(string Reason, TimeSpan? RetryAfter = null);
 
-public readonly union MailSendOutcome(MailSent, MailDisabled, MailRejected, MailFailed);
+public readonly union MailSendOutcome(MailSent, MailDisabled, MailRejected, MailTransientFailure);
+
+public readonly record struct MailEnqueued(string Id);
+
+public readonly record struct MailQueueUnavailable(string Reason);
+
+public readonly union MailEnqueueOutcome(MailEnqueued, MailQueueUnavailable);
+
+public sealed record MailProviderHealth(
+    string Name,
+    bool CircuitOpen,
+    DateTimeOffset? CircuitOpenUntil,
+    long Delivered,
+    long Failed);
+
+public sealed record MailLayoutModel(
+    string Title,
+    string Preheader,
+    string BadgeText,
+    MailBannerTone Tone,
+    string Footnote);
+
+public sealed record VerifyEmailMail(string To, string RecipientName, string VerifyUrl);
+
+public sealed record PasswordResetMail(string To, string RecipientName, string ResetUrl);
+
+public sealed record ProjectInviteMail(
+    string To,
+    string ProjectName,
+    string InviterEmail,
+    string Role,
+    string AcceptUrl);
+
+public sealed record PlanActivatedMail(string To, string RecipientName, string PlanName, string BillingUrl);
+
+public sealed record PaymentFailedMail(string To, string RecipientName, string PlanName, string BillingUrl);
+
+public sealed record CancellationScheduledMail(
+    string To,
+    string RecipientName,
+    string PlanName,
+    DateTimeOffset? PeriodEnd,
+    string BillingUrl);
+
+public sealed record SubscriptionEndedMail(string To, string RecipientName, string PlanName, string BillingUrl);
+
+public sealed record BillingNoticeSliceModel(
+    string Heading,
+    string Preheader,
+    string BadgeText,
+    MailBannerTone Tone,
+    string RecipientName,
+    string Intro,
+    string PlanName,
+    string? PeriodEndLabel,
+    string ActionLabel,
+    string ActionUrl,
+    string Footnote);
+
+public readonly union TransactionalMail(
+    VerifyEmailMail,
+    PasswordResetMail,
+    ProjectInviteMail,
+    PlanActivatedMail,
+    PaymentFailedMail,
+    CancellationScheduledMail,
+    SubscriptionEndedMail);

@@ -86,18 +86,24 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
         CancellationToken cancellationToken)
     {
         var queued = 0;
+        string? unavailableReason = null;
         foreach (var kind in kinds)
         {
             var mail = await ComposeAsync(kind, user, transition, cancellationToken);
-            if (outbox.TryEnqueue(mail))
+            switch (await outbox.EnqueueAsync(mail, cancellationToken))
             {
-                queued++;
+                case MailEnqueued:
+                    queued++;
+                    break;
+                case MailQueueUnavailable unavailable:
+                    unavailableReason ??= unavailable.Reason;
+                    break;
             }
         }
 
         return queued == kinds.Count
             ? new BillingEmailsQueued(queued)
-            : new BillingEmailsSkipped("The email queue is full.");
+            : new BillingEmailsSkipped(unavailableReason ?? "The email queue is unavailable.");
     }
 
     private ValueTask<OutgoingMail> ComposeAsync(

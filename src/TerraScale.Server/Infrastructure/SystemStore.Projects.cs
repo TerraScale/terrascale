@@ -139,16 +139,10 @@ public sealed partial class SystemStore
 
     public async ValueTask<ProjectDeleteOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
     {
-        var buckets = await ListBucketsAsync(projectId, cancellationToken);
-        if (buckets is SystemStorageError bucketFailure)
-        {
-            return bucketFailure;
-        }
-
         var databases = await DeleteProjectDatabasesAsync(projectId, cancellationToken);
         return databases switch
         {
-            bool => await DeleteProjectRecordAsync(projectId, buckets, cancellationToken),
+            bool => await DeleteProjectRecordAsync(projectId, cancellationToken),
             SystemNotFound nf => nf,
             SystemBusy busy => busy,
             SystemStorageError s => s,
@@ -157,13 +151,12 @@ public sealed partial class SystemStore
 
     private async ValueTask<ProjectDeleteOutcome> DeleteProjectRecordAsync(
         string projectId,
-        BucketListOutcome buckets,
         CancellationToken cancellationToken)
     {
         var del = await engine.DeleteDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken);
         return del switch
         {
-            DocumentDeleted => CompleteProjectDeletion(projectId, buckets),
+            DocumentDeleted => CompleteProjectDeletion(projectId),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
@@ -341,17 +334,8 @@ public sealed partial class SystemStore
         return page.Items.Count >= ProjectDatabasePageSize && page.Total > page.Items.Count;
     }
 
-    private ProjectDeleteOutcome CompleteProjectDeletion(string projectId, BucketListOutcome buckets)
+    private ProjectDeleteOutcome CompleteProjectDeletion(string projectId)
     {
-        if (buckets is IReadOnlyList<BucketInfo> bucketList)
-        {
-            for (var i = 0; i < bucketList.Count; i++)
-            {
-                blobs.DeleteBucket(projectId, bucketList[i].Name);
-            }
-        }
-
-        blobs.DeleteProject(projectId);
         events.Publish(new ProjectDeletedEvent(projectId, timeProvider.GetUtcNow()));
         return true;
     }

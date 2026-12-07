@@ -1,0 +1,23 @@
+namespace TerraScale.Ui.Runtime;
+
+public sealed record DashboardLiveEvent(string Kind, string? ProjectId, string? Database, string? Collection, string? OwnerId = null);
+
+public static class DashboardLiveKinds
+{
+    public const string DocumentInsert = "document.insert";
+    public const string DocumentUpdate = "document.update";
+    public const string DocumentDelete = "document.delete";
+    public const string SystemChange = "system.change";
+    public const string FileUploaded = "file.uploaded";
+    public const string FileDeleted = "file.deleted";
+    public const string BackupCompleted = "backup.completed";
+    public const string BillingUpdated = "billing.updated";
+    public const string DatabaseDeleted = "database.deleted";
+    public const string ProjectDeleted = "project.deleted";
+    public const string MetricsFlushed = "metrics.flushed";
+}
+
+public interface IDashboardLiveSource
+{
+    IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent);
+}

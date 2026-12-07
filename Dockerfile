@@ -6,7 +6,11 @@ COPY src/TerraScale.Server/TerraScale.Server.csproj src/TerraScale.Server/
 COPY src/TerraScale.Endpoints/TerraScale.Endpoints.csproj src/TerraScale.Endpoints/
 COPY src/TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj src/TerraScale.Endpoints.Generators/
 COPY src/TerraScale.Engine/TerraScale.Engine.csproj src/TerraScale.Engine/
+COPY src/TerraScale.Storage/TerraScale.Storage.csproj src/TerraScale.Storage/
+COPY src/TerraScale.Ui/TerraScale.Ui.csproj src/TerraScale.Ui/
 COPY src/TerraScale.Dashboard/TerraScale.Dashboard.csproj src/TerraScale.Dashboard/
+COPY src/TerraScale.Docs/TerraScale.Docs.csproj src/TerraScale.Docs/
+COPY src/TerraScale.Landing/TerraScale.Landing.csproj src/TerraScale.Landing/
 COPY sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj sdk/dotnet/TerraScale.Sdk/
 COPY sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj sdk/dotnet/TerraScale.Sdk.Generators/
 RUN case "${TARGETARCH:-amd64}" in \

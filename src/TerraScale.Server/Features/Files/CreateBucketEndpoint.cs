@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateBucketRequest, IResult>
+public sealed class CreateBucketEndpoint(RequestAuth auth, FileCatalogStore catalog, BillingStore billingStore) : Endpoint<CreateBucketRequest, IResult>
 {
     public override void Configure()
     {
@@ -44,13 +45,13 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, SystemStore systemSto
 
     private async ValueTask<IResult> CreateAsync(string projectId, string name, CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateBucketAsync(projectId, name, cancellationToken);
+        var res = await catalog.CreateBucketAsync(projectId, name, cancellationToken);
         return res switch
         {
-            BucketInfo b => Results.Json(b, ServerJson.Options, statusCode: StatusCodes.Status201Created),
-            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
-            SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            FileBucketRecord b => Results.Json(b.ToBucketInfo(), ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            FileCatalogConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
+            FileCatalogValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
+            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 }

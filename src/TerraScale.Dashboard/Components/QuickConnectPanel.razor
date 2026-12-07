@@ -1,0 +1,33 @@
+@inject DashboardOptions Options
+<section class="card stack" id="@Id" data-quick-connect="@ProjectId">
+    <SectionHeader Title="Quick connect" Kicker="Developer setup" Subtitle="@Subtitle" />
+    <div class="row">
+        <Badge Tone="@DashboardTones.Info" Mono="true" Text="@BaseUrl" />
+        <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@ProjectId" />
+        <Badge Tone="@(HasKey ? DashboardTones.Warn : DashboardTones.Muted)" Mono="true" Text="@(HasKey ? "API key prefilled" : QuickConnectSnippets.KeyPlaceholder)" />
+    </div>
+    <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.Tabs(Options.PublicUri, ProjectId, ApiKey)" />
+    @ChildContent
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? ApiKey { get; set; }
+
+    [Parameter]
+    public string Id { get; set; } = "quick-connect";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool HasKey => ApiKey is { Length: > 0 };
+
+    private string BaseUrl => Options.PublicUri.GetLeftPart(UriPartial.Authority);
+
+    private string Subtitle => HasKey
+        ? "Copy-ready snippets with this project and the key you just created. The key is shown only now, so store it in a secret manager."
+        : $"Copy-ready .NET, TypeScript and curl snippets for this project. Replace {QuickConnectSnippets.KeyPlaceholder} with a key created above.";
+}

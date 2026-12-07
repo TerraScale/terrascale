@@ -1,7 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Health;
 
@@ -25,7 +25,7 @@ public sealed partial class ReadinessProbe(
     IHostApplicationLifetime lifetime,
     ILogger<ReadinessProbe> logger,
     TimeProvider timeProvider,
-    S3HealthProbe? objectStorage = null)
+    ObjectStoreHealthProbe? objectStorage = null)
 {
     public const long MinFreeBytes = 50L * 1024 * 1024;
 
@@ -69,9 +69,9 @@ public sealed partial class ReadinessProbe(
         var probed = await objectStorage.CheckAsync(cancellationToken);
         return probed switch
         {
-            S3ProbeDisabled => new ReadyOk(config.Region, config.Node),
-            S3ProbeHealthy => new ReadyOk(config.Region, config.Node),
-            S3ProbeUnhealthy unhealthy => new ReadyObjectStorageUnavailable(unhealthy.StatusCode, unhealthy.Code),
+            StorageProbeDisabled => new ReadyOk(config.Region, config.Node),
+            StorageProbeHealthy => new ReadyOk(config.Region, config.Node),
+            StorageProbeUnhealthy unhealthy => new ReadyObjectStorageUnavailable(unhealthy.StatusCode, unhealthy.Code),
         };
     }
 

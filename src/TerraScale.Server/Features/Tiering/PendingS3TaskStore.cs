@@ -10,8 +10,6 @@ namespace TerraScale.Server.Features.Tiering;
 public static class PendingS3TaskKind
 {
     public const string PurgePrefix = "purge_prefix";
-
-    public const string MirrorBlob = "mirror_blob";
 }
 
 public sealed record PendingS3Task(
@@ -202,7 +200,7 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         CollectionMode.Schema,
         [
             new FieldDefinition("node_id", FieldType.Text, Required: true),
-            new FieldDefinition("kind", FieldType.Text, Required: true, AllowedValues: [PendingS3TaskKind.PurgePrefix, PendingS3TaskKind.MirrorBlob]),
+            new FieldDefinition("kind", FieldType.Text, Required: true, AllowedValues: [PendingS3TaskKind.PurgePrefix]),
             new FieldDefinition("target", FieldType.Text, Required: true),
             new FieldDefinition("reason", FieldType.Text),
             new FieldDefinition("attempts", FieldType.Whole),

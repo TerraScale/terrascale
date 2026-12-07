@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class HeadObjectEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalog) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -30,11 +31,11 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, SystemStore systemStore
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
             AuthorizedProjectAccess granted => await ObjectLookup.ResolveAsync(
-                systemStore,
+                catalog,
                 granted.Project.Id,
                 bucketName,
                 key,
-                (_, meta) => ValueTask.FromResult(Describe(meta)),
+                (_, obj) => ValueTask.FromResult(Describe(obj.ToObjectInfo())),
                 cancellationToken),
         };
     }

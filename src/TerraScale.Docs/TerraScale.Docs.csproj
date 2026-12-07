@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <RootNamespace>TerraScale.Docs</RootNamespace>
+    <AssemblyName>TerraScale.Docs</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <StaticWebAssetBasePath>/</StaticWebAssetBasePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
+    <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
+    <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

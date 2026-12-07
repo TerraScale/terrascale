@@ -1,10 +1,11 @@
-using System.Security.Cryptography;
-using System.Text.Json;
+using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
-using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Files;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -23,86 +24,60 @@ public sealed record PendingBlobDeletes(
     public IReadOnlyList<PendingProjectDelete> Projects { get; init; } = [];
 }
 
-public readonly record struct VerifiedBlob(long Length, DateTime LastWriteUtc, string Sha256);
-
-public readonly record struct BlobLocation(string ProjectId, string Bucket, string Key, string? Sha256);
-
 public sealed partial class ReplicatedBlobSync(
     DocumentEngine engine,
-    FileBlobStore blobs,
+    FileCatalogStore fileCatalog,
+    FileObjectService files,
     PeerHttpClient client,
     PeerDiscovery discovery,
-    ServerConfig serverConfig,
-    ILogger<ReplicatedBlobSync> logger)
+    ILogger<ReplicatedBlobSync> logger) : IDisposable
 {
-    public const string ObjectsCollection = "objects";
-    public const string BucketsCollection = "buckets";
     public const string ProjectsCollection = "projects";
 
     private const int HealPageSize = 500;
+    private const int FileOpLogPageSize = 200;
+    private const int MaxFileOpLogPagesPerTick = 20;
 
-    private readonly string _blobRoot = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files"));
-    private readonly BoundedLruCache<VerifiedBlob> _verified = new(16_384);
+    private readonly ConcurrentDictionary<string, (long Hlc, long Seq)> _fileOpCursors = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _shutdown = new();
+    private int _disposed;
 
-    public async ValueTask<PendingBlobDeletes> CollectPendingDeletesAsync(
+    public ValueTask<PendingBlobDeletes> CollectPendingDeletesAsync(
         IReadOnlyList<OpLogEntry> entries,
         CancellationToken cancellationToken)
     {
-        var objects = new List<PendingObjectDelete>();
-        var buckets = new List<PendingBucketDelete>();
-        var projects = new List<PendingProjectDelete>();
+        ArgumentNullException.ThrowIfNull(entries);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return ValueTask.FromResult(PendingBlobDeletes.None);
+        }
+
+        List<PendingProjectDelete>? projects = null;
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (entry.Kind != OpLogKinds.DocumentDelete || entry.DocId is not { } docId)
+            if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)
+                && string.Equals(entry.Collection, ProjectsCollection, StringComparison.Ordinal)
+                && entry.DocId is { Length: > 0 } docId)
             {
-                continue;
-            }
-
-            if (entry.Collection == ProjectsCollection)
-            {
+                projects ??= [];
                 projects.Add(new PendingProjectDelete(entry.OpId, docId));
-            }
-            else if (entry.Collection == ObjectsCollection
-                && await GetSystemDocumentAsync(ObjectsCollection, docId, cancellationToken) is { } objectDoc
-                && await ResolveObjectAsync(objectDoc, cancellationToken) is { } location)
-            {
-                objects.Add(new PendingObjectDelete(entry.OpId, location.ProjectId, location.Bucket, location.Key));
-            }
-            else if (entry.Collection == BucketsCollection
-                && await GetSystemDocumentAsync(BucketsCollection, docId, cancellationToken) is { } bucketDoc
-                && TryGetString(bucketDoc, "project_id", out var projectId)
-                && TryGetString(bucketDoc, "name", out var bucketName))
-            {
-                buckets.Add(new PendingBucketDelete(entry.OpId, projectId, bucketName));
             }
         }
 
-        return objects.Count == 0 && buckets.Count == 0 && projects.Count == 0
+        return ValueTask.FromResult(projects is null
             ? PendingBlobDeletes.None
-            : new PendingBlobDeletes(objects, buckets) { Projects = projects };
+            : new PendingBlobDeletes([], []) { Projects = projects });
     }
 
     public void ApplyDeletes(PendingBlobDeletes pending, IReadOnlySet<string> appliedOpIds)
     {
-        for (var i = 0; i < pending.Objects.Count; i++)
+        ArgumentNullException.ThrowIfNull(pending);
+        ArgumentNullException.ThrowIfNull(appliedOpIds);
+        if (Volatile.Read(ref _disposed) != 0)
         {
-            var item = pending.Objects[i];
-            if (appliedOpIds.Contains(item.OpId))
-            {
-                RunDelete(() => blobs.DeleteObject(item.ProjectId, item.Bucket, item.Key), item.Key);
-                _verified.Remove(CacheKey(item.ProjectId, item.Bucket, item.Key));
-            }
-        }
-
-        for (var i = 0; i < pending.Buckets.Count; i++)
-        {
-            var item = pending.Buckets[i];
-            if (appliedOpIds.Contains(item.OpId))
-            {
-                RunDelete(() => blobs.DeleteBucket(item.ProjectId, item.Bucket), item.Bucket);
-                _verified.RemovePrefix($"{item.ProjectId}/{item.Bucket}/");
-            }
+            return;
         }
 
         for (var i = 0; i < pending.Projects.Count; i++)
@@ -110,77 +85,116 @@ public sealed partial class ReplicatedBlobSync(
             var item = pending.Projects[i];
             if (appliedOpIds.Contains(item.OpId))
             {
-                RunDelete(() => blobs.DeleteProject(item.ProjectId), item.ProjectId);
-                _verified.RemovePrefix($"{item.ProjectId}/");
+                _ = PurgeProjectFilesBackgroundAsync(item.ProjectId);
             }
         }
     }
 
-    private void RunDelete(Action delete, string subject)
-    {
-        try
-        {
-            delete();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            LogDeleteRaced(logger, subject, ex.Message);
-        }
-    }
-
-    private static string CacheKey(string projectId, string bucket, string key) => $"{projectId}/{bucket}/{key}";
-
-    public async ValueTask<bool> FetchAppliedObjectsAsync(
+    public ValueTask<bool> FetchAppliedObjectsAsync(
         IReadOnlyList<OpLogEntry> applied,
         string? sourcePeerNode,
         CancellationToken cancellationToken)
     {
-        var complete = true;
-        for (var i = 0; i < applied.Count; i++)
+        ArgumentNullException.ThrowIfNull(applied);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (files.IsRemoteEnabled || applied.Count == 0 || discovery.GetPeers().Count == 0)
         {
-            var entry = applied[i];
-            if (entry.Collection != ObjectsCollection
-                || entry.DocId is not { } docId
-                || entry.Kind is not (OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert))
-            {
-                continue;
-            }
-
-            if (await GetSystemDocumentAsync(ObjectsCollection, docId, cancellationToken) is not { } objectDoc
-                || await ResolveObjectAsync(objectDoc, cancellationToken) is not { } location)
-            {
-                continue;
-            }
-
-            if (await LocalBlobMatchesAsync(location, cancellationToken))
-            {
-                continue;
-            }
-
-            complete &= await DownloadFromPeersAsync(location, [entry.OriginNode, sourcePeerNode], cancellationToken);
+            return ValueTask.FromResult(true);
         }
 
-        return complete;
+        _ = sourcePeerNode;
+        return ValueTask.FromResult(true);
+    }
+
+    public async ValueTask<bool> SyncPeerFilesAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        var cursor = _fileOpCursors.GetOrAdd(peer.Node, static _ => (0L, 0L));
+        var allBlobsSynced = true;
+        for (var pageIndex = 0; pageIndex < MaxFileOpLogPagesPerTick; pageIndex++)
+        {
+            var pulled = await client.PullFileOpLogAsync(peer, cursor.Hlc, cursor.Seq, FileOpLogPageSize, cancellationToken);
+            FileOpLogPageResponse? page = pulled switch
+            {
+                FileOpLogPageResponse response => response,
+                PeerUnreachable unreachable => LogFileOpLogPullFailure(peer.Node, unreachable.Reason),
+                PeerRejected rejected => LogFileOpLogPullFailure(peer.Node, rejected.Reason),
+            };
+            if (page is null)
+            {
+                return false;
+            }
+
+            if (page.Items.Count == 0)
+            {
+                return allBlobsSynced;
+            }
+
+            for (var i = 0; i < page.Items.Count; i++)
+            {
+                var op = page.Items[i];
+                var applied = await fileCatalog.ApplyRemoteOpAsync(op, cancellationToken);
+                var applyError = applied switch
+                {
+                    bool => null,
+                    FileCatalogStorageError failure => failure.Message,
+                };
+                if (applyError is not null)
+                {
+                    LogFileOpApplyFailed(logger, peer.Node, op.Seq, applyError);
+                    return false;
+                }
+
+                if (op.Kind == FileOpKind.ObjectPut
+                    && !files.IsRemoteEnabled
+                    && op.StorageKey is { Length: > 0 } storageKey
+                    && op.ObjectKey is { Length: > 0 } objectKey)
+                {
+                    if (!await files.BlobExistsLocallyOrRemotelyAsync(storageKey, cancellationToken))
+                    {
+                        allBlobsSynced &= await TryFetchReplicatedObjectBlobAsync(op.BucketId, objectKey, op.OriginNode, peer.Node, cancellationToken);
+                    }
+                }
+                else if (op.Kind is FileOpKind.ObjectDelete or FileOpKind.BucketDelete or FileOpKind.ProjectPurge)
+                {
+                    files.SignalJobs();
+                }
+
+                cursor = (op.Hlc, op.Seq);
+                _fileOpCursors[peer.Node] = cursor;
+            }
+
+            if (!page.HasMore)
+            {
+                return allBlobsSynced;
+            }
+        }
+
+        return false;
     }
 
     public async ValueTask<bool> HealMissingBlobsAsync(CancellationToken cancellationToken)
     {
-        if (discovery.GetPeers().Count == 0)
+        if (files.IsRemoteEnabled || discovery.GetPeers().Count == 0)
         {
             return true;
         }
 
         var complete = true;
-        var bucketCache = new Dictionary<string, StoredDocument?>(StringComparer.Ordinal);
         var offset = 0;
         while (true)
         {
             var page = await engine.QueryAsync(
                 SystemStore.SystemDb,
-                ObjectsCollection,
-                new QueryRequest(Limit: HealPageSize, Offset: offset),
+                ProjectsCollection,
+                new QueryRequest(Sort: [new SortSpec("id")], Limit: HealPageSize, Offset: offset),
                 cancellationToken);
-            var items = page switch
+            var projects = page switch
             {
                 QueryResponse response => response.Items,
                 CollectionNotFound => [],
@@ -188,44 +202,174 @@ public sealed partial class ReplicatedBlobSync(
                 StorageFailure => [],
             };
 
-            for (var i = 0; i < items.Count; i++)
+            for (var i = 0; i < projects.Count; i++)
             {
-                if (await ResolveObjectAsync(items[i], bucketCache, cancellationToken) is not { } location
-                    || await LocalBlobVerifiedAsync(location, cancellationToken))
-                {
-                    continue;
-                }
-
-                complete &= await DownloadFromPeersAsync(location, [], cancellationToken);
+                complete &= await HealProjectBlobsAsync(projects[i].Id, cancellationToken);
             }
 
-            if (items.Count < HealPageSize)
+            if (projects.Count < HealPageSize)
             {
                 return complete;
             }
 
-            offset += items.Count;
+            offset += projects.Count;
         }
     }
 
-    private async ValueTask<bool> DownloadFromPeersAsync(
-        BlobLocation location,
-        IReadOnlyList<string?> preferredNodes,
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _shutdown.Cancel();
+        _shutdown.Dispose();
+    }
+
+    private async Task PurgeProjectFilesBackgroundAsync(string projectId)
+    {
+        try
+        {
+            var outcome = await fileCatalog.DeleteProjectFilesAsync(projectId, _shutdown.Token);
+            var error = outcome switch
+            {
+                bool => null,
+                FileCatalogStorageError failure => failure.Message,
+            };
+            if (error is not null)
+            {
+                LogProjectPurgeFailed(logger, projectId, error);
+                return;
+            }
+
+            files.SignalJobs();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProjectPurgeFailed(logger, projectId, ex.Message);
+        }
+    }
+
+    private async ValueTask<bool> HealProjectBlobsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var bucketsOutcome = await fileCatalog.ListAllBucketsAsync(projectId, cancellationToken);
+        var buckets = bucketsOutcome switch
+        {
+            FileBucketListPage page => page.Items,
+            FileCatalogStorageError => null,
+        };
+        if (buckets is null)
+        {
+            return false;
+        }
+
+        var complete = true;
+        for (var i = 0; i < buckets.Count; i++)
+        {
+            complete &= await HealBucketBlobsAsync(buckets[i].Id, cancellationToken);
+        }
+
+        return complete;
+    }
+
+    private async ValueTask<bool> HealBucketBlobsAsync(string bucketId, CancellationToken cancellationToken)
+    {
+        var complete = true;
+        string? cursor = null;
+        while (true)
+        {
+            var objectsOutcome = await fileCatalog.ListObjectsAsync(
+                bucketId,
+                prefix: null,
+                delimiter: null,
+                limit: HealPageSize,
+                afterKeyCursor: cursor,
+                cancellationToken: cancellationToken);
+            var page = objectsOutcome switch
+            {
+                FileObjectListPage found => found,
+                FileCatalogStorageError => null,
+            };
+            if (page is null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < page.Items.Count; i++)
+            {
+                var item = page.Items[i];
+                if (await files.BlobExistsLocallyOrRemotelyAsync(item.StorageKey, cancellationToken))
+                {
+                    continue;
+                }
+
+                complete &= await DownloadFromPeersAsync(item, preferredNodes: null, cancellationToken);
+            }
+
+            if (page.NextCursor is not { Length: > 0 } nextCursor)
+            {
+                return complete;
+            }
+
+            cursor = nextCursor;
+        }
+    }
+
+    private async ValueTask<bool> TryFetchReplicatedObjectBlobAsync(
+        string bucketId,
+        string objectKey,
+        string originNode,
+        string sourcePeerNode,
         CancellationToken cancellationToken)
     {
-        var candidates = OrderCandidates(preferredNodes);
-        for (var i = 0; i < candidates.Count; i++)
+        var lookup = await fileCatalog.GetObjectAsync(bucketId, objectKey, cancellationToken);
+        return lookup switch
         {
-            var downloaded = await client.DownloadBlobAsync(candidates[i], location.ProjectId, location.Bucket, location.Key, cancellationToken);
-            var installed = downloaded switch
+            FileObjectRecord item => await files.BlobExistsLocallyOrRemotelyAsync(item.StorageKey, cancellationToken)
+                || await DownloadFromPeersAsync(item, [originNode, sourcePeerNode], cancellationToken),
+            FileCatalogNotFound => true,
+            FileCatalogStorageError => false,
+        };
+    }
+
+    private async ValueTask<bool> DownloadFromPeersAsync(
+        FileObjectRecord item,
+        IReadOnlyList<string>? preferredNodes,
+        CancellationToken cancellationToken)
+    {
+        var tried = new HashSet<string>(StringComparer.Ordinal);
+        if (preferredNodes is { Count: > 0 })
+        {
+            for (var i = 0; i < preferredNodes.Count; i++)
             {
-                BlobDownloaded file => await InstallVerifiedAsync(location, file, cancellationToken),
-                BlobNotFound => false,
-                BlobIoFailure => false,
-                PeerUnreachable => false,
-                PeerRejected => false,
-            };
-            if (installed)
+                var node = preferredNodes[i];
+                if (string.IsNullOrEmpty(node) || !tried.Add(node))
+                {
+                    continue;
+                }
+
+                if (discovery.Find(node) is { } preferred
+                    && discovery.IsReachable(preferred.Node)
+                    && await TryDownloadFromPeerAsync(preferred, item, cancellationToken))
+                {
+                    return true;
+                }
+            }
+        }
+
+        var peers = discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (!tried.Add(peers[i].Node) || !discovery.IsReachable(peers[i].Node))
+            {
+                continue;
+            }
+
+            if (await TryDownloadFromPeerAsync(peers[i], item, cancellationToken))
             {
                 return true;
             }
@@ -234,28 +378,50 @@ public sealed partial class ReplicatedBlobSync(
         return false;
     }
 
-    private async ValueTask<bool> InstallVerifiedAsync(BlobLocation location, BlobDownloaded file, CancellationToken cancellationToken)
+    private async ValueTask<bool> TryDownloadFromPeerAsync(
+        PeerDescriptor peer,
+        FileObjectRecord item,
+        CancellationToken cancellationToken)
+    {
+        var downloaded = await client.DownloadBlobAsync(peer, item.ProjectId, item.BucketName, item.Key, cancellationToken);
+        return downloaded switch
+        {
+            BlobDownloaded file => await InstallVerifiedAsync(item, file, cancellationToken),
+            PeerBlobNotFound => false,
+            PeerBlobIoFailure => false,
+            PeerUnreachable => false,
+            PeerRejected => false,
+        };
+    }
+
+    private async ValueTask<bool> InstallVerifiedAsync(FileObjectRecord item, BlobDownloaded file, CancellationToken cancellationToken)
     {
         try
         {
-            if (location.Sha256 is { Length: > 0 } expected && !string.Equals(file.Sha256, expected, StringComparison.OrdinalIgnoreCase))
+            if (item.Sha256 is { Length: > 0 } expected && !string.Equals(file.Sha256, expected, StringComparison.OrdinalIgnoreCase))
             {
-                LogChecksumMismatch(logger, location.Key, expected, file.Sha256);
+                LogChecksumMismatch(logger, item.Key, expected, file.Sha256);
                 return false;
             }
 
             await using var source = new FileStream(file.TempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-            var written = await blobs.WriteAsync(location.ProjectId, location.Bucket, location.Key, source, cancellationToken);
+            var written = await files.StoreReplicatedBlobAsync(
+                item.StorageKey,
+                source,
+                item.ContentType,
+                file.SizeBytes,
+                item.Sha256,
+                cancellationToken);
             return written switch
             {
-                BlobWritten ok => Remember(location, ok.Sha256),
-                BlobInvalidKey => false,
-                BlobIoFailure => false,
+                ObjectPutResult => true,
+                FileBlobInvalidKey => false,
+                FileBlobIoFailure io => LogInstallFailure(item.Key, io.Message),
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            LogInstallFailed(logger, location.Key, ex.Message);
+            LogInstallFailed(logger, item.Key, ex.Message);
             return false;
         }
         finally
@@ -264,192 +430,15 @@ public sealed partial class ReplicatedBlobSync(
         }
     }
 
-    private bool Remember(BlobLocation location, string sha256)
+    private FileOpLogPageResponse? LogFileOpLogPullFailure(string peerNode, string reason)
     {
-        if (LocalPath(location) is { } path && Stat(path) is { } stat)
-        {
-            _verified.Set(CacheKey(location.ProjectId, location.Bucket, location.Key), stat with { Sha256 = sha256 });
-        }
-
-        return true;
+        LogFileOpLogPullFailed(logger, peerNode, reason);
+        return null;
     }
 
-    private async ValueTask<bool> LocalBlobVerifiedAsync(BlobLocation location, CancellationToken cancellationToken)
+    private bool LogInstallFailure(string key, string reason)
     {
-        if (location.Sha256 is not { Length: > 0 } expected)
-        {
-            return LocalBlobExists(location);
-        }
-
-        var cacheKey = CacheKey(location.ProjectId, location.Bucket, location.Key);
-        if (LocalPath(location) is { } path
-            && Stat(path) is { } stat
-            && _verified.TryGet(cacheKey, out var known)
-            && known.Length == stat.Length
-            && known.LastWriteUtc == stat.LastWriteUtc)
-        {
-            return string.Equals(known.Sha256, expected, StringComparison.OrdinalIgnoreCase);
-        }
-
-        var matches = await LocalBlobMatchesAsync(location, cancellationToken);
-        if (matches)
-        {
-            Remember(location, expected);
-        }
-
-        return matches;
-    }
-
-    private string? LocalPath(BlobLocation location)
-    {
-        var candidate = Path.GetFullPath(Path.Combine(_blobRoot, location.ProjectId, location.Bucket, location.Key.Replace('\\', '/').TrimStart('/')));
-        return candidate.StartsWith(_blobRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? candidate : null;
-    }
-
-    private static VerifiedBlob? Stat(string path)
-    {
-        try
-        {
-            var info = new FileInfo(path);
-            return info.Exists ? new VerifiedBlob(info.Length, info.LastWriteTimeUtc, string.Empty) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
-    private List<PeerDescriptor> OrderCandidates(IReadOnlyList<string?> preferredNodes)
-    {
-        var peers = discovery.GetPeers();
-        var ordered = new List<PeerDescriptor>(peers.Count);
-        for (var i = 0; i < preferredNodes.Count; i++)
-        {
-            if (preferredNodes[i] is { } node && discovery.Find(node) is { } peer && !ordered.Contains(peer))
-            {
-                ordered.Add(peer);
-            }
-        }
-
-        for (var i = 0; i < peers.Count; i++)
-        {
-            if (!ordered.Contains(peers[i]) && discovery.IsReachable(peers[i].Node))
-            {
-                ordered.Add(peers[i]);
-            }
-        }
-
-        return ordered;
-    }
-
-    private async ValueTask<bool> LocalBlobMatchesAsync(BlobLocation location, CancellationToken cancellationToken)
-    {
-        var opened = blobs.OpenRead(location.ProjectId, location.Bucket, location.Key);
-        return opened switch
-        {
-            Stream stream => await HashMatchesAsync(stream, location.Sha256, cancellationToken),
-            BlobNotFound => false,
-            BlobInvalidKey => true,
-            BlobIoFailure => false,
-        };
-    }
-
-    private bool LocalBlobExists(BlobLocation location)
-    {
-        var opened = blobs.OpenRead(location.ProjectId, location.Bucket, location.Key);
-        return opened switch
-        {
-            Stream stream => CloseAndReport(stream),
-            BlobNotFound => false,
-            BlobInvalidKey => true,
-            BlobIoFailure => false,
-        };
-    }
-
-    private static bool CloseAndReport(Stream stream)
-    {
-        stream.Dispose();
-        return true;
-    }
-
-    private static async ValueTask<bool> HashMatchesAsync(Stream stream, string? expectedSha256, CancellationToken cancellationToken)
-    {
-        await using (stream)
-        {
-            if (expectedSha256 is not { Length: > 0 } expected)
-            {
-                return true;
-            }
-
-            try
-            {
-                var hash = await SHA256.HashDataAsync(stream, cancellationToken);
-                return string.Equals(Convert.ToHexStringLower(hash), expected, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return false;
-            }
-        }
-    }
-
-    private ValueTask<BlobLocation?> ResolveObjectAsync(StoredDocument objectDoc, CancellationToken cancellationToken) =>
-        ResolveObjectAsync(objectDoc, bucketCache: null, cancellationToken);
-
-    private async ValueTask<BlobLocation?> ResolveObjectAsync(
-        StoredDocument objectDoc,
-        Dictionary<string, StoredDocument?>? bucketCache,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetString(objectDoc, "bucket_id", out var bucketId) || !TryGetString(objectDoc, "object_key", out var key))
-        {
-            return null;
-        }
-
-        StoredDocument? bucket;
-        if (bucketCache is not null && bucketCache.TryGetValue(bucketId, out var cached))
-        {
-            bucket = cached;
-        }
-        else
-        {
-            bucket = await GetSystemDocumentAsync(BucketsCollection, bucketId, cancellationToken);
-            bucketCache?[bucketId] = bucket;
-        }
-
-        if (bucket is null || !TryGetString(bucket, "project_id", out var projectId) || !TryGetString(bucket, "name", out var bucketName))
-        {
-            return null;
-        }
-
-        var sha = TryGetString(objectDoc, "sha256", out var hash) ? hash : null;
-        return new BlobLocation(projectId, bucketName, key, sha);
-    }
-
-    private async ValueTask<StoredDocument?> GetSystemDocumentAsync(string collection, string id, CancellationToken cancellationToken)
-    {
-        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, collection, id, cancellationToken: cancellationToken);
-        return found switch
-        {
-            StoredDocument document => document,
-            CollectionNotFound => null,
-            DocumentNotFound => null,
-            EngineValidationFailure => null,
-            StorageFailure => null,
-        };
-    }
-
-    private static bool TryGetString(StoredDocument document, string field, out string value)
-    {
-        if (document.Data.TryGetValue(field, out var element)
-            && element.ValueKind == JsonValueKind.String
-            && element.GetString() is { Length: > 0 } text)
-        {
-            value = text;
-            return true;
-        }
-
-        value = string.Empty;
+        LogInstallFailed(logger, key, reason);
         return false;
     }
 
@@ -459,6 +448,12 @@ public sealed partial class ReplicatedBlobSync(
     [LoggerMessage(EventId = 7131, Level = LogLevel.Warning, Message = "Installing replicated blob {Key} failed: {Reason}")]
     private static partial void LogInstallFailed(ILogger logger, string key, string reason);
 
-    [LoggerMessage(EventId = 7132, Level = LogLevel.Debug, Message = "Replicated blob delete for {Subject} raced with another writer: {Reason}")]
-    private static partial void LogDeleteRaced(ILogger logger, string subject, string reason);
+    [LoggerMessage(EventId = 7132, Level = LogLevel.Warning, Message = "Failed to purge replicated files for deleted project {ProjectId}: {Reason}")]
+    private static partial void LogProjectPurgeFailed(ILogger logger, string projectId, string reason);
+
+    [LoggerMessage(EventId = 7133, Level = LogLevel.Warning, Message = "Pulling file oplog from peer {PeerNode} failed: {Reason}")]
+    private static partial void LogFileOpLogPullFailed(ILogger logger, string peerNode, string reason);
+
+    [LoggerMessage(EventId = 7134, Level = LogLevel.Warning, Message = "Applying replicated file op {Seq} from peer {PeerNode} failed: {Reason}")]
+    private static partial void LogFileOpApplyFailed(ILogger logger, string peerNode, long seq, string reason);
 }

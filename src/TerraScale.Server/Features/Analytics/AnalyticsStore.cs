@@ -1,8 +1,8 @@
 using System.Text;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -10,7 +10,7 @@ public sealed partial class AnalyticsStore(
     AnalyticsConfig config,
     MetricsAggregator aggregator,
     DocumentEngine engine,
-    SystemStore systemStore,
+    FileCatalogStore fileCatalog,
     TimeProvider timeProvider,
     TieredStorageStore? tiering = null) : IAsyncDisposable
 {

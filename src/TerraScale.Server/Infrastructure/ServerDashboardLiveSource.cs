@@ -1,5 +1,5 @@
 using System.Collections.Frozen;
-using TerraScale.Dashboard.Runtime;
+using TerraScale.Ui.Runtime;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Realtime;
 

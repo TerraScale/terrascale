@@ -1,0 +1,167 @@
+<div class="stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole">
+    <div class="grid-4">
+        <StatCard Label="Members" Value="@DashboardFormat.Count(Model.Members.Count)" Subtitle="Owner included" Tone="@DashboardTones.Accent" />
+        <StatCard Label="Admins" Value="@DashboardFormat.Count(Model.AdminCount)" Subtitle="Manage keys and members" Tone="@DashboardTones.Info" />
+        <StatCard Label="Pending invites" Value="@DashboardFormat.Count(Model.Invites.Count)" Subtitle="@(Model.CanManage ? "Expire after 7 days" : "Visible to admins")" Tone="@DashboardTones.Muted" />
+        <StatCard Label="Your role" Value="@(Model.CallerRole.Length > 0 ? Model.CallerRole : "—")" Subtitle="@Model.LiveLabel" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" />
+    </div>
+
+    <section class="card stack" id="team-members">
+        <SectionHeader Title="Members" Kicker="Project access" Subtitle="Owners and admins manage members and API keys. Members build databases, files, backups and webhooks. Viewers have read-only access." />
+        <ErrorBanner Error="@Model.MembersError" />
+        <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project.">
+            <Header>
+                <th>Member</th>
+                <th>Role</th>
+                <th>Joined</th>
+                <th>Invited by</th>
+                <th class="sr-only">Actions</th>
+            </Header>
+            <Row Context="member">
+                <tr data-user-id="@member.UserId" data-role="@member.Role">
+                    <td>
+                        <div class="stack-sm">
+                            <strong>@(member.Name.Length > 0 ? member.Name : member.Email)</strong>
+                            <span class="muted mono">@member.Email</span>
+                        </div>
+                    </td>
+                    <td>
+                        @if (Model.CanEdit(member))
+                        {
+                            <form class="row" method="post" action="@Model.UpdateRoleUrl" data-indicator="@Model.Busy("role", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateRoleUrl)">
+                                <input type="hidden" name="userId" value="@member.UserId" />
+                                <select class="select" name="role" aria-label="@($"Role for {member.Email}")">
+                                    @foreach (var role in Model.AssignableRoles)
+                                    {
+                                        <option value="@role" selected="@(role == member.Role)">@role</option>
+                                    }
+                                </select>
+                                <SubmitButton Busy="@Model.Busy("role", member.UserId)" Class="btn btn-ghost btn-sm">Save</SubmitButton>
+                            </form>
+                        }
+                        else
+                        {
+                            <Badge Tone="@TeamRoutes.RoleTone(member.Role)" Text="@member.Role" />
+                        }
+                    </td>
+                    <td class="muted">@DashboardFormat.Date(member.JoinedAt)</td>
+                    <td class="muted">@(member.InvitedBy ?? "—")</td>
+                    <td>
+                        @if (Model.CanRemove(member))
+                        {
+                            <form class="row" method="post" action="@Model.RemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RemoveUrl, Model.IsSelf(member) ? "You lose access to this project immediately." : $"{member.Email} loses access to this project immediately.", Model.IsSelf(member) ? "Leave this project?" : "Remove this member?", Model.IsSelf(member) ? "Leave project" : "Remove member")">
+                                <input type="hidden" name="userId" value="@member.UserId" />
+                                @if (!Model.IsSelf(member))
+                                {
+                                    <label class="checkbox-row"><input type="checkbox" name="revokeCreated" value="true" aria-label="@($"Revoke API keys and disable webhooks created or rotated by {member.Email}")" /> Revoke API keys &amp; disable webhooks created or rotated by this member</label>
+                                }
+                                <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
+                            </form>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+
+    @if (Model.CanManage)
+    {
+        <section class="card stack" id="team-invites">
+            <SectionHeader Title="Invite teammates" Kicker="Invites" Subtitle="Invites are bound to an email address and expire after 7 days. The invite link is shown once; share it with the invitee." />
+            <form class="stack" id="@TeamRoutes.InviteFormId" method="post" action="@Model.InviteUrl" data-indicator="@Model.Busy("invite")" data-on:submit__prevent="@ConsoleActions.Submit(Model.InviteUrl)">
+                <div class="form-grid-2">
+                    <div class="field">
+                        <label class="field-label" for="team-invite-email">Email</label>
+                        <input id="team-invite-email" class="input" type="email" name="email" maxlength="@TeamRoutes.MaxEmailLength" placeholder="teammate@example.com" required />
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="team-invite-role">Role</label>
+                        <select id="team-invite-role" class="select" name="role">
+                            @foreach (var role in Model.AssignableRoles)
+                            {
+                                <option value="@role" selected="@(role == ProjectRoles.Member)">@role</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+                <div><SubmitButton Busy="@Model.Busy("invite")">Create invite</SubmitButton></div>
+            </form>
+            <DataTable TItem="ProjectInviteInfo" Items="@Model.Invites" Id="team-invites-table" Caption="Pending invites" EmptyTitle="No pending invites" EmptyMessage="Invites you create appear here until they are accepted, revoked or expire.">
+                <Header>
+                    <th>Email</th>
+                    <th>Role</th>
+                    <th>Invited by</th>
+                    <th>Expires</th>
+                    <th class="sr-only">Actions</th>
+                </Header>
+                <Row Context="invite">
+                    <tr data-invite-id="@invite.Id">
+                        <td><span class="mono">@invite.Email</span></td>
+                        <td><Badge Tone="@TeamRoutes.RoleTone(invite.Role)" Text="@invite.Role" /></td>
+                        <td class="muted">@invite.InvitedBy</td>
+                        <td class="muted">@DashboardFormat.Date(invite.ExpiresAt)</td>
+                        <td>
+                            @if (Model.CanRevoke(invite))
+                            {
+                                <form method="post" action="@Model.RevokeInviteUrl" data-indicator="@Model.Busy("revoke", invite.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeInviteUrl, $"The invite link for {invite.Email} stops working immediately.", "Revoke this invite?", "Revoke invite")">
+                                    <input type="hidden" name="inviteId" value="@invite.Id" />
+                                    <SubmitButton Busy="@Model.Busy("revoke", invite.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke invite for {invite.Email}")">Revoke</SubmitButton>
+                                </form>
+                            }
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+    }
+
+    <section class="card stack" id="team-audit">
+        <SectionHeader Title="Audit log" Kicker="Activity" Subtitle="Security-relevant changes to this project, newest first." />
+        <form class="row" method="get" action="@TeamRoutes.FilterAction">
+            <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
+            <label class="field-label" for="team-audit-action">Action</label>
+            <select id="team-audit-action" class="select" name="@TeamRoutes.ActionQuery">
+                <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
+                @foreach (var action in TeamRoutes.AuditActionOptions)
+                {
+                    <option value="@action" selected="@(action == Model.ActionFilter)">@action</option>
+                }
+            </select>
+            <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+        </form>
+        <ErrorBanner Error="@Model.AuditError" />
+        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="No audit entries" EmptyMessage="Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.">
+            <Header>
+                <th>Time</th>
+                <th>Action</th>
+                <th>Actor</th>
+                <th>Target</th>
+                <th>Details</th>
+            </Header>
+            <Row Context="entry">
+                <tr data-audit-id="@entry.Id" data-action="@entry.Action">
+                    <td class="muted">@DashboardFormat.Date(entry.CreatedAt)</td>
+                    <td><Badge Tone="@DashboardTones.Info" Mono="true" Text="@entry.Action" /></td>
+                    <td>
+                        <div class="stack-sm">
+                            <span>@entry.ActorLabel</span>
+                            <span class="muted mono">@entry.ActorType</span>
+                        </div>
+                    </td>
+                    <td>
+                        <div class="stack-sm">
+                            <span class="mono truncate">@entry.TargetId</span>
+                            <span class="muted mono">@entry.TargetType</span>
+                        </div>
+                    </td>
+                    <td class="muted mono">@TeamRoutes.MetadataText(entry)@(entry.IpAddress is { Length: > 0 } ip ? $" · ip={ip}" : string.Empty)</td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public TeamTabModel Model { get; set; } = default!;
+}

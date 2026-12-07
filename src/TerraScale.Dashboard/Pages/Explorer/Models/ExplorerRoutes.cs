@@ -1,0 +1,62 @@
+
+namespace TerraScale.Dashboard.Pages.Explorer.Models;
+
+public static class ExplorerRoutes
+{
+    public const string Key = "explorer";
+    public const string LiveRoute = "/app/_/explorer/live";
+    public const string LiveQueryRoute = "/app/_/explorer/live-query";
+    public const string ExportRoute = "/app/_/explorer/export";
+    public const string FormatQuery = "format";
+    public const string DocumentsId = "explorer-documents";
+    public const string DocumentsSelector = "#" + DocumentsId;
+    public const string LiveTotalSignal = "_explorerLiveTotal";
+    public const string LiveStatusSignal = "_explorerLiveStatus";
+    public const string LiveActiveSignal = "_explorerLiveActive";
+    public const string FeedStatusSignal = "_explorerFeedStatus";
+    public const string FeedIndicatorSignal = "_explorerFeedLive";
+    public const string FeedId = "explorer-live-feed";
+    public const int MaxFeedItems = 40;
+    public const string LiveQueryName = "explorer";
+    public const string FilterOpSignal = "_filterOp";
+    public const string InsertFormId = "explorer-insert";
+    public const string ImportFormId = "explorer-import";
+    public const string PatchMode = "patch";
+    public const string ReplaceMode = "replace";
+
+    private static readonly string[] SystemFields = ["id", "createdAt", "updatedAt"];
+
+    public static IReadOnlyList<string> System => SystemFields;
+
+    public static string RowId(string documentId) => $"doc-{documentId}";
+
+    public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
+
+    public static string Busy(string projectId, string action, params ReadOnlySpan<string?> keys) =>
+        DashboardBusy.Signal([Key, projectId, action, .. keys]);
+
+    public static bool Touches(DashboardLiveEvent live, ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        ArgumentNullException.ThrowIfNull(state);
+        return live.Kind is DashboardLiveKinds.DocumentInsert or DashboardLiveKinds.DocumentUpdate or DashboardLiveKinds.DocumentDelete
+            && (state.Database.Length == 0 || string.Equals(live.Database, state.Database, StringComparison.Ordinal))
+            && (state.Collection.Length == 0 || string.Equals(live.Collection, state.Collection, StringComparison.Ordinal));
+    }
+
+    public static bool AcceptsStreamEvent(DashboardLiveEvent live, ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        ArgumentNullException.ThrowIfNull(state);
+        if (live.Kind is DashboardLiveKinds.DatabaseDeleted or DashboardLiveKinds.ProjectDeleted
+            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases"))
+        {
+            return true;
+        }
+
+        return !state.IsFirstPage && Touches(live, state);
+    }
+
+    public static CollectionExportFormat ExportFormatOf(string raw) =>
+        string.Equals(raw, "json", StringComparison.OrdinalIgnoreCase) ? CollectionExportFormat.Json : CollectionExportFormat.Ndjson;
+}

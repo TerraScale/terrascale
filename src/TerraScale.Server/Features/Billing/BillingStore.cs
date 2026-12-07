@@ -5,6 +5,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -29,15 +30,13 @@ public readonly union WebhookProcessOutcome(WebhookApplied, WebhookAlreadyProces
 
 public readonly union ProjectUsageOutcome(ProjectUsageResponse, BillingStorageError);
 
-public sealed partial class BillingStore(DocumentEngine engine, ServerConfig config, TimeProvider timeProvider)
+public sealed partial class BillingStore(DocumentEngine engine, FileCatalogStore fileCatalog, ServerConfig config, TimeProvider timeProvider)
 {
     private const string Db = SystemStore.SystemDb;
     private const string UsersCol = "users";
     private const string ProjectsCol = "projects";
     private const string ApiKeysCol = "api_keys";
     private const string DatabasesCol = "databases";
-    private const string BucketsCol = "buckets";
-    private const string ObjectsCol = "objects";
     private const string PlansCol = "plans";
     private const string SubscriptionsCol = "subscriptions";
     private const string BillingEventsCol = "billing_events";

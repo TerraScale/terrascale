@@ -1,0 +1,118 @@
+<div class="stack-lg" data-tab="account" id="account-tab">
+    <ErrorBanner Error="@Model.Error" Id="account-error" />
+    <EmailVerificationBanner Model="@Model.Verification" />
+    <div class="grid-3">
+        <StatCard Label="Signed in as" Value="@Model.User.DisplayName" Subtitle="@Model.User.Email" Tone="@DashboardTones.Accent" Id="account-user" />
+        <StatCard Label="Active sessions" Value="@DashboardFormat.Count(Model.Sessions.Count)" Subtitle="@($"{Model.OtherSessions} besides this browser")" Tone="@(Model.OtherSessions > 0 ? DashboardTones.Warn : DashboardTones.Ok)" Id="account-sessions-count" />
+        <StatCard Label="Last refresh" Value="@DashboardFormat.Time(Model.RenderedAt)" Subtitle="Sessions update as they change" Tone="@DashboardTones.Muted" Id="account-rendered" />
+    </div>
+
+    <div class="grid-2">
+        <section class="card stack" id="account-profile">
+            <SectionHeader Title="Profile" Kicker="Account" Subtitle="Your display name appears in the console and on OAuth consent screens." />
+            <form action="@Model.ProfileUrl" method="post" class="stack-sm" data-indicator="@Model.Busy("profile")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ProfileUrl)">
+                <label class="field">
+                    <span class="field-label">Display name</span>
+                    <input class="input" name="name" value="@Model.User.Info.Name" maxlength="@AccountRoutes.MaxNameLength" required autocomplete="name" />
+                </label>
+                <label class="field">
+                    <span class="field-label">Email</span>
+                    <input class="input" type="email" value="@Model.User.Email" readonly aria-readonly="true" />
+                </label>
+                <div><SubmitButton Busy="@Model.Busy("profile")" Class="btn btn-primary btn-sm">Save profile</SubmitButton></div>
+            </form>
+        </section>
+
+        <section class="card stack" id="account-password">
+            <SectionHeader Title="Password" Kicker="Security" Subtitle="Changing your password signs out every other session. This browser stays signed in." />
+            <form action="@Model.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Model.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Model.PasswordUrl)">
+                <label class="field">
+                    <span class="field-label">Current password</span>
+                    <input class="input" type="password" name="current" autocomplete="current-password" required />
+                </label>
+                <label class="field">
+                    <span class="field-label">New password</span>
+                    <input class="input" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                </label>
+                <label class="field">
+                    <span class="field-label">Confirm new password</span>
+                    <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                </label>
+                <div><SubmitButton Busy="@Model.Busy("password")" Class="btn btn-primary btn-sm">Change password</SubmitButton></div>
+            </form>
+        </section>
+    </div>
+
+    <MfaPanel Model="@Model.Mfa" />
+
+    <ConnectedAccountsPanel Model="@Model.Social" />
+
+    <section class="card stack" id="account-sessions">
+        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider.">
+            <Actions>
+                <form action="@Model.RevokeOtherSessionsUrl" method="post" data-indicator="@Model.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in.", "Sign out other sessions?", "Sign out others", danger: false)">
+                    <SubmitButton Busy="@Model.Busy("revoke-others")" Class="btn btn-secondary btn-sm" Disabled="@(Model.OtherSessions == 0)">Sign out other sessions</SubmitButton>
+                </form>
+                <form action="@Model.LogoutAllUrl" method="post" data-indicator="@Model.Busy("logout-all")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.LogoutAllUrl, "Every session is signed out, including this browser. You will need to sign in again.", "Sign out everywhere?", "Sign out everywhere")">
+                    <SubmitButton Busy="@Model.Busy("logout-all")" Class="btn btn-ghost btn-sm">Sign out everywhere</SubmitButton>
+                </form>
+            </Actions>
+        </SectionHeader>
+        <DataTable TItem="AccountSession" Items="@Model.Sessions" Id="account-sessions-table" Caption="Active sessions" EmptyTitle="No sessions listed" EmptyMessage="Sessions appear here once you sign in.">
+            <Header>
+                <th>Session</th>
+                <th>Signed in</th>
+                <th>Expires</th>
+                <th class="sr-only">Actions</th>
+            </Header>
+            <Row Context="session">
+                <tr data-session-id="@session.Id">
+                    <td>
+                        <span class="row">
+                            <span class="mono">@AccountTabModel.ShortSessionId(session.Id)</span>
+                            @if (session.Current)
+                            {
+                                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="This browser" />
+                            }
+                        </span>
+                    </td>
+                    <td class="muted">@DashboardFormat.Date(session.CreatedAt)</td>
+                    <td class="muted">@DashboardFormat.Date(session.ExpiresAt)</td>
+                    <td>
+                        @if (!session.Current)
+                        {
+                            <form action="@Model.RevokeSessionUrl" method="post" data-indicator="@Model.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeSessionUrl, "The device using this session is signed out immediately.", "Revoke this session?", "Revoke session")">
+                                <input type="hidden" name="sessionId" value="@session.Id" />
+                                <SubmitButton Busy="@Model.Busy("revoke", session.Id)" Class="btn btn-danger btn-sm">Revoke</SubmitButton>
+                            </form>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+
+    <section class="card stack" id="account-export">
+        <SectionHeader Title="Your data" Kicker="Privacy" Subtitle="Download a JSON copy of your account, sessions, projects, keys, databases, buckets, webhooks, OAuth clients, subscription and usage (GDPR / LGPD). Passwords, secrets and hashes are never included.">
+            <Actions>
+                <a class="btn btn-secondary btn-sm" href="@AccountRoutes.ExportUrl" download="@AccountRoutes.ExportFileName" id="account-export-download">Export account data (JSON)</a>
+            </Actions>
+        </SectionHeader>
+    </section>
+
+    <section class="card stack danger-zone" id="account-delete" data-signals__ifmissing="@($"{{{AccountRoutes.DeleteConfirmSignal}: ''}}")">
+        <SectionHeader Title="Delete account" Kicker="Danger zone" Subtitle="Permanently deletes your account, every project you own and all of their databases, files, keys and webhooks. This cannot be undone." />
+        <form action="@Model.DeleteUrl" method="post" class="stack-sm" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@($"!({Model.DeleteGuard}) && {ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "Your account, every project you own and all of their databases, files, keys and webhooks are permanently deleted. This cannot be undone.", "Delete your account?", "Delete my account")}")">
+            <label class="field">
+                <span class="field-label">Type <span class="mono">@Model.User.Email</span> to confirm</span>
+                <input class="input mono" name="confirm" autocomplete="off" spellcheck="false" required data-bind="@AccountRoutes.DeleteConfirmSignal" />
+            </label>
+            <div><SubmitButton Busy="@Model.Busy("delete")" Class="btn btn-danger btn-sm" DisabledWhen="@Model.DeleteGuard">Delete my account</SubmitButton></div>
+        </form>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public AccountTabModel Model { get; set; } = default!;
+}

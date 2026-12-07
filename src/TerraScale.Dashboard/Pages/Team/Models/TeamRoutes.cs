@@ -1,0 +1,110 @@
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Team.Models;
+
+public static class TeamRoutes
+{
+    public const string Key = DashboardTabs.Team;
+    public const string InviteFormId = "team-invite-form";
+    public const string ActionQuery = "action";
+    public const int AuditPageSize = 50;
+    public const int MaxEmailLength = 254;
+    public const string AcceptInviteRoute = "/invites/accept";
+    public const string TokenField = "token";
+    public const int MaxTokenLength = 128;
+
+    public static readonly string FilterAction = DashboardTabs.PageUrl(Key, null);
+
+    public static readonly IReadOnlyList<string> OwnerAssignableRoles = [ProjectRoles.Admin, ProjectRoles.Member, ProjectRoles.Viewer];
+
+    public static readonly IReadOnlyList<string> AdminAssignableRoles = [ProjectRoles.Member, ProjectRoles.Viewer];
+
+    public static readonly IReadOnlyList<string> AuditActionOptions =
+    [
+        "member.invited",
+        "member.joined",
+        "member.role_updated",
+        "member.removed",
+        "invite.revoked",
+        "api_key.created",
+        "api_key.rotated",
+        "api_key.revoked",
+        "project.updated",
+        "database.created",
+        "database.deleted",
+        "backup.created",
+        "backup.restored",
+        "backup.deleted",
+        "webhook.created",
+        "webhook.deleted",
+        "webhook.secret_rotated",
+        "webhook.updated",
+        "webhook.disabled_on_member_removal",
+        "oauth_client.created",
+        "oauth_client.updated",
+        "oauth_client.secret_rotated",
+        "oauth_client.deleted",
+        "bucket.deleted",
+        "collection.deleted",
+        "field.dropped",
+        "index.dropped",
+    ];
+
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "audit_logs", "projects" };
+
+    private static readonly Dictionary<string, string> RoleTones = new(StringComparer.Ordinal)
+    {
+        [ProjectRoles.Owner] = DashboardTones.Accent,
+        [ProjectRoles.Admin] = DashboardTones.Info,
+        [ProjectRoles.Member] = DashboardTones.Ok,
+    };
+
+    public static bool Relevant(DashboardLiveEvent live)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        return string.Equals(live.Kind, DashboardLiveKinds.ProjectDeleted, StringComparison.Ordinal)
+            || (string.Equals(live.Kind, DashboardLiveKinds.SystemChange, StringComparison.Ordinal)
+                && live.Collection is { } collection
+                && Collections.Contains(collection));
+    }
+
+    public static string RoleTone(string role) => RoleTones.TryGetValue(role, out var tone) ? tone : DashboardTones.Muted;
+
+    public static string ActionOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var requested = view[ActionQuery];
+        return AuditActionOptions.Contains(requested, StringComparer.Ordinal) ? requested : string.Empty;
+    }
+
+    public static string MetadataText(AuditLogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return entry.Metadata is { Count: > 0 } metadata
+            ? string.Join(" · ", metadata.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => $"{pair.Key}={pair.Value}"))
+            : string.Empty;
+    }
+
+    public static string AcceptInviteReturnPath(string token) => $"{AcceptInviteRoute}?{TokenField}={Uri.EscapeDataString(token)}";
+
+    public static string TokenOf(string raw) => raw.Length is > 0 and <= MaxTokenLength ? raw : string.Empty;
+
+    public static DashboardError MissingTokenError() =>
+        new("Invite link incomplete", "This invite link is missing its token. Open the full link from your invite.", StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null);
+
+    public static SecretReveal InviteReveal(CreatedProjectInviteResponse created)
+    {
+        ArgumentNullException.ThrowIfNull(created);
+        return new SecretReveal(
+            $"Invite for {created.Invite.Email} created",
+            "Send this link to the invitee. They must sign in with the invited email address to join. The link expires in 7 days.",
+            "Invite link",
+            created.AcceptUrl,
+            [
+                new SecretDetail("Email", created.Invite.Email),
+                new SecretDetail("Role", created.Invite.Role),
+                new SecretDetail("Invite token", created.Token),
+                new SecretDetail("Expires", DashboardFormat.Date(created.Invite.ExpiresAt)),
+            ]);
+    }
+}

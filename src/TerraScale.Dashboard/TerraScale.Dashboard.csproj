@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="../../sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
     <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
+    <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
     <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

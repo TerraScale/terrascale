@@ -6,6 +6,7 @@ public static class MailHeaders
 {
     public const int MaxAddressLength = 254;
     public const int MaxSubjectLength = 200;
+    public const int MaxHeaderTokenLength = 128;
 
     private const int EncodedWordPayloadBytes = 45;
 
@@ -45,6 +46,10 @@ public static class MailHeaders
     public static bool HasInjection(string value) => value.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0;
 
     public static bool IsAscii(string value) => Ascii.IsValid(value);
+
+    public static bool IsSafeHeaderToken(string? value) =>
+        value is { Length: > 0 and <= MaxHeaderTokenLength }
+        && value.AsSpan().IndexOfAnyExceptInRange('!', '~') < 0;
 
     public static string EncodeText(string text)
     {

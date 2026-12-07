@@ -31,7 +31,7 @@ These rules apply to the `github.com/TerraScale/terrascale/sdk/go` module in `sd
 
 ## Docs
 
-Public API changes update `src/TerraScale.Dashboard/Pages/Docs/SdkGoPage.razor` and the `SdkGoSnippets*.cs` files in the same change, and new headings are added to the `sdk-go` entry in `DocsCatalog.cs`. Snippets compile against the current API, contain zero comments, and every `.cs` and `.razor` file stays at most 800 lines.
+Public API changes update `src/TerraScale.Docs/Pages/Views/SdkGoPage.razor` and the `src/TerraScale.Docs/Pages/ViewModels/SdkGoSnippets*.cs` files in the same change, and new headings are added to the `sdk-go` entry in `DocsCatalog.cs`. Snippets compile against the current API, contain zero comments, and every `.cs` and `.razor` file stays at most 800 lines.
 
 ## Verification
 

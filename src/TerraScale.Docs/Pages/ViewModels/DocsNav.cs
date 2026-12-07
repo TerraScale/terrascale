@@ -1,0 +1,106 @@
+using TerraScale.Docs.Pages.Models;
+using TerraScale.Ui.Runtime;
+
+namespace TerraScale.Docs.Pages.ViewModels;
+
+public static class DocsNav
+{
+    public const string SlugSignal = "_docsSlug";
+    public const string NavSignal = "_docsNav";
+    public const string LoadingSignal = "_docsLoading";
+    public const string QuerySignal = "_docsQuery";
+    public const string TitleSignal = "_docsTitle";
+    public const string FocusSignal = "_docsFocusTick";
+    public const string ArticleId = "docs-article";
+    public const string ArticleSelector = "#docs-article";
+    public const string TocId = "docs-toc";
+    public const string TocSelector = "#docs-toc";
+    public const string SearchInputId = "docs-search-input";
+    public const string SearchResultsId = "docs-search-results";
+    public const string SearchResultsSelector = "#docs-search-results";
+    public const string NavigateRoute = "/_/docs/navigate";
+    public const string NavigateQuery = "to";
+    public const string SearchRoute = "/_/docs/search";
+    public const string SearchQuery = "q";
+
+    private const string Controller = "(window.__tsDocsNav && window.__tsDocsNav.abort(), window.__tsDocsNav = new AbortController())";
+    private const string SearchController = "(window.__tsDocsSearch && window.__tsDocsSearch.abort(), window.__tsDocsSearch = new AbortController())";
+
+    public static readonly string Link =
+        $"{DashboardNav.PlainClick} && (evt.preventDefault(), el.closest('details')?.removeAttribute('open'), ${NavSignal} = false, ${QuerySignal} = '', ${LoadingSignal} = true, history.pushState(null, '', el.getAttribute('href')), {NavigateTo("el.getAttribute('href')")})";
+
+    public static readonly string PopState =
+        $"((location.pathname === '{DashboardUrls.Docs}' || location.pathname.startsWith('{DashboardUrls.Docs}/')) && location.pathname.replace(/^\\/docs\\/?/, '').replace(/\\/$/, '') !== ${SlugSignal}) && (${LoadingSignal} = true, {NavigateTo("location.pathname + location.hash")})";
+
+    public static readonly string FetchError =
+        $"(evt.detail.type === 'error' || evt.detail.type === 'retries-failed') && (${LoadingSignal} = false, history.replaceState(null, '', ${SlugSignal} && ${SlugSignal} !== '__missing__' ? '{DashboardUrls.Docs}/' + ${SlugSignal} : '{DashboardUrls.Docs}'))";
+
+    public static readonly string OpenSearch =
+        $"${NavSignal} = true, ${FocusSignal} = ${FocusSignal} + 1";
+
+    public static readonly string FocusSearchEffect =
+        $"${FocusSignal} > 0 && requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(SearchInputId)})?.focus())";
+
+    public static readonly string Search =
+        $"@get({DashboardJson.JsString($"{SearchRoute}?{SearchQuery}=")} + encodeURIComponent(${QuerySignal}.trim()), {{requestCancellation: {SearchController}, retryMaxCount: 1}})";
+
+    public static readonly string ClearSearch =
+        $"evt.key === 'Escape' && (${QuerySignal} = '', ${NavSignal} = false, el.blur(), {Search})";
+
+    public static readonly string KeyboardShortcut =
+        $"(evt.key === 'Escape' && ${NavSignal}) ? (evt.preventDefault(), ${NavSignal} = false, ${QuerySignal} = '', {Search}) : ((((evt.metaKey || evt.ctrlKey) && evt.key.toLowerCase() === 'k') || (evt.key === '/' && !evt.metaKey && !evt.ctrlKey && !evt.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || ''))) && (evt.preventDefault(), {OpenSearch}))";
+
+    public static string IsSlug(string slug) => $"${SlugSignal} === {DashboardJson.JsString(slug)}";
+
+    public static DocsTarget ParseTarget(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return new(string.Empty, string.Empty);
+        }
+
+        var trimmed = raw.Trim();
+        var hash = string.Empty;
+        var hashIndex = trimmed.IndexOf('#', StringComparison.Ordinal);
+        if (hashIndex >= 0)
+        {
+            hash = SanitizeHash(trimmed[(hashIndex + 1)..]);
+            trimmed = trimmed[..hashIndex];
+        }
+
+        var queryIndex = trimmed.IndexOf('?', StringComparison.Ordinal);
+        if (queryIndex >= 0)
+        {
+            trimmed = trimmed[..queryIndex];
+        }
+
+        if (trimmed.StartsWith(DashboardUrls.Docs, StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[DashboardUrls.Docs.Length..];
+        }
+
+        var slug = trimmed.Trim('/');
+        return new(slug, hash);
+    }
+
+    private static string SanitizeHash(string value)
+    {
+        if (value.Length is 0 or > 128)
+        {
+            return string.Empty;
+        }
+
+        foreach (var ch in value)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_'))
+            {
+                return string.Empty;
+            }
+        }
+
+        return value;
+    }
+
+    private static string NavigateTo(string targetExpression) =>
+        $"@get({DashboardJson.JsString($"{NavigateRoute}?{NavigateQuery}=")} + encodeURIComponent({targetExpression}), {{requestCancellation: {Controller}, retryMaxCount: 2}})";
+}

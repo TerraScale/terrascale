@@ -1,0 +1,69 @@
+using TerraScale.Dashboard.Pages.Auth.Models;
+using TerraScale.Dashboard.Pages.Auth.ViewModels;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints;
+
+namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
+
+public sealed class LoginEndpoint(DashboardSession session, DashboardOptions options) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get(DashboardUrls.Login);
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var next = AuthRequest.NextFrom(HttpContext);
+        return await session.ResolveAsync(HttpContext, cancellationToken) switch
+        {
+            DashboardUser => Results.Redirect(next),
+            DashboardAnonymous => AuthRenderer.Login(new LoginPageModel(options, next)),
+            DashboardUnavailable unavailable => AuthRenderer.Login(new LoginPageModel(
+                options,
+                next,
+                Error: DashboardErrorMapper.Map(unavailable.Failure) with { StatusCode = StatusCodes.Status200OK })),
+        };
+    }
+}
+
+public sealed class LoginSubmitEndpoint(DashboardSdkFactory sdk, DashboardOptions options) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Post(DashboardUrls.Login);
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        var next = AuthRequest.NextFrom(HttpContext, form);
+        var email = form["email"];
+        var password = form.Raw("password");
+        var outcome = await AuthViewModel.LoginAsync(sdk.Anonymous(HttpContext), email, password, next, cancellationToken);
+        return outcome switch
+        {
+            AuthSignedIn signedIn => Complete(signedIn),
+            AuthMfaRequired challenge => RequireMfa(challenge),
+            AuthFailed failed => AuthRenderer.Login(new LoginPageModel(options, next, email, failed.Error)),
+        };
+    }
+
+    private IResult RequireMfa(AuthMfaRequired challenge)
+    {
+        DashboardCookies.SetMfaChallenge(HttpContext, challenge.ChallengeToken);
+        return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.LoginMfa, challenge.Next));
+    }
+
+    private IResult Complete(AuthSignedIn signedIn)
+    {
+        DashboardSession.SignIn(HttpContext, signedIn.Token);
+        return AuthRenderer.SeeOther(signedIn.Next);
+    }
+}

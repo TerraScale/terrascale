@@ -1,0 +1,154 @@
+using TerraScale.Dashboard.Pages.Databases.Models;
+using TerraScale.Dashboard.Pages.Databases.ViewModels;
+using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints.Datastar;
+
+namespace TerraScale.Dashboard.Pages.Databases.Endpoints;
+
+public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => DatabasesRoutes.Key;
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(form);
+        ArgumentNullException.ThrowIfNull(view);
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            return NeedProject();
+        }
+
+        return await RunAsync(scope, projectId, form, view, cancellationToken) switch
+        {
+            DatabaseRedirected redirected => DatastarResults.Redirect(redirected.Url),
+            DatabaseMutated mutated => WorkspaceResponses.Success(
+                mutated.Title,
+                mutated.Message,
+                DatabasesRenderer.For(viewModel, scope, mutated.SelectedDatabase),
+                mutated.ResetFormId),
+            DatabaseValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
+            DatabaseApiFailed failed => WorkspaceResponses.Failure(
+                failed.Failure,
+                DatabasesRenderer.For(viewModel, scope, failed.SelectedDatabase)),
+        };
+    }
+
+    protected abstract ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken);
+}
+
+public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "create";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.CreateAsync(
+            scope.Client,
+            projectId,
+            new CreateDatabaseInput(form["name"], view[DatabasesRoutes.DatabaseField]),
+            cancellationToken);
+}
+
+public sealed class DatabasesDeleteEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "delete";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.DeleteAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], cancellationToken);
+}
+
+public sealed class DatabasesEvictEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "evict";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.EvictAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], cancellationToken);
+}
+
+public sealed class DatabasesHydrateEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "hydrate";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.HydrateAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], cancellationToken);
+}
+
+public sealed class DatabaseBackupCreateEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "backups/create";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.CreateBackupAsync(
+            scope.Client,
+            projectId,
+            new CreateBackupInput(form[DatabasesRoutes.DatabaseField], form["label"]),
+            cancellationToken);
+}
+
+public sealed class DatabaseBackupRestoreEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "backups/restore";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.RestoreBackupAsync(
+            scope.Client,
+            projectId,
+            new BackupTargetInput(form[DatabasesRoutes.DatabaseField], form["backupId"]),
+            cancellationToken);
+}
+
+public sealed class DatabaseBackupDeleteEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "backups/delete";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.DeleteBackupAsync(
+            scope.Client,
+            projectId,
+            new BackupTargetInput(form[DatabasesRoutes.DatabaseField], form["backupId"]),
+            cancellationToken);
+}

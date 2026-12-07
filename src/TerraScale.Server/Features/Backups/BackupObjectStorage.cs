@@ -1,4 +1,4 @@
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
@@ -6,32 +6,32 @@ public sealed class BackupObjectStorage : IDisposable
 {
     public const string LocalBucket = "terrascale-backups";
 
-    private readonly S3ObjectClient? _owned;
+    private readonly ObjectStoreClient? _owned;
 
-    public BackupObjectStorage(S3ObjectClient shared, S3Config s3Config, BackupConfig backupConfig, TimeProvider timeProvider)
+    public BackupObjectStorage(ObjectStoreClient shared, StorageConfig storageConfig, BackupConfig backupConfig, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(shared);
-        ArgumentNullException.ThrowIfNull(s3Config);
+        ArgumentNullException.ThrowIfNull(storageConfig);
         ArgumentNullException.ThrowIfNull(backupConfig);
-        if (s3Config.IsEnabled)
+        if (storageConfig.IsEnabled)
         {
             Client = shared;
             Backend = BackupBackend.S3;
             return;
         }
 
-        var localConfig = S3Config.Disabled with
+        var localConfig = StorageConfig.Disabled with
         {
-            Mode = S3BackendMode.LocalDisk,
+            Mode = StorageBackendMode.LocalDisk,
             Bucket = LocalBucket,
             LocalDirectory = Path.GetFullPath(backupConfig.Directory),
         };
-        _owned = new S3ObjectClient(localConfig, timeProvider);
+        _owned = new ObjectStoreClient(localConfig, timeProvider);
         Client = _owned;
         Backend = BackupBackend.Local;
     }
 
-    public S3ObjectClient Client { get; }
+    public ObjectStoreClient Client { get; }
 
     public string Backend { get; }
 

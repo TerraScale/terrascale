@@ -2,7 +2,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
@@ -31,35 +31,52 @@ public sealed partial class BackupService
             return new BackupTooLarge($"Backup expands to {info.RawBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}.");
         }
 
-        var fetched = await FetchVerifiedAsync(info, cancellationToken);
-        return fetched switch
+        if (info.CompressedBytes > _config.MaxBytes)
         {
-            FetchedBackup file => await InflateAndApplyAsync(info, file, cancellationToken),
-            BackupTooLarge tooLarge => tooLarge,
-            BackupCorrupt corrupt => corrupt,
-            BackupStorageFailure failure => failure,
-        };
-    }
+            return new BackupTooLarge($"Backup is {info.CompressedBytes} compressed bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}.");
+        }
 
-    private async ValueTask<BackupRestoreOutcome> InflateAndApplyAsync(BackupInfo info, FetchedBackup file, CancellationToken cancellationToken)
-    {
+        if (info.CompressedBytes <= 0)
+        {
+            return new BackupCorrupt($"Backup '{info.Id}' has invalid recorded compressed size.");
+        }
+
+        if (info.CompressedSha256 is not { Length: > 0 })
+        {
+            return new BackupCorrupt($"Backup '{info.Id}' has no recorded checksum.");
+        }
+
+        Directory.CreateDirectory(_config.WorkDirectory);
         var rawPath = Path.Combine(_config.WorkDirectory, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore.sqlite");
         try
         {
-            var limit = info.RawBytes > 0 ? info.RawBytes : _config.MaxBytes;
-            var inflated = await _codec.DecompressAndVerifyAsync(file.Path, rawPath, info.RawSha256, limit, cancellationToken);
-            return inflated switch
+            var rawLimit = info.RawBytes > 0 ? info.RawBytes : _config.MaxBytes;
+            var downloaded = await _codec.DownloadAndDecompressAsync(
+                _storage.Client,
+                info.ObjectKey,
+                rawPath,
+                info.RawSha256,
+                info.CompressedSha256,
+                rawLimit,
+                info.CompressedBytes,
+                cancellationToken);
+            return downloaded switch
             {
+                DecompressedSnapshotInfo raw when raw.CompressedBytes != info.CompressedBytes =>
+                    new BackupCorrupt($"Backup object is {raw.CompressedBytes} bytes; expected {info.CompressedBytes}."),
                 DecompressedSnapshotInfo raw when info.RawBytes > 0 && raw.RawBytes != info.RawBytes =>
                     new BackupCorrupt($"Backup expands to {raw.RawBytes} bytes; expected {info.RawBytes}."),
                 DecompressedSnapshotInfo raw => await ApplyAsync(info, raw, cancellationToken),
+                Storage.SnapshotNotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
                 SnapshotCorrupt corrupt => new BackupCorrupt(corrupt.Reason),
+                StorageError { Code: StorageError.TooLargeCode } =>
+                    new BackupCorrupt("Backup object is larger than its recorded size."),
+                StorageError error => new BackupStorageFailure($"Downloading the backup failed: {error.Code} {error.Detail}"),
             };
         }
         finally
         {
-            S3Streams.DeleteQuietly(file.Path);
-            S3Streams.DeleteQuietly(rawPath);
+            StorageStreams.DeleteQuietly(rawPath);
         }
     }
 
@@ -205,25 +222,39 @@ public sealed partial class BackupService
         var deleted = 0;
         for (var pages = 0; pages < MaxPurgePages; pages++)
         {
-            var listed = await _storage.Client.ListObjectsAsync(prefix, PurgeListBatch, cancellationToken);
+            var listed = await _storage.Client.ListPageAsync(
+                new ObjectListOptions(Prefix: prefix, MaxKeys: PurgeListBatch),
+                cancellationToken);
             var page = listed switch
             {
-                S3ObjectList list => list,
-                S3Error error => LogListFailure(prefix, error),
+                ObjectListPage found => found,
+                StorageError error => LogListFailure(prefix, error),
             };
-            var deletedThisPage = 0;
-            foreach (var summary in page.Objects)
+            if (page is null)
             {
-                var removed = await _storage.Client.DeleteObjectAsync(summary.Key, cancellationToken);
-                deletedThisPage += removed switch
-                {
-                    S3Deleted => 1,
-                    S3Error => 0,
-                };
+                return;
             }
 
+            if (page.Objects.Count == 0)
+            {
+                LogPurged(_logger, prefix, deleted);
+                return;
+            }
+
+            var keys = new string[page.Objects.Count];
+            for (var i = 0; i < page.Objects.Count; i++)
+            {
+                keys[i] = page.Objects[i].Key;
+            }
+
+            var batch = await _storage.Client.DeleteBatchAsync(keys, cancellationToken);
+            var deletedThisPage = batch switch
+            {
+                BatchDeleteResult result => RecordBatchFailures(prefix, result),
+                StorageError error => LogBatchDeleteFailure(prefix, error),
+            };
             deleted += deletedThisPage;
-            if (!page.IsTruncated || page.Objects.Count == 0)
+            if (!page.IsTruncated)
             {
                 LogPurged(_logger, prefix, deleted);
                 return;
@@ -239,10 +270,27 @@ public sealed partial class BackupService
         LogPurgeFailed(_logger, prefix, $"stopped after {MaxPurgePages} pages ({deleted} objects deleted)");
     }
 
-    private S3ObjectList LogListFailure(string prefix, S3Error error)
+    private ObjectListPage? LogListFailure(string prefix, StorageError error)
     {
         LogPurgeFailed(_logger, prefix, $"{error.Code} {error.Detail}");
-        return new S3ObjectList([], false);
+        return null;
+    }
+
+    private int RecordBatchFailures(string prefix, BatchDeleteResult result)
+    {
+        if (result.Failures.Count > 0)
+        {
+            var first = result.Failures[0];
+            LogPurgeFailed(_logger, prefix, $"{result.Failures.Count} object(s) failed to delete (first: {first.Key} {first.Code} {first.Message})");
+        }
+
+        return result.DeletedCount;
+    }
+
+    private int LogBatchDeleteFailure(string prefix, StorageError error)
+    {
+        LogPurgeFailed(_logger, prefix, $"{error.Code} {error.Detail}");
+        return 0;
     }
 
     [LoggerMessage(EventId = 7510, Level = LogLevel.Information, Message = "Restored backup {BackupId} into {DatabaseKey} (restore epoch {Epoch})")]

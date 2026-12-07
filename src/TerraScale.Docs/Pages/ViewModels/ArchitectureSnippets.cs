@@ -1,0 +1,129 @@
+namespace TerraScale.Docs.Pages.ViewModels;
+
+internal static class ArchitectureSnippets
+{
+    public const string S01 = """
+                                  https://terrascale.tech
+                                            │
+                  ┌─────────────────────────▼─────────────────────────┐
+                  │                    terrascale                      │
+                  │                                                    │
+                  │  Console & docs /  /docs  /login  /register  /app  │  .razor SSR + Datastar SSE
+                  │  Static assets  wwwroot via MapStaticAssets()      │
+                  │  Auth + OIDC    /auth  /oauth  /.well-known        │
+                  │  Projects       /projects  (keys, OAuth clients)   │
+                  │  Databases      /projects/{id}/databases           │  TerraScale.Engine
+                  │  Realtime       .../events (project, db, coll.)    │  SSE
+                  │  Files          /projects/{id}/buckets             │
+                  │  Backups        .../databases/{db}/backups         │
+                  │  Webhooks       /projects/{id}/webhooks            │
+                  │  Analytics      /projects/{id}/analytics           │
+                  │  Billing        /billing                           │  Stripe
+                  │  Discovery      /discovery  /regions               │
+                  │  Health         /health  /ready                    │
+                  │  API reference  /api/docs  /openapi/terrascale.json│  Scalar
+                  │  Internal       /internal/replication/*  metrics   │  peer-only
+                  └───────┬───────────────────────────────┬────────────┘
+                          │                               │
+                ┌─────────▼─────────┐           ┌─────────▼─────────┐
+                │    TS_DATA_DIR    │           │  S3 (optional)    │
+                │  system database  │           │  Zstd-1 cold DBs  │
+                │  dbs/aa/bb/*.db   │           │  cold blobs       │
+                │  blobs, backups   │           │  backups          │
+                └───────────────────┘           └───────────────────┘
+        """;
+
+    public const string S02 = """
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -8000;
+        PRAGMA wal_autocheckpoint = 1000;
+        """;
+
+    public const string S03 = """
+        {
+          "service": "terrascale",
+          "region": "eu",
+          "node": "eu-1",
+          "publicUrl": "https://terrascale.tech",
+          "regions": [
+            { "region": "eu", "name": "eu-1", "url": "https://terrascale.tech", "status": "healthy" },
+            { "region": "eu", "name": "eu-2", "url": "https://eu-2.terrascale.tech", "status": "healthy" },
+            { "region": "us", "name": "us-1", "url": "https://us-1.terrascale.tech", "status": "unreachable" }
+          ],
+          "endpoints": {
+            "auth": "https://terrascale.tech/auth",
+            "oAuth": "https://terrascale.tech/oauth",
+            "oidcConfiguration": "https://terrascale.tech/.well-known/openid-configuration",
+            "jwks": "https://terrascale.tech/.well-known/jwks.json",
+            "projects": "https://terrascale.tech/projects",
+            "billing": "https://terrascale.tech/billing",
+            "discovery": "https://terrascale.tech/discovery",
+            "regions": "https://terrascale.tech/regions",
+            "docs": "https://terrascale.tech/api/docs",
+            "openApi": "https://terrascale.tech/openapi/terrascale.json"
+          }
+        }
+        """;
+
+    public const string S04 = """
+        { "code": "validation_error", "message": "Limit must be between 1 and 1000.", "requestId": "0HN8..." }
+        """;
+
+    public const string S05 = """
+        export TS_ALLOWED_ORIGINS=https://app.example.com,http://localhost:5173
+        """;
+
+    public const string S06 = """
+        export TS_PORT=8080
+        export TS_INTERNAL_PORT=8081
+        export TS_INTERNAL_BIND=10.0.0.12
+        """;
+
+    public const string S07 = """
+        {
+          "peers": [
+            { "node": "us-1", "region": "us", "url": "https://us-1.terrascale.tech" },
+            { "nodeId": "eu-2", "host": "10.0.2.15", "internalHttpPort": 8081 }
+          ]
+        }
+        """;
+
+    public const string S08 = """
+        export TS_DATA_DIR=/var/lib/terrascale
+        export TS_PORT=8080
+        export TS_PUBLIC_URL=https://db.example.com
+        ./terrascale
+        """;
+
+    public const string S09 = """
+        export TS_REGION=eu
+        export TS_NODE=eu-1
+        export TS_PUBLIC_URL=https://terrascale.tech
+        export TS_MASTER_KEY_FILE=/run/secrets/ts_master_key
+        export TS_PEER_SECRET_FILE=/run/secrets/ts_peer_secret
+        export TS_PEERS="eu-2=https://eu-2.terrascale.tech,us-1=https://us-1.terrascale.tech"
+        export TS_S3_ENDPOINT=https://s3.example.com
+        export TS_S3_BUCKET=terrascale-eu
+        export TS_S3_ACCESS_KEY=...
+        export TS_S3_SECRET_KEY=...
+        ./terrascale
+        """;
+
+    public const string S10 = """
+        dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r linux-x64 --self-contained false -o ./out
+        ./out/terrascale
+        """;
+
+    public const string S11 = """
+        docker build -t terrascale .
+        docker run -d --name terrascale \
+          -p 8080:8080 \
+          -e TS_PUBLIC_URL=http://localhost:8080 \
+          -v terrascale-data:/data \
+          terrascale
+        """;
+}

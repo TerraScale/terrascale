@@ -20,9 +20,9 @@ These rules are locked. Every change must satisfy all of them before it is commi
 - Serve static files from `wwwroot/` through `MapStaticAssets()`.
 - Never build HTML with C# string templates, and never add asset bundles such as `WebAssetBundle`.
 
-## Dashboard uses the SDK
+## Dashboard and UI projects use the SDK
 
-- `TerraScale.Dashboard` references `TerraScale.Sdk` only. It never references `TerraScale.Engine` directly.
+- `TerraScale.Ui` (shared UI components, runtime, and assets), `TerraScale.Dashboard` (console), `TerraScale.Docs` (documentation), and `TerraScale.Landing` (landing and legal pages) reference `TerraScale.Sdk` / `TerraScale.Ui` only. They never reference `TerraScale.Engine` or `TerraScale.Server` directly.
 - The dashboard dogfoods the schema-full collections, relationships, and schemaless documents APIs through the SDK.
 
 ## Observability

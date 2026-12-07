@@ -2,7 +2,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.ObjectStorage;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
@@ -383,13 +383,13 @@ public sealed partial class TieredStorageService
             {
                 SnapshotExported snapshot => await UploadAndDropLocalAsync(
                     databaseKey, projectId, databaseName, snapshot, Math.Max(restoreEpoch, snapshot.RestoreEpoch), evictor, cancellationToken),
-                SnapshotNotFound => new TierNotFound(databaseKey, "Database has no local data to evict."),
+                Engine.Replication.SnapshotNotFound => new TierNotFound(databaseKey, "Database has no local data to evict."),
                 StorageFailure failure => new TierStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
             };
         }
         finally
         {
-            S3Streams.DeleteQuietly(rawPath);
+            StorageStreams.DeleteQuietly(rawPath);
             lease.Dispose();
         }
     }

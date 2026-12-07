@@ -6,11 +6,24 @@ namespace TerraScale.Endpoints;
 
 internal static class OpenApiInclusion
 {
-    private const string DashboardTag = "Dashboard";
-    private const string DashboardNamespace = "TerraScale.Dashboard";
+    private static readonly string[] UiTags =
+    [
+        "Dashboard",
+        "Docs",
+        "Landing",
+    ];
+
+    private static readonly string[] UiNamespaces =
+    [
+        "TerraScale.Ui",
+        "TerraScale.Dashboard",
+        "TerraScale.Docs",
+        "TerraScale.Landing",
+    ];
 
     private static readonly string[] ReservedPrefixes =
     [
+        "_",
         "app",
         "login",
         "register",
@@ -36,21 +49,24 @@ internal static class OpenApiInclusion
     {
         var metadata = description.ActionDescriptor.EndpointMetadata;
         return !metadata.OfType<IExcludeFromDescriptionMetadata>().Any(static item => item.ExcludeFromDescription)
-            && !metadata.OfType<ITagsMetadata>().Any(static item => item.Tags.Any(static tag => string.Equals(tag, DashboardTag, StringComparison.OrdinalIgnoreCase)))
-            && !metadata.OfType<EndpointIdentityMetadata>().Any(static identity => IsDashboard(identity.EndpointType))
-            && !metadata.OfType<MethodInfo>().Any(static method => IsDashboard(method.DeclaringType))
+            && !metadata.OfType<ITagsMetadata>().Any(static item => item.Tags.Any(IsUiTag))
+            && !metadata.OfType<EndpointIdentityMetadata>().Any(static identity => IsUiType(identity.EndpointType))
+            && !metadata.OfType<MethodInfo>().Any(static method => IsUiType(method.DeclaringType))
             && !IsReserved(Normalize(description.RelativePath), options)
             && (options.ShouldIncludeInOpenApi?.Invoke(description) ?? true);
     }
 
     internal static string Normalize(string? relativePath) => (relativePath ?? string.Empty).Trim().Trim('/');
 
-    private static bool IsDashboard(Type? type) =>
-        type is not null
-        && (StartsWithDashboard(type.Namespace) || StartsWithDashboard(type.Assembly.GetName().Name));
+    private static bool IsUiTag(string tag) =>
+        UiTags.Any(uiTag => string.Equals(tag, uiTag, StringComparison.OrdinalIgnoreCase));
 
-    private static bool StartsWithDashboard(string? name) =>
-        name is not null && name.StartsWith(DashboardNamespace, StringComparison.Ordinal);
+    private static bool IsUiType(Type? type) =>
+        type is not null
+        && (IsUiNamespace(type.Namespace) || IsUiNamespace(type.Assembly.GetName().Name));
+
+    private static bool IsUiNamespace(string? name) =>
+        name is not null && UiNamespaces.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
 
     private static bool IsReserved(string path, EndpointOptions options) =>
         path.Length == 0

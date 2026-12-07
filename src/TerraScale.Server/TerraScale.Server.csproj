@@ -9,7 +9,11 @@
     <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
     <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../TerraScale.Engine/TerraScale.Engine.csproj" />
+    <ProjectReference Include="../TerraScale.Storage/TerraScale.Storage.csproj" />
+    <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
     <ProjectReference Include="../TerraScale.Dashboard/TerraScale.Dashboard.csproj" />
+    <ProjectReference Include="../TerraScale.Docs/TerraScale.Docs.csproj" />
+    <ProjectReference Include="../TerraScale.Landing/TerraScale.Landing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Geralt" />
@@ -20,5 +24,6 @@
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="Stripe.net" />
     <PackageReference Include="Sentry.AspNetCore" />
+    <PackageReference Include="RazorSlices" />
   </ItemGroup>
 </Project>

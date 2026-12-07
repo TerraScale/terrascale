@@ -24,7 +24,10 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         var issued = await authStore.IssueEmailVerificationTokenAsync(user, cancellationToken);
         return issued switch
         {
-            IssuedMailToken token => Enqueue(await content.VerificationAsync(user.Email, user.Name, token.Token, cancellationToken), token.ExpiresAt),
+            IssuedMailToken token => await EnqueueAsync(
+                await content.VerificationAsync(user.Email, user.Name, token.Token, cancellationToken),
+                token.ExpiresAt,
+                cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -40,15 +43,23 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         var issued = await authStore.IssuePasswordResetTokenAsync(user, cancellationToken);
         return issued switch
         {
-            IssuedMailToken token => Enqueue(await content.PasswordResetAsync(user.Email, user.Name, token.Token, cancellationToken), token.ExpiresAt),
+            IssuedMailToken token => await EnqueueAsync(
+                await content.PasswordResetAsync(user.Email, user.Name, token.Token, cancellationToken),
+                token.ExpiresAt,
+                cancellationToken),
             SystemStorageError s => s,
         };
     }
 
     private static AuthEmailUnavailable Disabled => new("Email delivery is not configured on this node.");
 
-    private AuthEmailOutcome Enqueue(OutgoingMail mail, DateTimeOffset expiresAt) =>
-        outbox.TryEnqueue(mail)
-            ? new AuthEmailQueued(expiresAt)
-            : new AuthEmailUnavailable("The email queue is full. Retry shortly.");
+    private async ValueTask<AuthEmailOutcome> EnqueueAsync(
+        OutgoingMail mail,
+        DateTimeOffset expiresAt,
+        CancellationToken cancellationToken) =>
+        await outbox.EnqueueAsync(mail, cancellationToken) switch
+        {
+            MailEnqueued => new AuthEmailQueued(expiresAt),
+            MailQueueUnavailable unavailable => new AuthEmailUnavailable(unavailable.Reason),
+        };
 }
