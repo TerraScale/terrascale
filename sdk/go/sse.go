@@ -21,11 +21,12 @@ type sseEvent struct {
 	HasRetry bool
 }
 
+const DefaultMaxEventBytes = 8 << 20
+
 const (
 	sseReadBufferSize = 32 << 10
 	sseMaxRetained    = 1 << 20
 	sseBOM            = "\xEF\xBB\xBF"
-	sseMaxLineLength  = 8 << 20
 )
 
 var sseReadPool = sync.Pool{New: func() any {
@@ -62,7 +63,7 @@ func (p *sseParser) limit() int {
 	if p.maxLength > 0 {
 		return p.maxLength
 	}
-	return sseMaxLineLength
+	return DefaultMaxEventBytes
 }
 
 func (p *sseParser) overflow() {

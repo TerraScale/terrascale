@@ -386,6 +386,6 @@ func contextError(ctx context.Context, cause error) *SdkError {
 	return abortedError(cause)
 }
 
-func sseOverflowError() *SdkError {
-	return NewSdkError(KindParse, CodeEventTooLarge, "An event stream line or event exceeded "+strconv.Itoa(sseMaxLineLength)+" characters; the stream was closed.", 0, nil)
+func eventTooLargeError(limit int, option string) *SdkError {
+	return NewSdkError(KindParse, CodeEventTooLarge, "An event stream line or event exceeded the "+strconv.Itoa(limit)+"-byte limit; raise "+option+" to accept larger events. Reconnecting with backoff.", 0, nil)
 }

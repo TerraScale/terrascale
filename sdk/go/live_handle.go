@@ -137,6 +137,9 @@ func (d *liveDispatcher) run() {
 			}
 			batch[i] = liveTask{}
 		}
+		containLivePanics(d.onPanic, panics)
+		clear(panics)
+		panics = panics[:0]
 		d.mu.Lock()
 		if d.spare == nil && cap(batch) <= 1024 {
 			d.spare = batch[:0]
@@ -144,5 +147,4 @@ func (d *liveDispatcher) run() {
 	}
 	d.running = false
 	d.mu.Unlock()
-	containLivePanics(d.onPanic, panics)
 }

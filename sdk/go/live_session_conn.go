@@ -24,6 +24,8 @@ type liveOutcome struct {
 	err      *SdkError
 	status   LiveStatus
 	verified bool
+	applied  bool
+	tooLarge bool
 	retry    time.Duration
 	shutdown bool
 }
@@ -80,6 +82,7 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 	base := s.cfg.baseDelay
 	attempts, resyncs := 0, 0
 	reauthed := false
+	var tooLarge *SdkError
 	for {
 		s.mu.Lock()
 		if ctx.Err() != nil || s.closed {
@@ -116,10 +119,12 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 			attempts++
 			continue
 		}
-		attempts = 0
+		if tooLarge == nil {
+			attempts = 0
+		}
 		s.mu.Lock()
 		if ctx.Err() == nil {
-			s.openedLocked(sent.resumed)
+			s.openedLocked(sent.resumed, tooLarge)
 		}
 		s.unlockAndDispatch()
 		out := s.consume(ctx, attemptCtx, attemptCancel, resp, resyncs)
@@ -130,6 +135,12 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 		}
 		if out.verified {
 			reauthed = false
+		}
+		if out.tooLarge {
+			tooLarge = out.err
+		} else if out.applied {
+			tooLarge = nil
+			attempts = 0
 		}
 		if out.kind == liveOutcomeTerminal {
 			if out.err == nil || out.err.Status != http.StatusUnauthorized || reauthed || !s.t.refreshToken(ctx) || ctx.Err() != nil {
@@ -166,10 +177,10 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 		err := NewSdkError(KindParse, CodeInvalidEventStream, "The live stream response had no body.", resp.StatusCode, nil)
 		return liveOutcome{kind: liveOutcomeEnded, err: err}
 	}
-	parser := sseParser{lazy: true}
+	parser := sseParser{lazy: true, maxLength: s.cfg.maxEvent}
 	guard := newSSEIdleGuard(s.cfg.idle, attemptCancel)
 	defer guard.disarm()
-	verified := false
+	verified, applied := false, false
 	var retry time.Duration
 	hasRetry := false
 	var outcome, pending *liveOutcome
@@ -189,10 +200,13 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 			s.mu.Unlock()
 			return false
 		}
-		out, clean := s.eventLocked(ev.Event, parser.eventData(&ev), retry, hasRetry)
+		out, clean, frame := s.eventLocked(ev.Event, parser.eventData(&ev), retry, hasRetry)
 		s.unlockAndDispatch()
 		if clean {
 			verified = true
+		}
+		if frame {
+			applied = true
 		}
 		if out == nil || pending != nil && out.kind == liveOutcomeResync {
 			return true
@@ -210,6 +224,7 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	})
 	if outcome != nil {
 		outcome.verified = verified
+		outcome.applied = applied
 		return *outcome
 	}
 	if ctx.Err() != nil {
@@ -217,6 +232,7 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	}
 	if due.Load() {
 		pending.verified = verified
+		pending.applied = applied
 		return *pending
 	}
 	if errors.Is(pumpErr, errSSEOverflow) {
@@ -226,7 +242,7 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 			e.store.Invalidate()
 		}
 		s.mu.Unlock()
-		return liveOutcome{kind: liveOutcomeEnded, err: sseOverflowError(), verified: verified}
+		return liveOutcome{kind: liveOutcomeEnded, err: liveEventTooLargeError(parser.limit()), verified: verified, applied: applied, tooLarge: true}
 	}
 	var err *SdkError
 	switch {
@@ -237,10 +253,10 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	default:
 		err = rtSdkError(pumpErr)
 	}
-	return liveOutcome{kind: liveOutcomeEnded, err: err, verified: verified, retry: retry}
+	return liveOutcome{kind: liveOutcomeEnded, err: err, verified: verified, applied: applied, retry: retry}
 }
 
-func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration, hasRetry bool) (*liveOutcome, bool) {
+func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration, hasRetry bool) (*liveOutcome, bool, bool) {
 	switch event {
 	case "live":
 		w, queries, ok := parseLiveFrame(data, s.storeFor)
@@ -254,13 +270,13 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 			resync = s.applyLocked(w, queries)
 		}
 		if len(resync) == 0 {
-			return nil, !s.divergedLocked()
+			return nil, !s.divergedLocked(), true
 		}
 		for _, e := range resync {
 			e.resume = false
 			e.store.Invalidate()
 		}
-		return &liveOutcome{kind: liveOutcomeResync}, false
+		return &liveOutcome{kind: liveOutcomeResync}, false, ok
 	case "error":
 		wire := parseWireError(data)
 		if wire.Q != "" {
@@ -268,21 +284,21 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 				e.store.SetStatus(LiveStatusError, liveWireError(wire, string(data)))
 				e.store.Refresh()
 			}
-			return nil, false
+			return nil, false, false
 		}
 		err := liveWireError(wire, string(data))
 		if wire.Retryable {
-			return &liveOutcome{kind: liveOutcomeEnded, err: err, retry: retry}, false
+			return &liveOutcome{kind: liveOutcomeEnded, err: err, retry: retry}, false, false
 		}
-		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusError, err: err}, false
+		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusError, err: err}, false, false
 	case "revoked":
 		reason := parseWireReason(data, "revoked").Reason
 		err := NewSdkError(KindHTTP, reason, "The live stream was revoked ("+reason+").", 401, nil)
-		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusError, err: err}, false
+		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusError, err: err}, false, false
 	case "closed":
 		reason := parseWireReason(data, "closed").Reason
 		err := NewSdkError(KindHTTP, reason, "The live stream was closed ("+reason+").", 404, nil)
-		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusClosed, err: err}, false
+		return &liveOutcome{kind: liveOutcomeTerminal, status: LiveStatusClosed, err: err}, false, false
 	case "shutdown":
 		reason := parseWireReason(data, "shutdown").Reason
 		err := NewSdkError(KindNetwork, CodeServerShuttingDown, "The server is shutting down ("+reason+").", 0, nil)
@@ -290,9 +306,9 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 		if hasRetry {
 			wait = retry
 		}
-		return &liveOutcome{kind: liveOutcomeEnded, err: err, retry: wait, shutdown: true}, false
+		return &liveOutcome{kind: liveOutcomeEnded, err: err, retry: wait, shutdown: true}, false, false
 	}
-	return nil, false
+	return nil, false, false
 }
 
 func (s *LiveSession) applyLocked(w *LiveWatermark, queries []liveFrameQuery) []*liveEntry {

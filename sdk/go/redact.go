@@ -3,6 +3,7 @@ package terrascale
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -69,8 +70,56 @@ func writeHeaderNames(b *strings.Builder, h http.Header) {
 	b.WriteByte(']')
 }
 
+func logRedacted(v any, secrets ...string) slog.Value {
+	rv := reflect.ValueOf(v)
+	rt := rv.Type()
+	attrs := make([]slog.Attr, 0, rt.NumField())
+	for i := range rt.NumField() {
+		field := rt.Field(i)
+		if field.IsExported() {
+			attrs = append(attrs, slog.Attr{Key: field.Name, Value: redactedLogValue(rv.Field(i), slices.Contains(secrets, field.Name))})
+		}
+	}
+	return slog.GroupValue(attrs...)
+}
+
+func redactedLogValue(v reflect.Value, secret bool) slog.Value {
+	switch {
+	case v.IsZero() && v.Kind() == reflect.Func:
+		return slog.AnyValue(nil)
+	case v.IsZero():
+		return slog.AnyValue(v.Interface())
+	case secret:
+		return slog.StringValue("[redacted]")
+	case v.Type() == headerType:
+		return headerNamesLogValue(v.Interface().(http.Header))
+	case v.Kind() == reflect.Pointer || v.Kind() == reflect.Func || v.Kind() == reflect.Interface && v.Elem().Kind() == reflect.Pointer:
+		return slog.StringValue(fmt.Sprintf("%p", v.Interface()))
+	case v.Kind() == reflect.Interface:
+		return slog.StringValue(v.Elem().Type().String())
+	}
+	return slog.AnyValue(v.Interface())
+}
+
+func headerNamesLogValue(h http.Header) slog.Value {
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	attrs := make([]slog.Attr, len(names))
+	for i, name := range names {
+		attrs[i] = slog.String(name, "[redacted]")
+	}
+	return slog.GroupValue(attrs...)
+}
+
+func handleText(name string, p any) string {
+	return fmt.Sprintf("&%s{%p}", name, p)
+}
+
 func formatHandle(w io.Writer, name string, p any) {
-	fmt.Fprintf(w, "&%s{%p}", name, p)
+	io.WriteString(w, handleText(name, p))
 }
 
 func (o ClientOptions) Format(f fmt.State, _ rune) {
@@ -133,4 +182,53 @@ func (s *LiveSession) Format(f fmt.State, _ rune)    { formatHandle(f, "LiveSess
 func (c *LiveQueryCache) Format(f fmt.State, _ rune) { formatHandle(f, "LiveQueryCache", c) }
 func (s *CollectionSubscription[T]) Format(f fmt.State, _ rune) {
 	formatHandle(f, "CollectionSubscription", s)
+}
+
+func (o ClientOptions) LogValue() slog.Value        { return logRedacted(o, "APIKey", "Token") }
+func (o RequestOptions) LogValue() slog.Value       { return logRedacted(o) }
+func (o LiveSessionOptions) LogValue() slog.Value   { return logRedacted(o) }
+func (o SubscribeOptions) LogValue() slog.Value     { return logRedacted(o) }
+func (o ObjectMetadata) LogValue() slog.Value       { return logRedacted(o) }
+func (o DownloadedObject) LogValue() slog.Value     { return logRedacted(o) }
+func (o DownloadedBackup) LogValue() slog.Value     { return logRedacted(o) }
+func (o LiveCacheOptions) LogValue() slog.Value     { return logRedacted(o) }
+func (r RegisterRequest) LogValue() slog.Value      { return logRedacted(r, "Password") }
+func (r LoginRequest) LogValue() slog.Value         { return logRedacted(r, "Password") }
+func (r AuthResponse) LogValue() slog.Value         { return logRedacted(r, "Token") }
+func (r MfaChallengeResponse) LogValue() slog.Value { return logRedacted(r, "ChallengeToken") }
+func (r MfaSetup) LogValue() slog.Value {
+	return logRedacted(r, "Secret", "OtpauthURI", "RecoveryCodes")
+}
+func (r MfaDisableInput) LogValue() slog.Value   { return logRedacted(r, "Password", "Code") }
+func (r MfaChallengeInput) LogValue() slog.Value { return logRedacted(r, "ChallengeToken", "Code") }
+func (r ChangePasswordRequest) LogValue() slog.Value {
+	return logRedacted(r, "CurrentPassword", "NewPassword")
+}
+func (r VerifyEmailRequest) LogValue() slog.Value         { return logRedacted(r, "Token") }
+func (r ResetPasswordRequest) LogValue() slog.Value       { return logRedacted(r, "Token", "NewPassword") }
+func (r CreatedOAuthClientResponse) LogValue() slog.Value { return logRedacted(r, "ClientSecret") }
+func (r ExchangeCodeRequest) LogValue() slog.Value {
+	return logRedacted(r, "ClientSecret", "Code", "CodeVerifier")
+}
+func (r RefreshTokenRequest) LogValue() slog.Value {
+	return logRedacted(r, "ClientSecret", "RefreshToken")
+}
+func (r RevokeTokenRequest) LogValue() slog.Value { return logRedacted(r, "ClientSecret", "Token") }
+func (r OAuthTokenResponse) LogValue() slog.Value {
+	return logRedacted(r, "AccessToken", "RefreshToken", "IDToken")
+}
+func (r CreatedApiKeyResponse) LogValue() slog.Value { return logRedacted(r, "Secret") }
+func (r CreatedProjectInviteResponse) LogValue() slog.Value {
+	return logRedacted(r, "Token", "AcceptURL")
+}
+func (r CreatedWebhookResponse) LogValue() slog.Value       { return logRedacted(r, "Secret") }
+func (r RotatedWebhookSecretResponse) LogValue() slog.Value { return logRedacted(r, "Secret") }
+func (s *LiveSession) LogValue() slog.Value {
+	return slog.StringValue(handleText("LiveSession", s))
+}
+func (c *LiveQueryCache) LogValue() slog.Value {
+	return slog.StringValue(handleText("LiveQueryCache", c))
+}
+func (s *CollectionSubscription[T]) LogValue() slog.Value {
+	return slog.StringValue(handleText("CollectionSubscription", s))
 }

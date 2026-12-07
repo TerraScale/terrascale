@@ -30,6 +30,7 @@ type LiveSessionOptions struct {
 	VerifyDigests        *bool
 	SettleTimeout        time.Duration
 	MaxQueries           int
+	MaxEventBytes        int
 	OnListenerPanic      func(any)
 }
 
@@ -79,6 +80,7 @@ type liveConfig struct {
 	verify        bool
 	settleTimeout time.Duration
 	maxQueries    int
+	maxEvent      int
 	onPanic       func(any)
 }
 
@@ -102,6 +104,7 @@ func resolveLiveConfig(opts *LiveSessionOptions) liveConfig {
 		verify:        true,
 		settleTimeout: DefaultSettleTimeout,
 		maxQueries:    DefaultMaxQueriesPerSession,
+		maxEvent:      DefaultMaxEventBytes,
 	}
 	if opts == nil {
 		return cfg
@@ -125,6 +128,9 @@ func resolveLiveConfig(opts *LiveSessionOptions) liveConfig {
 	cfg.settleTimeout = liveDuration(opts.SettleTimeout, DefaultSettleTimeout)
 	if opts.MaxQueries > 0 {
 		cfg.maxQueries = opts.MaxQueries
+	}
+	if opts.MaxEventBytes > 0 {
+		cfg.maxEvent = opts.MaxEventBytes
 	}
 	cfg.onPanic = opts.OnListenerPanic
 	return cfg
@@ -183,6 +189,10 @@ func liveWireError(e liveWireFailure, data string) *SdkError {
 
 func liveIdleError(idle time.Duration) *SdkError {
 	return NewSdkError(KindTimeout, CodeIdleTimeout, "No data or heartbeat received on the live stream for "+strconv.FormatInt(idle.Milliseconds(), 10)+"ms.", 0, nil)
+}
+
+func liveEventTooLargeError(limit int) *SdkError {
+	return eventTooLargeError(limit, "LiveSessionOptions.MaxEventBytes")
 }
 
 func liveDigestError(name string) *SdkError {

@@ -392,8 +392,8 @@ func (s *LiveSession) broadcast(ctx context.Context, status LiveStatus, err *Sdk
 	s.unlockAndDispatch()
 }
 
-func (s *LiveSession) openedLocked(resumed map[string]struct{}) {
-	s.err = nil
+func (s *LiveSession) openedLocked(resumed map[string]struct{}, failing *SdkError) {
+	s.err = failing
 	for name, e := range s.entries {
 		if e.invalid != nil {
 			continue
@@ -405,7 +405,7 @@ func (s *LiveSession) openedLocked(resumed map[string]struct{}) {
 			if e.store.Status() == LiveStatusConnecting {
 				status = LiveStatusConnecting
 			}
-			e.store.SetStatus(status, nil)
+			e.store.SetStatus(status, failing)
 		}
 		e.store.Refresh()
 	}

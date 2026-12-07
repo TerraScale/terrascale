@@ -34,6 +34,7 @@ type SubscribeOptions struct {
 	IdleTimeout          time.Duration
 	Headers              http.Header
 	Resync               *bool
+	MaxEventBytes        int
 }
 
 type CollectionSubscription[T any] struct {
@@ -51,6 +52,8 @@ type CollectionSubscription[T any] struct {
 	delay       time.Duration
 	resync      bool
 	reauthed    bool
+	tooLarge    bool
+	maxEvent    int
 	resynced    *CollectionChangeEvent[T]
 	started     atomic.Bool
 	mu          sync.Mutex
@@ -87,6 +90,7 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		return s
 	}
 	s.lastEventID = opts.LastEventID
+	s.maxEvent = max(opts.MaxEventBytes, 0)
 	if opts.Resync != nil {
 		s.resync = *opts.Resync
 	}
@@ -277,8 +281,10 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 		s.setErr(NewSdkError(KindParse, CodeInvalidEventStream, "The event stream response had no body.", resp.StatusCode, nil))
 		return rtBreak, 0
 	}
-	s.setErr(nil)
-	*attempts = 0
+	if !s.tooLarge {
+		s.setErr(nil)
+		*attempts = 0
+	}
 	if change := s.resynced; change != nil {
 		s.resynced = nil
 		if !yield(*change, nil) {
@@ -287,6 +293,7 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 	}
 	parser.Reset()
 	parser.lazy = true
+	parser.maxLength = s.maxEvent
 	guard := newSSEIdleGuard(s.idle, connCancel)
 	defer guard.disarm()
 	terminal := false
@@ -333,6 +340,11 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 			return false
 		}
 		s.reauthed = false
+		if s.tooLarge {
+			s.tooLarge = false
+			s.setErr(nil)
+			*attempts = 0
+		}
 		if !yield(change, docErr) {
 			stopped = true
 			return false
@@ -365,8 +377,8 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 		return rtBreak, 0
 	}
 	if errors.Is(pumpErr, errSSEOverflow) {
-		s.setErr(sseOverflowError())
-		return rtBreak, 0
+		s.tooLarge = true
+		drop = eventTooLargeError(parser.limit(), "SubscribeOptions.MaxEventBytes")
 	}
 	if drop == nil {
 		switch {
