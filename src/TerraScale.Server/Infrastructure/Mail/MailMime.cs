@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,6 +8,9 @@ namespace TerraScale.Server.Infrastructure.Mail;
 public static class MailMime
 {
     private const int Base64LineLength = 76;
+    private const int MaxMessageIdKeyLength = 64;
+    private static readonly SearchValues<char> MessageIdKeyChars =
+        SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_.");
 
     public static string Compose(OutgoingMail mail, MailConfig config, DateTimeOffset now)
     {
@@ -24,7 +28,7 @@ public static class MailMime
 
         Header(builder, "Subject", MailHeaders.EncodeText(mail.Subject));
         Header(builder, "Date", now.ToUniversalTime().ToString("ddd, dd MMM yyyy HH:mm:ss '+0000'", CultureInfo.InvariantCulture));
-        Header(builder, "Message-ID", $"<{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))}@{domain}>");
+        Header(builder, "Message-ID", $"<{MessageIdLocalPart(mail.IdempotencyKey)}@{domain}>");
         Header(builder, "MIME-Version", "1.0");
         Header(builder, "Auto-Submitted", "auto-generated");
         if (mail.IdempotencyKey is { Length: > 0 } idempotencyKey && MailHeaders.IsSafeHeaderToken(idempotencyKey))
@@ -64,6 +68,11 @@ public static class MailMime
 
         return builder.ToString();
     }
+
+    private static string MessageIdLocalPart(string? idempotencyKey) =>
+        idempotencyKey is { Length: > 0 and <= MaxMessageIdKeyLength } key && !key.AsSpan().ContainsAnyExcept(MessageIdKeyChars)
+            ? key
+            : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
     private static void Header(StringBuilder builder, string name, string value) =>
         builder.Append(name).Append(": ").Append(value).Append("\r\n");

@@ -81,13 +81,6 @@ public sealed partial class MailTransportRouter : IMailTransport
             return new MailDisabled(DisabledReason);
         }
 
-        if (_providers.Length == 1)
-        {
-            var outcome = await _providers[0].SendAsync(mail, cancellationToken);
-            RecordSingleOutcome(0, outcome);
-            return outcome;
-        }
-
         var candidates = SelectCandidates();
         List<string>? failureReasons = null;
         TimeSpan? minRetryAfter = null;
@@ -193,31 +186,6 @@ public sealed partial class MailTransportRouter : IMailTransport
         }
 
         return [earliestTrippedIndex];
-    }
-
-    private void RecordSingleOutcome(int index, MailSendOutcome outcome)
-    {
-        switch (outcome)
-        {
-            case MailSent:
-                RecordSuccess(index);
-                break;
-
-            case MailRejected rejected:
-                if (rejected.ProviderSide)
-                {
-                    RecordProviderRejection(index);
-                }
-
-                break;
-
-            case MailTransientFailure:
-                RecordTransientFailure(index);
-                break;
-
-            case MailDisabled:
-                break;
-        }
     }
 
     private void RecordSuccess(int index)

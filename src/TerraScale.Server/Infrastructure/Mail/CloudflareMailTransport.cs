@@ -151,6 +151,12 @@ public sealed partial class CloudflareMailTransport(
             return new MailTransientFailure($"Cloudflare Email API transient failure ({statusCode}){suffix}.", retryAfter);
         }
 
+        if (codes.Contains(CodeRecipientSuppressed))
+        {
+            LogMessageRejected(logger, statusCode);
+            return new MailRejected($"Cloudflare Email API suppressed recipient ({statusCode}){suffix}.", ProviderSide: false);
+        }
+
         var providerStatus = statusCode is (int)HttpStatusCode.Unauthorized
             or (int)HttpStatusCode.Forbidden
             or (int)HttpStatusCode.NotFound
@@ -190,7 +196,6 @@ public sealed partial class CloudflareMailTransport(
             or CodeNotEntitled
             or CodeSendingDisabled
             or CodeSenderNotConfigured
-            or CodeRecipientSuppressed
             or CodeAccountSuspended
             or CodeRecipientPlanRestricted;
 
