@@ -272,7 +272,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<WriteStepOutcome> UpsertInTransactionAsync(
+    private async ValueTask<WriteDocumentOutcome> UpsertInTransactionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
@@ -295,12 +295,12 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string databaseKey,
         string collectionName,
         string opKind,
-        WriteStepOutcome writeOutcome,
+        WriteDocumentOutcome writeOutcome,
         CancellationToken cancellationToken)
     {
         return writeOutcome switch
         {
-            WrittenDocument written => await CommitDocumentAsync(conn, tx, databaseKey, DocumentWriteOp(opKind, collectionName, written), written.Document, cancellationToken).ConfigureAwait(false),
+            StoredDocument doc => await CommitDocumentAsync(conn, tx, databaseKey, DocumentWriteOp(opKind, collectionName, doc), doc, cancellationToken).ConfigureAwait(false),
             CollectionNotFound nf => await RollbackWithAsync(tx, nf).ConfigureAwait(false),
             DocumentNotFound dnf => await RollbackWithAsync(tx, dnf).ConfigureAwait(false),
             EngineValidationFailure v => await RollbackWithAsync(tx, v).ConfigureAwait(false),
@@ -478,10 +478,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         List<PendingOp> pendingOps,
         string opKind,
         TransactionOperation op,
-        WriteStepOutcome outcome,
+        WriteDocumentOutcome outcome,
         long writeHlc) => outcome switch
         {
-            WrittenDocument written => AppendTxItem(results, pendingOps, DocumentWriteOp(opKind, op.Collection, written) with { Hlc = writeHlc }, op.Op, op.Collection, written.Document.Id, written.Document),
+            StoredDocument doc => AppendTxItem(results, pendingOps, DocumentWriteOp(opKind, op.Collection, doc) with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, doc),
             CollectionNotFound nf => nf,
             DocumentNotFound dnf => dnf,
             EngineValidationFailure v => v,

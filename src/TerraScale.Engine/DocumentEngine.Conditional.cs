@@ -221,7 +221,7 @@ public sealed partial class DocumentEngine
                     DocumentNotFound dnf => dnf,
                     PreconditionFailed pf => pf,
                     StorageFailure f => f,
-                    ExistingRow row => row.Document,
+                    ExistingRow => new StorageFailure("Precondition check ended in an inconsistent state."),
                 };
             }
 

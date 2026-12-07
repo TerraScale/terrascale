@@ -38,6 +38,14 @@ public readonly union SqliteQueryOutcome<T>(
     SqliteBusy,
     SqliteStorageFailure);
 
+public readonly union SqliteReturningOutcome<T>(
+    IReadOnlyList<T>,
+    SqliteUniqueViolation,
+    SqliteForeignKeyViolation,
+    SqliteConstraintViolation,
+    SqliteBusy,
+    SqliteStorageFailure);
+
 public readonly union SqliteOpenOutcome(
     SqliteConnection,
     SqliteBusy,
@@ -244,6 +252,31 @@ internal static partial class SqliteAdapter
         catch (SqliteException ex)
         {
             return new SqliteStorageFailure(ex.Message);
+        }
+    }
+
+    public static async ValueTask<SqliteReturningOutcome<T>> ReturningAsync<T>(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string sql,
+        IReadOnlyList<(string Name, object? Value)> parameters,
+        Func<SqliteDataReader, T> map,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var rented = RentCommand(connection, transaction, sql, parameters);
+            using var reader = await rented.Command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var list = new List<T>(1);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                list.Add(map(reader));
+            }
+            return list;
+        }
+        catch (SqliteException ex)
+        {
+            return MapReturningError<T>(ex);
         }
     }
 
@@ -531,6 +564,20 @@ internal static partial class SqliteAdapter
             return new SqliteConstraintViolation(ex.Message);
         }
         return new SqliteStorageFailure(ex.Message);
+    }
+
+    private static SqliteReturningOutcome<T> MapReturningError<T>(SqliteException ex)
+    {
+        var mapped = MapWriteError(ex);
+        return mapped switch
+        {
+            int => new SqliteStorageFailure(ex.Message),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
     }
 
     private static SqliteScalarOutcome MapScalarError(SqliteException ex)

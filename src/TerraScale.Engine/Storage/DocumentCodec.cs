@@ -15,8 +15,7 @@ public readonly record struct PreparedDocument(
     IReadOnlyDictionary<string, object?> Columns,
     string ExtraJson,
     string FullDataJson,
-    string SearchText,
-    IReadOnlyDictionary<string, JsonElement> Fields);
+    string SearchText);
 
 public readonly union PrepareDocumentOutcome(PreparedDocument, DocumentValidationError);
 
@@ -107,7 +106,7 @@ internal static class DocumentCodec
         if (schema.Mode == CollectionMode.Schemaless)
         {
             var fullJson = EngineJson.SerializeObject(merged);
-            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, ComputeSearchText(schema, merged), merged);
+            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, ComputeSearchText(schema, merged));
         }
 
         var fieldMap = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
@@ -178,34 +177,8 @@ internal static class DocumentCodec
         }
 
         var extraJson = EngineJson.SerializeObject(extras);
-        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, merged), extras);
+        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, merged));
     }
-
-    public static Dictionary<string, JsonElement> StoredColumns(CollectionDefinition schema, PreparedDocument prepared)
-    {
-        var data = new Dictionary<string, JsonElement>(schema.Fields.Count + prepared.Fields.Count, StringComparer.Ordinal);
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            var field = schema.Fields[i];
-            data[field.Name] = StoredColumnElement(field.Type, prepared.Columns.GetValueOrDefault(field.Name));
-        }
-
-        return data;
-    }
-
-    private static JsonElement StoredColumnElement(FieldType type, object? value) => value is null
-        ? EngineJson.Null
-        : type switch
-        {
-            FieldType.Text or FieldType.DateTime or FieldType.Ref => EngineJson.ToElement((string)value),
-            FieldType.Whole => EngineJson.ToElement((long)value),
-            FieldType.Real => EngineJson.ToElement(StoredReal((double)value)),
-            FieldType.Bool => EngineJson.ToElement((long)value != 0),
-            FieldType.Json => ParseOrString((string)value),
-            _ => throw new UnreachableException(),
-        };
-
-    private static double StoredReal(double value) => value == 0d ? 0d : value;
 
     public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader)
     {
@@ -252,22 +225,28 @@ internal static class DocumentCodec
         return new StoredDocument(id, createdAt, updatedAt, data);
     }
 
-    public static string BuildSelectColumns(CollectionDefinition schema, string alias)
+    public static string BuildSelectColumns(CollectionDefinition schema, string alias) =>
+        BuildColumns(schema, $"{alias}.");
+
+    public static string BuildReturningColumns(CollectionDefinition schema) =>
+        BuildColumns(schema, string.Empty);
+
+    private static string BuildColumns(CollectionDefinition schema, string prefix)
     {
         var sb = new StringBuilder();
-        sb.Append(alias).Append(".id, ").Append(alias).Append("._created_at, ").Append(alias).Append("._updated_at");
+        sb.Append(prefix).Append("id, ").Append(prefix).Append("_created_at, ").Append(prefix).Append("_updated_at");
         if (schema.Mode == CollectionMode.Schemaless)
         {
-            sb.Append(", ").Append(alias).Append("._data");
+            sb.Append(", ").Append(prefix).Append("_data");
             return sb.ToString();
         }
         for (var i = 0; i < schema.Fields.Count; i++)
         {
-            sb.Append(", ").Append(alias).Append('.').Append(Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name)));
+            sb.Append(", ").Append(prefix).Append(Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name)));
         }
         if (schema.Mode == CollectionMode.Hybrid)
         {
-            sb.Append(", ").Append(alias).Append("._extra");
+            sb.Append(", ").Append(prefix).Append("_extra");
         }
         return sb.ToString();
     }

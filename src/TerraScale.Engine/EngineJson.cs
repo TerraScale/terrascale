@@ -79,24 +79,8 @@ internal static class EngineJson
     public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields) =>
         JsonSerializer.Serialize(fields, Options);
 
-    public static string SerializeDocumentSnapshot(string id, string createdAt, string updatedAt, string dataJson) =>
-        string.Concat(
-            [
-                "{\"id\":\"",
-                JsonEncodedText.Encode(id).Value,
-                "\",\"createdAt\":\"",
-                JsonEncodedText.Encode(createdAt).Value,
-                "\",\"updatedAt\":\"",
-                JsonEncodedText.Encode(updatedAt).Value,
-                "\",\"data\":",
-                dataJson,
-                "}",
-            ]);
-
-    public static string ConcatObjects(string head, string tail) =>
-        tail.Length <= 2 ? head
-        : head.Length <= 2 ? tail
-        : string.Concat(head.AsSpan(0, head.Length - 1), ",", tail.AsSpan(1));
+    public static string SerializeDocumentSnapshot(DocumentSnapshotPayload payload) =>
+        JsonSerializer.Serialize(payload, Options);
 
     public static string SerializeCollectionAddField(CollectionAddFieldPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
