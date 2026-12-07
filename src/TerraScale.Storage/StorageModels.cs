@@ -107,8 +107,6 @@ public sealed record ObjectListOptions(
 
 public readonly record struct ObjectPutResult(string Key, long SizeBytes, string ETag, string Sha256, uint? Crc32C = null);
 
-public readonly record struct ObjectDownloaded(string Key, string FilePath, long SizeBytes, string ETag, string Sha256);
-
 public readonly record struct ObjectBytes(string Key, byte[] Content, string ContentType, string ETag);
 
 public sealed record ObjectHead(
@@ -147,19 +145,15 @@ public sealed record ObjectListPage(
     bool IsTruncated,
     string? NextContinuationToken);
 
-public sealed record ObjectListResult(IReadOnlyList<ObjectSummary> Objects, bool IsTruncated);
-
 public readonly record struct BatchDeleteFailure(string Key, string Code, string Message);
 
 public sealed record BatchDeleteResult(int DeletedCount, IReadOnlyList<BatchDeleteFailure> Failures);
 
-public readonly record struct ObjectCopied(string Key, string ETag);
+internal readonly record struct MultipartStarted(string UploadId);
 
-public readonly record struct MultipartStarted(string Key, string UploadId);
+internal readonly record struct MultipartPartUploaded(int PartNumber, string ETag, long SizeBytes, uint? Crc32C);
 
-public readonly record struct MultipartPartUploaded(int PartNumber, string ETag, long SizeBytes, uint? Crc32C = null);
-
-public readonly record struct MultipartCompleted(string Key, string ETag);
+internal readonly record struct MultipartCompleted(string ETag);
 
 public readonly record struct ObjectNotFound(string Key);
 
@@ -176,6 +170,8 @@ public readonly record struct StorageError(int StatusCode, string Code, string D
     public const string DisabledCode = "disabled";
 
     public const string InvalidKeyCode = "invalid_key";
+
+    public const string InvalidRangeCode = "invalid_range";
 
     public const string InvalidMetadataCode = "invalid_metadata";
 
@@ -196,6 +192,9 @@ public readonly record struct StorageError(int StatusCode, string Code, string D
     public static StorageError Disabled() => new(0, DisabledCode, "Object storage is disabled.");
 
     public static StorageError InvalidKey(string reason) => new(0, InvalidKeyCode, reason);
+
+    public static StorageError InvalidRange(ByteRange range) =>
+        new(0, InvalidRangeCode, $"Byte range {range.ToHeaderValue()} is invalid.");
 
     public static StorageError InvalidMetadata(string reason) => new(0, InvalidMetadataCode, reason);
 
@@ -226,8 +225,6 @@ public readonly union ObjectStreamOutcome(
     ObjectRangeNotSatisfiable,
     StorageError);
 
-public readonly union ObjectFileOutcome(ObjectDownloaded, ObjectNotFound, StorageError);
-
 public readonly union ObjectBytesOutcome(ObjectBytes, ObjectNotFound, StorageError);
 
 public readonly union ObjectHeadOutcome(ObjectHead, ObjectNotFound, StorageError);
@@ -238,12 +235,8 @@ public readonly union BatchDeleteOutcome(BatchDeleteResult, StorageError);
 
 public readonly union ObjectListPageOutcome(ObjectListPage, StorageError);
 
-public readonly union ObjectListOutcome(ObjectListResult, StorageError);
+internal readonly union MultipartStartOutcome(MultipartStarted, StorageError);
 
-public readonly union ObjectCopyOutcome(ObjectCopied, ObjectNotFound, StorageError);
+internal readonly union MultipartPartOutcome(MultipartPartUploaded, StorageError);
 
-public readonly union MultipartStartOutcome(MultipartStarted, StorageError);
-
-public readonly union MultipartPartOutcome(MultipartPartUploaded, StorageError);
-
-public readonly union MultipartCompleteOutcome(MultipartCompleted, StorageError);
+internal readonly union MultipartCompleteOutcome(MultipartCompleted, StorageError);

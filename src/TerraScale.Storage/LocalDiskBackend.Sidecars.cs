@@ -1,22 +1,19 @@
-using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace TerraScale.Storage;
 
-public sealed partial class LocalCasBackend
+internal sealed partial class LocalDiskBackend
 {
-    public ObjectListPageOutcome ListPage(ObjectListOptions options, string objectPrefix, Func<string, string> fromObjectKey)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(fromObjectKey);
-        if (StorageKeyRules.ValidatePrefix(objectPrefix) is { } reason)
-        {
-            return StorageError.InvalidKey(reason);
-        }
+    public override ValueTask<ObjectListPageOutcome> ListPageAsync(
+        ObjectListOptions options,
+        string objectPrefix,
+        CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ListPage(options, objectPrefix, _config.FromObjectKey));
 
+    private ObjectListPageOutcome ListPage(ObjectListOptions options, string objectPrefix, Func<string, string> fromObjectKey)
+    {
         var searchRoot = _bucketRoot;
         var lastSlash = objectPrefix.LastIndexOf('/');
         if (lastSlash > 0)
@@ -117,246 +114,6 @@ public sealed partial class LocalCasBackend
         }
     }
 
-    public ObjectListOutcome ListAll(string objectPrefix, int maxKeys, Func<string, string> fromObjectKey)
-    {
-        var limit = Math.Max(1, maxKeys);
-        var items = new List<ObjectSummary>(Math.Min(limit, 1000));
-        string? continuationToken = null;
-        var truncated = false;
-        while (items.Count < limit)
-        {
-            var pageMax = Math.Min(1000, limit - items.Count);
-            var pageOutcome = ListPage(
-                new ObjectListOptions(Prefix: string.Empty, Delimiter: null, ContinuationToken: continuationToken, MaxKeys: pageMax),
-                objectPrefix,
-                fromObjectKey);
-            var page = pageOutcome switch
-            {
-                ObjectListPage ok => ok,
-                StorageError => null,
-            };
-            if (page is null)
-            {
-                return pageOutcome switch
-                {
-                    ObjectListPage => StorageError.Io("List failed."),
-                    StorageError err => err,
-                };
-            }
-
-            items.AddRange(page.Objects);
-            truncated = page.IsTruncated;
-            if (!page.IsTruncated || string.IsNullOrEmpty(page.NextContinuationToken))
-            {
-                break;
-            }
-
-            continuationToken = page.NextContinuationToken;
-        }
-
-        return new ObjectListResult(items, truncated);
-    }
-
-    public MultipartStartOutcome CreateMultipartUpload(
-        string key,
-        string objectKey,
-        string contentType,
-        IReadOnlyDictionary<string, string>? metadata)
-    {
-        if (!TryResolve(objectKey, out _, out _, out var reason))
-        {
-            return StorageError.InvalidKey(reason);
-        }
-
-        var uploadId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
-        var uploadDir = Path.Combine(_multipartRoot, uploadId);
-        try
-        {
-            Directory.CreateDirectory(uploadDir);
-            var initMeta = new LocalSidecar(
-                string.IsNullOrWhiteSpace(contentType) ? StorageStreams.DefaultContentType : contentType,
-                0,
-                string.Empty,
-                null,
-                _timeProvider.GetUtcNow(),
-                metadata is null ? [] : new Dictionary<string, string>(metadata, StringComparer.Ordinal));
-            WriteSidecarSync(Path.Combine(uploadDir, "meta.json"), initMeta);
-            return new MultipartStarted(key, uploadId);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return StorageError.Io(ex.Message);
-        }
-    }
-
-    public async ValueTask<MultipartPartOutcome> UploadPartAsync(
-        string uploadId,
-        int partNumber,
-        ReadOnlyMemory<byte> payload,
-        bool computeCrc32C,
-        CancellationToken cancellationToken)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(partNumber, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(partNumber, S3MultipartTransfer.MaxMultipartParts);
-        if (!TryResolveMultipartDir(uploadId, out var uploadDir))
-        {
-            return StorageError.InvalidKey("Multipart upload ID is invalid.");
-        }
-
-        if (!Directory.Exists(uploadDir))
-        {
-            return new StorageError(404, "NoSuchUpload", $"Multipart upload '{uploadId}' does not exist.");
-        }
-
-        var partPath = Path.Combine(uploadDir, $"{partNumber.ToString("D5", CultureInfo.InvariantCulture)}.part");
-        try
-        {
-            await File.WriteAllBytesAsync(partPath, payload.ToArray(), cancellationToken).ConfigureAwait(false);
-            var sha = SigV4Signer.HexSha256(payload.Span);
-            uint? crc = computeCrc32C ? Crc32C.Compute(payload.Span) : null;
-            return new MultipartPartUploaded(partNumber, QuoteETag(sha), payload.Length, crc);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return StorageError.Io(ex.Message);
-        }
-    }
-
-    public async ValueTask<MultipartCompleteOutcome> CompleteMultipartUploadAsync(
-        string key,
-        string objectKey,
-        string uploadId,
-        IReadOnlyList<MultipartPartUploaded> parts,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(parts);
-        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason))
-        {
-            return StorageError.InvalidKey(reason);
-        }
-
-        if (!TryResolveMultipartDir(uploadId, out var uploadDir))
-        {
-            return StorageError.InvalidKey("Multipart upload ID is invalid.");
-        }
-
-        if (!Directory.Exists(uploadDir))
-        {
-            return new StorageError(404, "NoSuchUpload", $"Multipart upload '{uploadId}' does not exist.");
-        }
-
-        var stagingPath = NewStagingPath();
-        var metaStagingPath = NewStagingPath();
-        var rented = ArrayPool<byte>.Shared.Rent(StorageStreams.BufferBytes);
-        try
-        {
-            Directory.CreateDirectory(_stagingRoot);
-            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
-            Directory.CreateDirectory(Path.GetDirectoryName(metaPath) ?? _metaRoot);
-            var initMeta = await ReadSidecarAsync(Path.Combine(uploadDir, "meta.json"), cancellationToken)
-                .ConfigureAwait(false);
-            var sortedParts = parts.OrderBy(static p => p.PartNumber).ToArray();
-            long size = 0;
-            uint crc32C = 0;
-            string sha;
-            await using (var output = new FileStream(
-                stagingPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                StorageStreams.BufferBytes,
-                useAsync: true))
-            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            {
-                foreach (var part in sortedParts)
-                {
-                    var partPath = Path.Combine(uploadDir, $"{part.PartNumber.ToString("D5", CultureInfo.InvariantCulture)}.part");
-                    if (!File.Exists(partPath))
-                    {
-                        return new StorageError(
-                            400,
-                            "InvalidPart",
-                            $"Part {part.PartNumber.ToString(CultureInfo.InvariantCulture)} is missing.");
-                    }
-
-                    await using var partStream = new FileStream(
-                        partPath,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.Read,
-                        StorageStreams.BufferBytes,
-                        useAsync: true);
-                    int read;
-                    while ((read = await partStream.ReadAsync(rented.AsMemory(0, StorageStreams.BufferBytes), cancellationToken)
-                        .ConfigureAwait(false)) > 0)
-                    {
-                        hash.AppendData(rented, 0, read);
-                        crc32C = Crc32C.Append(crc32C, rented.AsSpan(0, read));
-                        await output.WriteAsync(rented.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                        size += read;
-                    }
-                }
-
-                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                sha = Convert.ToHexStringLower(hash.GetCurrentHash());
-            }
-
-            var finalMeta = new LocalSidecar(
-                initMeta?.ContentType ?? StorageStreams.DefaultContentType,
-                size,
-                sha,
-                crc32C,
-                _timeProvider.GetUtcNow(),
-                initMeta?.Metadata ?? new Dictionary<string, string>(StringComparer.Ordinal));
-            await WriteSidecarAsync(metaStagingPath, finalMeta, cancellationToken).ConfigureAwait(false);
-            StorageStreams.DeleteQuietly(metaPath);
-            StorageStreams.DeleteQuietly(path + LegacySidecarSuffix);
-            File.Move(stagingPath, path, overwrite: true);
-            File.Move(metaStagingPath, metaPath, overwrite: true);
-            DeleteDirectoryQuietly(uploadDir);
-            return new MultipartCompleted(key, QuoteETag(sha));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return StorageError.Io(ex.Message);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-            StorageStreams.DeleteQuietly(stagingPath);
-            StorageStreams.DeleteQuietly(metaStagingPath);
-        }
-    }
-
-    public ObjectDeleteOutcome AbortMultipartUpload(string key, string uploadId)
-    {
-        if (!TryResolveMultipartDir(uploadId, out var uploadDir))
-        {
-            return StorageError.InvalidKey("Multipart upload ID is invalid.");
-        }
-
-        DeleteDirectoryQuietly(uploadDir);
-        return new ObjectDeleted(key);
-    }
-
-    private bool TryResolveMultipartDir(string uploadId, out string uploadDir)
-    {
-        uploadDir = string.Empty;
-        if (string.IsNullOrEmpty(uploadId) || !Ulid.TryParse(uploadId, out _))
-        {
-            return false;
-        }
-
-        var candidate = Path.GetFullPath(Path.Combine(_multipartRoot, uploadId));
-        if (!candidate.StartsWith(_multipartRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        uploadDir = candidate;
-        return true;
-    }
-
     private static void PruneEmptyParentDirectories(string? directory, string stopAtRoot)
     {
         var normalizedStop = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stopAtRoot));
@@ -394,14 +151,6 @@ public sealed partial class LocalCasBackend
         CancellationToken cancellationToken) =>
         await ReadSidecarAsync(metaPath, cancellationToken).ConfigureAwait(false)
         ?? await ReadSidecarAsync(objectPath + LegacySidecarSuffix, cancellationToken).ConfigureAwait(false);
-
-    private static bool RecordFailure(List<BatchDeleteFailure> failures, string key, StorageError error)
-    {
-        failures.Add(new BatchDeleteFailure(key, error.Code, error.Detail));
-        return false;
-    }
-
-    private static string QuoteETag(string sha) => $"\"{sha}\"";
 
     private static bool MatchesETagCondition(string headerValue, string actualETag)
     {
@@ -452,17 +201,13 @@ public sealed partial class LocalCasBackend
     private static async ValueTask WriteSidecarAsync(string path, LocalSidecar sidecar, CancellationToken cancellationToken)
     {
         await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true);
-        await using var writer = new Utf8JsonWriter(stream);
-        WriteSidecarJson(writer, sidecar);
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
+        await using (var writer = new Utf8JsonWriter(stream))
+        {
+            WriteSidecarJson(writer, sidecar);
+            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-    private static void WriteSidecarSync(string path, LocalSidecar sidecar)
-    {
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096);
-        using var writer = new Utf8JsonWriter(stream);
-        WriteSidecarJson(writer, sidecar);
-        writer.Flush();
+        stream.Flush(flushToDisk: true);
     }
 
     private static void WriteSidecarJson(Utf8JsonWriter writer, LocalSidecar sidecar)

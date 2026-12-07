@@ -5,9 +5,9 @@ using System.Xml;
 
 namespace TerraScale.Storage;
 
-public readonly record struct S3ErrorBody(string Code, string Message);
+internal readonly record struct S3ErrorBody(string Code, string Message);
 
-public static class S3XmlCodec
+internal static class S3XmlCodec
 {
     public const int MaxListBodyBytes = 16 * 1024 * 1024;
 

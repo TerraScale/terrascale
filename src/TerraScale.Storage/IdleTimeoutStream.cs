@@ -1,15 +1,15 @@
-using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace TerraScale.Storage;
 
-public sealed class IdleTimeoutStream : Stream
+internal sealed class IdleTimeoutStream : Stream
 {
     private readonly Stream _inner;
     private readonly TimeSpan _idleTimeout;
     private readonly TimeProvider _timeProvider;
     private readonly bool _leaveOpen;
+    private CancellationTokenSource _idle;
 
     public IdleTimeoutStream(Stream inner, TimeSpan idleTimeout, TimeProvider timeProvider, bool leaveOpen = false)
     {
@@ -20,6 +20,7 @@ public sealed class IdleTimeoutStream : Stream
         _idleTimeout = idleTimeout;
         _timeProvider = timeProvider;
         _leaveOpen = leaveOpen;
+        _idle = new CancellationTokenSource(Timeout.InfiniteTimeSpan, timeProvider);
     }
 
     public override bool CanRead => _inner.CanRead;
@@ -43,39 +44,35 @@ public sealed class IdleTimeoutStream : Stream
     public override int Read(byte[] buffer, int offset, int count) =>
         ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
-    public override int Read(Span<byte> buffer)
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        if (buffer.IsEmpty)
+        if (!_idle.TryReset())
         {
-            return 0;
+            _idle.Dispose();
+            _idle = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _timeProvider);
         }
 
-        var rented = ArrayPool<byte>.Shared.Rent(buffer.Length);
+        _idle.CancelAfter(_idleTimeout);
         try
         {
-            var read = ReadAsync(rented.AsMemory(0, buffer.Length), CancellationToken.None).AsTask().GetAwaiter().GetResult();
-            rented.AsSpan(0, read).CopyTo(buffer);
-            return read;
+            if (!cancellationToken.CanBeCanceled)
+            {
+                return await _inner.ReadAsync(buffer, _idle.Token).ConfigureAwait(false);
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _idle.Token);
+            return await _inner.ReadAsync(buffer, linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (_idle.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new StorageTimeoutException(
+                _idleTimeout,
+                $"Stream read timed out after {_idleTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s of inactivity.",
+                ex);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
-
-    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-    {
-        using var idleCts = new CancellationTokenSource(_idleTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idleCts.Token);
-        try
-        {
-            return await _inner.ReadAsync(buffer, linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex) when (idleCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            throw new TimeoutException(
-                $"Object stream read timed out after {_idleTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s of inactivity.",
-                ex);
+            _idle.CancelAfter(Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -90,9 +87,13 @@ public sealed class IdleTimeoutStream : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !_leaveOpen)
+        if (disposing)
         {
-            _inner.Dispose();
+            _idle.Dispose();
+            if (!_leaveOpen)
+            {
+                _inner.Dispose();
+            }
         }
 
         base.Dispose(disposing);
@@ -101,6 +102,7 @@ public sealed class IdleTimeoutStream : Stream
     [SuppressMessage("Usage", "CA2215:Dispose methods should call base class dispose", Justification = "Stream.DisposeAsync invokes synchronous Dispose which would double-dispose the wrapped stream.")]
     public override async ValueTask DisposeAsync()
     {
+        _idle.Dispose();
         if (!_leaveOpen)
         {
             await _inner.DisposeAsync().ConfigureAwait(false);

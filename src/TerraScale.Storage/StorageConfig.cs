@@ -66,6 +66,8 @@ public sealed record StorageConfig(
 
     public int MaxUploadConcurrency { get; init; } = DefaultMaxUploadConcurrency;
 
+    public bool SendChecksumHeaders { get; init; }
+
     public static StorageConfig Disabled { get; } = new(
         StorageBackendMode.Disabled,
         null,
@@ -94,6 +96,7 @@ public sealed record StorageConfig(
         }
 
         var forcePathStyle = ParseBool(Read("TS_S3_FORCE_PATH_STYLE"), true);
+        var sendChecksumHeaders = ParseBool(Read("TS_S3_CHECKSUM_HEADERS"), false);
         var localDir = Read("TS_S3_LOCAL_DIR");
         var requestTimeout = ParseSeconds(Read("TS_S3_REQUEST_TIMEOUT_SECONDS"), DefaultRequestTimeout);
         var transferTimeout = ParseSeconds(Read("TS_S3_TRANSFER_TIMEOUT_SECONDS"), DefaultTransferTimeout);
@@ -161,6 +164,7 @@ public sealed record StorageConfig(
                 IdleReadTimeout = idleReadTimeout,
                 MultipartPartBytes = multipartPartBytes,
                 MaxUploadConcurrency = maxUploadConcurrency,
+                SendChecksumHeaders = sendChecksumHeaders,
             };
         }
 
@@ -212,7 +216,7 @@ public sealed record StorageConfig(
     }
 
     public override string ToString() =>
-        $"StorageConfig {{ Mode = {Mode}, Endpoint = {Endpoint}, Region = {Region}, Bucket = {Bucket}, Prefix = {Prefix}, ForcePathStyle = {ForcePathStyle}, LocalDirectory = {LocalDirectory}, MultipartPartBytes = {MultipartPartBytes}, MaxUploadConcurrency = {MaxUploadConcurrency} }}";
+        $"StorageConfig {{ Mode = {Mode}, Endpoint = {Endpoint}, Region = {Region}, Bucket = {Bucket}, Prefix = {Prefix}, ForcePathStyle = {ForcePathStyle}, LocalDirectory = {LocalDirectory}, MultipartPartBytes = {MultipartPartBytes}, MaxUploadConcurrency = {MaxUploadConcurrency}, SendChecksumHeaders = {SendChecksumHeaders} }}";
 
     public static string ReadSecret(IReadOnlyList<string> envNames, IReadOnlyList<string> fileEnvNames)
     {

@@ -7,10 +7,15 @@ namespace TerraScale.Storage;
 
 public readonly record struct BoundedCopyResult(long SizeBytes, string Sha256);
 
-public sealed class StorageLimitExceededException(long maxBytes)
+internal sealed class StorageLimitExceededException(long maxBytes)
     : IOException($"Stream exceeded the {maxBytes.ToString(CultureInfo.InvariantCulture)}-byte limit.")
 {
     public long MaxBytes { get; } = maxBytes;
+}
+
+internal sealed class StorageTimeoutException(TimeSpan limit, string message, Exception? inner = null) : IOException(message, inner)
+{
+    public TimeSpan Limit { get; } = limit;
 }
 
 public static class StorageStreams
@@ -62,7 +67,7 @@ public static class StorageStreams
         }
     }
 
-    public static async ValueTask<byte[]?> ReadBoundedAsync(Stream input, long maxBytes, CancellationToken cancellationToken)
+    internal static async ValueTask<byte[]?> ReadBoundedAsync(Stream input, long maxBytes, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
@@ -90,13 +95,6 @@ public static class StorageStreams
         }
     }
 
-    public static async ValueTask<string> HashFileAsync(string path, CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(path);
-        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferBytes, useAsync: true);
-        return Convert.ToHexStringLower(await SHA256.HashDataAsync(input, cancellationToken).ConfigureAwait(false));
-    }
-
     public static void DeleteQuietly(string path)
     {
         if (string.IsNullOrEmpty(path))
@@ -115,87 +113,7 @@ public static class StorageStreams
     }
 }
 
-public sealed class HashingWriteStream(Stream inner, bool leaveOpen = false) : Stream
-{
-    private readonly Stream _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-    private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    private long _written;
-
-    public long BytesWritten => _written;
-
-    public override bool CanRead => false;
-
-    public override bool CanSeek => false;
-
-    public override bool CanWrite => true;
-
-    public override long Length => _written;
-
-    public override long Position
-    {
-        get => _written;
-        set => throw new NotSupportedException();
-    }
-
-    public string HashHex() => Convert.ToHexStringLower(_hash.GetCurrentHash());
-
-    public override void Flush() => _inner.Flush();
-
-    public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
-
-    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-    public override void SetLength(long value) => throw new NotSupportedException();
-
-    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
-
-    public override void Write(ReadOnlySpan<byte> buffer)
-    {
-        _hash.AppendData(buffer);
-        _written += buffer.Length;
-        _inner.Write(buffer);
-    }
-
-    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-    {
-        _hash.AppendData(buffer.Span);
-        _written += buffer.Length;
-        await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-    }
-
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-        WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _hash.Dispose();
-            if (!leaveOpen)
-            {
-                _inner.Dispose();
-            }
-        }
-
-        base.Dispose(disposing);
-    }
-
-    [SuppressMessage("Usage", "CA2215:Dispose methods should call base class dispose", Justification = "Stream.DisposeAsync invokes synchronous Dispose which would double-dispose the wrapped stream.")]
-    public override async ValueTask DisposeAsync()
-    {
-        _hash.Dispose();
-        if (!leaveOpen)
-        {
-            await _inner.DisposeAsync().ConfigureAwait(false);
-        }
-
-        GC.SuppressFinalize(this);
-    }
-}
-
-public sealed class HashingReadStream : Stream
+internal sealed class HashingReadStream : Stream
 {
     private readonly Stream _inner;
     private readonly long _maxBytes;
@@ -305,7 +223,7 @@ public sealed class HashingReadStream : Stream
     }
 }
 
-public sealed class BoundedReadStream : Stream
+internal sealed class BoundedReadStream : Stream
 {
     private readonly Stream _inner;
     private readonly long _maxBytes;

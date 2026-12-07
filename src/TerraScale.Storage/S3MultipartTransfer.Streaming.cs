@@ -1,11 +1,12 @@
 using System.Buffers;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
 
 namespace TerraScale.Storage;
 
-public sealed partial class S3MultipartTransfer
+internal sealed partial class S3MultipartTransfer
 {
     public async ValueTask<ObjectPutOutcome> PutStreamAsync(
         string key,
@@ -21,141 +22,59 @@ public sealed partial class S3MultipartTransfer
             return StorageError.TooLarge(options.MaxBytes);
         }
 
-        using var deadline = _transport.CreateDeadline(_config.TransferTimeout, cancellationToken);
-        var token = deadline.Token;
-        var partSize = _config.MultipartPartBytes;
-        var firstBuffer = ArrayPool<byte>.Shared.Rent(partSize);
-        var firstReturned = false;
-        byte[]? secondBuffer = null;
-        var secondReturned = true;
+        if (PartSizeFor(options.ContentLength) is not { } partSize)
+        {
+            return StorageError.TooLarge((long)StorageConfig.MaxMultipartPartBytes * MaxMultipartParts);
+        }
+
+        await using var source = new IdleTimeoutStream(content, _config.IdleReadTimeout, _transport.TimeProvider, leaveOpen: true);
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var digest = new RunningDigest(sha, TracksCrc(options));
+        var first = ArrayPool<byte>.Shared.Rent(partSize);
+        byte[]? second = null;
         try
         {
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            uint wholeCrc = 0;
-            long totalRead = 0;
-
-            var firstFill = await FillBufferAsync(content, firstBuffer, 0, partSize, options.MaxBytes, totalRead, token)
-                .ConfigureAwait(false);
+            var firstFill = await FillAsync(source, first, 0, partSize, options.MaxBytes, 0, cancellationToken).ConfigureAwait(false);
             if (firstFill.ExceededLimit)
             {
                 return StorageError.TooLarge(options.MaxBytes);
             }
 
-            totalRead += firstFill.BytesRead;
-            sha.AppendData(firstBuffer, 0, firstFill.BytesRead);
-            if (options.ComputeCrc32C && firstFill.BytesRead > 0)
+            digest.Append(first.AsSpan(0, firstFill.BytesRead));
+            var secondPeek = 0;
+            if (!firstFill.ReachedEof)
             {
-                wholeCrc = Crc32C.Append(wholeCrc, firstBuffer.AsSpan(0, firstFill.BytesRead));
+                second = ArrayPool<byte>.Shared.Rent(partSize);
+                secondPeek = await source.ReadAsync(second.AsMemory(0, partSize), cancellationToken).ConfigureAwait(false);
             }
 
-            if (firstFill.ReachedEof || firstFill.BytesRead < partSize)
-            {
-                var shaHex = Convert.ToHexStringLower(sha.GetCurrentHash());
-                if (!string.IsNullOrEmpty(options.ExpectedSha256)
-                    && !string.Equals(shaHex, options.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return StorageError.ChecksumMismatch(options.ExpectedSha256, shaHex);
-                }
-
-                uint? singleCrc = options.ComputeCrc32C ? wholeCrc : null;
-                return await PutSingleBufferAsync(
-                    key,
-                    objectKey,
-                    firstBuffer.AsMemory(0, firstFill.BytesRead),
-                    shaHex,
-                    singleCrc,
-                    options,
-                    token).ConfigureAwait(false);
-            }
-
-            secondBuffer = ArrayPool<byte>.Shared.Rent(partSize);
-            secondReturned = false;
-            var secondPeek = await content.ReadAsync(secondBuffer.AsMemory(0, partSize), token).ConfigureAwait(false);
             if (secondPeek == 0)
             {
-                ArrayPool<byte>.Shared.Return(secondBuffer);
-                secondReturned = true;
-                var shaHex = Convert.ToHexStringLower(sha.GetCurrentHash());
-                if (!string.IsNullOrEmpty(options.ExpectedSha256)
-                    && !string.Equals(shaHex, options.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return StorageError.ChecksumMismatch(options.ExpectedSha256, shaHex);
-                }
-
-                uint? singleCrc = options.ComputeCrc32C ? wholeCrc : null;
-                return await PutSingleBufferAsync(
-                    key,
-                    objectKey,
-                    firstBuffer.AsMemory(0, firstFill.BytesRead),
-                    shaHex,
-                    singleCrc,
-                    options,
-                    token).ConfigureAwait(false);
+                return await PutDigestedBufferAsync(key, objectKey, first.AsMemory(0, firstFill.BytesRead), digest, options, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
-            if (secondPeek > options.MaxBytes - totalRead)
+            if (secondPeek > options.MaxBytes - firstFill.BytesRead)
             {
                 return StorageError.TooLarge(options.MaxBytes);
             }
 
-            var started = await CreateMultipartUploadAsync(
-                key,
-                objectKey,
-                options.ContentType,
-                options.Metadata,
-                options.ComputeCrc32C,
-                token).ConfigureAwait(false);
-            var uploadId = started switch
-            {
-                MultipartStarted s => s.UploadId,
-                StorageError => null,
-            };
-            if (uploadId is null)
-            {
-                return started switch
-                {
-                    MultipartStarted => StorageError.MalformedResponse(0, "Multipart upload did not start."),
-                    StorageError error => error,
-                };
-            }
-
-            var firstPart = new PooledPart(1, firstBuffer, firstFill.BytesRead);
-            firstReturned = true;
-            var secondInitial = secondBuffer;
-            secondReturned = true;
-            return await UploadStreamMultipartAsync(
-                key,
-                objectKey,
-                uploadId,
-                content,
-                firstPart,
-                secondInitial,
-                secondPeek,
-                partSize,
-                totalRead,
-                sha,
-                wholeCrc,
-                options,
-                token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (deadline.Expired)
-        {
-            return StorageError.Timeout(_config.TransferTimeout);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
-        {
-            return StorageError.Transport(ex.Message);
+            var producer = new StreamPartProducer(source, partSize, options.MaxBytes, digest, first, firstFill.BytesRead, second!, secondPeek);
+            first = null;
+            second = null;
+            return await UploadMultipartAsync(key, objectKey, options, digest, producer.ProduceAsync, producer.Release, cancellationToken)
+                .ConfigureAwait(false);
         }
         finally
         {
-            if (!firstReturned)
+            if (first is not null)
             {
-                ArrayPool<byte>.Shared.Return(firstBuffer);
+                ArrayPool<byte>.Shared.Return(first);
             }
 
-            if (!secondReturned && secondBuffer is not null)
+            if (second is not null)
             {
-                ArrayPool<byte>.Shared.Return(secondBuffer);
+                ArrayPool<byte>.Shared.Return(second);
             }
         }
     }
@@ -169,29 +88,16 @@ public sealed partial class S3MultipartTransfer
     {
         ArgumentException.ThrowIfNullOrEmpty(filePath);
         ArgumentNullException.ThrowIfNull(options);
-        using var deadline = _transport.CreateDeadline(_config.TransferTimeout, cancellationToken);
-        var token = deadline.Token;
-        SafeFileHandle? handle = null;
+        SafeFileHandle handle;
         long fileLength;
         try
         {
-            handle = File.OpenHandle(
-                filePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                FileOptions.Asynchronous | FileOptions.RandomAccess);
+            handle = File.OpenHandle(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.Asynchronous);
             fileLength = RandomAccess.GetLength(handle);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            handle?.Dispose();
             return StorageError.Io(ex.Message);
-        }
-        catch
-        {
-            handle?.Dispose();
-            throw;
         }
 
         using (handle)
@@ -201,307 +107,98 @@ public sealed partial class S3MultipartTransfer
                 return StorageError.TooLarge(options.MaxBytes);
             }
 
-            var requiredPartSize = fileLength > 0
-                ? (fileLength + MaxMultipartParts - 1) / MaxMultipartParts
-                : _config.MultipartPartBytes;
-            if (requiredPartSize > StorageConfig.MaxMultipartPartBytes)
+            if (PartSizeFor(fileLength) is not { } partSize)
             {
                 return StorageError.TooLarge((long)StorageConfig.MaxMultipartPartBytes * MaxMultipartParts);
             }
 
-            var partSize = (int)Math.Max(_config.MultipartPartBytes, requiredPartSize);
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var digest = new RunningDigest(sha, TracksCrc(options));
             if (fileLength <= partSize)
             {
-                return await PutSmallFileAsync(key, objectKey, handle, (int)fileLength, options, deadline, token)
-                    .ConfigureAwait(false);
+                var buffer = ArrayPool<byte>.Shared.Rent((int)Math.Max(1, fileLength));
+                try
+                {
+                    var read = await ReadFileRangeAsync(handle, buffer, 0, (int)fileLength, cancellationToken).ConfigureAwait(false);
+                    digest.Append(buffer.AsSpan(0, read));
+                    return await PutDigestedBufferAsync(key, objectKey, buffer.AsMemory(0, read), digest, options, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
             }
 
-            return await PutLargeFileAsync(key, objectKey, handle, fileLength, partSize, options, deadline, token)
+            var producer = new FilePartProducer(handle, fileLength, partSize, digest);
+            return await UploadMultipartAsync(key, objectKey, options, digest, producer.ProduceAsync, static () => { }, cancellationToken)
                 .ConfigureAwait(false);
         }
     }
 
-    private async ValueTask<ObjectPutOutcome> UploadStreamMultipartAsync(
+    private int? PartSizeFor(long? declaredLength)
+    {
+        var configured = _config.MultipartPartBytes;
+        if (declaredLength is not { } length || length <= 0)
+        {
+            return configured;
+        }
+
+        var required = (length + MaxMultipartParts - 1) / MaxMultipartParts;
+        return required > StorageConfig.MaxMultipartPartBytes ? null : (int)Math.Max(configured, required);
+    }
+
+    private async ValueTask<ObjectPutOutcome> PutDigestedBufferAsync(
         string key,
         string objectKey,
-        string uploadId,
-        Stream content,
-        PooledPart firstPart,
-        byte[] secondInitialBuffer,
-        int secondInitialLength,
-        int partSize,
-        long initialTotalRead,
-        IncrementalHash sha,
-        uint initialCrc,
+        ReadOnlyMemory<byte> payload,
+        RunningDigest digest,
         ObjectPutOptions options,
         CancellationToken cancellationToken)
     {
-        var completed = false;
-        try
+        var shaHex = digest.ShaHex();
+        if (ChecksumMismatch(options, shaHex) is { } mismatch)
         {
-            var channel = Channel.CreateBounded<PooledPart>(new BoundedChannelOptions(_config.MaxUploadConcurrency)
-            {
-                SingleWriter = true,
-                SingleReader = false,
-                FullMode = BoundedChannelFullMode.Wait,
-            });
-
-            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var stateLock = new Lock();
-            var uploadedParts = new List<MultipartPartUploaded>();
-            StorageError? workerFailure = null;
-            Exception? workerException = null;
-
-            var workers = StartWorkers(
-                objectKey,
-                uploadId,
-                channel.Reader,
-                options.ComputeCrc32C,
-                stateLock,
-                uploadedParts,
-                error => RecordWorkerError(stateLock, ref workerFailure, error, uploadCts),
-                ex => RecordWorkerException(stateLock, ref workerException, ex, uploadCts),
-                uploadCts.Token);
-
-            StorageError? producerError = null;
-            var totalRead = initialTotalRead;
-            var wholeCrc = initialCrc;
-            var firstPartQueued = false;
-            var expectedPartCount = 0;
-            var producerFinished = false;
-            byte[]? ownedBuffer = secondInitialBuffer;
-            try
-            {
-                await channel.Writer.WriteAsync(firstPart, uploadCts.Token).ConfigureAwait(false);
-                firstPartQueued = true;
-                expectedPartCount = 1;
-
-                var partNumber = 2;
-                var currentOffset = secondInitialLength;
-
-                while (ownedBuffer is not null)
-                {
-                    var fill = await FillBufferAsync(
-                        content,
-                        ownedBuffer,
-                        currentOffset,
-                        partSize,
-                        options.MaxBytes,
-                        totalRead + currentOffset,
-                        uploadCts.Token).ConfigureAwait(false);
-                    if (fill.ExceededLimit)
-                    {
-                        producerError = StorageError.TooLarge(options.MaxBytes);
-                        uploadCts.Cancel();
-                        break;
-                    }
-
-                    var partLength = currentOffset + fill.BytesRead;
-                    totalRead += partLength;
-                    sha.AppendData(ownedBuffer, 0, partLength);
-                    if (options.ComputeCrc32C && partLength > 0)
-                    {
-                        wholeCrc = Crc32C.Append(wholeCrc, ownedBuffer.AsSpan(0, partLength));
-                    }
-
-                    if (partNumber > MaxMultipartParts)
-                    {
-                        producerError = StorageError.TooLarge((long)partSize * MaxMultipartParts);
-                        uploadCts.Cancel();
-                        break;
-                    }
-
-                    await channel.Writer.WriteAsync(new PooledPart(partNumber, ownedBuffer, partLength), uploadCts.Token)
-                        .ConfigureAwait(false);
-                    ownedBuffer = null;
-                    expectedPartCount++;
-
-                    if (fill.ReachedEof)
-                    {
-                        break;
-                    }
-
-                    partNumber++;
-                    ownedBuffer = ArrayPool<byte>.Shared.Rent(partSize);
-                    var peek = await content.ReadAsync(ownedBuffer.AsMemory(0, partSize), uploadCts.Token)
-                        .ConfigureAwait(false);
-                    if (peek == 0)
-                    {
-                        break;
-                    }
-
-                    if (peek > options.MaxBytes - totalRead)
-                    {
-                        producerError = StorageError.TooLarge(options.MaxBytes);
-                        uploadCts.Cancel();
-                        break;
-                    }
-
-                    currentOffset = peek;
-                }
-
-                producerFinished = true;
-            }
-            catch (OperationCanceledException) when (uploadCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            {
-            }
-            finally
-            {
-                if (!producerFinished)
-                {
-                    uploadCts.Cancel();
-                }
-
-                if (!firstPartQueued)
-                {
-                    ArrayPool<byte>.Shared.Return(firstPart.Buffer);
-                }
-
-                if (ownedBuffer is not null)
-                {
-                    ArrayPool<byte>.Shared.Return(ownedBuffer);
-                }
-
-                channel.Writer.TryComplete();
-                await AwaitWorkersAndDrainAsync(workers, channel.Reader).ConfigureAwait(false);
-            }
-
-            if (producerError is { } pErr)
-            {
-                return pErr;
-            }
-
-            if (workerFailure is { } wErr)
-            {
-                return wErr;
-            }
-
-            if (workerException is { } wEx)
-            {
-                return StorageError.Transport(wEx.Message);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var shaHex = Convert.ToHexStringLower(sha.GetCurrentHash());
-            if (!string.IsNullOrEmpty(options.ExpectedSha256)
-                && !string.Equals(shaHex, options.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                return StorageError.ChecksumMismatch(options.ExpectedSha256, shaHex);
-            }
-
-            if (!HasCompletePartSequence(uploadedParts, expectedPartCount))
-            {
-                return new StorageError(0, StorageError.TransportCode, "Multipart upload is missing one or more parts.");
-            }
-
-            var finished = await CompleteMultipartUploadAsync(key, objectKey, uploadId, uploadedParts, cancellationToken)
-                .ConfigureAwait(false);
-            return finished switch
-            {
-                MultipartCompleted done => CompleteSuccess(ref completed, key, totalRead, done.ETag, shaHex, options.ComputeCrc32C ? wholeCrc : null),
-                StorageError error => error,
-            };
+            return mismatch;
         }
-        finally
-        {
-            if (!completed)
-            {
-                await AbortMultipartQuietlyAsync(objectKey, uploadId).ConfigureAwait(false);
-            }
-        }
+
+        return await _transport.WithDeadlineAsync(
+            _config.TransferTimeout,
+            token => PutSingleBufferAsync(key, objectKey, payload, shaHex, digest.Crc, options, token),
+            cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<ObjectPutOutcome> PutSmallFileAsync(
+    private async ValueTask<ObjectPutOutcome> UploadMultipartAsync(
         string key,
         string objectKey,
-        SafeFileHandle handle,
-        int fileLength,
         ObjectPutOptions options,
-        S3HttpTransport.RequestDeadline deadline,
-        CancellationToken token)
-    {
-        var buffer = fileLength == 0 ? [] : ArrayPool<byte>.Shared.Rent(fileLength);
-        try
-        {
-            var offset = 0;
-            while (offset < fileLength)
-            {
-                var read = await RandomAccess.ReadAsync(handle, buffer.AsMemory(offset, fileLength - offset), offset, token)
-                    .ConfigureAwait(false);
-                if (read == 0)
-                {
-                    break;
-                }
-
-                offset += read;
-            }
-
-            var slice = buffer.AsMemory(0, offset);
-            var shaHex = SigV4Signer.HexSha256(slice.Span);
-            if (!string.IsNullOrEmpty(options.ExpectedSha256)
-                && !string.Equals(shaHex, options.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                return StorageError.ChecksumMismatch(options.ExpectedSha256, shaHex);
-            }
-
-            uint? crc32C = options.ComputeCrc32C ? Crc32C.Compute(slice.Span) : null;
-            return await PutSingleBufferAsync(key, objectKey, slice, shaHex, crc32C, options, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (deadline.Expired)
-        {
-            return StorageError.Timeout(_config.TransferTimeout);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
-        {
-            return StorageError.Transport(ex.Message);
-        }
-        finally
-        {
-            if (fileLength > 0)
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
-        }
-    }
-
-    private async ValueTask<ObjectPutOutcome> PutLargeFileAsync(
-        string key,
-        string objectKey,
-        SafeFileHandle handle,
-        long fileLength,
-        int partSize,
-        ObjectPutOptions options,
-        S3HttpTransport.RequestDeadline deadline,
-        CancellationToken token)
+        RunningDigest digest,
+        Func<ChannelWriter<PooledPart>, CancellationToken, ValueTask<ProducedParts>> produce,
+        Action releaseProducer,
+        CancellationToken cancellationToken)
     {
         MultipartStartOutcome started;
         try
         {
-            started = await CreateMultipartUploadAsync(
-                key,
-                objectKey,
-                options.ContentType,
-                options.Metadata,
-                options.ComputeCrc32C,
-                token).ConfigureAwait(false);
+            started = await _transport.WithDeadlineAsync(
+                _config.RequestTimeout,
+                token => CreateMultipartUploadAsync(objectKey, options, token),
+                cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (deadline.Expired)
+        catch
         {
-            return StorageError.Timeout(_config.TransferTimeout);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
-        {
-            return StorageError.Transport(ex.Message);
+            releaseProducer();
+            throw;
         }
 
         var uploadId = started switch
         {
-            MultipartStarted s => s.UploadId,
+            MultipartStarted ok => ok.UploadId,
             StorageError => null,
         };
         if (uploadId is null)
         {
+            releaseProducer();
             return started switch
             {
                 MultipartStarted => StorageError.MalformedResponse(0, "Multipart upload did not start."),
@@ -512,165 +209,210 @@ public sealed partial class S3MultipartTransfer
         var completed = false;
         try
         {
-            var channel = Channel.CreateBounded<PooledPart>(new BoundedChannelOptions(_config.MaxUploadConcurrency)
+            var channel = Channel.CreateBounded<PooledPart>(new BoundedChannelOptions(1)
             {
                 SingleWriter = true,
                 SingleReader = false,
                 FullMode = BoundedChannelFullMode.Wait,
             });
-
-            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var stateLock = new Lock();
-            var uploadedParts = new List<MultipartPartUploaded>();
-            StorageError? workerFailure = null;
-            Exception? workerException = null;
-
-            var workers = StartWorkers(
-                objectKey,
-                uploadId,
-                channel.Reader,
-                options.ComputeCrc32C,
-                stateLock,
-                uploadedParts,
-                error => RecordWorkerError(stateLock, ref workerFailure, error, uploadCts),
-                ex => RecordWorkerException(stateLock, ref workerException, ex, uploadCts),
-                uploadCts.Token);
-
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            uint wholeCrc = 0;
-            long totalRead = 0;
-            var expectedPartCount = 0;
-            var producerFinished = false;
+            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var state = new PartUploadState(uploadCts);
+            var workers = StartWorkers(objectKey, uploadId, channel.Reader, state, uploadCts.Token);
+            ProducedParts produced;
+            var stopWorkers = true;
             try
             {
-                var partNumber = 1;
-                long fileOffset = 0;
-                while (fileOffset < fileLength)
-                {
-                    var targetLength = (int)Math.Min(partSize, fileLength - fileOffset);
-                    var buffer = ArrayPool<byte>.Shared.Rent(targetLength);
-                    var queued = false;
-                    try
-                    {
-                        var filled = 0;
-                        while (filled < targetLength)
-                        {
-                            var read = await RandomAccess.ReadAsync(
-                                handle,
-                                buffer.AsMemory(filled, targetLength - filled),
-                                fileOffset + filled,
-                                uploadCts.Token).ConfigureAwait(false);
-                            if (read == 0)
-                            {
-                                break;
-                            }
-
-                            filled += read;
-                        }
-
-                        if (filled == 0)
-                        {
-                            break;
-                        }
-
-                        sha.AppendData(buffer, 0, filled);
-                        if (options.ComputeCrc32C)
-                        {
-                            wholeCrc = Crc32C.Append(wholeCrc, buffer.AsSpan(0, filled));
-                        }
-
-                        totalRead += filled;
-                        fileOffset += filled;
-                        await channel.Writer.WriteAsync(new PooledPart(partNumber, buffer, filled), uploadCts.Token)
-                            .ConfigureAwait(false);
-                        queued = true;
-                        expectedPartCount++;
-                        partNumber++;
-                    }
-                    finally
-                    {
-                        if (!queued)
-                        {
-                            ArrayPool<byte>.Shared.Return(buffer);
-                        }
-                    }
-                }
-
-                producerFinished = true;
+                produced = await produce(channel.Writer, uploadCts.Token).ConfigureAwait(false);
+                stopWorkers = produced.Error is not null;
             }
-            catch (OperationCanceledException) when (uploadCts.IsCancellationRequested && !token.IsCancellationRequested)
+            catch (OperationCanceledException) when (uploadCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
-            }
-            catch (OperationCanceledException) when (deadline.Expired)
-            {
-                return StorageError.Timeout(_config.TransferTimeout);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return StorageError.Io(ex.Message);
+                produced = default;
             }
             finally
             {
-                if (!producerFinished)
+                if (stopWorkers)
                 {
-                    uploadCts.Cancel();
+                    await uploadCts.CancelAsync().ConfigureAwait(false);
                 }
 
+                releaseProducer();
                 channel.Writer.TryComplete();
                 await AwaitWorkersAndDrainAsync(workers, channel.Reader).ConfigureAwait(false);
             }
 
-            if (workerFailure is { } wErr)
+            if (produced.Error is { } producerError)
             {
-                return wErr;
+                return producerError;
             }
 
-            if (workerException is { } wEx)
+            if (state.Failure is { } partError)
             {
-                return StorageError.Transport(wEx.Message);
+                return partError;
             }
 
-            if (deadline.Expired)
+            if (state.Exception is { } partException)
             {
-                return StorageError.Timeout(_config.TransferTimeout);
+                ExceptionDispatchInfo.Throw(partException);
             }
 
-            token.ThrowIfCancellationRequested();
-
-            var shaHex = Convert.ToHexStringLower(sha.GetCurrentHash());
-            if (!string.IsNullOrEmpty(options.ExpectedSha256)
-                && !string.Equals(shaHex, options.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+            cancellationToken.ThrowIfCancellationRequested();
+            var shaHex = digest.ShaHex();
+            if (ChecksumMismatch(options, shaHex) is { } mismatch)
             {
-                return StorageError.ChecksumMismatch(options.ExpectedSha256, shaHex);
+                return mismatch;
             }
 
-            if (!HasCompletePartSequence(uploadedParts, expectedPartCount))
+            if (state.OrderedParts(produced.PartCount) is not { } parts)
             {
-                return new StorageError(0, StorageError.TransportCode, "Multipart upload is missing one or more parts.");
+                return StorageError.Transport("Multipart upload is missing one or more parts.");
             }
 
-            var finished = await CompleteMultipartUploadAsync(key, objectKey, uploadId, uploadedParts, token)
-                .ConfigureAwait(false);
+            var finished = await _transport.WithDeadlineAsync(
+                _config.TransferTimeout,
+                token => CompleteMultipartUploadAsync(objectKey, uploadId, parts, produced.TotalBytes, token),
+                cancellationToken).ConfigureAwait(false);
+            completed = finished switch
+            {
+                MultipartCompleted => true,
+                StorageError => false,
+            };
             return finished switch
             {
-                MultipartCompleted done => CompleteSuccess(ref completed, key, totalRead, done.ETag, shaHex, options.ComputeCrc32C ? wholeCrc : null),
+                MultipartCompleted done => new ObjectPutResult(key, produced.TotalBytes, done.ETag, shaHex, options.ComputeCrc32C ? digest.Crc : null),
                 StorageError error => error,
             };
-        }
-        catch (OperationCanceledException) when (deadline.Expired)
-        {
-            return StorageError.Timeout(_config.TransferTimeout);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
-        {
-            return StorageError.Transport(ex.Message);
         }
         finally
         {
             if (!completed)
             {
-                await AbortMultipartQuietlyAsync(objectKey, uploadId).ConfigureAwait(false);
+                await AbortQuietlyAsync(objectKey, uploadId).ConfigureAwait(false);
             }
         }
     }
+
+    private Task[] StartWorkers(
+        string objectKey,
+        string uploadId,
+        ChannelReader<PooledPart> reader,
+        PartUploadState state,
+        CancellationToken cancellationToken)
+    {
+        var workers = new Task[_config.MaxUploadConcurrency];
+        for (var i = 0; i < workers.Length; i++)
+        {
+            workers[i] = Task.Run(
+                async () =>
+                {
+                    try
+                    {
+                        await foreach (var part in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            MultipartPartOutcome uploaded;
+                            try
+                            {
+                                uploaded = await _transport.WithDeadlineAsync(
+                                    _config.TransferTimeout,
+                                    token => UploadPartAsync(objectKey, uploadId, part.PartNumber, part.Buffer.AsMemory(0, part.Length), token),
+                                    cancellationToken).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                ArrayPool<byte>.Shared.Return(part.Buffer);
+                            }
+
+                            if (!state.Record(uploaded))
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        state.Fail(ex);
+                    }
+                },
+                CancellationToken.None);
+        }
+
+        return workers;
+    }
+
+    private static async ValueTask AwaitWorkersAndDrainAsync(Task[] workers, ChannelReader<PooledPart> reader)
+    {
+        try
+        {
+            await Task.WhenAll(workers).ConfigureAwait(false);
+        }
+        finally
+        {
+            while (reader.TryRead(out var remaining))
+            {
+                ArrayPool<byte>.Shared.Return(remaining.Buffer);
+            }
+        }
+    }
+
+    private static async ValueTask<FillResult> FillAsync(
+        Stream source,
+        byte[] buffer,
+        int startOffset,
+        int targetLength,
+        long maxBytes,
+        long alreadyRead,
+        CancellationToken cancellationToken)
+    {
+        var offset = startOffset;
+        while (offset < targetLength)
+        {
+            var read = await source.ReadAsync(buffer.AsMemory(offset, targetLength - offset), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return new FillResult(offset - startOffset, ReachedEof: true, ExceededLimit: false);
+            }
+
+            if (read > maxBytes - (alreadyRead + (offset - startOffset)))
+            {
+                return new FillResult(offset - startOffset, ReachedEof: false, ExceededLimit: true);
+            }
+
+            offset += read;
+        }
+
+        return new FillResult(offset - startOffset, ReachedEof: false, ExceededLimit: false);
+    }
+
+    private static async ValueTask<int> ReadFileRangeAsync(
+        SafeFileHandle handle,
+        byte[] buffer,
+        long fileOffset,
+        int length,
+        CancellationToken cancellationToken)
+    {
+        var filled = 0;
+        while (filled < length)
+        {
+            var read = await RandomAccess.ReadAsync(handle, buffer.AsMemory(filled, length - filled), fileOffset + filled, cancellationToken)
+                .ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            filled += read;
+        }
+
+        return filled;
+    }
+
+    private readonly record struct PooledPart(int PartNumber, byte[] Buffer, int Length);
+
+    private readonly record struct FillResult(int BytesRead, bool ReachedEof, bool ExceededLimit);
+
+    private readonly record struct ProducedParts(int PartCount, long TotalBytes, StorageError? Error);
 }

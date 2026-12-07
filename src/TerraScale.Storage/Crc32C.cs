@@ -4,7 +4,7 @@ using System.Runtime.Intrinsics.X86;
 
 namespace TerraScale.Storage;
 
-public static class Crc32C
+internal static class Crc32C
 {
     private const uint Polynomial = 0x82F63B78u;
 

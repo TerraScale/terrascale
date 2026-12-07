@@ -1,65 +1,31 @@
+using System.Net.Http.Headers;
+
 namespace TerraScale.Storage;
 
 public sealed class ObjectStoreClient : IDisposable
 {
     private readonly StorageConfig _config;
-    private readonly RemoteS3Backend? _remote;
-    private readonly LocalCasBackend? _local;
+    private readonly ObjectBackend? _backend;
 
-    public ObjectStoreClient(StorageConfig config, TimeProvider timeProvider, HttpClient? httpClient = null)
+    public ObjectStoreClient(StorageConfig config, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(timeProvider);
         _config = config;
-        switch (config.Mode)
+        _backend = config.Mode switch
         {
-            case StorageBackendMode.RemoteS3:
-                _remote = new RemoteS3Backend(config, timeProvider, httpClient);
-                break;
-            case StorageBackendMode.LocalDisk:
-                _local = new LocalCasBackend(config.LocalDirectory, config.Bucket, timeProvider);
-                break;
-            case StorageBackendMode.Disabled:
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(config), config.Mode, "Unsupported storage backend mode.");
-        }
+            StorageBackendMode.RemoteS3 => new RemoteS3Backend(config, timeProvider),
+            StorageBackendMode.LocalDisk => new LocalDiskBackend(config, timeProvider),
+            StorageBackendMode.Disabled => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(config), config.Mode, "Unsupported storage backend mode."),
+        };
     }
 
     public StorageBackendMode Mode => _config.Mode;
 
-    public bool IsEnabled => _config.IsEnabled;
+    public bool IsEnabled => _backend is not null;
 
     public StorageConfig Config => _config;
-
-    public Uri BuildObjectUri(string? key = null, string query = "")
-    {
-        if (_remote is null)
-        {
-            throw new InvalidOperationException("BuildObjectUri requires RemoteS3 mode.");
-        }
-
-        string? objectKey = null;
-        if (!string.IsNullOrEmpty(key))
-        {
-            if (StorageKeyRules.ValidateKey(key) is { } keyError)
-            {
-                throw new ArgumentException(keyError, nameof(key));
-            }
-
-            objectKey = _config.ToObjectKey(key);
-            if (StorageKeyRules.ValidateKey(objectKey) is { } fullKeyError)
-            {
-                throw new ArgumentException(fullKeyError, nameof(key));
-            }
-        }
-
-        return _remote.BuildObjectUri(objectKey, query);
-    }
-
-    public Uri PresignGet(string key, TimeSpan expiresIn) => Presign(HttpMethod.Get, key, expiresIn);
-
-    public Uri PresignPut(string key, TimeSpan expiresIn) => Presign(HttpMethod.Put, key, expiresIn);
 
     public ValueTask<ObjectPutOutcome> PutStreamAsync(
         string key,
@@ -68,20 +34,9 @@ public sealed class ObjectStoreClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectPutOutcome>(StorageError.Disabled());
-        }
-
-        var effectiveOptions = options ?? ObjectPutOptions.Default;
-        if (ValidateKeyAndMetadata(key, effectiveOptions.Metadata, out var objectKey) is { } validationError)
-        {
-            return ValueTask.FromResult<ObjectPutOutcome>(validationError);
-        }
-
-        return _remote is not null
-            ? _remote.PutStreamAsync(key, objectKey, content, effectiveOptions, cancellationToken)
-            : _local!.PutStreamAsync(key, objectKey, content, effectiveOptions, cancellationToken);
+        return PreparePut(key, options, out var backend, out var objectKey, out var effective) is { } error
+            ? ValueTask.FromResult<ObjectPutOutcome>(error)
+            : backend.PutStreamAsync(key, objectKey, content, effective, cancellationToken);
     }
 
     public ValueTask<ObjectPutOutcome> PutFileAsync(
@@ -91,85 +46,34 @@ public sealed class ObjectStoreClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(filePath);
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectPutOutcome>(StorageError.Disabled());
-        }
-
-        var effectiveOptions = options ?? ObjectPutOptions.Default;
-        if (ValidateKeyAndMetadata(key, effectiveOptions.Metadata, out var objectKey) is { } validationError)
-        {
-            return ValueTask.FromResult<ObjectPutOutcome>(validationError);
-        }
-
-        return _remote is not null
-            ? _remote.PutFileAsync(key, objectKey, filePath, effectiveOptions, cancellationToken)
-            : _local!.PutFileAsync(key, objectKey, filePath, effectiveOptions, cancellationToken);
+        return PreparePut(key, options, out var backend, out var objectKey, out var effective) is { } error
+            ? ValueTask.FromResult<ObjectPutOutcome>(error)
+            : backend.PutFileAsync(key, objectKey, filePath, effective, cancellationToken);
     }
 
     public ValueTask<ObjectPutOutcome> PutBytesAsync(
         string key,
         ReadOnlyMemory<byte> payload,
         ObjectPutOptions? options = null,
-        CancellationToken cancellationToken = default)
-    {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectPutOutcome>(StorageError.Disabled());
-        }
-
-        var effectiveOptions = options ?? ObjectPutOptions.Default;
-        if (ValidateKeyAndMetadata(key, effectiveOptions.Metadata, out var objectKey) is { } validationError)
-        {
-            return ValueTask.FromResult<ObjectPutOutcome>(validationError);
-        }
-
-        return _remote is not null
-            ? _remote.PutBytesAsync(key, objectKey, payload, effectiveOptions, cancellationToken)
-            : _local!.PutBytesAsync(key, objectKey, payload, effectiveOptions, cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        PreparePut(key, options, out var backend, out var objectKey, out var effective) is { } error
+            ? ValueTask.FromResult<ObjectPutOutcome>(error)
+            : backend.PutBytesAsync(key, objectKey, payload, effective, cancellationToken);
 
     public ValueTask<ObjectStreamOutcome> OpenReadAsync(
         string key,
         ObjectGetOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        if (!IsEnabled)
+        var effective = options ?? ObjectGetOptions.Default;
+        if (Prepare(key, out var backend, out var objectKey) is { } error)
         {
-            return ValueTask.FromResult<ObjectStreamOutcome>(StorageError.Disabled());
+            return ValueTask.FromResult<ObjectStreamOutcome>(error);
         }
 
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<ObjectStreamOutcome>(keyError);
-        }
-
-        var effectiveOptions = options ?? ObjectGetOptions.Default;
-        return _remote is not null
-            ? _remote.OpenReadAsync(key, objectKey, effectiveOptions, cancellationToken)
-            : _local!.OpenReadAsync(key, objectKey, effectiveOptions, cancellationToken);
-    }
-
-    public ValueTask<ObjectFileOutcome> GetToFileAsync(
-        string key,
-        string destinationPath,
-        long maxBytes,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(destinationPath);
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectFileOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<ObjectFileOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.GetToFileAsync(key, objectKey, destinationPath, maxBytes, cancellationToken)
-            : _local!.GetToFileAsync(key, objectKey, destinationPath, maxBytes, cancellationToken);
+        return effective.Range is { IsValid: false } range
+            ? ValueTask.FromResult<ObjectStreamOutcome>(StorageError.InvalidRange(range))
+            : backend.OpenReadAsync(key, objectKey, effective, cancellationToken);
     }
 
     public ValueTask<ObjectBytesOutcome> GetBytesAsync(
@@ -177,61 +81,28 @@ public sealed class ObjectStoreClient : IDisposable
         long maxBytes,
         CancellationToken cancellationToken = default)
     {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectBytesOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<ObjectBytesOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.GetBytesAsync(key, objectKey, maxBytes, cancellationToken)
-            : _local!.GetBytesAsync(key, objectKey, maxBytes, cancellationToken);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+        return Prepare(key, out var backend, out var objectKey) is { } error
+            ? ValueTask.FromResult<ObjectBytesOutcome>(error)
+            : backend.GetBytesAsync(key, objectKey, maxBytes, cancellationToken);
     }
 
-    public ValueTask<ObjectHeadOutcome> HeadAsync(string key, CancellationToken cancellationToken = default)
-    {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectHeadOutcome>(StorageError.Disabled());
-        }
+    public ValueTask<ObjectHeadOutcome> HeadAsync(string key, CancellationToken cancellationToken = default) =>
+        Prepare(key, out var backend, out var objectKey) is { } error
+            ? ValueTask.FromResult<ObjectHeadOutcome>(error)
+            : backend.HeadAsync(key, objectKey, cancellationToken);
 
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<ObjectHeadOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.HeadAsync(key, objectKey, cancellationToken)
-            : _local!.HeadAsync(key, objectKey, cancellationToken);
-    }
-
-    public ValueTask<ObjectDeleteOutcome> DeleteAsync(string key, CancellationToken cancellationToken = default)
-    {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectDeleteOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<ObjectDeleteOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.DeleteAsync(key, objectKey, cancellationToken)
-            : ValueTask.FromResult(_local!.Delete(key, objectKey));
-    }
+    public ValueTask<ObjectDeleteOutcome> DeleteAsync(string key, CancellationToken cancellationToken = default) =>
+        Prepare(key, out var backend, out var objectKey) is { } error
+            ? ValueTask.FromResult<ObjectDeleteOutcome>(error)
+            : backend.DeleteAsync(key, objectKey, cancellationToken);
 
     public ValueTask<BatchDeleteOutcome> DeleteBatchAsync(
         IReadOnlyList<string> keys,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(keys);
-        if (!IsEnabled)
+        if (_backend is not { } backend)
         {
             return ValueTask.FromResult<BatchDeleteOutcome>(StorageError.Disabled());
         }
@@ -241,8 +112,7 @@ public sealed class ObjectStoreClient : IDisposable
             return ValueTask.FromResult<BatchDeleteOutcome>(new BatchDeleteResult(0, []));
         }
 
-        var objectKeys = new string[keys.Count];
-        var pairs = new (string Key, string ObjectKey)[keys.Count];
+        var items = new (string Key, string ObjectKey)[keys.Count];
         for (var i = 0; i < keys.Count; i++)
         {
             if (ValidateKey(keys[i], out var objectKey) is { } keyError)
@@ -250,149 +120,25 @@ public sealed class ObjectStoreClient : IDisposable
                 return ValueTask.FromResult<BatchDeleteOutcome>(keyError);
             }
 
-            objectKeys[i] = objectKey;
-            pairs[i] = (keys[i], objectKey);
+            items[i] = (keys[i], objectKey);
         }
 
-        return _remote is not null
-            ? _remote.DeleteBatchAsync(objectKeys, cancellationToken)
-            : ValueTask.FromResult(_local!.DeleteBatch(pairs));
-    }
-
-    public ValueTask<ObjectCopyOutcome> CopyAsync(
-        string sourceKey,
-        string destinationKey,
-        IReadOnlyDictionary<string, string>? metadata = null,
-        string? contentType = null,
-        CancellationToken cancellationToken = default)
-    {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectCopyOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(sourceKey, out var sourceObjectKey) is { } srcError)
-        {
-            return ValueTask.FromResult<ObjectCopyOutcome>(srcError);
-        }
-
-        if (ValidateKeyAndMetadata(destinationKey, metadata, out var destinationObjectKey) is { } dstError)
-        {
-            return ValueTask.FromResult<ObjectCopyOutcome>(dstError);
-        }
-
-        return _remote is not null
-            ? _remote.CopyAsync(sourceKey, sourceObjectKey, destinationKey, destinationObjectKey, metadata, contentType, cancellationToken)
-            : _local!.CopyAsync(sourceKey, sourceObjectKey, destinationKey, destinationObjectKey, metadata, contentType, cancellationToken);
+        return backend.DeleteBatchAsync(items, cancellationToken);
     }
 
     public ValueTask<ObjectListPageOutcome> ListPageAsync(
         ObjectListOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        if (!IsEnabled)
+        if (_backend is not { } backend)
         {
             return ValueTask.FromResult<ObjectListPageOutcome>(StorageError.Disabled());
         }
 
-        var effectiveOptions = options ?? ObjectListOptions.Default;
-        if (ValidatePrefix(effectiveOptions.Prefix, out var objectPrefix) is { } prefixError)
-        {
-            return ValueTask.FromResult<ObjectListPageOutcome>(prefixError);
-        }
-
-        return _remote is not null
-            ? _remote.ListPageAsync(effectiveOptions, objectPrefix, cancellationToken)
-            : ValueTask.FromResult(_local!.ListPage(effectiveOptions, objectPrefix, _config.FromObjectKey));
-    }
-
-    public ValueTask<ObjectListOutcome> ListObjectsAsync(
-        string prefix = "",
-        int maxKeys = 1000,
-        CancellationToken cancellationToken = default)
-    {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectListOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidatePrefix(prefix, out var objectPrefix) is { } prefixError)
-        {
-            return ValueTask.FromResult<ObjectListOutcome>(prefixError);
-        }
-
-        return _remote is not null
-            ? _remote.ListAllAsync(objectPrefix, maxKeys, cancellationToken)
-            : ValueTask.FromResult(_local!.ListAll(objectPrefix, maxKeys, _config.FromObjectKey));
-    }
-
-    public ValueTask<MultipartStartOutcome> CreateMultipartUploadAsync(
-        string key,
-        string contentType = StorageStreams.DefaultContentType,
-        IReadOnlyDictionary<string, string>? metadata = null,
-        bool useCrc32C = true,
-        CancellationToken cancellationToken = default)
-    {
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<MultipartStartOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKeyAndMetadata(key, metadata, out var objectKey) is { } validationError)
-        {
-            return ValueTask.FromResult<MultipartStartOutcome>(validationError);
-        }
-
-        return _remote is not null
-            ? _remote.CreateMultipartUploadAsync(key, objectKey, contentType, metadata, useCrc32C, cancellationToken)
-            : ValueTask.FromResult(_local!.CreateMultipartUpload(key, objectKey, contentType, metadata));
-    }
-
-    public ValueTask<MultipartPartOutcome> UploadPartAsync(
-        string key,
-        string uploadId,
-        int partNumber,
-        ReadOnlyMemory<byte> payload,
-        bool computeCrc32C = true,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(uploadId);
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<MultipartPartOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<MultipartPartOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.UploadPartAsync(objectKey, uploadId, partNumber, payload, computeCrc32C, cancellationToken)
-            : _local!.UploadPartAsync(uploadId, partNumber, payload, computeCrc32C, cancellationToken);
-    }
-
-    public ValueTask<MultipartCompleteOutcome> CompleteMultipartUploadAsync(
-        string key,
-        string uploadId,
-        IReadOnlyList<MultipartPartUploaded> parts,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(uploadId);
-        ArgumentNullException.ThrowIfNull(parts);
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<MultipartCompleteOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<MultipartCompleteOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.CompleteMultipartUploadAsync(key, objectKey, uploadId, parts, cancellationToken)
-            : _local!.CompleteMultipartUploadAsync(key, objectKey, uploadId, parts, cancellationToken);
+        var effective = options ?? ObjectListOptions.Default;
+        return ValidatePrefix(effective.Prefix, out var objectPrefix) is { } prefixError
+            ? ValueTask.FromResult<ObjectListPageOutcome>(prefixError)
+            : backend.ListPageAsync(effective, objectPrefix, cancellationToken);
     }
 
     public ValueTask<ObjectDeleteOutcome> AbortMultipartUploadAsync(
@@ -401,42 +147,54 @@ public sealed class ObjectStoreClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(uploadId);
-        if (!IsEnabled)
-        {
-            return ValueTask.FromResult<ObjectDeleteOutcome>(StorageError.Disabled());
-        }
-
-        if (ValidateKey(key, out var objectKey) is { } keyError)
-        {
-            return ValueTask.FromResult<ObjectDeleteOutcome>(keyError);
-        }
-
-        return _remote is not null
-            ? _remote.AbortMultipartUploadAsync(key, objectKey, uploadId, cancellationToken)
-            : ValueTask.FromResult(_local!.AbortMultipartUpload(key, uploadId));
+        return Prepare(key, out var backend, out var objectKey) is { } error
+            ? ValueTask.FromResult<ObjectDeleteOutcome>(error)
+            : backend.AbortMultipartUploadAsync(key, objectKey, uploadId, cancellationToken);
     }
 
-    public void Dispose() => _remote?.Dispose();
-
-    private Uri Presign(HttpMethod method, string key, TimeSpan expiresIn)
+    public void Dispose()
     {
-        if (_remote is null)
+        if (_backend is IDisposable disposable)
         {
-            throw new InvalidOperationException("Presigned URLs require RemoteS3 mode.");
+            disposable.Dispose();
+        }
+    }
+
+    private static string NormalizeContentType(string? contentType) =>
+        !string.IsNullOrWhiteSpace(contentType) && MediaTypeHeaderValue.TryParse(contentType, out var parsed)
+            ? parsed.ToString()
+            : StorageStreams.DefaultContentType;
+
+    private StorageError? Prepare(string key, out ObjectBackend backend, out string objectKey)
+    {
+        objectKey = string.Empty;
+        if (_backend is null)
+        {
+            backend = null!;
+            return StorageError.Disabled();
         }
 
-        if (StorageKeyRules.ValidateKey(key) is { } keyError)
+        backend = _backend;
+        return ValidateKey(key, out objectKey);
+    }
+
+    private StorageError? PreparePut(
+        string key,
+        ObjectPutOptions? options,
+        out ObjectBackend backend,
+        out string objectKey,
+        out ObjectPutOptions effective)
+    {
+        var supplied = options ?? ObjectPutOptions.Default;
+        effective = supplied with { ContentType = NormalizeContentType(supplied.ContentType) };
+        if (Prepare(key, out backend, out objectKey) is { } error)
         {
-            throw new ArgumentException(keyError, nameof(key));
+            return error;
         }
 
-        var objectKey = _config.ToObjectKey(key);
-        if (StorageKeyRules.ValidateKey(objectKey) is { } fullKeyError)
-        {
-            throw new ArgumentException(fullKeyError, nameof(key));
-        }
-
-        return _remote.PresignUrl(method, objectKey, expiresIn);
+        return StorageKeyRules.ValidateMetadata(effective.Metadata) is { } metaReason
+            ? StorageError.InvalidMetadata(metaReason)
+            : null;
     }
 
     private StorageError? ValidateKey(string key, out string objectKey)
@@ -454,21 +212,6 @@ public sealed class ObjectStoreClient : IDisposable
         }
 
         objectKey = combined;
-        return null;
-    }
-
-    private StorageError? ValidateKeyAndMetadata(string key, IReadOnlyDictionary<string, string>? metadata, out string objectKey)
-    {
-        if (ValidateKey(key, out objectKey) is { } keyError)
-        {
-            return keyError;
-        }
-
-        if (StorageKeyRules.ValidateMetadata(metadata) is { } metaReason)
-        {
-            return StorageError.InvalidMetadata(metaReason);
-        }
-
         return null;
     }
 

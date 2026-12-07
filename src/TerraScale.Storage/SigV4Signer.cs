@@ -4,11 +4,9 @@ using System.Text;
 
 namespace TerraScale.Storage;
 
-public sealed class SigV4Signer
+internal sealed class SigV4Signer
 {
     public const string Algorithm = "AWS4-HMAC-SHA256";
-
-    public const string UnsignedPayload = "UNSIGNED-PAYLOAD";
 
     public const string EmptyPayloadSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -17,8 +15,6 @@ public sealed class SigV4Signer
     public const string DateHeader = "x-amz-date";
 
     public const string SecurityTokenHeader = "x-amz-security-token";
-
-    public const long MaxPresignSeconds = 7 * 24 * 60 * 60;
 
     private const string Service = "s3";
 
@@ -41,11 +37,6 @@ public sealed class SigV4Signer
     private readonly Lock _keyLock = new();
     private string? _cachedDateStamp;
     private byte[]? _cachedSigningKey;
-
-    public SigV4Signer(string accessKey, string secretKey, string region, TimeProvider timeProvider)
-        : this(accessKey, secretKey, region, string.Empty, timeProvider)
-    {
-    }
 
     public SigV4Signer(string accessKey, string secretKey, string region, string sessionToken, TimeProvider timeProvider)
     {
@@ -100,53 +91,6 @@ public sealed class SigV4Signer
         request.Headers.TryAddWithoutValidation(
             "Authorization",
             $"{Algorithm} Credential={_accessKey}/{scope}, SignedHeaders={signedHeaders}, Signature={signature}");
-    }
-
-    public Uri Presign(HttpMethod method, Uri uri, TimeSpan expiresIn)
-    {
-        ArgumentNullException.ThrowIfNull(method);
-        ArgumentNullException.ThrowIfNull(uri);
-        if (!uri.IsAbsoluteUri)
-        {
-            throw new ArgumentException("URI must be absolute.", nameof(uri));
-        }
-
-        var expiresSeconds = (long)Math.Ceiling(expiresIn.TotalSeconds);
-        ArgumentOutOfRangeException.ThrowIfLessThan(expiresSeconds, 1, nameof(expiresIn));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(expiresSeconds, MaxPresignSeconds, nameof(expiresIn));
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
-        var dateStamp = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        var scope = $"{dateStamp}/{_region}/{Service}/{Terminator}";
-
-        var pairs = ParseQueryPairs(uri.Query);
-        pairs.Add(("X-Amz-Algorithm", Algorithm));
-        pairs.Add(("X-Amz-Credential", UriEncode($"{_accessKey}/{scope}", false)));
-        pairs.Add(("X-Amz-Date", amzDate));
-        pairs.Add(("X-Amz-Expires", expiresSeconds.ToString(CultureInfo.InvariantCulture)));
-        pairs.Add(("X-Amz-SignedHeaders", "host"));
-        if (_sessionToken.Length > 0)
-        {
-            pairs.Add(("X-Amz-Security-Token", UriEncode(_sessionToken, false)));
-        }
-
-        SortQueryPairs(pairs);
-        var canonicalQuery = JoinQueryPairs(pairs);
-        var headers = new SortedDictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["host"] = HostHeader(uri),
-        };
-        var canonicalRequest = BuildCanonicalRequest(
-            method.Method,
-            CanonicalPath(uri),
-            canonicalQuery,
-            headers,
-            "host",
-            UnsignedPayload);
-        var signature = ComputeSignature(dateStamp, amzDate, scope, canonicalRequest);
-        var basePart = uri.GetLeftPart(UriPartial.Path);
-        return new Uri($"{basePart}?{canonicalQuery}&X-Amz-Signature={signature}", UriKind.Absolute);
     }
 
     public static string HexSha256(ReadOnlySpan<byte> payload) => Convert.ToHexStringLower(SHA256.HashData(payload));

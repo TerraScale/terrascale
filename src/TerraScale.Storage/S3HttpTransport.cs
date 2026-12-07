@@ -4,13 +4,17 @@ using System.Text;
 
 namespace TerraScale.Storage;
 
-public sealed class S3HttpTransport : IDisposable
+internal sealed class S3HttpTransport : IDisposable
 {
     public const int MaxAttempts = 4;
 
     public const int MaxErrorBodyBytes = 64 * 1024;
 
     private const string MetadataHeaderPrefix = "x-amz-meta-";
+
+    private const string RequestTimeoutErrorCode = "RequestTimeout";
+
+    private static readonly UriCreationOptions ExactUri = new() { DangerousDisablePathAndQueryCanonicalization = true };
 
     private static readonly TimeSpan RetryBaseDelay = TimeSpan.FromMilliseconds(200);
 
@@ -51,27 +55,20 @@ public sealed class S3HttpTransport : IDisposable
 
     public StorageConfig Config => _config;
 
-    public SigV4Signer Signer => _signer;
-
     public TimeProvider TimeProvider => _timeProvider;
 
     public static SocketsHttpHandler CreateDefaultHandler() => new()
     {
         AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.None,
-        EnableMultipleHttp2Connections = true,
         MaxConnectionsPerServer = 64,
-        InitialHttp2StreamWindowSize = 4 * 1024 * 1024,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
-        KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
-        KeepAlivePingDelay = TimeSpan.FromSeconds(30),
-        KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
         ConnectTimeout = TimeSpan.FromSeconds(10),
     };
 
     public static bool IsRetryableStatus(int statusCode) =>
-        statusCode is 429 or 500 or 502 or 503 or 504;
+        statusCode is 408 or 429 or 500 or 502 or 503 or 504;
 
     public static TimeSpan NextDecorrelatedDelay(TimeSpan previousDelay)
     {
@@ -119,19 +116,38 @@ public sealed class S3HttpTransport : IDisposable
             builder.Append('?').Append(query);
         }
 
-        return new Uri(builder.ToString(), UriKind.Absolute);
+        return new Uri(builder.ToString(), ExactUri);
     }
 
     public HttpRequestMessage CreateRequest(HttpMethod method, string? objectKey, string query = "") =>
         new(method, BuildObjectUri(objectKey, query));
 
-    public RequestDeadline CreateDeadline(TimeSpan limit, CancellationToken cancellationToken) =>
-        new(limit, _timeProvider, cancellationToken);
+    public async ValueTask<T> WithDeadlineAsync<T>(
+        TimeSpan limit,
+        Func<CancellationToken, ValueTask<T>> operation,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        using var timeout = new CancellationTokenSource(limit, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        try
+        {
+            return await operation(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new StorageTimeoutException(
+                limit,
+                $"Object storage request exceeded {limit.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s.",
+                ex);
+        }
+    }
 
     public async ValueTask<S3Exchange> SendWithRetryAsync(
         Func<HttpRequestMessage> createRequest,
         string payloadHash,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool retryTransportFailures = true)
     {
         ArgumentNullException.ThrowIfNull(createRequest);
         var previousDelay = RetryBaseDelay;
@@ -145,7 +161,10 @@ public sealed class S3HttpTransport : IDisposable
                 response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException && attempt < MaxAttempts && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is HttpRequestException or IOException
+                && retryTransportFailures
+                && attempt < MaxAttempts
+                && !cancellationToken.IsCancellationRequested)
             {
                 request.Dispose();
                 previousDelay = NextDecorrelatedDelay(previousDelay);
@@ -158,20 +177,32 @@ public sealed class S3HttpTransport : IDisposable
                 throw;
             }
 
-            if (attempt < MaxAttempts && IsRetryableStatus((int)response.StatusCode))
+            var exchange = new S3Exchange(request, response);
+            bool retry;
+            try
             {
-                var hinted = RetryAfter(response);
-                var delay = hinted is { } value && value > TimeSpan.Zero
-                    ? TimeSpan.FromTicks(Math.Min(value.Ticks, RetryMaxDelay.Ticks))
-                    : NextDecorrelatedDelay(previousDelay);
-                previousDelay = delay;
-                response.Dispose();
-                request.Dispose();
-                await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
-                continue;
+                retry = attempt < MaxAttempts
+                    && (IsRetryableStatus((int)response.StatusCode)
+                        || await IsRequestTimeoutErrorAsync(response, cancellationToken).ConfigureAwait(false));
+            }
+            catch
+            {
+                exchange.Dispose();
+                throw;
             }
 
-            return new S3Exchange(request, response);
+            if (!retry)
+            {
+                return exchange;
+            }
+
+            var hinted = RetryAfter(response);
+            var delay = hinted is { } value && value > TimeSpan.Zero
+                ? TimeSpan.FromTicks(Math.Min(value.Ticks, RetryMaxDelay.Ticks))
+                : NextDecorrelatedDelay(previousDelay);
+            previousDelay = delay;
+            exchange.Dispose();
+            await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -245,6 +276,18 @@ public sealed class S3HttpTransport : IDisposable
         }
     }
 
+    private static async ValueTask<bool> IsRequestTimeoutErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode != HttpStatusCode.BadRequest || response.RequestMessage?.Method == HttpMethod.Head)
+        {
+            return false;
+        }
+
+        await response.Content.LoadIntoBufferAsync(MaxErrorBodyBytes, cancellationToken).ConfigureAwait(false);
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        return S3XmlCodec.ReadError(body) is { Code: RequestTimeoutErrorCode };
+    }
+
     private TimeSpan? RetryAfter(HttpResponseMessage response)
     {
         var header = response.Headers.RetryAfter;
@@ -264,30 +307,6 @@ public sealed class S3HttpTransport : IDisposable
         {
             Response.Dispose();
             request.Dispose();
-        }
-    }
-
-    public sealed class RequestDeadline : IDisposable
-    {
-        private readonly CancellationTokenSource _timeout;
-        private readonly CancellationTokenSource _linked;
-        private readonly CancellationToken _caller;
-
-        public RequestDeadline(TimeSpan limit, TimeProvider timeProvider, CancellationToken caller)
-        {
-            _caller = caller;
-            _timeout = new CancellationTokenSource(limit, timeProvider);
-            _linked = CancellationTokenSource.CreateLinkedTokenSource(caller, _timeout.Token);
-        }
-
-        public CancellationToken Token => _linked.Token;
-
-        public bool Expired => _timeout.IsCancellationRequested && !_caller.IsCancellationRequested;
-
-        public void Dispose()
-        {
-            _linked.Dispose();
-            _timeout.Dispose();
         }
     }
 }
