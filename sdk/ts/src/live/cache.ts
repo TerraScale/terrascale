@@ -1,6 +1,7 @@
 import type { CollectionHandle } from '../collection.js';
 import { resolveFilter, type FilterInput } from '../filter.js';
 import type { RequestOptions } from '../http.js';
+import { reportCallbackError } from '../report.js';
 import type { AnyCollectionDef, CollectionShape } from '../schema.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import { OptimisticLayer, type LiveCollectionRef, type LiveInsertOptions, type LiveMutation, type LiveMutations, type LiveUpdateOptions } from './optimistic.js';
@@ -222,12 +223,6 @@ function keyPayload(options: object | undefined, extra?: Readonly<Record<string,
   return { ...options, ...extra, where: resolved };
 }
 
-function reportError(cause: unknown): void {
-  queueMicrotask(() => {
-    throw cause;
-  });
-}
-
 function unref(timer: ReturnType<typeof setTimeout>): void {
   (timer as { unref?: () => void }).unref?.();
 }
@@ -404,7 +399,7 @@ export class LiveQueryCache {
       try {
         listener();
       } catch (cause) {
-        reportError(cause);
+        reportCallbackError(cause);
       }
     }
   }

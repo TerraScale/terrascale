@@ -37,6 +37,7 @@ export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';
 export {
   CollectionSubscription,
   DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_MAX_EVENT_BYTES,
   SseParser,
   parseEventId,
   toChangeEvent,
@@ -47,6 +48,7 @@ export {
 } from './realtime.js';
 export {
   CollectionHandle,
+  MAX_BULK_DOCUMENTS,
   type AggregateInput,
   type AggregateMetricInput,
   type CollectionContext,

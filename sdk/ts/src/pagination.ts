@@ -1,5 +1,5 @@
 import { isRecord, type RequestOptions } from './http.js';
-import { createSdkError, fail, ok, type SdkResult } from './result.js';
+import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 import type { Page } from './types-account.js';
 
 export interface PageOptions extends RequestOptions {
@@ -49,10 +49,22 @@ export async function* streamCursorPages<T, TPage extends CursorPage<T> = Cursor
       return;
     }
     const next = page.data.nextCursor;
-    if (next === undefined || next === null || next === '' || seen.has(next)) {
+    if (next === undefined || next === null || next === '') {
+      return;
+    }
+    if (seen.has(next)) {
+      yield fail(repeatedCursorError());
       return;
     }
     seen.add(next);
     cursor = next;
   }
+}
+
+export function repeatedCursorError(): SdkError {
+  return createSdkError(
+    'parse',
+    'invalid_cursor',
+    'The server returned a next cursor that was already requested; paging stopped so the results are not complete.',
+  );
 }

@@ -171,3 +171,81 @@ export function abortedError(cause: unknown): SdkError {
 export function networkError(cause: unknown): SdkError {
   return createSdkError('network', 'network_error', `Network request failed: ${describe(cause)}`, null, cause);
 }
+
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+const BAD_HEADER_VALUE = /[^\t\x20-\x7e\x80-\xff]/;
+
+export function isHeaderValue(value: string): boolean {
+  return !BAD_HEADER_VALUE.test(value);
+}
+
+export function headerPairs(init: unknown): [string, string][] {
+  const pairs: [string, string][] = [];
+  if (typeof init !== 'object' || init === null) {
+    return pairs;
+  }
+  if (typeof Headers !== 'undefined' && init instanceof Headers) {
+    init.forEach((value, name) => {
+      pairs.push([name, value]);
+    });
+    return pairs;
+  }
+  const entries: readonly unknown[] = Symbol.iterator in init ? Array.from(init as Iterable<unknown>) : Object.entries(init);
+  for (const entry of entries) {
+    const pair = Array.isArray(entry) ? (entry as readonly unknown[]) : [];
+    pairs.push(pair.length === 2 ? [String(pair[0]), String(pair[1])] : ['', '']);
+  }
+  return pairs;
+}
+
+function invalidHeaderName(init: unknown): string | null {
+  for (const [name, value] of headerPairs(init)) {
+    if (!HEADER_NAME.test(name) || !isHeaderValue(value)) {
+      return HEADER_NAME.test(name) ? name : null;
+    }
+  }
+  return null;
+}
+
+export function invalidHeadersError(init: unknown): SdkError {
+  const name = invalidHeaderName(init);
+  const subject = name === null ? 'A header' : `The ${name} header`;
+  return createSdkError('invalid', 'invalid_request', `${subject} has a name or value that is not valid in HTTP; the request was not sent.`);
+}
+
+export function invalidTokenError(provided: boolean): SdkError {
+  return provided
+    ? createSdkError('network', 'token_unavailable', 'The token provider returned a token that is not a valid HTTP header value.')
+    : createSdkError('invalid', 'invalid_request', 'The token or API key is not a valid HTTP header value; the request was not sent.');
+}
+
+export function callbackError(message: string, cause: unknown): SdkError {
+  return createSdkError('network', 'callback_panicked', cause === undefined ? message : `${message}: ${describe(cause)}`, null, cause);
+}
+
+const INSPECT = Symbol.for('nodejs.util.inspect.custom');
+
+const DENO_INSPECT = Symbol.for('Deno.customInspect');
+
+export function withRedactedHeaders<T extends { readonly headers: Headers }>(target: T): T {
+  const display = (): Record<string, unknown> => {
+    const shown: Record<string, unknown> = {};
+    const descriptors = Object.getOwnPropertyDescriptors(target);
+    for (const key of Object.keys(descriptors)) {
+      const descriptor = descriptors[key];
+      if (descriptor !== undefined && 'value' in descriptor && typeof descriptor.value !== 'function') {
+        shown[key] = descriptor.value;
+      }
+    }
+    const names: string[] = [];
+    target.headers.forEach((_value, name) => {
+      names.push(name);
+    });
+    shown['headers'] = `Headers(${names.join(', ')})`;
+    return shown;
+  };
+  Object.defineProperty(target, INSPECT, { value: display, enumerable: false });
+  Object.defineProperty(target, DENO_INSPECT, { value: display, enumerable: false });
+  return target;
+}

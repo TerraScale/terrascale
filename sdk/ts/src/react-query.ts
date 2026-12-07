@@ -4,6 +4,7 @@ import { CollectionHandle, type UpdateDocumentOptions, type WriteConditionOption
 import type { DatabaseClient } from './database.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { canonicalKey, type LiveInsertOptions, type LiveQueryCache } from './live/index.js';
+import { repeatedCursorError } from './pagination.js';
 import { toIncludeSpec, toSortSpecs, type IncludeInput, type SortInput } from './query.js';
 import { compact, hookTargetName, type LiveHookTarget } from './react-hooks.js';
 import { missingDatabaseError, resolveLiveCache, useTerraScaleContext } from './react-provider.js';
@@ -107,7 +108,10 @@ const IDLE_MUTATION: MutationState = Object.freeze({ pendingCount: 0, error: nul
 interface CursorMark {
   readonly key: string;
   readonly cursor: string | null;
+  readonly seen: ReadonlySet<string>;
 }
+
+const NO_CURSORS: ReadonlySet<string> = new Set<string>();
 
 function noDatabase<T>(): Promise<SdkResult<T>> {
   return Promise.resolve(
@@ -348,9 +352,9 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
   const view = rekey(state, key, keepPrevious, enabled);
   const viewRef = useRef(view);
   viewRef.current = view;
-  const cursorRef = useRef<CursorMark>({ key: view.key, cursor: view.nextCursor });
+  const cursorRef = useRef<CursorMark>({ key: view.key, cursor: view.nextCursor, seen: NO_CURSORS });
   if (cursorRef.current.key !== view.key) {
-    cursorRef.current = { key: view.key, cursor: view.nextCursor };
+    cursorRef.current = { key: view.key, cursor: view.nextCursor, seen: NO_CURSORS };
   }
   const inputsRef = useRef<QueryInputs>({ handle, request, key, keepPrevious });
   inputsRef.current = { handle, request, key, keepPrevious };
@@ -389,9 +393,16 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
         return;
       }
       controllerRef.current = null;
+      let repeated = false;
       if (result.ok) {
         const next = result.data.nextCursor;
-        cursorRef.current = { key: requestKey, cursor: next === undefined || next === '' ? null : next };
+        const seen = new Set(mode === 'append' && mark.key === requestKey ? mark.seen : NO_CURSORS);
+        const sent = body.cursor;
+        if (sent !== undefined && sent !== '') {
+          seen.add(sent);
+        }
+        repeated = next !== undefined && next !== null && next !== '' && seen.has(next);
+        cursorRef.current = { key: requestKey, cursor: next === undefined || next === '' || repeated ? null : next, seen };
       }
       if (!mounted.current) {
         return;
@@ -404,13 +415,13 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
         const page = result.data;
         const items: readonly Row[] = mode === 'append' && base.items !== null ? [...base.items, ...page.items] : page.items;
         const next = page.nextCursor;
-        const nextCursor = next === undefined || next === '' ? null : next;
+        const nextCursor = next === undefined || next === '' || repeated ? null : next;
         return {
           key: requestKey,
           items,
           total: typeof page.total === 'number' && page.total >= 0 ? page.total : mode === 'append' ? base.total : null,
           nextCursor,
-          error: null,
+          error: repeated ? repeatedCursorError() : null,
           fetching: false,
           fetchingNext: false,
           origin: 'fetch',

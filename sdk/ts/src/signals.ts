@@ -1,4 +1,5 @@
 import type { LiveReadable } from './live/store.js';
+import { reportCallbackError } from './report.js';
 
 export type Equals<T> = (left: T, right: T) => boolean;
 
@@ -39,12 +40,6 @@ let batchDepth = 0;
 let flushing = false;
 let writeClock = 0;
 
-function report(cause: unknown): void {
-  queueMicrotask(() => {
-    throw cause;
-  });
-}
-
 function track(node: Node): void {
   const current = observer as Node;
   if (gets === null && current.sources !== null && current.sources[getsIndex] === node) {
@@ -66,7 +61,7 @@ function flush(): void {
     while (queue.length > 0) {
       if (++rounds > MAX_FLUSH_ROUNDS) {
         queue = [];
-        report(new Error('Signal effects did not settle; an effect keeps writing to a signal it reads.'));
+        reportCallbackError(new Error('Signal effects did not settle; an effect keeps writing to a signal it reads.'));
         return;
       }
       const pending = queue;
@@ -76,7 +71,7 @@ function flush(): void {
           try {
             node.refresh();
           } catch (cause) {
-            report(cause);
+            reportCallbackError(cause);
           }
         }
       }

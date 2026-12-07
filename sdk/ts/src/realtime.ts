@@ -6,7 +6,8 @@ import {
   reconnects,
   resolveIdle,
 } from './event-stream.js';
-import { describe, type OpenResponse, type RequestPath, type Transport } from './http.js';
+import { invalidHeadersError, isHeaderValue } from './http-errors.js';
+import type { OpenResponse, RequestPath, Transport } from './http.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 import { pause } from './retry.js';
 import { eventIdHlc, parseEventId, topLevelHlc, type ServerSentEvent } from './sse.js';
@@ -23,13 +24,14 @@ export interface SubscribeOptions {
   readonly reconnectDelayMs?: number;
   readonly maxReconnectAttempts?: number;
   readonly idleTimeoutMs?: number | null;
+  readonly maxEventBytes?: number;
   readonly signal?: AbortSignal;
   readonly headers?: HeadersInit;
 }
 
 export { DEFAULT_IDLE_TIMEOUT_MS } from './event-stream.js';
 
-export { MAX_SSE_LINE_LENGTH, parseEventId, SseParser, type ParsedEventId, type ServerSentEvent } from './sse.js';
+export { DEFAULT_MAX_EVENT_BYTES, MAX_SSE_LINE_LENGTH, parseEventId, SseParser, type ParsedEventId, type ServerSentEvent } from './sse.js';
 
 export type SubscriptionOpener = (lastEventId: string | undefined, signal: AbortSignal) => Promise<SdkResult<OpenResponse>>;
 
@@ -145,11 +147,10 @@ export function subscribeTo<T>(
     let headers: Headers;
     try {
       headers = new Headers(options.headers);
-    } catch (cause) {
-      return Promise.resolve(fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause)));
+    } catch {
+      return Promise.resolve(fail(invalidHeadersError(options.headers)));
     }
-    const resume = resumable && lastEventId !== undefined && lastEventId !== '';
-    if (resume) {
+    if (resumable && lastEventId !== undefined && lastEventId !== '' && isHeaderValue(lastEventId)) {
       headers.set('last-event-id', lastEventId);
     }
     const afterSeq = resumable && lastEventId === undefined && options.afterSeq !== undefined ? String(options.afterSeq) : undefined;
@@ -245,6 +246,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     let delayMs = validDelay(this.#options.reconnectDelayMs);
     let attempts = 0;
     let refreshed = false;
+    let strike = false;
     let resynced: CollectionChangeEvent<T> | null = null;
     try {
       while (!signal.aborted) {
@@ -263,8 +265,10 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           await pause(reconnectDelay(attempts++, delayMs, MAX_RECONNECT_DELAY_MS, opened.error), signal);
           continue;
         }
-        attempts = 0;
-        this.#error = null;
+        if (!strike) {
+          attempts = 0;
+          this.#error = null;
+        }
         if (resynced !== null) {
           const change = resynced;
           resynced = null;
@@ -280,10 +284,15 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           if (!resumed) {
             break;
           }
+          if (strike) {
+            strike = false;
+            attempts = 0;
+            this.#error = null;
+          }
         }
         let failure: SdkError | null = null;
         let fatal = false;
-        const events = readEventStream(opened.data, signal, idleMs, 'event stream');
+        const events = readEventStream(opened.data, signal, idleMs, 'event stream', this.#options.maxEventBytes);
         try {
           for (;;) {
             const step = await events.next();
@@ -292,6 +301,9 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               if (end.kind !== 'aborted') {
                 failure = end.error;
                 fatal = end.kind === 'fatal';
+              }
+              if (end.kind === 'oversized') {
+                strike = true;
               }
               break;
             }
@@ -327,6 +339,11 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               break;
             }
             refreshed = false;
+            if (strike) {
+              strike = false;
+              attempts = 0;
+              this.#error = null;
+            }
             yield change;
           }
         } finally {

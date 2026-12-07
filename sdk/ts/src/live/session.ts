@@ -35,6 +35,7 @@ import {
   type LiveSessionOptions,
   type Target,
 } from './options.js';
+import { watchEnvironment } from './environment.js';
 import { LiveStore, type LiveQueryHandle, type LiveQueryKind, type LiveStatus } from './store.js';
 import {
   nullRecord,
@@ -90,7 +91,7 @@ interface Sent {
 }
 
 type Outcome =
-  | { readonly kind: 'ended'; readonly error: SdkError; readonly retryMs: number | undefined; readonly shutdown: boolean }
+  | { readonly kind: 'ended'; readonly error: SdkError; readonly retryMs: number | undefined; readonly shutdown: boolean; readonly oversized?: true }
   | { readonly kind: 'resync' }
   | { readonly kind: 'terminal'; readonly status: 'error' | 'closed'; readonly error: SdkError };
 
@@ -324,37 +325,15 @@ export class LiveSession {
   }
 
   #watchEnvironment(): (() => void) | undefined {
-    const win = typeof window === 'undefined' ? undefined : window;
-    const doc = typeof document === 'undefined' ? undefined : document;
-    const onWindow = win !== undefined && typeof win.addEventListener === 'function';
-    const onDocument = doc !== undefined && typeof doc.addEventListener === 'function';
-    if (!onWindow && !onDocument) {
-      return undefined;
-    }
-    const onOnline = (): void => this.resync();
-    const onVisible = (): void => {
-      if (doc?.visibilityState !== 'visible') {
-        return;
-      }
-      const status = this.#status;
-      if (status === 'reconnecting' || status === 'error' || (status === 'live' && Date.now() - this.#activeAt > STALE_STREAM_MS)) {
-        this.resync();
-      }
-    };
-    if (onWindow) {
-      win.addEventListener('online', onOnline);
-    }
-    if (onDocument) {
-      doc.addEventListener('visibilitychange', onVisible);
-    }
-    return () => {
-      if (onWindow) {
-        win.removeEventListener('online', onOnline);
-      }
-      if (onDocument) {
-        doc.removeEventListener('visibilitychange', onVisible);
-      }
-    };
+    return watchEnvironment(
+      () => this.resync(),
+      () => {
+        const status = this.#status;
+        if (status === 'reconnecting' || status === 'error' || (status === 'live' && Date.now() - this.#activeAt > STALE_STREAM_MS)) {
+          this.resync();
+        }
+      },
+    );
   }
 
   #fromBuilder(collection: string, configure: LiveQueryConfigure<CollectionShape, object>): LiveQueryInput | SdkError {
@@ -502,6 +481,7 @@ export class LiveSession {
     let attempts = 0;
     let resyncs = 0;
     let refreshed = false;
+    let strike = false;
     while (!signal.aborted && !this.#closed) {
       const sent = this.#request();
       if (sent === null) {
@@ -533,14 +513,20 @@ export class LiveSession {
         await pause(reconnectDelay(attempts++, baseDelay, maxDelay, opened.error), signal);
         continue;
       }
-      attempts = 0;
-      this.#opened(sent.resumed);
+      if (!strike) {
+        attempts = 0;
+      }
+      this.#opened(sent.resumed, strike ? this.#error : null);
       this.#activeAt = Date.now();
       this.#framed = false;
       const outcome = await this.#consume(opened.data, signal);
       if (signal.aborted || outcome === null) {
         return;
       }
+      if (this.#framed) {
+        attempts = 0;
+      }
+      strike = outcome.kind === 'ended' && outcome.oversized === true;
       switch (outcome.kind) {
         case 'terminal':
           if (outcome.error.status !== 401 || (refreshed && !this.#framed) || !(await this.#transport.refreshToken()) || signal.aborted) {
@@ -571,7 +557,7 @@ export class LiveSession {
   }
 
   async #consume(opened: OpenResponse, signal: AbortSignal): Promise<Outcome | null> {
-    const events = readEventStream(opened, signal, resolveIdle(this.#options.idleTimeoutMs), 'live stream', () => {
+    const events = readEventStream(opened, signal, resolveIdle(this.#options.idleTimeoutMs), 'live stream', this.#options.maxEventBytes, () => {
       this.#activeAt = Date.now();
     });
     let retryMs: number | undefined;
@@ -585,6 +571,8 @@ export class LiveSession {
               return null;
             case 'dropped':
               return { kind: 'ended', error: end.error, retryMs, shutdown: false };
+            case 'oversized':
+              return { kind: 'ended', error: end.error, retryMs, shutdown: false, oversized: true };
             case 'fatal':
               return { kind: 'terminal', status: 'error', error: end.error };
           }
@@ -601,21 +589,21 @@ export class LiveSession {
     }
   }
 
-  #opened(resumed: ReadonlySet<string>): void {
-    this.#error = null;
+  #opened(resumed: ReadonlySet<string>, held: SdkError | null): void {
+    this.#error = held;
     for (const [name, entry] of this.#entries) {
       if (entry.invalid !== null) {
         continue;
       }
       entry.verify = true;
-      if (resumed.has(name)) {
+      if (resumed.has(name) && held === null) {
         entry.store.setStatus('live', null);
       } else if (!entry.store.hasSnapshot) {
-        entry.store.setStatus(entry.store.status === 'connecting' ? 'connecting' : 'reconnecting', null);
+        entry.store.setStatus(entry.store.status === 'connecting' ? 'connecting' : 'reconnecting', held);
       }
       entry.store.refresh();
     }
-    if (resumed.size > 0) {
+    if (resumed.size > 0 && held === null) {
       this.#status = 'live';
     }
   }

@@ -71,6 +71,8 @@ export type ExportFormat = 'ndjson' | 'json';
 
 export const EXPORT_MAX_LIMIT = 50_000;
 
+export const MAX_BULK_DOCUMENTS = 250;
+
 export interface ExportOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
   readonly format?: ExportFormat;
   readonly where?: FilterInput<TField, TRelation>;
@@ -351,6 +353,10 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   ): Promise<SdkResult<BulkInsertResponse<TShape['data']>>> {
     if (!Array.isArray(documents)) {
       return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'Bulk insert documents must be an array.')));
+    }
+    if (documents.length > MAX_BULK_DOCUMENTS) {
+      const message = `bulkInsert accepts at most ${MAX_BULK_DOCUMENTS} documents per call; got ${documents.length}. Nothing was sent. Insert in chunks of at most ${MAX_BULK_DOCUMENTS} and handle each chunk's result.`;
+      return Promise.resolve(fail(createSdkError('invalid', 'validation_error', message)));
     }
     for (const document of documents) {
       const payloadError = documentPayloadError(document, 'Each bulk insert document');

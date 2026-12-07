@@ -104,6 +104,7 @@ export type KnownErrorCode =
   | 'stream_ended'
   | 'invalid_event_stream'
   | 'event_too_large'
+  | 'callback_panicked'
   | 'signature_missing'
   | 'signature_malformed'
   | 'signature_expired'

@@ -9,6 +9,7 @@ import {
   type Transport,
   type UploadBody,
 } from './http.js';
+import { headerPairs, withRedactedHeaders } from './http-errors.js';
 import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
 import { fail, ok, type SdkResult } from './result.js';
 import type { BucketInfo, DeletedResponse, ObjectInfo } from './types.js';
@@ -123,7 +124,7 @@ export function toDownloadedObject(key: string, opened: OpenResponse): Downloade
       release();
     }
   };
-  return {
+  return withRedactedHeaders({
     key,
     status: response.status,
     notModified,
@@ -152,7 +153,7 @@ export function toDownloadedObject(key: string, opened: OpenResponse): Downloade
         await body.cancel().catch(() => undefined);
       }
     },
-  };
+  });
 }
 
 export class BucketHandle {
@@ -281,7 +282,7 @@ export class FilesClient {
     release();
     await response.body?.cancel().catch(() => undefined);
     const headers = response.headers;
-    return ok({
+    return ok(withRedactedHeaders({
       key,
       status: response.status,
       notModified: response.status === 304,
@@ -291,7 +292,7 @@ export class FilesClient {
       lastModified: headers.get('last-modified'),
       sha256: headers.get('x-terrascale-sha256'),
       headers,
-    });
+    }));
   }
 
   deleteObject(bucket: string, key: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
@@ -320,9 +321,14 @@ function withHeaders<T extends RequestOptions>(
   if (entries.length === 0) {
     return options;
   }
-  const headers = new Headers(options?.headers);
-  for (const [name, value] of entries) {
-    headers.set(name, value);
+  let headers: Headers;
+  try {
+    headers = new Headers(options?.headers);
+    for (const [name, value] of entries) {
+      headers.set(name, value);
+    }
+  } catch {
+    return { ...options, headers: [...headerPairs(options?.headers), ...entries] };
   }
   return { ...options, headers };
 }

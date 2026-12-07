@@ -1,3 +1,4 @@
+import { callbackError } from './http-errors.js';
 import type { OpenResponse } from './http.js';
 import { createSdkError, type SdkError } from './result.js';
 import { SseParser, type ServerSentEvent } from './sse.js';
@@ -11,6 +12,7 @@ export const MAX_RECONNECT_DELAY_MS = 30_000;
 export type StreamEnd =
   | { readonly kind: 'aborted' }
   | { readonly kind: 'dropped'; readonly error: SdkError }
+  | { readonly kind: 'oversized'; readonly error: SdkError }
   | { readonly kind: 'fatal'; readonly error: SdkError };
 
 const ABORTED: StreamEnd = { kind: 'aborted' };
@@ -49,11 +51,11 @@ export function reconnectDelay(attempt: number, baseMs: number, maxMs: number, e
   return Math.random() * Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 16));
 }
 
-export function overflowError(parser: SseParser): SdkError {
+export function overflowError(parser: SseParser, label: string): SdkError {
   return createSdkError(
     'parse',
     'event_too_large',
-    `An event stream line or event exceeded ${parser.maxLength} characters; the stream was closed.`,
+    `An event on the ${label} exceeded the ${parser.maxLength}-byte limit; raise ${label === 'live stream' ? 'LiveSessionOptions' : 'SubscribeOptions'}.maxEventBytes to accept larger events. Reconnecting with backoff.`,
   );
 }
 
@@ -62,6 +64,7 @@ export async function* readEventStream(
   signal: AbortSignal,
   idleMs: number | null,
   label: string,
+  maxEventBytes: number | undefined,
   onChunk?: () => void,
 ): AsyncGenerator<ServerSentEvent, StreamEnd, undefined> {
   const { response, release, classify } = opened;
@@ -71,8 +74,14 @@ export async function* readEventStream(
     const message = `This runtime cannot stream response bodies, so the ${label} cannot be read.`;
     return { kind: 'fatal', error: createSdkError('invalid', 'unsupported_runtime', message, response.status) };
   }
-  const reader = body.getReader();
-  const parser = new SseParser();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = body.getReader();
+  } catch (cause) {
+    release();
+    return { kind: 'dropped', error: callbackError('The response body could not be read', cause) };
+  }
+  const parser = new SseParser(maxEventBytes);
   const cancel = (): void => {
     reader.cancel().catch(() => undefined);
   };
@@ -110,7 +119,7 @@ export async function* readEventStream(
         }
       }
       if (parser.overflowed) {
-        return { kind: 'fatal', error: overflowError(parser) };
+        return { kind: 'oversized', error: overflowError(parser, label) };
       }
       if (chunk.done) {
         return { kind: 'dropped', error: createSdkError('network', 'stream_ended', `The ${label} ended.`) };

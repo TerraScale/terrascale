@@ -18,6 +18,7 @@ export interface LiveSessionOptions {
   readonly maxReconnectDelayMs?: number;
   readonly maxReconnectAttempts?: number;
   readonly idleTimeoutMs?: number | null;
+  readonly maxEventBytes?: number;
   readonly verifyDigests?: boolean;
   readonly settleTimeoutMs?: number;
   readonly autoResync?: boolean;

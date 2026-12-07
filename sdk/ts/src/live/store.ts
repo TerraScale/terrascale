@@ -1,4 +1,5 @@
 import { isRecord as isPlainRecord } from '../http-errors.js';
+import { reportCallbackError } from '../report.js';
 import type { SdkError } from '../result.js';
 import type { AggregateRow, StoredDocument } from '../types.js';
 import type { LiveSession } from './session.js';
@@ -220,17 +221,11 @@ function createSnapshot<T, K extends string>(
   };
 }
 
-function reportListenerError(cause: unknown): void {
-  queueMicrotask(() => {
-    throw cause;
-  });
-}
-
 function notify(listener: LiveListener): void {
   try {
     listener();
   } catch (cause) {
-    reportListenerError(cause);
+    reportCallbackError(cause);
   }
 }
 

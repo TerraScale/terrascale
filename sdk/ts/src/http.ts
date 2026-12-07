@@ -1,9 +1,13 @@
 import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
 import {
   abortedError,
+  callbackError,
   describe,
   emptyTokenError,
   httpError,
+  invalidHeadersError,
+  invalidTokenError,
+  isHeaderValue,
   isRecord,
   networkError,
   parseJson,
@@ -158,8 +162,8 @@ export class Transport {
       new Headers(config.headers).forEach((value, name) => {
         entries.push([name, value]);
       });
-    } catch (cause) {
-      headerError = createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause);
+    } catch {
+      headerError = invalidHeadersError(config.headers);
     }
     this.#defaultHeaders = entries;
     this.#headerError = headerError;
@@ -236,10 +240,16 @@ export class Transport {
   }
 
   withHeaders(headers: HeadersInit): Transport {
-    const merged = new Headers(this.#config.headers);
-    new Headers(headers).forEach((value, key) => {
-      merged.set(key, value);
-    });
+    let merged: HeadersInit;
+    try {
+      const combined = new Headers(this.#config.headers);
+      new Headers(headers).forEach((value, key) => {
+        combined.set(key, value);
+      });
+      merged = combined;
+    } catch {
+      merged = headers;
+    }
     const auth = this.#auth;
     return new Transport(
       { ...this.#config, headers: merged },
@@ -322,6 +332,9 @@ export class Transport {
       const bearer: SdkResult<Bearer> = renewed === null ? await this.#bearer() : ok(renewed);
       if (!bearer.ok) {
         return bearer;
+      }
+      if (bearer.data.token !== null && !isHeaderValue(bearer.data.token)) {
+        return fail(invalidTokenError(bearer.data.provided));
       }
       const result = await this.#attempt(request, bearer.data.token, limits, external, consume);
       if (result.ok) {
@@ -480,12 +493,23 @@ export class Transport {
     stall: Stall | null,
     consume: Consume<T>,
   ): Promise<SdkResult<T>> {
+    let pending: Promise<Response>;
+    try {
+      pending = this.#fetch(request.url, request.init);
+    } catch (cause) {
+      release();
+      return fail(callbackError('The fetch function threw', cause));
+    }
     let response: Response;
     try {
-      response = await this.#fetch(request.url, request.init);
+      response = await pending;
     } catch (cause) {
       release();
       return fail(classify(cause));
+    }
+    if (!isResponse(response)) {
+      release();
+      return fail(callbackError('The fetch function did not resolve to a Response', undefined));
     }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
@@ -513,8 +537,15 @@ export class Transport {
         headers.set(BOOKMARK_HEADER, bookmark.raw);
       }
       let authOverride = false;
-      if (spec.options?.headers !== undefined) {
-        new Headers(spec.options.headers).forEach((value, key) => {
+      const extra = spec.options?.headers;
+      if (extra !== undefined) {
+        let parsed: Headers;
+        try {
+          parsed = new Headers(extra);
+        } catch {
+          return fail(invalidHeadersError(extra));
+        }
+        parsed.forEach((value, key) => {
           headers.set(key, value);
           authOverride ||= key === 'authorization';
         });
@@ -715,6 +746,14 @@ export function unwrapItemsOrArray<T>(result: SdkResult<unknown>): SdkResult<T[]
     return ok(result.data as T[]);
   }
   return unwrapItems<T>(result);
+}
+
+function isResponse(value: unknown): value is Response {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const candidate = value as { readonly status?: unknown; readonly headers?: { readonly get?: unknown } | null };
+  return typeof candidate.status === 'number' && typeof candidate.headers?.get === 'function';
 }
 
 function isReadableStream(body: UploadBody): body is ReadableStream<Uint8Array> {

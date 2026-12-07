@@ -1,4 +1,5 @@
 import { BOOKMARK_HEADER, parseBookmark, type CallSpec, type ParsedBookmark, type RequestOptions, type RequestPath, type Transport } from '../http.js';
+import { reportCallbackError } from '../report.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from '../result.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import type { LiveQueryHandle, LiveRow, LiveStore, OverlayMemo, OverlayResult, OverlaySource } from './store.js';
@@ -181,7 +182,7 @@ class PendingMutation<T> implements LiveMutation<T> {
   readonly unset: readonly string[];
   readonly row: LiveRow<unknown> | null;
   readonly into: ReadonlySet<object>;
-  readonly at: InsertPosition;
+  at: InsertPosition;
   status: LiveMutationStatus = 'pending';
   bookmark: string | null = null;
   parsed: ParsedBookmark | null = null;
@@ -373,7 +374,7 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
         continue;
       }
       touched = true;
-      items.splice(this.#position(first.at, items), 0, next);
+      items.splice(this.#position(first, items), 0, next);
     }
     for (const id of [...store.memo.keys()]) {
       if (!used.has(id)) {
@@ -536,14 +537,22 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     }
   }
 
-  #position<T>(at: InsertPosition, items: readonly LiveRow<T>[]): number {
+  #position<T>(mutation: AnyMutation, items: readonly LiveRow<T>[]): number {
+    const at = mutation.at;
     if (at === 'start') {
       return 0;
     }
     if (at === 'end') {
       return items.length;
     }
-    const index = at(items as readonly LiveRow<unknown>[]);
+    let index: number;
+    try {
+      index = at(items as readonly LiveRow<unknown>[]);
+    } catch (cause) {
+      mutation.at = 'start';
+      reportCallbackError(cause);
+      return 0;
+    }
     return Number.isFinite(index) ? Math.min(Math.max(Math.trunc(index), 0), items.length) : items.length;
   }
 
