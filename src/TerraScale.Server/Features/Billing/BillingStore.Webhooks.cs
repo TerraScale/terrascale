@@ -159,14 +159,14 @@ public sealed partial class BillingStore
         var after = Derive(userId, sources, null);
         return (View(userId, sources, before), View(userId, sources, after)) switch
         {
-            (AccountView previous, AccountView next) => await WriteProjectionAsync(userId, account, row, previous, next, DuplicateNotices(userId, before, after), cancellationToken),
+            (AccountView previous, AccountView next) => await ProjectViewAsync(userId, account, row, previous, next, DuplicateNotices(userId, before, after), cancellationToken),
             (BillingStorageError s, AccountView) => Skipped(userId, row, s.Message),
             (AccountView, BillingStorageError s) => Skipped(userId, row, s.Message),
             (BillingStorageError s, BillingStorageError) => Skipped(userId, row, s.Message),
         };
     }
 
-    private async ValueTask<AccountRefresh> WriteProjectionAsync(
+    private async ValueTask<AccountRefresh> ProjectViewAsync(
         string userId,
         StoredDocument account,
         EventRow row,
@@ -175,31 +175,19 @@ public sealed partial class BillingStore
         IReadOnlyList<SubscriptionNotice> notices,
         CancellationToken cancellationToken)
     {
-        var transition = Transition(previous.Billing.Subscription, next.Billing.Subscription);
-        var updated = await engine.UpdateDocumentAsync(
-            Db,
-            SubscriptionsCol,
-            account.Id,
-            ProjectionFields(account, next, row),
-            partial: true,
-            cancellationToken: cancellationToken);
-        var failure = updated switch
+        if (await WriteProjectionAsync(account, next, row, cancellationToken) is { } reason)
         {
-            StoredDocument => null,
-            CollectionNotFound nf => Failed(nf).Message,
-            DocumentNotFound dnf => Failed(dnf).Message,
-            EngineValidationFailure v => v.Message,
-            UniqueConstraintFailure u => u.Detail,
-            ForeignKeyFailure fk => fk.Detail,
-            StorageFailure s => s.Detail,
-        };
-        return failure is { } reason
-            ? new AccountRefresh(transition, [.. notices, new AccountProjectionSkipped(userId, row.EventId, reason)])
-            : new AccountRefresh(transition, notices);
+            LogProjectionSkipped(logger, userId, row.EventId, reason);
+        }
+
+        return new AccountRefresh(Transition(previous.Billing.Subscription, next.Billing.Subscription), notices);
     }
 
-    private static AccountRefresh Skipped(string userId, EventRow row, string reason) =>
-        new(null, [new AccountProjectionSkipped(userId, row.EventId, reason)]);
+    private AccountRefresh Skipped(string userId, EventRow row, string reason)
+    {
+        LogProjectionSkipped(logger, userId, row.EventId, reason);
+        return new AccountRefresh(null, []);
+    }
 
     private static IReadOnlyList<SubscriptionNotice> DuplicateNotices(string userId, Derived before, Derived after)
     {
@@ -216,31 +204,6 @@ public sealed partial class BillingStore
                     && !(keptBefore && before.Granting.Any(prior => prior.SubscriptionId == state.SubscriptionId)))
                 .Select(state => (SubscriptionNotice)new DuplicatePaidSubscriptions(userId, kept.SubscriptionId, state.SubscriptionId)),
         ];
-    }
-
-    private static JsonElement ProjectionFields(StoredDocument account, AccountView view, EventRow row)
-    {
-        var info = view.Billing.Subscription;
-        var newest = row.Created >= (OptionalLong(account.Data, LastEventCreatedField) ?? 0);
-        return BuildObject(writer =>
-        {
-            writer.WriteString("plan_id", view.ShownPlan.Id);
-            writer.WriteString("status", info.Status);
-            WriteOptional(writer, "stripe_subscription_id", info.StripeSubscriptionId);
-            WriteOptional(writer, "current_period_end", info.CurrentPeriodEnd);
-            writer.WriteBoolean("cancel_at_period_end", info.CancelAtPeriodEnd);
-            if (info.StripeCustomerId is { } customerId)
-            {
-                writer.WriteString("stripe_customer_id", customerId);
-            }
-
-            if (newest)
-            {
-                writer.WriteNumber(LastEventCreatedField, row.Created);
-                writer.WriteString(LastEventIdField, row.EventId);
-                writer.WriteString(LastEventTypeField, row.EventType);
-            }
-        });
     }
 
     private static BillingTransition Transition(SubscriptionInfo previous, SubscriptionInfo current) =>

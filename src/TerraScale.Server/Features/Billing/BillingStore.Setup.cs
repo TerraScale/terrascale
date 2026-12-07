@@ -92,10 +92,10 @@ public sealed partial class BillingStore : IServerInitializer
             await EnsureFieldAsync(BillingEventsCol, field, cancellationToken);
         }
 
-        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_user", [RowUserField]), cancellationToken);
-        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_customer", [RowCustomerField]), cancellationToken);
-        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_subscription", [RowSubscriptionField]), cancellationToken);
-        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_extracted", [EventCreatedField]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_user", [RowUserField, "id"]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_customer", [RowCustomerField, "id"]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_subscription", [RowSubscriptionField, "id"]), cancellationToken);
+        await EnsureIndexAsync(BillingEventsCol, new CreateIndexRequest("billing_events_unextracted", [EventCreatedField, "id"]), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             UsageRequestsCol,
@@ -117,8 +117,6 @@ public sealed partial class BillingStore : IServerInitializer
         {
             await SeedPlanAsync(seeds[i], cancellationToken);
         }
-
-        await IndexStoredEventsAsync(int.MaxValue, cancellationToken);
     }
 
     private PlanSeed[] DefaultPlans() =>

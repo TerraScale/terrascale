@@ -33,8 +33,8 @@ const subscriptionEvent = (type: string, userId: string, customer: string, subsc
     customer,
     status,
     cancel_at_period_end: false,
-    metadata: { userId, planSlug: "pro" },
-    items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400 }] },
+    metadata: { userId },
+    items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400, price: { id: serverLimits.stripeProPriceId, object: "price" } }] },
   }, createdOffset);
 };
 

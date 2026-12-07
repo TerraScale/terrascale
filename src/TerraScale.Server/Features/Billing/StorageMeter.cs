@@ -231,20 +231,26 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
                 EngineValidationFailure v => new BillingStorageError(v.Message),
                 StorageFailure s => new BillingStorageError(s.Detail),
             };
-            switch (page)
+            var finished = page switch
             {
-                case BillingStorageError failure:
-                    return failure;
-                case QueryResponse response:
-                    collected.AddRange(response.Items);
-                    if (response.Items.Count < PageSize)
-                    {
-                        return collected;
-                    }
-
-                    break;
+                QueryResponse response => Collect(collected, response.Items),
+                BillingStorageError => true,
+            };
+            if (finished)
+            {
+                return page switch
+                {
+                    QueryResponse => collected,
+                    BillingStorageError failure => failure,
+                };
             }
         }
+    }
+
+    private static bool Collect(List<StoredDocument> collected, IReadOnlyList<StoredDocument> items)
+    {
+        collected.AddRange(items);
+        return items.Count < PageSize;
     }
 
     public static long DatabaseFileBytes(string path) => FileBytes(path) + FileBytes(path + "-wal");

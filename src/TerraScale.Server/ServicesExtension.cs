@@ -200,6 +200,7 @@ public static class ServicesExtension
             services.AddSingleton<StripeAdapter>();
             services.AddSingleton<BillingEmailService>();
             services.AddSingleton<RequestQuotaGuard>();
+            services.AddHostedService<BillingEventIndexWorker>();
             return services;
         }
 

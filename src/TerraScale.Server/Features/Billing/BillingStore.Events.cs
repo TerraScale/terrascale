@@ -12,7 +12,6 @@ public sealed partial class BillingStore
 
     public async ValueTask<int> CompactBillingEventsAsync(DateTimeOffset olderThan, CancellationToken cancellationToken)
     {
-        await IndexStoredEventsAsync(MaxCompactionBatches, cancellationToken);
         var filter = new FilterNode(
             FilterOperator.And,
             Children:

@@ -6,6 +6,10 @@ using TerraScale.Engine.Query;
 
 namespace TerraScale.Server.Features.Billing;
 
+public readonly record struct StoredEventsIndexed(int Indexed, string? NextCursor);
+
+public readonly union IndexStoredEventsOutcome(StoredEventsIndexed, BillingStorageError);
+
 public sealed partial class BillingStore
 {
     private const string EventIdField = "stripe_event_id";
@@ -186,69 +190,59 @@ public sealed partial class BillingStore
     private static FilterNode Unextracted() =>
         new(FilterOperator.IsNull, EventCreatedField);
 
-    private async ValueTask<int> IndexStoredEventsAsync(int maxBatches, CancellationToken cancellationToken)
+    public async ValueTask<IndexStoredEventsOutcome> IndexStoredEventsBatchAsync(string? after, CancellationToken cancellationToken)
     {
         var plans = await ListPlansAsync(cancellationToken);
         return plans switch
         {
-            IReadOnlyList<PlanInfo> known => await IndexStoredEventsAsync(known, maxBatches, cancellationToken),
-            BillingStorageError => 0,
+            IReadOnlyList<PlanInfo> known => await IndexStoredEventsBatchAsync(known, after, cancellationToken),
+            BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<int> IndexStoredEventsAsync(IReadOnlyList<PlanInfo> plans, int maxBatches, CancellationToken cancellationToken)
+    private async ValueTask<IndexStoredEventsOutcome> IndexStoredEventsBatchAsync(IReadOnlyList<PlanInfo> plans, string? after, CancellationToken cancellationToken)
     {
-        var indexed = 0;
-        for (var batch = 0; batch < maxBatches; batch++)
+        var where = after is { } cursor
+            ? new FilterNode(FilterOperator.And, Children: [Unextracted(), new FilterNode(FilterOperator.Gt, "id", BuildElement(writer => writer.WriteStringValue(cursor)))])
+            : Unextracted();
+        var res = await engine.QueryAsync(
+            Db,
+            BillingEventsCol,
+            new QueryRequest(Where: where, Sort: [new SortSpec("id")], Limit: IndexBatchSize, IncludeTotal: false),
+            cancellationToken);
+        return res switch
         {
-            var res = await engine.QueryAsync(
-                Db,
+            QueryResponse { Items.Count: 0 } => new StoredEventsIndexed(0, null),
+            QueryResponse r => await ExtractStoredEventsAsync(plans, r.Items, cancellationToken),
+            CollectionNotFound nf => Failed(nf),
+            EngineValidationFailure v => Failed(v),
+            StorageFailure s => Failed(s),
+        };
+    }
+
+    private async ValueTask<IndexStoredEventsOutcome> ExtractStoredEventsAsync(
+        IReadOnlyList<PlanInfo> plans,
+        IReadOnlyList<StoredDocument> page,
+        CancellationToken cancellationToken)
+    {
+        var operations = page
+            .Select(doc => new TransactionOperation(
+                TransactionOpKind.Update,
                 BillingEventsCol,
-                new QueryRequest(Where: Unextracted(), Sort: [new SortSpec("processed_at")], Limit: IndexBatchSize, IncludeTotal: false),
-                cancellationToken);
-            var page = res switch
-            {
-                QueryResponse r => r.Items,
-                CollectionNotFound => [],
-                EngineValidationFailure => [],
-                StorageFailure => [],
-            };
-            if (page.Count == 0)
-            {
-                return indexed;
-            }
-
-            var operations = page
-                .Select(doc => new TransactionOperation(
-                    TransactionOpKind.Update,
-                    BillingEventsCol,
-                    doc.Id,
-                    BuildObject(writer => WriteRowFields(writer, RowFromPayload(doc, plans) ?? UnreadableRow(doc)))))
-                .ToArray();
-            var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
-            var applied = committed switch
-            {
-                TransactionResponse response => response.Results.Count,
-                CollectionNotFound => 0,
-                DocumentNotFound => 0,
-                EngineValidationFailure => 0,
-                UniqueConstraintFailure => 0,
-                ForeignKeyFailure => 0,
-                StorageFailure => 0,
-            };
-            if (applied == 0)
-            {
-                return indexed;
-            }
-
-            indexed += applied;
-            if (page.Count < IndexBatchSize)
-            {
-                return indexed;
-            }
-        }
-
-        return indexed;
+                doc.Id,
+                BuildObject(writer => WriteRowFields(writer, RowFromPayload(doc, plans) ?? UnreadableRow(doc)))))
+            .ToArray();
+        var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
+        return committed switch
+        {
+            TransactionResponse => new StoredEventsIndexed(page.Count, page.Count < IndexBatchSize ? null : page[^1].Id),
+            CollectionNotFound nf => Failed(nf),
+            DocumentNotFound dnf => Failed(dnf),
+            EngineValidationFailure v => Failed(v),
+            UniqueConstraintFailure u => Failed(u),
+            ForeignKeyFailure fk => Failed(fk),
+            StorageFailure s => Failed(s),
+        };
     }
 
     private static string EventDocId(string eventId) =>

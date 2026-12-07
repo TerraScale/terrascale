@@ -249,6 +249,11 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         }
         catch (StripeException ex)
         {
+            if (await EndedSubscriptionAsync(service, subscriptionId, cancellationToken) is { } ended)
+            {
+                return ended;
+            }
+
             return ToApiFailure(ex);
         }
         catch (HttpRequestException ex)
@@ -258,6 +263,27 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new StripeApiFailure("Stripe request timed out.");
+        }
+    }
+
+    private static async ValueTask<SubscriptionCancelled?> EndedSubscriptionAsync(SubscriptionService service, string subscriptionId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var current = await service.GetAsync(subscriptionId, cancellationToken: cancellationToken);
+            return current.Status is "canceled" or "incomplete_expired" ? new SubscriptionCancelled(current.Id, current.Status) : null;
+        }
+        catch (StripeException)
+        {
+            return null;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
         }
     }
 

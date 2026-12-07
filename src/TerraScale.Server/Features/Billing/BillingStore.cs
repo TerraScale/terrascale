@@ -18,9 +18,7 @@ public readonly record struct DuplicatePaidSubscriptions(string UserId, string K
 
 public readonly record struct UnrecognizedSubscriptionPlan(string SubscriptionId, string Reference);
 
-public readonly record struct AccountProjectionSkipped(string UserId, string EventId, string Reason);
-
-public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan, AccountProjectionSkipped);
+public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan);
 
 public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition, IReadOnlyList<SubscriptionNotice> Notices);
 
@@ -41,7 +39,8 @@ public sealed partial class BillingStore(
     FileCatalogStore fileCatalog,
     StorageMeter storageMeter,
     ServerConfig config,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ILogger<BillingStore> logger)
 {
     private const string Db = SystemStore.SystemDb;
     private const string UsersCol = "users";
@@ -67,7 +66,6 @@ public sealed partial class BillingStore(
     private const string PaymentFailedEvent = "invoice.payment_failed";
     private const string InvoicePaidEvent = "invoice.paid";
     private const string InvoicePaymentSucceededEvent = "invoice.payment_succeeded";
-    private const string NoPaymentRequiredStatus = "no_payment_required";
 
     private readonly union SubscriptionDocOutcome(StoredDocument, BillingNotFound, BillingStorageError);
 
