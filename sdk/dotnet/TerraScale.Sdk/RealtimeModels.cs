@@ -31,6 +31,8 @@ public sealed record SubscribeOptions
 
     public int MaxReconnectAttempts { get; init; } = int.MaxValue;
 
+    public bool ResyncOnOverflow { get; init; } = true;
+
     public TimeSpan IdleTimeout { get; init; } = DefaultIdleTimeout;
 
     public IReadOnlyList<string>? Events { get; init; }
@@ -71,6 +73,12 @@ public sealed record CollectionChangeEvent<T>(CollectionChangeEvent Raw, T? Docu
 
     public string? OverflowReason => Raw.OverflowReason;
 }
+
+public sealed record ChangeResync(string Reason, string? PreviousEventId);
+
+public readonly union ChangeStreamEvent(CollectionChangeEvent, ChangeResync);
+
+public readonly union ChangeStreamEvent<T>(CollectionChangeEvent<T>, ChangeResync);
 
 public readonly record struct SubscriptionClosed(string Reason, string? LastEventId);
 

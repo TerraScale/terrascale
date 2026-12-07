@@ -27,7 +27,7 @@ public sealed class CollectionSubscription : IAsyncDisposable
 
     public string? DeserializationError => Stream.DeserializationError;
 
-    public IAsyncEnumerable<CollectionChangeEvent> ReadAllAsync(CancellationToken cancellationToken = default) =>
+    public IAsyncEnumerable<ChangeStreamEvent> ReadAllAsync(CancellationToken cancellationToken = default) =>
         Stream.ReadAllAsync(cancellationToken);
 
     public ValueTask DisposeAsync() => Stream.DisposeAsync();
@@ -65,23 +65,34 @@ public sealed class CollectionSubscription<T> : IAsyncDisposable
         }
     }
 
-    public async IAsyncEnumerable<CollectionChangeEvent<T>> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<ChangeStreamEvent<T>> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        await foreach (var change in Untyped.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var item in Untyped.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
-            var (document, error) = Convert(change);
-            if (error is not null)
-            {
-                lock (_gate)
-                {
-                    _deserializationError = error;
-                }
-            }
-            yield return new CollectionChangeEvent<T>(change, document) { DeserializationError = error };
+            yield return Typed(item);
         }
     }
 
     public ValueTask DisposeAsync() => Untyped.DisposeAsync();
+
+    private ChangeStreamEvent<T> Typed(ChangeStreamEvent item) => item switch
+    {
+        CollectionChangeEvent change => Typed(change),
+        ChangeResync resync => resync,
+    };
+
+    private CollectionChangeEvent<T> Typed(CollectionChangeEvent change)
+    {
+        var (document, error) = Convert(change);
+        if (error is not null)
+        {
+            lock (_gate)
+            {
+                _deserializationError = error;
+            }
+        }
+        return new CollectionChangeEvent<T>(change, document) { DeserializationError = error };
+    }
 
     private (T? Document, string? Error) Convert(CollectionChangeEvent change)
     {

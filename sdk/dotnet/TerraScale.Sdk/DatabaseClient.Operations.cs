@@ -28,13 +28,6 @@ public sealed partial class DatabaseClient
             static body => body,
             cancellationToken);
 
-    public Task<ListBackupsOutcome> ListBackupsAsync(CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<ItemsResponse<BackupInfo>, ListBackupsOutcome>(
-            $"{Path}/backups",
-            SdkWireJsonContext.Default.ItemsResponseBackupInfo,
-            static body => body.Items,
-            cancellationToken);
-
     public Task<GetBackupListOutcome> GetBackupListAsync(CancellationToken cancellationToken = default) =>
         Transport.GetAsync<BackupList, GetBackupListOutcome>(
             $"{Path}/backups",

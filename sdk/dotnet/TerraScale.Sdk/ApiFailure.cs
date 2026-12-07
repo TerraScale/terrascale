@@ -10,7 +10,7 @@ public readonly record struct Forbidden(string Code, string Message, string? Req
 
 public readonly record struct NotFound(string Code, string Message, string? RequestId = null);
 
-public readonly record struct Conflict(string Code, string Message, string? RequestId = null);
+public readonly record struct Conflict(string Code, string Message, string? RequestId = null, int StatusCode = 409);
 
 public readonly record struct PayloadTooLarge(string Code, string Message, string? RequestId = null);
 
@@ -159,7 +159,7 @@ public static class ApiFailureExtensions
             PlanLimitExceeded => 402,
             Forbidden => 403,
             NotFound => 404,
-            Conflict => 409,
+            Conflict c => c.StatusCode,
             PayloadTooLarge => 413,
             RateLimited => 429,
             ServiceUnavailable => 503,
@@ -296,7 +296,7 @@ public static class ApiFailureExtensions
         402 => new PlanLimitExceeded(code, message, requestId),
         403 => new Forbidden(code, message, requestId),
         404 => new NotFound(code, message, requestId),
-        409 => new Conflict(code, message, requestId),
+        409 or 412 => new Conflict(code, message, requestId, status),
         413 => new PayloadTooLarge(code, message, requestId),
         422 => new ValidationFailed(code, message, requestId),
         429 => new RateLimited(code, message, retryAfterSeconds, requestId),

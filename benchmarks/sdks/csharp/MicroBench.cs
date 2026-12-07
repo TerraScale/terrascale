@@ -72,7 +72,7 @@ public sealed class MicroBench(BenchEnv env)
                 await foreach (var change in subscription.ReadAllAsync())
                 {
                     events++;
-                    if (change.Document is not null)
+                    if (HasDocument(change))
                     {
                         documents++;
                     }
@@ -81,6 +81,12 @@ public sealed class MicroBench(BenchEnv env)
             return (events, documents, Stats.Ms(started));
         }
     }
+
+    private static bool HasDocument(ChangeStreamEvent<Item> change) => change switch
+    {
+        CollectionChangeEvent<Item> received => received.Document is not null,
+        ChangeResync => false,
+    };
 
     private async Task<BenchResult> SseParseAsync()
     {

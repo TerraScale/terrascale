@@ -168,6 +168,8 @@ public sealed record TypedDocument<T>(
     T Data,
     IReadOnlyDictionary<string, JsonElement> RawData);
 
+public sealed record UndecodableDocument(string Id, string Detail);
+
 public sealed record TypedQueryPage<T>(
     IReadOnlyList<TypedDocument<T>> Items,
     long Total,
@@ -175,4 +177,6 @@ public sealed record TypedQueryPage<T>(
     int Offset)
 {
     public string? NextCursor { get; init; }
+
+    public IReadOnlyList<UndecodableDocument> Undecodable { get; init; } = [];
 }

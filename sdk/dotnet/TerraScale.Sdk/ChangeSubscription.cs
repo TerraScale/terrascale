@@ -18,6 +18,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
     private SseConnection? _connection;
     private string? _lastEventId;
     private SubscriptionEnd? _end;
+    private bool _fromNow;
     private string? _deserializationError;
     private int _reading;
     private int _disposeState;
@@ -73,7 +74,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         }
     }
 
-    public async IAsyncEnumerable<CollectionChangeEvent> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<ChangeStreamEvent> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (Interlocked.Exchange(ref _reading, 1) != 0)
         {
@@ -88,7 +89,9 @@ public sealed class ChangeSubscription : IAsyncDisposable
         var attempts = 0;
         var retryDelay = _options.ReconnectDelay;
         var parser = new ChangeEventParser();
+        var resyncs = _options.ResyncOnOverflow && _options.Reconnect;
         ApiFailure? lastFailure = null;
+        ChangeResync? resync = null;
         while (CurrentConnection() is { } connection)
         {
             var stop = StreamStop.Reconnect;
@@ -110,6 +113,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         break;
                     }
                     retryDelay = received.RetryMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : retryDelay;
+                    var previousEventId = LastEventId;
                     RememberEventId(received.Id);
                     stop = Classify(received);
                     if (stop == StreamStop.Shutdown)
@@ -128,18 +132,25 @@ public sealed class ChangeSubscription : IAsyncDisposable
                         RecordDeserializationError(step.Error);
                         continue;
                     }
+                    lastFailure = null;
+                    if (item.IsOverflow && resyncs)
+                    {
+                        resync = new ChangeResync(item.OverflowReason ?? string.Empty, previousEventId);
+                        ResetPosition();
+                        stop = StreamStop.Resync;
+                        break;
+                    }
                     if (item.IsOverflow)
                     {
                         RememberEventId(item.EventId);
                         stop = StreamStop.Overflow;
                     }
-                    else
-                    {
-                        lastFailure = null;
-                    }
                     yield return item;
                 }
-                RememberEventId(reader.LastEventId);
+                if (stop != StreamStop.Resync)
+                {
+                    RememberEventId(reader.LastEventId);
+                }
                 if (watchdog.Fired && !token.IsCancellationRequested)
                 {
                     lastFailure = new TransportFailure(
@@ -169,7 +180,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 }
                 if (!_options.Reconnect || attempts >= _options.MaxReconnectAttempts)
                 {
-                    Finish(lastFailure is { } failure ? failure : new SubscriptionClosed(SubscriptionCloseReasons.StreamEnded, LastEventId));
+                    Finish(lastFailure is { } failure ? failure : new SubscriptionClosed(resync is null ? SubscriptionCloseReasons.StreamEnded : SubscriptionCloseReasons.Overflow, LastEventId));
                     yield break;
                 }
 
@@ -211,6 +222,11 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 yield break;
             }
             attempts = 0;
+            if (resync is { } signal)
+            {
+                resync = null;
+                yield return signal;
+            }
         }
     }
 
@@ -271,7 +287,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         var attempts = 0;
         while (true)
         {
-            var opened = await OpenAsync(transport, scope, options, options.LastEventId, cancellationToken).ConfigureAwait(false);
+            var opened = await OpenAsync(transport, scope, options, options.LastEventId, fromNow: false, cancellationToken).ConfigureAwait(false);
             var step = ToStep(opened);
             if (step.Connection is not null || step.Failure is not { } error)
             {
@@ -299,13 +315,14 @@ public sealed class ChangeSubscription : IAsyncDisposable
         ChangeStreamScope scope,
         SubscribeOptions options,
         string? lastEventId,
+        bool fromNow,
         CancellationToken cancellationToken)
     {
         var resume = scope.Resumable && lastEventId is { Length: > 0 };
         IReadOnlyList<KeyValuePair<string, string>> headers = resume
             ? [new(CollectionClient.LastEventIdHeader, lastEventId!)]
             : [];
-        var afterSeq = !scope.Resumable || resume || options.AfterSeq is not { } seq
+        var afterSeq = !scope.Resumable || resume || fromNow || options.AfterSeq is not { } seq
             ? null
             : seq.ToString(CultureInfo.InvariantCulture);
         var path = SdkPath.WithQuery(
@@ -326,7 +343,12 @@ public sealed class ChangeSubscription : IAsyncDisposable
     {
         try
         {
-            return await OpenAsync(_transport, _scope, _options, LastEventId, cancellationToken).ConfigureAwait(false);
+            bool fromNow;
+            lock (_gate)
+            {
+                fromNow = _fromNow;
+            }
+            return await OpenAsync(_transport, _scope, _options, LastEventId, fromNow, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -363,6 +385,15 @@ public sealed class ChangeSubscription : IAsyncDisposable
         lock (_gate)
         {
             _lastEventId = id;
+        }
+    }
+
+    private void ResetPosition()
+    {
+        lock (_gate)
+        {
+            _lastEventId = null;
+            _fromNow = true;
         }
     }
 
@@ -444,6 +475,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         Reconnect,
         Shutdown,
         Overflow,
+        Resync,
         Terminal,
     }
 }

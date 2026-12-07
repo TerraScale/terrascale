@@ -12,11 +12,18 @@ public readonly union BulkInsertTypedDocumentsOutcome<T>(TypedBulkInsertResponse
 
 internal static class BulkInsertContent
 {
-    public static HttpContent Dictionaries(IReadOnlyList<IReadOnlyDictionary<string, object?>> documents)
+    public static ApiFailure? CountFailure<TDocument>(IReadOnlyList<TDocument> documents)
     {
         ArgumentNullException.ThrowIfNull(documents);
-        ArgumentOutOfRangeException.ThrowIfZero(documents.Count, nameof(documents));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(documents.Count, CollectionClient.MaxBulkInsertDocuments, nameof(documents));
+        return documents.Count is > 0 and <= CollectionClient.MaxBulkInsertDocuments
+            ? null
+            : new ValidationFailed(
+                ApiErrorCodes.ValidationError,
+                $"A bulk insert takes between 1 and {CollectionClient.MaxBulkInsertDocuments} documents and commits them atomically; {documents.Count} were given. Split larger inputs into separate calls.");
+    }
+
+    public static HttpContent Dictionaries(IReadOnlyList<IReadOnlyDictionary<string, object?>> documents)
+    {
         return SdkTransport.WriteJson(writer => Write(writer, documents, static (target, document) =>
         {
             if (document is null)
@@ -30,9 +37,6 @@ internal static class BulkInsertContent
 
     public static HttpContent Typed<T>(IReadOnlyList<T> documents, JsonTypeInfo<T> typeInfo, ITerraScaleDocumentCodec<T>? codec)
     {
-        ArgumentNullException.ThrowIfNull(documents);
-        ArgumentOutOfRangeException.ThrowIfZero(documents.Count, nameof(documents));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(documents.Count, CollectionClient.MaxBulkInsertDocuments, nameof(documents));
         ArgumentNullException.ThrowIfNull(typeInfo);
         return SdkTransport.WriteJson(typeInfo.Options, writer =>
         {

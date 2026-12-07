@@ -191,7 +191,8 @@ internal sealed class SdkSession(
     string? token,
     BookmarkTracker bookmarks,
     IReadOnlyList<KeyValuePair<string, string>> headers,
-    bool forwardBookmarks)
+    bool forwardBookmarks,
+    SdkTokenSource? tokens)
 {
     private string? _token = token;
 
@@ -207,8 +208,10 @@ internal sealed class SdkSession(
 
     public bool ForwardBookmarks { get; } = forwardBookmarks;
 
+    public SdkTokenSource? Tokens { get; } = tokens;
+
     public SdkSession WithToken(string? next) =>
-        new(next, new BookmarkTracker(Bookmarks.Current), Headers, ForwardBookmarks);
+        new(next, new BookmarkTracker(Bookmarks.Current), Headers, ForwardBookmarks, null);
 
     public SdkSession WithHeaders(IEnumerable<KeyValuePair<string, string>> extra)
     {
@@ -221,6 +224,6 @@ internal sealed class SdkSession(
             merged.RemoveAll(existing => string.Equals(existing.Key, header.Key, StringComparison.OrdinalIgnoreCase));
             merged.Add(header);
         }
-        return new SdkSession(Token, new BookmarkTracker(Bookmarks.Current), merged.AsReadOnly(), ForwardBookmarks);
+        return new SdkSession(Token, new BookmarkTracker(Bookmarks.Current), merged.AsReadOnly(), ForwardBookmarks, Tokens);
     }
 }

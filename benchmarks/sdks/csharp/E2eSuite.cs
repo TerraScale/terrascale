@@ -27,6 +27,7 @@ public sealed partial class E2eSuite(BenchEnv env, TerraScaleClient client)
         await StepAsync("live: LiveClient receives put/chg/rm frames from a second client", LiveFramesAsync);
         await StepAsync("live: optimistic insert visible before ack, settles without duplicates", OptimisticInsertAsync);
         await StepAsync("live: optimistic update rejected by server constraint rolls back", OptimisticRollbackAsync);
+        await StepAsync("realtime: overflow reopens with one ChangeResync; a 401 replays once with a refreshed token", ResyncAndRefreshAsync);
         return _steps;
     }
 

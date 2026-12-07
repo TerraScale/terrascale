@@ -111,7 +111,6 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(ItemsResponse<ObjectInfo>))]
 [JsonSerializable(typeof(ItemsResponse<CollectionDefinition>))]
 [JsonSerializable(typeof(ItemsResponse<IndexInfo>))]
-[JsonSerializable(typeof(ItemsResponse<BackupInfo>))]
 [JsonSerializable(typeof(LatencySummary))]
 [JsonSerializable(typeof(AnalyticsTotals))]
 [JsonSerializable(typeof(AnalyticsBucket))]

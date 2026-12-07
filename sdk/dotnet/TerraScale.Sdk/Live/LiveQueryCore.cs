@@ -405,14 +405,17 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
 
     private LiveApplyOutcome Verify(LiveQueryFrame frame, LiveApplied applied)
     {
-        if (frame.Digest is { } digest && _digestTrusted && !_store.Matches(digest))
+        if (frame.Digest is { } digest)
         {
-            if (!frame.Reset)
+            if (frame.Reset)
+            {
+                _digestTrusted = _store.Matches(digest);
+            }
+            else if (_digestTrusted && !_store.Matches(digest))
             {
                 _store.Invalidate();
                 return new LiveIntegrityFailed($"The digest of live query '{Name}' did not match after applying a delta.");
             }
-            _digestTrusted = false;
         }
         _patches = applied.Patches;
         return applied;

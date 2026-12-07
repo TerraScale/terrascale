@@ -52,15 +52,7 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
                 await using var changes = subscription.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
                 while (await DatastarHeartbeat.NextAsync(writer, changes, timeProvider, cancellationToken))
                 {
-                    var change = changes.Current;
-                    await writer.RemoveElementsAsync("#explorer-live-empty", cancellationToken);
-                    await writer.PatchComponentAsync<LiveFeedItem>(
-                        DashboardResponses.Parameters((nameof(LiveFeedItem.Change), change)),
-                        $"#{ExplorerRoutes.FeedId}",
-                        DatastarPatchMode.Prepend,
-                        cancellationToken);
-                    await writer.RemoveElementsAsync($"#{ExplorerRoutes.FeedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
-                    await StatusAsync(writer, $"Live · last {change.EventType} at seq {change.Seq}", cancellationToken);
+                    await RenderAsync(writer, changes.Current, cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -71,6 +63,24 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
             var reason = subscription.End is { } end ? ExplorerViewModel.SubscriptionEndReason(end) : "stream ended";
             await StatusAsync(writer, $"Feed closed: {reason}", cancellationToken);
         }
+    }
+
+    private static ValueTask RenderAsync(DatastarWriter writer, ChangeStreamEvent item, CancellationToken cancellationToken) => item switch
+    {
+        CollectionChangeEvent change => AppendAsync(writer, change, cancellationToken),
+        ChangeResync resync => StatusAsync(writer, $"Live · resynced after {resync.Reason}; reload to see changes made while the feed was behind", cancellationToken),
+    };
+
+    private static async ValueTask AppendAsync(DatastarWriter writer, CollectionChangeEvent change, CancellationToken cancellationToken)
+    {
+        await writer.RemoveElementsAsync("#explorer-live-empty", cancellationToken);
+        await writer.PatchComponentAsync<LiveFeedItem>(
+            DashboardResponses.Parameters((nameof(LiveFeedItem.Change), change)),
+            $"#{ExplorerRoutes.FeedId}",
+            DatastarPatchMode.Prepend,
+            cancellationToken);
+        await writer.RemoveElementsAsync($"#{ExplorerRoutes.FeedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
+        await StatusAsync(writer, $"Live · last {change.EventType} at seq {change.Seq}", cancellationToken);
     }
 
     private static ValueTask StatusAsync(DatastarWriter writer, string status, CancellationToken cancellationToken) =>

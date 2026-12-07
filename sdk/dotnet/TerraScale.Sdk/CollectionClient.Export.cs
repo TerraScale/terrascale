@@ -26,9 +26,10 @@ public sealed partial class CollectionClient
 
     public Task<BulkInsertOutcome> BulkInsertAsync(IReadOnlyList<JsonElement> documents, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(documents);
-        ArgumentOutOfRangeException.ThrowIfZero(documents.Count, nameof(documents));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(documents.Count, MaxBulkInsertDocuments, nameof(documents));
+        if (BulkInsertContent.CountFailure(documents) is { } invalid)
+        {
+            return Task.FromResult<BulkInsertOutcome>(invalid);
+        }
         return Transport.SendBodyAsync<BulkInsertRequest, BulkInsertResponse, BulkInsertOutcome>(
             HttpMethod.Post,
             $"{Path}/bulk/insert",

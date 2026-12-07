@@ -8,6 +8,8 @@ public sealed class TerraScaleClientOptions
 
     public string? Token { get; init; }
 
+    public TerraScaleTokenProvider? TokenProvider { get; init; }
+
     public HttpClient? HttpClient { get; init; }
 
     public HttpMessageHandler? HttpMessageHandler { get; init; }
@@ -225,7 +227,7 @@ public sealed class TerraScaleClient : IDisposable
             ArgumentNullException.ThrowIfNull(header.Value);
             headers.Add(header);
         }
-        var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks);
+        var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null);
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);

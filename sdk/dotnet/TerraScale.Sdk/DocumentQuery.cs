@@ -9,7 +9,7 @@ public abstract class DocumentQueryBuilder<TSelf>
     private List<IncludeSpec>? _include;
     private List<string>? _select;
     private FilterNode? _where;
-    private WhereChain? _pending;
+    private List<FilterNode>? _and;
     private int _limit = 50;
     private int _offset;
     private string? _cursor;
@@ -24,17 +24,13 @@ public abstract class DocumentQueryBuilder<TSelf>
     public TSelf Where(FilterNode filter)
     {
         ArgumentNullException.ThrowIfNull(filter, "next");
-        if (_pending is { } pending)
+        if (_where is null)
         {
-            _pending = new WhereChain(pending.Base, pending.Seed, pending, filter, pending.Count + 1);
-        }
-        else if (_where is { } current)
-        {
-            _pending = new WhereChain(current, WhereChain.Snapshot(current), null, filter, 1);
+            _where = filter;
         }
         else
         {
-            _where = filter;
+            (_and ??= []).Add(filter);
         }
         return Self;
     }
@@ -72,7 +68,7 @@ public abstract class DocumentQueryBuilder<TSelf>
     public TSelf Or(FilterNode filter)
     {
         _where = Filter.Combine(FilterOperator.Or, CurrentWhere(), filter);
-        Volatile.Write(ref _pending, null);
+        _and = null;
         return Self;
     }
 
@@ -150,56 +146,16 @@ public abstract class DocumentQueryBuilder<TSelf>
 
     private protected QueryRequest ToFirstRequest() => ToRequest() with { Limit = 1, IncludeTotal = false };
 
-    private FilterNode? CurrentWhere() => Volatile.Read(ref _pending) is { } pending ? pending.Merge() : _where;
-}
-
-internal sealed class WhereChain(FilterNode root, FilterNode[] seed, WhereChain? previous, FilterNode item, int count)
-{
-    private FilterNode? _merged;
-
-    public FilterNode Base { get; } = root;
-
-    public FilterNode[] Seed { get; } = seed;
-
-    public int Count { get; } = count;
-
-    public static FilterNode[] Snapshot(FilterNode current)
+    private FilterNode? CurrentWhere()
     {
-        if (current.Op != FilterOperator.And || current.Children is not { } children)
+        if (_where is not { } root || _and is not { Count: > 0 } extra)
         {
-            return [current];
+            return _where;
         }
-        var copy = new FilterNode[children.Count];
-        for (var i = 0; i < copy.Length; i++)
-        {
-            copy[i] = children[i];
-        }
-        return copy;
+        return root.Op == FilterOperator.And && root.Children is { } children
+            ? root with { Children = [.. children, .. extra] }
+            : new FilterNode(FilterOperator.And, Children: [root, .. extra]);
     }
-
-    public FilterNode Merge()
-    {
-        if (Volatile.Read(ref _merged) is { } merged)
-        {
-            return merged;
-        }
-        var children = new FilterNode[Seed.Length + Count];
-        Seed.CopyTo(children, 0);
-        var link = this;
-        for (var i = children.Length - 1; i >= Seed.Length; i--)
-        {
-            children[i] = link!.Item;
-            link = link.Previous;
-        }
-        var built = Base.Op == FilterOperator.And && Base.Children is not null
-            ? Base with { Children = children }
-            : new FilterNode(FilterOperator.And, Children: children);
-        return Interlocked.CompareExchange(ref _merged, built, null) ?? built;
-    }
-
-    private WhereChain? Previous { get; } = previous;
-
-    private FilterNode Item { get; } = item;
 }
 
 public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>

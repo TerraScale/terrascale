@@ -52,9 +52,18 @@ internal sealed partial class SdkTransport
         var body = content is not null && call.Duration == SdkDuration.Long ? new ProgressContent(content, deadline) : content;
         var completion = method == HttpMethod.Head ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
         var attempts = call.Replayable ? policy.MaxAttempts : 1;
+        var authorized = HasAuthorization(headers);
+        var reauthorized = false;
+        string? renewed = null;
         for (var attempt = 1; ; attempt++)
         {
-            var request = CreateRequest(method, path, body, accept, headers);
+            var resolved = renewed is { } fresh ? (SdkBearerOutcome)new SdkBearer(fresh, Provided: true) : await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
+            var (bearer, unavailable) = Split(resolved);
+            if (unavailable is { } failure)
+            {
+                return failure;
+            }
+            var request = CreateRequest(method, path, body, accept, headers, bearer.Token);
             var target = $"{method} {request.RequestUri}";
             HttpResponseMessage? response = null;
             try
@@ -63,6 +72,17 @@ internal sealed partial class SdkTransport
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
                 ObserveBookmarks(response);
                 deadline.Touch();
+                if (response.StatusCode == HttpStatusCode.Unauthorized && bearer.Provided && call.Replayable && !reauthorized && session.Tokens is { } tokens)
+                {
+                    reauthorized = true;
+                    if (await tokens.RenewAsync(bearer.Token, cancellationToken).ConfigureAwait(false) is { } next)
+                    {
+                        response.Dispose();
+                        renewed = next;
+                        attempt--;
+                        continue;
+                    }
+                }
                 if (attempt < attempts && RetryDelay(response, call, attempt) is { } wait && deadline.Allows(wait))
                 {
                     response.Dispose();
@@ -144,11 +164,12 @@ internal sealed partial class SdkTransport
         string path,
         HttpContent? content,
         string accept,
-        IReadOnlyList<KeyValuePair<string, string>> headers)
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        string? token)
     {
         var request = new HttpRequestMessage(method, new Uri(baseAddress, path)) { Content = content };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
-        if (session.Token is { Length: > 0 } bearer)
+        if (token is { Length: > 0 } bearer)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         }
@@ -159,6 +180,39 @@ internal sealed partial class SdkTransport
         ApplyHeaders(request, session.Headers);
         ApplyHeaders(request, headers);
         return request;
+    }
+
+    private ValueTask<SdkBearerOutcome> BearerAsync(bool authorized, CancellationToken cancellationToken)
+    {
+        if (authorized)
+        {
+            return ValueTask.FromResult<SdkBearerOutcome>(new SdkBearer(null, Provided: false));
+        }
+        if (session.Token is { Length: > 0 } token)
+        {
+            return ValueTask.FromResult<SdkBearerOutcome>(new SdkBearer(token, Provided: false));
+        }
+        return session.Tokens is { } tokens
+            ? tokens.GetAsync(cancellationToken)
+            : ValueTask.FromResult<SdkBearerOutcome>(new SdkBearer(null, Provided: false));
+    }
+
+    private static (SdkBearer Bearer, TransportFailure? Failure) Split(SdkBearerOutcome outcome) => outcome switch
+    {
+        SdkBearer bearer => (bearer, null),
+        TransportFailure failure => (default, failure),
+    };
+
+    private static bool HasAuthorization(IReadOnlyList<KeyValuePair<string, string>> headers)
+    {
+        foreach (var (name, _) in headers)
+        {
+            if (string.Equals(name, "Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyList<KeyValuePair<string, string>> headers)

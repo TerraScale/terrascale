@@ -113,7 +113,9 @@ public sealed partial class CollectionClient
     public Task<BulkInsertOutcome> BulkInsertAsync(
         IReadOnlyList<IReadOnlyDictionary<string, object?>> documents,
         CancellationToken cancellationToken = default) =>
-        SendBulkInsertAsync(BulkInsertContent.Dictionaries(documents), cancellationToken);
+        BulkInsertContent.CountFailure(documents) is { } invalid
+            ? Task.FromResult<BulkInsertOutcome>(invalid)
+            : SendBulkInsertAsync(BulkInsertContent.Dictionaries(documents), cancellationToken);
 
     public Task<BulkWriteOutcome> BulkDeleteAsync(FilterNode where, CancellationToken cancellationToken = default)
     {

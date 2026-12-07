@@ -130,6 +130,7 @@ public static class Ok
         MutationSettled settled => $"settled:{settled.Id}",
         MutationRejected rejected => $"rejected:{rejected.Failure.Code}",
         MutationTimedOut timedOut => $"timeout:{timedOut.Id}",
+        MutationOutcomeUnknown unknown => $"unknown:{unknown.Failure.Code}",
     };
 
     public static void Check(bool condition, string message)

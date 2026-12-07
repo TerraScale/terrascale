@@ -11,7 +11,7 @@ internal readonly record struct EmptyTypedBody;
 
 internal readonly union TypedDocumentRead<T>(TypedDocument<T>, InvalidTypedDocument, EmptyTypedBody);
 
-internal readonly union TypedPageRead<T>(TypedQueryPage<T>, InvalidTypedDocument, EmptyTypedBody);
+internal readonly union TypedPageRead<T>(TypedQueryPage<T>, EmptyTypedBody);
 
 internal readonly union TypedBulkRead<T>(TypedBulkInsertResponse<T>, InvalidTypedDocument, EmptyTypedBody);
 
@@ -50,6 +50,7 @@ internal static class TypedDocumentReader
         }
         Expect(ref reader, JsonTokenType.StartObject);
         List<TypedDocument<T>>? items = null;
+        List<UndecodableDocument>? undecodable = null;
         long total = 0;
         var limit = 0;
         var offset = 0;
@@ -58,10 +59,7 @@ internal static class TypedDocumentReader
         {
             if (reader.ValueTextEquals("items"u8))
             {
-                if (ReadItems(ref reader, utf8, typeInfo, codec, out items) is { } invalid)
-                {
-                    return invalid;
-                }
+                ReadItems(ref reader, utf8, typeInfo, codec, out items, out undecodable);
             }
             else if (reader.ValueTextEquals("total"u8))
             {
@@ -84,7 +82,11 @@ internal static class TypedDocumentReader
                 reader.Skip();
             }
         }
-        return new TypedQueryPage<T>(items ?? [], total, limit, offset) { NextCursor = nextCursor };
+        return new TypedQueryPage<T>(items ?? [], total, limit, offset)
+        {
+            NextCursor = nextCursor,
+            Undecodable = undecodable is null ? [] : undecodable,
+        };
     }
 
     public static TypedBulkRead<T> ReadBulkInsert<T>(
@@ -106,9 +108,10 @@ internal static class TypedDocumentReader
         {
             if (reader.ValueTextEquals("items"u8))
             {
-                if (ReadItems(ref reader, utf8, typeInfo, codec, out items) is { } invalid)
+                ReadItems(ref reader, utf8, typeInfo, codec, out items, out var undecodable);
+                if (undecodable is [var first, ..])
                 {
-                    return invalid;
+                    return new InvalidTypedDocument(first.Id, first.Detail);
                 }
             }
             else if (reader.ValueTextEquals("count"u8))
@@ -271,17 +274,19 @@ internal static class TypedDocumentReader
         return new TypedDocument<T>(id, createdAt, updatedAt, value, new LazyJsonObjectDictionary(raw.ToArray()));
     }
 
-    private static InvalidTypedDocument? ReadItems<T>(
+    private static void ReadItems<T>(
         ref Utf8JsonReader reader,
         ReadOnlySpan<byte> utf8,
         JsonTypeInfo<T> typeInfo,
         ITerraScaleDocumentCodec<T>? codec,
-        out List<TypedDocument<T>> items)
+        out List<TypedDocument<T>> items,
+        out List<UndecodableDocument>? undecodable)
     {
         items = [];
+        undecodable = null;
         if (Advance(ref reader) == JsonTokenType.Null)
         {
-            return null;
+            return;
         }
         Expect(ref reader, JsonTokenType.StartArray);
         while (Advance(ref reader) != JsonTokenType.EndArray)
@@ -296,12 +301,12 @@ internal static class TypedDocumentReader
                     items.Add(document);
                     break;
                 case InvalidTypedDocument invalid:
-                    return invalid;
+                    (undecodable ??= []).Add(new UndecodableDocument(invalid.DocumentId, invalid.Detail));
+                    break;
                 case EmptyTypedBody:
                     throw new JsonException("The query response contained a null document.");
             }
         }
-        return null;
     }
 
     private static bool NextProperty(ref Utf8JsonReader reader)
