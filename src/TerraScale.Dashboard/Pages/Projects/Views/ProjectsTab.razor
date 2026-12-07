@@ -64,14 +64,24 @@
         <Row Context="project">
             <tr data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
                 <td>
-                    <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
-                        <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
-                        <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-indicator="@ProjectsRoutes.Busy("rename", project.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
-                            <input type="hidden" name="target" value="@project.Id" />
-                            <input class="input" name="name" value="@project.Name" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="@($"New name for {project.Name}")" />
-                            <SubmitButton Busy="@ProjectsRoutes.Busy("rename", project.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
-                        </form>
-                    </details>
+                    @if (project.IsPlatform)
+                    {
+                        <span class="row">
+                            <strong>@project.Name</strong>
+                            <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform project" />
+                        </span>
+                    }
+                    else
+                    {
+                        <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
+                            <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
+                            <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-indicator="@ProjectsRoutes.Busy("rename", project.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
+                                <input type="hidden" name="target" value="@project.Id" />
+                                <input class="input" name="name" value="@project.Name" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="@($"New name for {project.Name}")" />
+                                <SubmitButton Busy="@ProjectsRoutes.Busy("rename", project.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
+                            </form>
+                        </details>
+                    }
                 </td>
                 <td class="mono">@project.Id</td>
                 <td>@DashboardFormat.Date(project.CreatedAt)</td>
@@ -95,10 +105,13 @@
                             </form>
                         }
                         <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">Databases</a>
-                        <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@ProjectsRoutes.Busy("delete", project.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Project '{project.Name}' ({project.Id}) and every database, file, key and webhook in it will be permanently deleted.", "Delete this project?", "Delete project")">
-                            <input type="hidden" name="target" value="@project.Id" />
-                            <SubmitButton Busy="@ProjectsRoutes.Busy("delete", project.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
-                        </form>
+                        @if (!project.IsPlatform)
+                        {
+                            <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@ProjectsRoutes.Busy("delete", project.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Project '{project.Name}' ({project.Id}) and every database, file, key and webhook in it will be permanently deleted.", "Delete this project?", "Delete project")">
+                                <input type="hidden" name="target" value="@project.Id" />
+                                <SubmitButton Busy="@ProjectsRoutes.Busy("delete", project.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
+                            </form>
+                        }
                     </div>
                 </td>
             </tr>

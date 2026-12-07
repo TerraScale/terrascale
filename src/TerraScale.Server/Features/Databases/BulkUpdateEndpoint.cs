@@ -24,7 +24,9 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => BulkResults.Map(await engine.UpdateManyAsync(db.EngineKey, collection, request, cancellationToken)),
+            AuthorizedDatabase db => PlatformGuards.CheckBulkWrite(db, collection, isDelete: false) is { } blocked
+                ? blocked
+                : BulkResults.Map(await engine.UpdateManyAsync(db.EngineKey, collection, request, cancellationToken)),
         };
     }
 }

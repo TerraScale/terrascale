@@ -1,0 +1,61 @@
+using System.Collections.Frozen;
+
+namespace TerraScale.Server.Infrastructure;
+
+public readonly record struct PlatformWorkspaceReady;
+
+public readonly union PlatformWorkspaceOutcome(PlatformWorkspaceReady, SystemConflict, SystemStorageError);
+
+public static class PlatformIdentity
+{
+    public const string ProjectId = "00000000000000000000000001";
+    public const string ProjectName = "terrascale";
+    public const string SystemDatabaseId = "00000000000000000000000002";
+    public const string SystemDatabaseName = "system";
+
+    private static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
+        StringComparer.Ordinal,
+        "users",
+        "sessions",
+        "projects",
+        "api_keys",
+        "databases",
+        "buckets",
+        "objects",
+        "project_members",
+        "project_invites",
+        "audit_logs",
+        "signing_keys",
+        "oauth_clients",
+        "oauth_codes",
+        "oauth_refresh_tokens",
+        "social_accounts",
+        "social_states",
+        "oauth_consumed_consents",
+        "email_verification_tokens",
+        "password_reset_tokens",
+        "user_mfa",
+        "mfa_challenges",
+        "plans",
+        "subscriptions",
+        "billing_events",
+        "usage",
+        "usage_requests",
+        "backups",
+        "db_restore_epochs",
+        "pending_s3_purges",
+        "db_storage_residency",
+        "db_storage_state",
+        "webhooks",
+        "webhook_deliveries",
+        "mail_outbox");
+
+    public static bool IsPlatformProject(string projectId) =>
+        string.Equals(projectId, ProjectId, StringComparison.Ordinal);
+
+    public static bool IsSystemDatabase(string projectId, string databaseName) =>
+        IsPlatformProject(projectId) && string.Equals(databaseName, SystemDatabaseName, StringComparison.Ordinal);
+
+    public static bool IsCoreSystemCollection(string collectionName) =>
+        CoreSystemCollections.Contains(collectionName);
+}

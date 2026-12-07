@@ -11,7 +11,7 @@ public sealed partial class SystemStore
 
     private readonly union UserDocOutcome(StoredDocument, UserNotFound, SystemStorageError);
 
-    private readonly union AccountProjectsOutcome(int, SystemBusy, SystemStorageError);
+    private readonly union AccountProjectsOutcome(int, SystemConflict, SystemBusy, SystemStorageError);
 
     public async ValueTask<PasswordChangeOutcome> ChangePasswordAsync(
         string userId,
@@ -68,10 +68,26 @@ public sealed partial class SystemStore
 
     public async ValueTask<AccountDeleteOutcome> DeleteAccountAsync(string userId, CancellationToken cancellationToken)
     {
+        var platform = await engine.GetDocumentAsync(SystemDb, ProjectsCol, PlatformIdentity.ProjectId, cancellationToken: cancellationToken);
+        return platform switch
+        {
+            StoredDocument doc when IsOwnedBy(doc, userId) => new SystemConflict(
+                "The platform owner account cannot be deleted while it owns the internal terrascale project."),
+            StoredDocument => await DeleteAccountDataAsync(userId, cancellationToken),
+            DocumentNotFound => await DeleteAccountDataAsync(userId, cancellationToken),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<AccountDeleteOutcome> DeleteAccountDataAsync(string userId, CancellationToken cancellationToken)
+    {
         var projects = await DeleteOwnedProjectsAsync(userId, cancellationToken);
         return projects switch
         {
             int deletedProjects => await DeleteUserDocAsync(userId, deletedProjects, cancellationToken),
+            SystemConflict conflict => conflict,
             SystemBusy busy => busy,
             SystemStorageError s => s,
         };
@@ -182,6 +198,7 @@ public sealed partial class SystemStore
                 {
                     bool => (AccountProjectsOutcome?)null,
                     SystemNotFound => null,
+                    SystemConflict conflict => conflict,
                     SystemBusy busy => busy,
                     SystemStorageError s => s,
                 };

@@ -3,7 +3,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed partial class RegisterEndpoint(SystemStore systemStore, AuthEmailService emails, ILogger<RegisterEndpoint> logger)
+public sealed partial class RegisterEndpoint(
+    SystemStore systemStore,
+    AuthEmailService emails,
+    PlatformBootstrap platformBootstrap,
+    ILogger<RegisterEndpoint> logger)
     : Endpoint<RegisterRequest, IResult>
 {
     public override void Configure()
@@ -38,6 +42,7 @@ public sealed partial class RegisterEndpoint(SystemStore systemStore, AuthEmailS
         await AuthHttp.RevokePriorSessionAsync(HttpContext, systemStore, auth.Token, cancellationToken);
         AuthHttp.AppendSessionCookie(HttpContext, auth.Token);
         await SendVerificationAsync(auth.User, cancellationToken);
+        await platformBootstrap.EnsureForUserIfOwnerAsync(auth.User, cancellationToken);
         return Results.Json(auth, ServerJson.Options, statusCode: StatusCodes.Status201Created);
     }
 

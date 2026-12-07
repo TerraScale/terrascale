@@ -26,7 +26,9 @@ public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => SchemaChangeResults.Map(await engine.DropRelationAsync(db.EngineKey, collection, relation, cancellationToken)),
+            AuthorizedDatabase db => PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked
+                ? blocked
+                : SchemaChangeResults.Map(await engine.DropRelationAsync(db.EngineKey, collection, relation, cancellationToken)),
         };
     }
 }

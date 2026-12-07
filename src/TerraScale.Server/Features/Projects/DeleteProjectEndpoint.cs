@@ -16,6 +16,7 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -36,6 +37,7 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         {
             bool => Results.Json(new DeletedResponse(projectId), ServerJson.Options),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
+            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_project_protected", c.Message),
             SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };

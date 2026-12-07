@@ -81,7 +81,7 @@ public sealed class InviteProjectMemberEndpoint(
         var seats = await team.CountSeatsAsync(granted.Project.Id, normalizedEmail, cancellationToken);
         var quota = seats switch
         {
-            long used => await billingStore.CheckMemberQuotaAsync(granted.Project.OwnerId, used, cancellationToken),
+            long used => await billingStore.CheckMemberQuotaAsync(granted.Project.OwnerId, granted.Project.Id, used, cancellationToken),
             SystemStorageError s => new BillingStorageError(s.Message),
         };
         return quota switch

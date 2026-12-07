@@ -24,7 +24,9 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => BulkResults.Map(await engine.DeleteManyAsync(db.EngineKey, collection, request, cancellationToken)),
+            AuthorizedDatabase db => PlatformGuards.CheckBulkWrite(db, collection, isDelete: true) is { } blocked
+                ? blocked
+                : BulkResults.Map(await engine.DeleteManyAsync(db.EngineKey, collection, request, cancellationToken)),
         };
     }
 }

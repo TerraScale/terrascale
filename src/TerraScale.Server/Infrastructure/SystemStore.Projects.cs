@@ -104,6 +104,11 @@ public sealed partial class SystemStore
 
     public async ValueTask<ProjectUpdateOutcome> RenameProjectAsync(string projectId, string name, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return new SystemConflict("The internal terrascale project cannot be renamed.");
+        }
+
         var trimmed = name.Trim();
         if (!Identifiers.IsValidName(trimmed))
         {
@@ -139,11 +144,17 @@ public sealed partial class SystemStore
 
     public async ValueTask<ProjectDeleteOutcome> DeleteProjectAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return new SystemConflict("The internal terrascale project cannot be deleted.");
+        }
+
         var databases = await DeleteProjectDatabasesAsync(projectId, cancellationToken);
         return databases switch
         {
             bool => await DeleteProjectRecordAsync(projectId, cancellationToken),
             SystemNotFound nf => nf,
+            SystemConflict conflict => conflict,
             SystemBusy busy => busy,
             SystemStorageError s => s,
         };
@@ -248,6 +259,7 @@ public sealed partial class SystemStore
         {
             bool done => done,
             SystemNotFound nf => nf,
+            SystemConflict conflict => new SystemStorageError(conflict.Message),
             SystemBusy busy => new SystemStorageError(busy.Message),
             SystemStorageError s => s,
         };
@@ -255,6 +267,11 @@ public sealed partial class SystemStore
 
     public async ValueTask<DatabaseDeleteOutcome> DeleteDatabaseCheckedAsync(string projectId, string name, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsSystemDatabase(projectId, name))
+        {
+            return new SystemConflict("The internal system database cannot be deleted.");
+        }
+
         var lookup = await GetDatabaseByNameAsync(projectId, name, cancellationToken);
         return lookup switch
         {
@@ -339,4 +356,111 @@ public sealed partial class SystemStore
         events.Publish(new ProjectDeletedEvent(projectId, timeProvider.GetUtcNow()));
         return true;
     }
+
+    public async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformWorkspaceAsync(string ownerUserId, CancellationToken cancellationToken)
+    {
+        var project = await EnsurePlatformProjectAsync(ownerUserId, cancellationToken);
+        return project switch
+        {
+            PlatformWorkspaceReady => await EnsurePlatformDatabaseAsync(cancellationToken),
+            SystemConflict conflict => conflict,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformProjectAsync(string ownerUserId, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetDocumentAsync(SystemDb, ProjectsCol, PlatformIdentity.ProjectId, cancellationToken: cancellationToken);
+        return existing switch
+        {
+            StoredDocument doc when IsOwnedBy(doc, ownerUserId) => new PlatformWorkspaceReady(),
+            StoredDocument => new SystemConflict("The internal terrascale project is owned by a different account."),
+            DocumentNotFound => await InsertPlatformProjectAsync(ownerUserId, cancellationToken),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> InsertPlatformProjectAsync(string ownerUserId, CancellationToken cancellationToken)
+    {
+        var payload = BuildJson(new Dictionary<string, object?>
+        {
+            ["owner_id"] = ownerUserId,
+            ["name"] = PlatformIdentity.ProjectName,
+        });
+        var inserted = await engine.InsertDocumentAsync(SystemDb, ProjectsCol, payload, PlatformIdentity.ProjectId, cancellationToken);
+        return inserted switch
+        {
+            StoredDocument => new PlatformWorkspaceReady(),
+            UniqueConstraintFailure => await ConfirmPlatformProjectAsync(ownerUserId, cancellationToken),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            DocumentNotFound dnf => new SystemStorageError(dnf.Id),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> ConfirmPlatformProjectAsync(string ownerUserId, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetDocumentAsync(SystemDb, ProjectsCol, PlatformIdentity.ProjectId, cancellationToken: cancellationToken);
+        return existing switch
+        {
+            StoredDocument doc when IsOwnedBy(doc, ownerUserId) => new PlatformWorkspaceReady(),
+            StoredDocument => new SystemConflict("The internal terrascale project is owned by a different account."),
+            DocumentNotFound => new SystemConflict(
+                $"The platform owner already owns a project named '{PlatformIdentity.ProjectName}'; rename it to provision the internal project."),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetDocumentAsync(SystemDb, DatabasesCol, PlatformIdentity.SystemDatabaseId, cancellationToken: cancellationToken);
+        return existing switch
+        {
+            StoredDocument => new PlatformWorkspaceReady(),
+            DocumentNotFound => await InsertPlatformDatabaseAsync(cancellationToken),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> InsertPlatformDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var payload = BuildJson(new Dictionary<string, object?>
+        {
+            ["project_id"] = PlatformIdentity.ProjectId,
+            ["name"] = PlatformIdentity.SystemDatabaseName,
+        });
+        var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, PlatformIdentity.SystemDatabaseId, cancellationToken);
+        return inserted switch
+        {
+            StoredDocument => new PlatformWorkspaceReady(),
+            UniqueConstraintFailure => await ConfirmPlatformDatabaseAsync(cancellationToken),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            DocumentNotFound dnf => new SystemStorageError(dnf.Id),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> ConfirmPlatformDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var lookup = await GetDatabaseByNameAsync(PlatformIdentity.ProjectId, PlatformIdentity.SystemDatabaseName, cancellationToken);
+        return lookup switch
+        {
+            DatabaseInfo => new PlatformWorkspaceReady(),
+            SystemNotFound => new SystemConflict("The internal system database record could not be provisioned."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private static bool IsOwnedBy(StoredDocument project, string ownerUserId) =>
+        string.Equals(GetOptionalString(project, "owner_id"), ownerUserId, StringComparison.Ordinal);
 }

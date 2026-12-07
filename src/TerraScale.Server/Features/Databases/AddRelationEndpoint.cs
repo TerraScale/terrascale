@@ -25,13 +25,18 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await AddAsync(db.EngineKey, collection, request.Relation, cancellationToken),
+            AuthorizedDatabase db => await AddAsync(db, collection, request.Relation, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> AddAsync(string dbKey, string collection, RelationDefinition relation, CancellationToken cancellationToken)
+    private async ValueTask<IResult> AddAsync(AuthorizedDatabase db, string collection, RelationDefinition relation, CancellationToken cancellationToken)
     {
-        var res = await engine.AddRelationAsync(dbKey, collection, relation, cancellationToken);
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var res = await engine.AddRelationAsync(db.EngineKey, collection, relation, cancellationToken);
         return res switch
         {
             CollectionDefinition def => Results.Json(def, ServerJson.Options),

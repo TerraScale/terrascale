@@ -91,6 +91,8 @@ public sealed record CreateProjectRequest(string Name);
 public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt)
 {
     public string? Role { get; init; }
+
+    public bool IsPlatform { get; init; }
 }
 
 public sealed record CreateApiKeyRequest(string Name)
@@ -131,7 +133,10 @@ public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? 
 
 public sealed record CreateDatabaseRequest(string Name);
 
-public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
+public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
+{
+    public bool IsPlatform { get; init; }
+}
 
 public sealed record CreateBucketRequest(string Name);
 

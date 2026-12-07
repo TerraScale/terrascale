@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server;
 
@@ -98,6 +99,8 @@ public sealed record ServerConfig(
 
     public bool PublicUrlExplicit { get; init; }
 
+    public bool IsLocalDev { get; init; }
+
     public bool MasterKeyExplicit { get; init; }
 
     public string? InternalBind { get; init; }
@@ -109,6 +112,8 @@ public sealed record ServerConfig(
     public IReadOnlyList<string> AllowedOrigins { get; init; } = [];
 
     public IReadOnlyList<string> ListenUrls { get; init; } = [];
+
+    public string PlatformOwnerEmail { get; init; } = string.Empty;
 
     public bool PublicUrlIsHttps => PublicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
@@ -177,14 +182,21 @@ public sealed record ServerConfig(
         {
             IsProduction = isProduction,
             PublicUrlExplicit = explicitPublicUrl is not null,
+            IsLocalDev = string.Equals(Environment.GetEnvironmentVariable(LocalDevVariable)?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
             MasterKeyExplicit = masterKeySecret.Length > 0,
             InternalBind = resolvedInternalBind,
             InternalPort = internalPort,
             PeersFile = Environment.GetEnvironmentVariable("TS_PEERS_FILE") is { Length: > 0 } peersFile ? peersFile.Trim() : null,
             AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
             ListenUrls = listenUrls,
+            PlatformOwnerEmail = ReadPlatformOwnerEmail(),
         };
     }
+
+    private static string ReadPlatformOwnerEmail() =>
+        Environment.GetEnvironmentVariable("TS_PLATFORM_OWNER_EMAIL")?.Trim() is { Length: > 0 } email
+            ? email.ToLowerInvariant()
+            : string.Empty;
 
     public static string ReadSecret(IReadOnlyList<string> envNames, IReadOnlyList<string> fileEnvNames)
     {

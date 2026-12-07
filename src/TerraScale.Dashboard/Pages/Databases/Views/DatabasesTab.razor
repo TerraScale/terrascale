@@ -31,13 +31,20 @@
                     <tr data-database="@database.Name" class="@(Model.IsSelected(database) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(database) ? "true" : "false")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
                         <td>
                             <a class="row-link" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))"><strong class="mono">@database.Name</strong></a>
+                            @if (database.IsPlatform)
+                            {
+                                <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
+                            }
                             <div class="muted">@DashboardFormat.Date(database.CreatedAt)</div>
                         </td>
                         <td>
-                            <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Database '{database.Name}' and every collection, document and backup in it will be permanently deleted.", "Delete this database?", "Delete database")">
-                                <input type="hidden" name="db" value="@database.Name" />
-                                <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
-                            </form>
+                            @if (!database.IsPlatform)
+                            {
+                                <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Database '{database.Name}' and every collection, document and backup in it will be permanently deleted.", "Delete this database?", "Delete database")">
+                                    <input type="hidden" name="db" value="@database.Name" />
+                                    <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
+                                </form>
+                            }
                         </td>
                     </tr>
                 </Row>

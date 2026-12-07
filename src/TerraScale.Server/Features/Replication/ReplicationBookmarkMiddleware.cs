@@ -102,7 +102,7 @@ public sealed class ReplicationBookmarkMiddleware(
         var caller = await auth.ResolveCallerAsync(context, cancellationToken);
         return caller switch
         {
-            AuthenticatedApiKey key => SystemStore.ProjectDbKey(key.ProjectId, database),
+            AuthenticatedApiKey key => SystemStore.ResolveEngineKey(key.ProjectId, database),
             AuthenticatedUser => null,
             UnauthorizedCaller => null,
         };
@@ -160,7 +160,7 @@ public sealed class ReplicationBookmarkMiddleware(
         && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
         && stamped is string database
         && string.Equals(database, shortDatabase, StringComparison.Ordinal)
-            ? SystemStore.ProjectDbKey(projectId, database)
+            ? SystemStore.ResolveEngineKey(projectId, database)
             : null;
 
     private readonly record struct WaitAdmission(bool Admitted, IDisposable? Slot)
@@ -316,7 +316,7 @@ public sealed class ReplicationBookmarkMiddleware(
             && segments[2] == "databases"
             && IsKeySegment(segments[1])
             && IsKeySegment(segments[3])
-            ? SystemStore.ProjectDbKey(segments[1], segments[3])
+            ? SystemStore.ResolveEngineKey(segments[1], segments[3])
             : SystemStore.SystemDb;
     }
 

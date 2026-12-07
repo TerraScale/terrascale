@@ -1,0 +1,155 @@
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public static class PlatformGuards
+{
+    private const string ProjectsCollection = "projects";
+    private const string DatabasesCollection = "databases";
+    private const string UsersCollection = "users";
+
+    public static IResult? CheckCoreSchemaMutation(AuthorizedDatabase db, string collection)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name) || !PlatformIdentity.IsCoreSystemCollection(collection))
+        {
+            return null;
+        }
+
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status409Conflict,
+            "system_collection_protected",
+            $"Core system collection '{collection}' schema cannot be modified.");
+    }
+
+    public static IResult? CheckDocumentDelete(AuthorizedDatabase db, string collection, string id)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        {
+            return null;
+        }
+
+        var protectedRecord = (string.Equals(collection, ProjectsCollection, StringComparison.Ordinal)
+                && string.Equals(id, PlatformIdentity.ProjectId, StringComparison.Ordinal))
+            || (string.Equals(collection, DatabasesCollection, StringComparison.Ordinal)
+                && string.Equals(id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal))
+            || (string.Equals(collection, UsersCollection, StringComparison.Ordinal)
+                && string.Equals(id, db.Project.OwnerId, StringComparison.Ordinal));
+        if (!protectedRecord)
+        {
+            return null;
+        }
+
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status409Conflict,
+            "platform_record_protected",
+            $"Bootstrap record '{collection}/{id}' cannot be deleted.");
+    }
+
+    public static IResult? CheckDocumentUpdate(AuthorizedDatabase db, string collection, string id, JsonElement payload, bool partial)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        {
+            return null;
+        }
+
+        if (string.Equals(collection, ProjectsCollection, StringComparison.Ordinal)
+            && string.Equals(id, PlatformIdentity.ProjectId, StringComparison.Ordinal))
+        {
+            if (IdentityFieldChanged(payload, "owner_id", db.Project.OwnerId, partial)
+                || IdentityFieldChanged(payload, "name", PlatformIdentity.ProjectName, partial))
+            {
+                return RequestAuth.ErrorResult(
+                    StatusCodes.Status409Conflict,
+                    "platform_record_protected",
+                    $"Bootstrap identity fields on '{collection}/{id}' cannot be modified.");
+            }
+        }
+        else if (string.Equals(collection, DatabasesCollection, StringComparison.Ordinal)
+            && string.Equals(id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal))
+        {
+            if (IdentityFieldChanged(payload, "project_id", PlatformIdentity.ProjectId, partial)
+                || IdentityFieldChanged(payload, "name", PlatformIdentity.SystemDatabaseName, partial))
+            {
+                return RequestAuth.ErrorResult(
+                    StatusCodes.Status409Conflict,
+                    "platform_record_protected",
+                    $"Bootstrap identity fields on '{collection}/{id}' cannot be modified.");
+            }
+        }
+
+        return null;
+    }
+
+    public static IResult? CheckBulkWrite(AuthorizedDatabase db, string collection, bool isDelete)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        {
+            return null;
+        }
+
+        var isIdentityCollection = string.Equals(collection, ProjectsCollection, StringComparison.Ordinal)
+            || string.Equals(collection, DatabasesCollection, StringComparison.Ordinal)
+            || (isDelete && string.Equals(collection, UsersCollection, StringComparison.Ordinal));
+        if (!isIdentityCollection)
+        {
+            return null;
+        }
+
+        var action = isDelete ? "delete" : "update";
+        return RequestAuth.ErrorResult(
+            StatusCodes.Status409Conflict,
+            "platform_record_protected",
+            $"Bulk {action} is disabled on core identity collection '{collection}' in the system database; modify individual documents instead.");
+    }
+
+    public static IResult? CheckTransaction(AuthorizedDatabase db, TransactionRequest request)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        {
+            return null;
+        }
+
+        for (var i = 0; i < request.Operations.Count; i++)
+        {
+            var op = request.Operations[i];
+            IResult? blocked = null;
+            if (op.Op == TransactionOpKind.Delete && op.Id is { } deleteId)
+            {
+                blocked = CheckDocumentDelete(db, op.Collection, deleteId);
+            }
+            else if (op.Op == TransactionOpKind.Update && op.Id is { } updateId && op.Data is { } updateData)
+            {
+                blocked = CheckDocumentUpdate(db, op.Collection, updateId, updateData, partial: true);
+            }
+            else if (op.Op == TransactionOpKind.Upsert && op.Id is { } upsertId && op.Data is { } upsertData)
+            {
+                blocked = CheckDocumentUpdate(db, op.Collection, upsertId, upsertData, partial: false);
+            }
+
+            if (blocked is not null)
+            {
+                return blocked;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IdentityFieldChanged(JsonElement payload, string fieldName, string expectedValue, bool partial)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+        {
+            return !partial;
+        }
+
+        if (!payload.TryGetProperty(fieldName, out var prop))
+        {
+            return !partial;
+        }
+
+        return prop.ValueKind != JsonValueKind.String
+            || !string.Equals(prop.GetString(), expectedValue, StringComparison.Ordinal);
+    }
+}

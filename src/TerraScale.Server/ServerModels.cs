@@ -40,7 +40,10 @@ public sealed record LogoutResponse(bool SignedOut);
 
 public sealed record CreateProjectRequest(string Name);
 
-public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt, string? Role = null);
+public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt, string? Role = null)
+{
+    public bool IsPlatform { get; init; }
+}
 
 public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items, string? NextCursor = null);
 
@@ -62,7 +65,10 @@ public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items, string?
 
 public sealed record CreateDatabaseRequest(string Name);
 
-public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt);
+public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
+{
+    public bool IsPlatform { get; init; }
+}
 
 public sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items, string? NextCursor = null);
 

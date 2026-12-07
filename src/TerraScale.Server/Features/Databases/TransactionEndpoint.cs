@@ -24,13 +24,18 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await ExecuteAsync(db.EngineKey, request, cancellationToken),
+            AuthorizedDatabase db => await ExecuteAsync(db, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> ExecuteAsync(string dbKey, TransactionRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ExecuteAsync(AuthorizedDatabase db, TransactionRequest request, CancellationToken cancellationToken)
     {
-        var res = await engine.ExecuteTransactionAsync(dbKey, request, cancellationToken);
+        if (PlatformGuards.CheckTransaction(db, request) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var res = await engine.ExecuteTransactionAsync(db.EngineKey, request, cancellationToken);
         return res switch
         {
             TransactionResponse resp => Results.Json(resp, ServerJson.Options),

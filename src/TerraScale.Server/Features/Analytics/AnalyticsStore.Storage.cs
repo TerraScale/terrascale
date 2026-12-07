@@ -60,7 +60,7 @@ public sealed partial class AnalyticsStore
         var projectKeys = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < databaseNames.Count; i++)
         {
-            projectKeys.Add(SystemStore.ProjectDbKey(projectId, databaseNames[i]));
+            projectKeys.Add(SystemStore.ResolveEngineKey(projectId, databaseNames[i]));
         }
 
         var resident = new HashSet<string>(StringComparer.Ordinal);

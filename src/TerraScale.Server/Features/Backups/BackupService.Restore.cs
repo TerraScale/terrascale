@@ -8,15 +8,23 @@ namespace TerraScale.Server.Features.Backups;
 
 public sealed partial class BackupService
 {
+    private const string SystemDatabaseRestoreMessage = "The internal system database cannot be restored in place while the platform is running.";
+
     public async ValueTask<BackupRestoreOutcome> RestoreBackupAsync(
         string projectId,
         string databaseName,
         string backupId,
         CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        {
+            return new BackupConflict(SystemDatabaseRestoreMessage);
+        }
+
         var lookup = await _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
         return lookup switch
         {
+            BackupInfo { DatabaseKey: SystemStore.SystemDb } => new BackupConflict(SystemDatabaseRestoreMessage),
             BackupInfo { Status: BackupStatus.Completed } info => await RestoreFoundAsync(info, cancellationToken),
             BackupInfo info => new BackupConflict($"Backup '{info.Id}' has status '{info.Status}' and cannot be restored."),
             BackupNotFound missing => missing,
@@ -185,8 +193,13 @@ public sealed partial class BackupService
 
     private async Task PurgeDatabaseBackupsAsync(string projectId, string databaseIdOrName, CancellationToken cancellationToken)
     {
+        if (IsSystemDatabaseReference(projectId, databaseIdOrName))
+        {
+            return;
+        }
+
         var databaseKey = TieredStorageService.ResolveDeletedDatabaseKey(projectId, databaseIdOrName);
-        var databaseName = databaseKey[SystemStore.ProjectDbKey(projectId, string.Empty).Length..];
+        var databaseName = DatabaseNameFromKey(projectId, databaseKey);
         if (!Identifiers.IsValidName(databaseName))
         {
             return;
@@ -207,8 +220,30 @@ public sealed partial class BackupService
         await _store.DeleteRestoreEpochAsync(databaseKey, cancellationToken);
     }
 
+    private static bool IsSystemDatabaseReference(string projectId, string databaseIdOrName) =>
+        PlatformIdentity.IsPlatformProject(projectId)
+        && (string.Equals(databaseIdOrName, SystemStore.SystemDb, StringComparison.Ordinal)
+            || string.Equals(databaseIdOrName, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal)
+            || string.Equals(databaseIdOrName, PlatformIdentity.SystemDatabaseName, StringComparison.Ordinal));
+
+    private static string DatabaseNameFromKey(string projectId, string databaseKey)
+    {
+        if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            return PlatformIdentity.SystemDatabaseName;
+        }
+
+        var prefix = SystemStore.ProjectDbKey(projectId, string.Empty);
+        return databaseKey.StartsWith(prefix, StringComparison.Ordinal) ? databaseKey[prefix.Length..] : string.Empty;
+    }
+
     private async Task PurgeProjectBackupsAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return;
+        }
+
         await PurgePrefixLoggedAsync(BackupObjectStorage.ProjectPrefix(projectId), cancellationToken);
         var removed = await _store.DeleteProjectEpochsAsync(projectId, cancellationToken);
         if (removed is BackupStorageFailure failure)

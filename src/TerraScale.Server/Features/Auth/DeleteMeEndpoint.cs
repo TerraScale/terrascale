@@ -59,6 +59,7 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, 
         {
             AccountDeletedResponse response => Deleted(response),
             UserNotFound => AccountAccess.UserGone(),
+            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_owner_protected", c.Message),
             SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };

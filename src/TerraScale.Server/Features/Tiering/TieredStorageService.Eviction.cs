@@ -59,12 +59,16 @@ public sealed partial class TieredStorageService
         return FileLength(path) + FileLength($"{path}-wal") + FileLength($"{path}-shm");
     }
 
+    public const string SystemDatabaseProtectedMessage = "The internal system database cannot be evicted to cold storage.";
+
     public ValueTask<TierEvictOutcome> EvictDatabaseNowAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
-        EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, requirePeerCatchUp: false, cancellationToken);
+        PlatformIdentity.IsSystemDatabase(projectId, databaseName)
+            ? ValueTask.FromResult<TierEvictOutcome>(new TierEvictConflict(SystemStore.SystemDb, SystemDatabaseProtectedMessage))
+            : EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, requirePeerCatchUp: false, cancellationToken);
 
     public async ValueTask<StorageStatusOutcome> GetStatusAsync(string projectId, string databaseName, CancellationToken cancellationToken)
     {
-        var databaseKey = SystemStore.ProjectDbKey(projectId, databaseName);
+        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
         var state = await _store.GetAsync(databaseKey, cancellationToken);
         var stateFailure = state switch
         {

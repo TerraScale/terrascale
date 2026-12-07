@@ -14,6 +14,10 @@
             {
                 <a class="@Chip(database.Name == Model.State.Database)" href="@SelectUrl(database.Name, string.Empty)" aria-current="@(database.Name == Model.State.Database ? "true" : null)" data-db="@database.Name" data-on:click="@SelectClick(database.Name, string.Empty)">@database.Name</a>
             }
+            @if (SelectedIsPlatform)
+            {
+                <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
+            }
             @if (Model.Databases.Count == 0)
             {
                 <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", Model.ProjectId)" data-on:click="@DashboardNav.Page">Seed the starter demo</a>
@@ -147,6 +151,9 @@
     private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
 
     private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US')";
+
+    private bool SelectedIsPlatform =>
+        Model.Databases.Any(d => d.IsPlatform && string.Equals(d.Name, Model.State.Database, StringComparison.Ordinal));
 
     private string QueryBusy => ExplorerRoutes.Busy(Model.ProjectId, "query");
 

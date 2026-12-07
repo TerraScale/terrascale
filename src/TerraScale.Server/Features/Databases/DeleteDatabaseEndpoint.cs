@@ -43,6 +43,7 @@ public sealed class DeleteDatabaseEndpoint(
         {
             bool => await CompleteDeleteAsync(projectId, database),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", nf.Message),
+            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "system_database_protected", c.Message),
             SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };

@@ -7,6 +7,7 @@ import { authPhase } from "./src/phases/auth.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { livePhase } from "./src/phases/live.ts";
+import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
@@ -16,6 +17,7 @@ import { resolveServerBinary, ServerProcess } from "./src/server.ts";
 const phases = {
   auth: authPhase,
   auth_security: authSecurityPhase,
+  platform_dogfood: platformDogfoodPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
   live: livePhase,

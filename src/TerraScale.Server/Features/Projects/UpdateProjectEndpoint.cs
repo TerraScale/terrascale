@@ -51,6 +51,8 @@ public sealed class UpdateProjectEndpoint(RequestAuth auth, SystemStore systemSt
                 project.Id,
                 AuditStore.Details(("name", project.Name))),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
+            SystemConflict c when PlatformIdentity.IsPlatformProject(projectId) =>
+                RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_project_protected", c.Message),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),

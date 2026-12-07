@@ -10,4 +10,4 @@ public readonly union DatabasePageOutcome(ItemPage<DatabaseInfo>, SystemStorageE
 
 public readonly union ApiKeyRotateOutcome(CreatedApiKeyResponse, SystemNotFound, SystemStorageError);
 
-public readonly union DatabaseDeleteOutcome(bool, SystemNotFound, SystemBusy, SystemStorageError);
+public readonly union DatabaseDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError);

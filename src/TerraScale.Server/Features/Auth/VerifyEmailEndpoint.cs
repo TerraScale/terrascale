@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class VerifyEmailEndpoint(AuthStore authStore) : Endpoint<VerifyEmailRequest, IResult>
+public sealed class VerifyEmailEndpoint(AuthStore authStore, PlatformBootstrap platformBootstrap) : Endpoint<VerifyEmailRequest, IResult>
 {
     public override void Configure()
     {
@@ -24,9 +24,26 @@ public sealed class VerifyEmailEndpoint(AuthStore authStore) : Endpoint<VerifyEm
         var outcome = await authStore.VerifyEmailAsync(request.Token, cancellationToken);
         return outcome switch
         {
-            EmailVerificationConsumed => Results.Json(new EmailVerifiedResponse(true), ServerJson.Options),
+            EmailVerificationConsumed consumed => await VerifiedAsync(consumed.UserId, cancellationToken),
             MailTokenInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_token", invalid.Reason),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
+    }
+
+    private async ValueTask<IResult> VerifiedAsync(string userId, CancellationToken cancellationToken)
+    {
+        var user = await authStore.GetUserByIdAsync(userId, cancellationToken);
+        return user switch
+        {
+            UserInfo verified => await BootstrapAsync(verified, cancellationToken),
+            UserNotFound => Results.Json(new EmailVerifiedResponse(true), ServerJson.Options),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> BootstrapAsync(UserInfo user, CancellationToken cancellationToken)
+    {
+        await platformBootstrap.EnsureForUserIfOwnerAsync(user, cancellationToken);
+        return Results.Json(new EmailVerifiedResponse(true), ServerJson.Options);
     }
 }

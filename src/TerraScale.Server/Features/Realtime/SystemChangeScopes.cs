@@ -1,5 +1,7 @@
 using System.Text.Json;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Infrastructure.Mail;
 
 namespace TerraScale.Server.Features.Realtime;
 
@@ -65,6 +67,11 @@ public sealed class SystemChangeScopes
                 return Text(data, "user_id") is { } userId ? new SystemChangeScope(null, userId, Global: false) : null;
             }
 
+            if (string.Equals(collection, MailOutboxStore.CollectionName, StringComparison.Ordinal))
+            {
+                return MailScope(data);
+            }
+
             return Text(data, "project_id") is { } projectId ? new SystemChangeScope(projectId, null, Global: false) : null;
         }
         catch (JsonException)
@@ -72,6 +79,11 @@ public sealed class SystemChangeScopes
             return null;
         }
     }
+
+    private static SystemChangeScope MailScope(JsonElement data) =>
+        Text(data, "project_id") is { } projectId ? new SystemChangeScope(projectId, null, Global: false)
+        : Text(data, "user_id") is { } userId ? new SystemChangeScope(null, userId, Global: false)
+        : new SystemChangeScope(PlatformIdentity.ProjectId, null, Global: false);
 
     private static string? Text(JsonElement data, string name) =>
         data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text

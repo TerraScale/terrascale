@@ -27,12 +27,18 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await UpsertAsync(db.EngineKey, collection, id, request, cancellationToken),
+            AuthorizedDatabase db => await UpsertAsync(db, collection, id, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> UpsertAsync(string dbKey, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
+    private async ValueTask<IResult> UpsertAsync(AuthorizedDatabase db, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
     {
+        if (PlatformGuards.CheckDocumentUpdate(db, collection, id, payload, partial: false) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var dbKey = db.EngineKey;
         if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
         {
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: false, expected, cancellationToken);

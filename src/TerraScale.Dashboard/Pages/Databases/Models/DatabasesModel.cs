@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
@@ -37,6 +38,49 @@ public sealed record DatabasesModel(
         storage is not null && string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 
     public static bool BackupScheduleEnabled(DatabaseDetail detail) => detail is { BackupSchedule.Enabled: true };
+
+    private static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
+        StringComparer.Ordinal,
+        "users",
+        "sessions",
+        "projects",
+        "api_keys",
+        "databases",
+        "buckets",
+        "objects",
+        "project_members",
+        "project_invites",
+        "audit_logs",
+        "signing_keys",
+        "oauth_clients",
+        "oauth_codes",
+        "oauth_refresh_tokens",
+        "social_accounts",
+        "social_states",
+        "oauth_consumed_consents",
+        "email_verification_tokens",
+        "password_reset_tokens",
+        "user_mfa",
+        "mfa_challenges",
+        "plans",
+        "subscriptions",
+        "billing_events",
+        "usage",
+        "usage_requests",
+        "backups",
+        "db_restore_epochs",
+        "pending_s3_purges",
+        "db_storage_residency",
+        "db_storage_state",
+        "webhooks",
+        "webhook_deliveries",
+        "mail_outbox");
+
+    public bool IsPlatform(string database) =>
+        Databases.Any(d => d.IsPlatform && string.Equals(d.Name, database, StringComparison.Ordinal));
+
+    public bool IsProtectedCollection(string database, string collection) =>
+        IsPlatform(database) && CoreSystemCollections.Contains(collection);
 
     public bool IsSelected(DatabaseInfo database) =>
         string.Equals(database?.Name, Detail?.Name, StringComparison.Ordinal);

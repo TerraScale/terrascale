@@ -256,6 +256,31 @@ public sealed partial class SystemStore(
     public static string ProjectDbKey(string projectId, string databaseName) =>
         $"p_{projectId}_{databaseName}";
 
+    public static string ResolveEngineKey(string projectId, string databaseName) =>
+        PlatformIdentity.IsSystemDatabase(projectId, databaseName) ? SystemDb : ProjectDbKey(projectId, databaseName);
+
+    public async ValueTask<AuthUserByEmailOutcome> FindUserByEmailAsync(string email, CancellationToken cancellationToken)
+    {
+        if (AccountRules.NormalizeEmail(email) is not { } normalized)
+        {
+            return new UserNotFound(email);
+        }
+
+        var result = await engine.QueryAsync(
+            SystemDb,
+            UsersCol,
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "email", ToElement(normalized)), Limit: 1),
+            cancellationToken);
+        return result switch
+        {
+            QueryResponse resp when resp.Items.Count == 1 => ToUserInfo(resp.Items[0]),
+            QueryResponse => new UserNotFound(normalized),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     private async ValueTask<CallerIdentity> AuthenticateWithHashAsync(string token, string tokenHash, CancellationToken cancellationToken)
     {
         if (token.StartsWith("ts_key_", StringComparison.Ordinal))
@@ -373,13 +398,23 @@ public sealed partial class SystemStore(
             doc.Data.TryGetValue(EmailVerifiedField, out var verified) && verified.ValueKind == JsonValueKind.True);
 
     private static ProjectInfo ToProjectInfo(StoredDocument doc) =>
-        new(doc.Id, GetString(doc, "name"), GetString(doc, "owner_id"), doc.CreatedAt);
+        new(doc.Id, GetString(doc, "name"), GetString(doc, "owner_id"), doc.CreatedAt)
+        {
+            IsPlatform = PlatformIdentity.IsPlatformProject(doc.Id),
+        };
 
     private static ApiKeyInfo ToApiKeyInfo(StoredDocument doc) =>
         new(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), GetString(doc, "prefix"), doc.CreatedAt);
 
-    private static DatabaseInfo ToDatabaseInfo(StoredDocument doc) =>
-        new(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), doc.CreatedAt);
+    private static DatabaseInfo ToDatabaseInfo(StoredDocument doc)
+    {
+        var projectId = GetString(doc, "project_id");
+        var name = GetString(doc, "name");
+        return new(doc.Id, projectId, name, doc.CreatedAt)
+        {
+            IsPlatform = PlatformIdentity.IsSystemDatabase(projectId, name),
+        };
+    }
 
     private static string? GetOptionalString(StoredDocument doc, string field) =>
         doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;

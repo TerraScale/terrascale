@@ -24,7 +24,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<StorageSumOutcome> SumOwnerStorageBreakdownAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var projects = await ListAllIdsAsync(ProjectsCol, Eq("owner_id", ownerId), [], cancellationToken);
+        var projects = await ListAllIdsAsync(ProjectsCol, CustomerProjectsOwnedBy(ownerId), [], cancellationToken);
         return projects switch
         {
             string[] { Length: 0 } => new StorageBreakdownBytes(0, 0, 0),
@@ -91,7 +91,7 @@ public sealed partial class BillingStore
         long total = 0;
         for (var i = 0; i < databaseDocs.Count; i++)
         {
-            var key = SystemStore.ProjectDbKey(RequiredString(databaseDocs[i].Data, "project_id"), RequiredString(databaseDocs[i].Data, "name"));
+            var key = SystemStore.ResolveEngineKey(RequiredString(databaseDocs[i].Data, "project_id"), RequiredString(databaseDocs[i].Data, "name"));
             var local = DatabaseFileBytes(engine.ResolveDatabasePath(key));
             total += local > 0 ? local : coldBytes.GetValueOrDefault(key);
         }

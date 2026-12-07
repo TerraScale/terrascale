@@ -15,7 +15,7 @@ public sealed partial class RequestQuotaGuard(BillingStore store, RequestAuth au
         ArgumentNullException.ThrowIfNull(next);
         var projectId = MeteredProjectId(context.Request)
             ?? (IsProjectInferredRoute(context.Request) ? await InferredProjectIdAsync(context) : null);
-        if (projectId is null)
+        if (projectId is null || PlatformIdentity.IsPlatformProject(projectId))
         {
             await next(context);
             return;

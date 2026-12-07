@@ -27,12 +27,18 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await UpdateAsync(db.EngineKey, collection, id, request, cancellationToken),
+            AuthorizedDatabase db => await UpdateAsync(db, collection, id, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> UpdateAsync(string dbKey, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
+    private async ValueTask<IResult> UpdateAsync(AuthorizedDatabase db, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
     {
+        if (PlatformGuards.CheckDocumentUpdate(db, collection, id, payload, partial: true) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var dbKey = db.EngineKey;
         if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
         {
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: true, expected, cancellationToken);

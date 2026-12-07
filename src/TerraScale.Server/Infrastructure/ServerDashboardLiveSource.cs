@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using TerraScale.Ui.Runtime;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Realtime;
+using TerraScale.Server.Infrastructure.Mail;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -25,6 +26,7 @@ public sealed partial class ServerDashboardLiveSource(
         "project_members",
         "project_invites",
         "audit_logs",
+        MailOutboxStore.CollectionName,
     }.ToFrozenSet(StringComparer.Ordinal);
 
     public IDisposable Subscribe(string? projectId, string? userId, Action<DashboardLiveEvent> onEvent)
@@ -49,17 +51,37 @@ public sealed partial class ServerDashboardLiveSource(
         if (audience.ProjectId is { } project)
         {
             _ = Attach(subscription, hub.SubscribeProject(project), payload =>
-                new DashboardLiveEvent(DocumentKind(payload.EventType), project, payload.Database, payload.Collection));
+                onEvent(new DashboardLiveEvent(DocumentKind(payload.EventType), project, payload.Database, payload.Collection)));
         }
 
-        _ = Attach(subscription, hub.SubscribeSystem(), payload => SystemLive(payload, audience));
+        _ = Attach(subscription, hub.SubscribeSystem(), payload =>
+        {
+            if (SystemLive(payload, audience) is { } live)
+            {
+                onEvent(live);
+            }
+
+            if (SystemDocumentLive(payload, audience) is { } document)
+            {
+                onEvent(document);
+            }
+        });
         return subscription;
 
-        bool Attach(LiveSubscription owner, SubscribeOutcome outcome, Func<RealtimeChangePayload, DashboardLiveEvent?> map) => outcome switch
+        bool Attach(LiveSubscription owner, SubscribeOutcome outcome, Action<RealtimeChangePayload> deliver) => outcome switch
         {
-            RealtimeSubscription realtime => owner.Start(realtime, token => PumpAsync(realtime, map, onEvent, token)),
+            RealtimeSubscription realtime => owner.Start(realtime, token => PumpAsync(realtime, deliver, token)),
             RealtimeCapacityExceeded exceeded => SkipTopic(exceeded),
         };
+    }
+
+    public static DashboardLiveEvent? SystemDocumentLive(RealtimeChangePayload payload, LiveAudience audience)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(audience);
+        return audience.ProjectId is { } project && PlatformIdentity.IsPlatformProject(project)
+            ? new DashboardLiveEvent(DocumentKind(payload.EventType), project, PlatformIdentity.SystemDatabaseName, payload.Collection)
+            : null;
     }
 
     public static DashboardLiveEvent? SystemLive(RealtimeChangePayload payload, LiveAudience audience)
@@ -82,18 +104,14 @@ public sealed partial class ServerDashboardLiveSource(
 
     private async Task PumpAsync(
         RealtimeSubscription realtime,
-        Func<RealtimeChangePayload, DashboardLiveEvent?> map,
-        Action<DashboardLiveEvent> onEvent,
+        Action<RealtimeChangePayload> deliver,
         CancellationToken cancellationToken)
     {
         try
         {
             await foreach (var payload in realtime.Reader.ReadAllAsync(cancellationToken))
             {
-                if (map(payload) is { } live)
-                {
-                    onEvent(live);
-                }
+                deliver(payload);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

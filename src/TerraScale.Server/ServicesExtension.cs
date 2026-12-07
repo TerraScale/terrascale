@@ -179,6 +179,7 @@ public static class ServicesExtension
             services.AddSingleton<AccountExportBuilder>();
             services.AddSingleton<MemberCredentialOffboarding>();
             services.AddServerInitializer<OidcKeyService>();
+            services.AddServerInitializer<PlatformBootstrap>();
             services.AddSingleton<SocialAuthAdapter>();
             services.AddSingleton<AuthEmailService>();
             services.AddSingleton<AuthCleanupWorker>();

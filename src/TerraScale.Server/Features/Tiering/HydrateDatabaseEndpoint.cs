@@ -60,7 +60,12 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorage
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
     {
-        var databaseKey = SystemStore.ProjectDbKey(database.Project.Id, database.Database.Name);
+        var databaseKey = SystemStore.ResolveEngineKey(database.Project.Id, database.Database.Name);
+        if (PlatformIdentity.IsSystemDatabase(database.Project.Id, database.Database.Name))
+        {
+            return new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, false, tiering.LocalBytes(databaseKey));
+        }
+
         var hydrated = await tiering.HydrateDatabaseAsync(databaseKey, cancellationToken);
         return hydrated switch
         {

@@ -5,6 +5,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -73,6 +74,11 @@ public sealed partial class BillingStore
         string projectId,
         CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return PlatformExempt(MonthlyRequestsResource);
+        }
+
         var now = timeProvider.GetUtcNow();
         var cacheKey = string.Concat(ownerId, "/", projectId);
         lock (_quotaCacheLock)

@@ -1,6 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -20,6 +21,8 @@ public sealed partial class BillingStore
 
     private const int IdPageSize = 1000;
 
+    private const string PlatformPlanSlug = "platform";
+
     private readonly union CountOutcome(long, BillingStorageError);
 
     private readonly union IdListOutcome(string[], BillingStorageError);
@@ -33,7 +36,7 @@ public sealed partial class BillingStore
                 ProjectsResource,
                 info,
                 info.Limits.MaxProjects,
-                await CountAsync(ProjectsCol, Eq("owner_id", ownerId), cancellationToken)),
+                await CountAsync(ProjectsCol, CustomerProjectsOwnedBy(ownerId), cancellationToken)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -41,6 +44,11 @@ public sealed partial class BillingStore
 
     public async ValueTask<QuotaCheckOutcome> CheckDatabaseQuotaAsync(string ownerId, string projectId, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return PlatformExempt(DatabasesResource);
+        }
+
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
@@ -56,6 +64,11 @@ public sealed partial class BillingStore
 
     public async ValueTask<QuotaCheckOutcome> CheckBucketQuotaAsync(string ownerId, string projectId, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return PlatformExempt(BucketsResource);
+        }
+
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
@@ -69,8 +82,17 @@ public sealed partial class BillingStore
         };
     }
 
-    public async ValueTask<QuotaCheckOutcome> CheckMemberQuotaAsync(string ownerId, long seatsInUse, CancellationToken cancellationToken)
+    public async ValueTask<QuotaCheckOutcome> CheckMemberQuotaAsync(
+        string ownerId,
+        string projectId,
+        long seatsInUse,
+        CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return PlatformExempt(MembersResource);
+        }
+
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
@@ -90,6 +112,12 @@ public sealed partial class BillingStore
             BillingStorageError s => s,
         };
     }
+
+    private static QuotaAvailable PlatformExempt(string resource) =>
+        new(resource, PlatformPlanSlug, long.MaxValue, 0);
+
+    private static FilterNode CustomerProjectsOwnedBy(string ownerId) =>
+        new(FilterOperator.And, Children: [Eq("owner_id", ownerId), Eq("id", PlatformIdentity.ProjectId) with { Op = FilterOperator.Neq }]);
 
     private static QuotaCheckOutcome EvaluateStorage(PlanInfo plan, StorageSumOutcome storage, long reserved) =>
         storage switch

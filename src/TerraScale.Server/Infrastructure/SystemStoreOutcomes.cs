@@ -32,4 +32,4 @@ public readonly union DatabaseListOutcome(IReadOnlyList<DatabaseInfo>, SystemSto
 
 public readonly union DeleteRecordOutcome(bool, SystemNotFound, SystemStorageError);
 
-public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemBusy, SystemStorageError);
+public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError);

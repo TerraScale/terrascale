@@ -47,7 +47,7 @@ public readonly union SessionsRevokeAllOutcome(int, SystemStorageError);
 
 public readonly union ProfileUpdateOutcome(UserInfo, SystemValidation, UserNotFound, SystemStorageError);
 
-public readonly union AccountDeleteOutcome(AccountDeletedResponse, UserNotFound, SystemBusy, SystemStorageError);
+public readonly union AccountDeleteOutcome(AccountDeletedResponse, UserNotFound, SystemConflict, SystemBusy, SystemStorageError);
 
 public sealed record UpdateOAuthClientRequest(string? Name = null, IReadOnlyList<string>? RedirectUris = null);
 

@@ -198,7 +198,8 @@ public sealed partial class BackupService
             foreach (var document in response.Items)
             {
                 if (SystemDocuments.ReadString(document, "project_id") is { Length: > 0 } projectId
-                    && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name)
+                    && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name
+                    && !PlatformIdentity.IsSystemDatabase(projectId, name))
                 {
                     yield return new ScheduledBackupTarget(projectId, name);
                 }

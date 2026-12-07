@@ -25,13 +25,18 @@ public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine eng
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await AddAsync(db.EngineKey, collection, request.Field, cancellationToken),
+            AuthorizedDatabase db => await AddAsync(db, collection, request.Field, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> AddAsync(string dbKey, string collection, FieldDefinition field, CancellationToken cancellationToken)
+    private async ValueTask<IResult> AddAsync(AuthorizedDatabase db, string collection, FieldDefinition field, CancellationToken cancellationToken)
     {
-        var res = await engine.AddFieldAsync(dbKey, collection, field, cancellationToken);
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var res = await engine.AddFieldAsync(db.EngineKey, collection, field, cancellationToken);
         return res switch
         {
             CollectionDefinition def => Results.Json(def, ServerJson.Options),

@@ -25,13 +25,18 @@ public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await CreateAsync(db.EngineKey, collection, request, cancellationToken),
+            AuthorizedDatabase db => await CreateAsync(db, collection, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> CreateAsync(string dbKey, string collection, CreateIndexRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(AuthorizedDatabase db, string collection, CreateIndexRequest request, CancellationToken cancellationToken)
     {
-        var res = await engine.CreateIndexAsync(dbKey, collection, request, cancellationToken);
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var res = await engine.CreateIndexAsync(db.EngineKey, collection, request, cancellationToken);
         return res switch
         {
             CollectionDefinition def => Results.Json(def, ServerJson.Options, statusCode: StatusCodes.Status201Created),

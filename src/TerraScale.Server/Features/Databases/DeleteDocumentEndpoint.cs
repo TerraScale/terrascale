@@ -25,12 +25,18 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await DeleteAsync(db.EngineKey, collection, id, cancellationToken),
+            AuthorizedDatabase db => await DeleteAsync(db, collection, id, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> DeleteAsync(string dbKey, string collection, string id, CancellationToken cancellationToken)
+    private async ValueTask<IResult> DeleteAsync(AuthorizedDatabase db, string collection, string id, CancellationToken cancellationToken)
     {
+        if (PlatformGuards.CheckDocumentDelete(db, collection, id) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var dbKey = db.EngineKey;
         if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
         {
             var conditional = await engine.DeleteDocumentConditionalAsync(dbKey, collection, id, expected, cancellationToken);

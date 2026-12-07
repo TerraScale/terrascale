@@ -106,6 +106,11 @@ public sealed class PutObjectEndpoint(
 
     private async ValueTask<IResult> CheckQuotaAsync(UploadTarget target, long priorBytes, CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsPlatformProject(target.Project.Id))
+        {
+            return await UploadUnmeteredAsync(target, cancellationToken);
+        }
+
         var quota = await billingStore.CheckStorageQuotaAsync(target.Project.OwnerId, cancellationToken);
         return quota switch
         {
@@ -120,6 +125,31 @@ public sealed class PutObjectEndpoint(
                 new QuotaWindow(exceeded.Resource, exceeded.PlanSlug, exceeded.Limit, exceeded.Used),
                 cancellationToken),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> UploadUnmeteredAsync(UploadTarget target, CancellationToken cancellationToken)
+    {
+        await using var abortStream = new ClientAbortDetectingStream(HttpContext.Request.Body, leaveOpen: true);
+        var contentType = ObjectContentTypes.Normalize(HttpContext.Request.ContentType);
+        var uploaded = await files.UploadStreamAsync(
+            target.Project.Id,
+            target.Bucket,
+            target.Key,
+            abortStream,
+            contentType,
+            HttpContext.Request.ContentLength,
+            security.MaxObjectBytes,
+            target.CreateOnly,
+            cancellationToken);
+        return uploaded switch
+        {
+            FileObjectRecord rec => Uploaded(target, rec.ToObjectInfo()),
+            FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
+            FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
+            FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+            FileBlobNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Key),
+            FileBlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
     }
 

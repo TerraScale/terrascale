@@ -32,6 +32,11 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
 
     private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, string index, CancellationToken cancellationToken)
     {
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
         var res = await engine.DropIndexAsync(db.EngineKey, collection, index, cancellationToken);
         return res switch
         {

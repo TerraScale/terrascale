@@ -12,6 +12,8 @@ const binaryName = process.platform === "win32" ? "terrascale.exe" : "terrascale
 
 export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
+export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
+
 export const serverLimits = {
   authRateLimitPerMinute: 100,
   maxObjectBytes: 1_048_576,
@@ -188,7 +190,7 @@ export class ServerProcess {
         delete env[key];
       }
     }
-    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS", "TS_STRIPE_SECRET_KEY", "TS_BACKUPS_DIR"]) {
+    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS", "TS_STRIPE_SECRET_KEY", "TS_BACKUPS_DIR", "TS_PLATFORM_OWNER_EMAIL"]) {
       delete env[key];
     }
     Object.assign(env, {
@@ -206,6 +208,7 @@ export class ServerProcess {
       TS_METRICS_FLUSH_INTERVAL_SECONDS: String(serverFeatures.metricsFlushIntervalSeconds),
       TS_WEBHOOKS_ALLOW_LOOPBACK: serverFeatures.webhooksAllowLoopback,
       TS_SMTP_CAPTURE_DIR: this.mailDir,
+      TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
       DOTNET_NOLOGO: "1",
     });
     if (this.dotnetRoot !== undefined) {

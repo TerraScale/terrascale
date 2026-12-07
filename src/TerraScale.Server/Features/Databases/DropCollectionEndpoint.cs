@@ -16,6 +16,7 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Summary("Drop collection");
         Description("Permanently deletes a collection and its documents. Requires the admin scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -31,6 +32,11 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, CancellationToken cancellationToken)
     {
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
         var res = await engine.DropCollectionAsync(db.EngineKey, collection, cancellationToken);
         return res switch
         {

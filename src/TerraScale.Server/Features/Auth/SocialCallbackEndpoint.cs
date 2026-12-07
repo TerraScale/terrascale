@@ -5,7 +5,12 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapter social, SystemStore systemStore, MfaStore mfaStore)
+public sealed class SocialCallbackEndpoint(
+    AuthStore authStore,
+    SocialAuthAdapter social,
+    SystemStore systemStore,
+    MfaStore mfaStore,
+    PlatformBootstrap platformBootstrap)
     : EndpointWithoutRequest<IResult>
 {
     private const string DefaultReturnUrl = "/app";
@@ -92,7 +97,7 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
             cancellationToken);
         return outcome switch
         {
-            UserInfo user => await EnforceMfaAsync(user, returnUrl, cancellationToken),
+            UserInfo user => await BootstrapAndEnforceMfaAsync(user, returnUrl, cancellationToken),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
@@ -105,6 +110,12 @@ public sealed class SocialCallbackEndpoint(AuthStore authStore, SocialAuthAdapte
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_profile_invalid", v.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
+    }
+
+    private async ValueTask<IResult> BootstrapAndEnforceMfaAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
+    {
+        await platformBootstrap.EnsureForUserIfOwnerAsync(user, cancellationToken);
+        return await EnforceMfaAsync(user, returnUrl, cancellationToken);
     }
 
     private async ValueTask<IResult> EnforceMfaAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)

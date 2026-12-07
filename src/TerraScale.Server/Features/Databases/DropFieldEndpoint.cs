@@ -33,6 +33,11 @@ public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine en
 
     private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, string field, CancellationToken cancellationToken)
     {
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
         var res = await engine.DropFieldAsync(db.EngineKey, collection, field, cancellationToken);
         if (res is CollectionDefinition)
         {

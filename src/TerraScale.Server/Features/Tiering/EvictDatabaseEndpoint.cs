@@ -53,6 +53,11 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, TieredStorageSe
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
     {
+        if (PlatformIdentity.IsSystemDatabase(database.Project.Id, database.Database.Name))
+        {
+            return new ApiConflict(TieredStorageService.SystemDatabaseProtectedMessage, "system_database_protected");
+        }
+
         var evicted = await tiering.EvictDatabaseNowAsync(database.Project.Id, database.Database.Name, cancellationToken);
         return evicted switch
         {

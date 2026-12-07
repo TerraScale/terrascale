@@ -116,7 +116,12 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupInvalid($"Label must be at most {MaxLabelLength} printable characters.");
         }
 
-        var databaseKey = SystemStore.ProjectDbKey(projectId, databaseName);
+        if (PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        {
+            return new BackupConflict("The internal system database cannot be backed up through project snapshots.");
+        }
+
+        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
         if (await CheckPerDatabaseCapAsync(projectId, databaseName, cancellationToken) is { } capped)
         {
             return capped;

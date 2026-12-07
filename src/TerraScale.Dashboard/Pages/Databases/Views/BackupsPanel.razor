@@ -4,11 +4,14 @@
             <h3 class="card-title">Backups</h3>
             <p class="card-sub">Consistent Zstd snapshots with SHA-256 checksums. Restoring bumps the restore epoch and replays from the snapshot.</p>
         </div>
-        <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" id="@DatabasesRoutes.BackupFormId" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
-            <input type="hidden" name="db" value="@Detail.Name" />
-            <input class="input" name="label" placeholder="before-migration" maxlength="120" aria-label="Backup label" />
-            <SubmitButton Busy="@Model.Busy("backup", Detail.Name)" Class="btn btn-primary btn-sm">Create backup</SubmitButton>
-        </form>
+        @if (!IsPlatform)
+        {
+            <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" id="@DatabasesRoutes.BackupFormId" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <input class="input" name="label" placeholder="before-migration" maxlength="120" aria-label="Backup label" />
+                <SubmitButton Busy="@Model.Busy("backup", Detail.Name)" Class="btn btn-primary btn-sm">Create backup</SubmitButton>
+            </form>
+        }
     </div>
     <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "alert alert-ok backup-schedule" : "alert alert-muted backup-schedule")" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
         <Badge Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")" />
@@ -42,11 +45,14 @@
                 <td>
                     <div class="row">
                         <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
-                        <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"'{Detail.Name}' will be restored from this snapshot. Every write made after it was taken is replaced.", "Restore from backup?", "Restore backup")">
-                            <input type="hidden" name="db" value="@Detail.Name" />
-                            <input type="hidden" name="backupId" value="@backup.Id" />
-                            <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
-                        </form>
+                        @if (!IsPlatform)
+                        {
+                            <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"'{Detail.Name}' will be restored from this snapshot. Every write made after it was taken is replaced.", "Restore from backup?", "Restore backup")">
+                                <input type="hidden" name="db" value="@Detail.Name" />
+                                <input type="hidden" name="backupId" value="@backup.Id" />
+                                <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
+                            </form>
+                        }
                         <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), "This snapshot is removed from storage permanently and can no longer be restored.", "Delete this backup?", "Delete backup")">
                             <input type="hidden" name="db" value="@Detail.Name" />
                             <input type="hidden" name="backupId" value="@backup.Id" />
@@ -65,4 +71,6 @@
 
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
+
+    private bool IsPlatform => Model.IsPlatform(Detail.Name);
 }
