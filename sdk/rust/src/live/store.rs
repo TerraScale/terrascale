@@ -157,12 +157,12 @@ pub(crate) struct StoreCore {
     items: RawItems,
     slots: HashMap<String, Slot>,
     digest: Option<String>,
+    torn: bool,
     total: Option<i64>,
     aggregates: Option<Arc<Vec<Value>>>,
     agg_pending: bool,
     agg_text: String,
     agg_seen: String,
-    spare: Option<Arc<Vec<Value>>>,
     status: LiveStatus,
     error: Option<SdkError>,
     at: Option<Arc<LiveWatermark>>,
@@ -183,12 +183,12 @@ impl StoreCore {
             items: Arc::new(Vec::new()),
             slots: HashMap::new(),
             digest: None,
+            torn: false,
             total: None,
             aggregates: None,
             agg_pending: false,
             agg_text: String::new(),
             agg_seen: String::new(),
-            spare: None,
             status: LiveStatus::Connecting,
             error: None,
             at: None,
@@ -266,8 +266,10 @@ impl StoreCore {
         let total = delta.total();
         let WireDelta { rm, put, chg, mv, agg, .. } = delta;
         if !self.remove(rm) || !self.change(chg) || !self.put(put, &previous) || !self.move_rows(mv) {
+            self.torn = true;
             return self.resync();
         }
+        self.torn = false;
         if let Some(total) = total {
             self.total = total;
         }
@@ -429,13 +431,9 @@ impl StoreCore {
         if self.aggregates.is_some() && self.agg_text == self.agg_seen {
             return;
         }
-        let mut rows = self.spare.take().and_then(|spare| Arc::try_unwrap(spare).ok()).unwrap_or_default();
-        if !super::agg::reuse_rows(&self.agg_text, &mut rows) {
-            rows = super::agg::fresh_rows(&self.agg_text);
-        }
-        match &self.aggregates {
-            Some(previous) if previous.as_slice() == rows.as_slice() => self.spare = Some(Arc::new(rows)),
-            _ => self.spare = self.aggregates.replace(Arc::new(rows)),
+        let rows: Vec<Value> = serde_json::from_str::<Vec<Value>>(&self.agg_text).unwrap_or_default().into_iter().filter(Value::is_object).collect();
+        if !matches!(&self.aggregates, Some(previous) if previous.as_slice() == rows.as_slice()) {
+            self.aggregates = Some(Arc::new(rows));
         }
         std::mem::swap(&mut self.agg_text, &mut self.agg_seen);
     }
@@ -465,12 +463,14 @@ impl StoreCore {
         self.materialize_aggregates();
         let previous = self.snapshot.clone();
         let cell = match overlay.items {
+            _ if self.torn => previous.cell.clone(),
             Some(items) if !same_items(&items, previous.items()) => Arc::new(ItemsCell::new(items)),
             Some(_) => previous.cell.clone(),
             None => self.server_cell(&previous.cell),
         };
+        let total = if self.torn { previous.total } else { self.total };
         let unchanged = Arc::ptr_eq(&cell, &previous.cell)
-            && self.total == previous.total
+            && total == previous.total
             && opt_ptr_eq(&self.aggregates, &previous.aggregate_rows)
             && self.status == previous.status
             && self.error == previous.error
@@ -481,7 +481,7 @@ impl StoreCore {
         }
         self.snapshot = Arc::new(LiveSnapshot {
             cell,
-            total: self.total,
+            total,
             aggregate_rows: self.aggregates.clone(),
             status: self.status,
             error: self.error.clone(),

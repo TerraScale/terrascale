@@ -75,10 +75,6 @@ impl SseParser {
         Self::default()
     }
 
-    pub fn last_event_id(&self) -> Option<&str> {
-        self.id.as_deref()
-    }
-
     pub fn overflowed(&self) -> bool {
         self.overflowed
     }

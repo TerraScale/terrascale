@@ -70,6 +70,28 @@ pub(crate) fn joined(values: &[String]) -> Option<String> {
     }
 }
 
+fn count_of(count: Option<&Value>) -> SdkResult<u64> {
+    count
+        .and_then(Value::as_u64)
+        .or_else(|| count.and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64))
+        .ok_or_else(|| SdkError::parse_error("Expected a numeric count in the count response."))
+}
+
+impl ListOptions {
+    fn to_query(&self) -> QueryRequest {
+        QueryRequest {
+            filter: self.filter.clone(),
+            sort: self.sort.clone(),
+            include: self.include.iter().map(IncludeSpec::new).collect(),
+            select: Some(self.select.clone()).filter(|select| !select.is_empty()),
+            limit: self.limit,
+            offset: self.offset,
+            cursor: non_empty(self.cursor.as_ref()),
+            include_total: self.include_total,
+        }
+    }
+}
+
 pub(crate) fn filter_json(filter: Option<&FilterNode>) -> SdkResult<Option<String>> {
     match filter {
         None => Ok(None),
@@ -214,13 +236,14 @@ impl<T> Collection<T> {
     }
 
     pub async fn count(&self, filter: Option<&FilterNode>, options: Option<&RequestOptions>) -> SdkResult<u64> {
-        let call = Call::get(self.path(&["count"])?, options).query("where", filter_json(filter)?);
+        let Some(filter) = filter else {
+            let body: Value = self.ctx.transport.json(Call::get(self.path(&["count"])?, options)).await?;
+            return count_of(body.get("count"));
+        };
+        let request = QueryRequest { filter: Some(filter.clone()), limit: Some(1), include_total: Some(true), ..QueryRequest::default() };
+        let call = Call::post(self.path(&["query"])?, options).idempotent(true).json_bytes(request.encode()?);
         let body: Value = self.ctx.transport.json(call).await?;
-        let count = body.get("count");
-        count
-            .and_then(Value::as_u64)
-            .or_else(|| count.and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64))
-            .ok_or_else(|| SdkError::parse_error("Expected a numeric \"count\" in the count response."))
+        count_of(body.get("total"))
     }
 
     pub async fn bulk_update<P: Serialize + ?Sized>(&self, filter: &FilterNode, set: &P, options: Option<&RequestOptions>) -> SdkResult<BulkWriteResponse> {
@@ -270,20 +293,8 @@ where
     }
 
     pub async fn list(&self, options: Option<&ListOptions>) -> SdkResult<QueryResponse<T>> {
-        let mut call = Call::get(self.path(&["documents"])?, options.map(|o| &o.request));
-        if let Some(o) = options {
-            let sort: Vec<String> = o.sort.iter().map(SortSpec::shorthand).collect();
-            call = call
-                .query("limit", o.limit.map(|v| v.to_string()))
-                .query("offset", o.offset.map(|v| v.to_string()))
-                .query("cursor", non_empty(o.cursor.as_ref()))
-                .query("includeTotal", o.include_total.map(|v| v.to_string()))
-                .query("sort", joined(&sort))
-                .query("include", joined(&o.include))
-                .query("select", joined(&o.select))
-                .query("where", filter_json(o.filter.as_ref())?);
-        }
-        self.ctx.transport.json(call).await
+        let request = options.map(ListOptions::to_query).unwrap_or_default();
+        self.run_query(&request, options.map(|o| &o.request)).await
     }
 
     pub async fn update<P: Serialize + ?Sized>(&self, id: &str, patch: &P, options: Option<&UpdateOptions>) -> SdkResult<StoredDocument<T>> {

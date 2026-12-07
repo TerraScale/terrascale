@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::error::{SdkError, SdkResult};
 use crate::handler::{Reply, ResponseBody};
-use crate::models::{BucketInfo, DeletedResponse, ObjectInfo, Page, PageEnvelope};
+use crate::models::{BucketInfo, DeletedResponse, ObjectInfo, Page};
 use crate::pagination::PageOptions;
 use crate::path::{key_path, scoped_path};
 use crate::transport::{Call, RequestOptions, Transport};
@@ -204,10 +204,7 @@ impl Files {
     }
 
     pub async fn list_buckets_page(&self, options: Option<&PageOptions>, request: Option<&RequestOptions>) -> SdkResult<Page<BucketInfo>> {
-        let [limit, cursor] = options.map(PageOptions::query).unwrap_or_default();
-        let call = Call::get(self.buckets_path(&[])?, request).query(limit.0, limit.1).query(cursor.0, cursor.1);
-        let envelope: PageEnvelope<BucketInfo> = self.transport.json(call).await?;
-        Ok(envelope.into())
+        self.transport.page(Call::get(self.buckets_path(&[])?, request).page(options)).await
     }
 
     pub async fn list_buckets(&self, options: Option<&PageOptions>, request: Option<&RequestOptions>) -> SdkResult<Vec<BucketInfo>> {
@@ -227,8 +224,7 @@ impl Files {
             .query("limit", options.and_then(|o| o.limit).map(|l| l.to_string()))
             .query("cursor", options.and_then(|o| o.cursor.clone()).filter(|c| !c.is_empty()))
             .query("prefix", options.and_then(|o| o.prefix.clone()).filter(|p| !p.is_empty()));
-        let envelope: PageEnvelope<ObjectInfo> = self.transport.json(call).await?;
-        Ok(envelope.into())
+        self.transport.page(call).await
     }
 
     pub async fn list_objects(&self, bucket: &str, options: Option<&ListObjectsOptions>) -> SdkResult<Vec<ObjectInfo>> {

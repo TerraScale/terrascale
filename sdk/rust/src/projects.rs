@@ -2,11 +2,9 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
-use crate::database::Database;
 use crate::enums::{ApiKeyScope, ProjectRole};
 use crate::error::SdkResult;
-use crate::files::Files;
-use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page, PageEnvelope};
+use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page};
 use crate::models_account::{
     AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse,
     ProjectInfo, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
@@ -15,7 +13,6 @@ use crate::pagination::PageOptions;
 use crate::path::path_of;
 use crate::realtime::{ChangeSubscription, SubscribeOptions};
 use crate::transport::{Call, RequestOptions, Transport};
-use crate::webhooks::Webhooks;
 
 #[derive(Debug, Clone, Default)]
 pub struct CreateApiKeyOptions {
@@ -48,15 +45,8 @@ impl Projects {
         Self { transport }
     }
 
-    async fn page<T: DeserializeOwned>(&self, path: String, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<T>> {
-        let [limit, cursor] = page.map(PageOptions::query).unwrap_or_default();
-        let call = Call::get(path, options).query(limit.0, limit.1).query(cursor.0, cursor.1);
-        let envelope: PageEnvelope<T> = self.transport.json(call).await?;
-        Ok(envelope.into())
-    }
-
     pub async fn list_page(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<ProjectInfo>> {
-        self.page(String::from("/projects"), page, options).await
+        self.transport.page(Call::get(String::from("/projects"), options).page(page)).await
     }
 
     pub async fn list(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<ProjectInfo>> {
@@ -87,7 +77,7 @@ impl Projects {
     }
 
     pub async fn list_keys_page(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<ApiKeyInfo>> {
-        self.page(path_of(&["projects", project_id, "keys"])?, page, options).await
+        self.transport.page(Call::get(path_of(&["projects", project_id, "keys"])?, options).page(page)).await
     }
 
     pub async fn list_keys(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<ApiKeyInfo>> {
@@ -111,16 +101,12 @@ impl Projects {
         self.transport.json(Call::post(path_of(&["projects", project_id, "keys", key_id, "rotate"])?, options)).await
     }
 
-    pub async fn delete_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
+    pub async fn revoke_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
         self.transport.json(Call::delete(path_of(&["projects", project_id, "keys", key_id])?, options)).await
     }
 
-    pub async fn revoke_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.delete_key(project_id, key_id, options).await
-    }
-
     pub async fn list_databases_page(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<DatabaseInfo>> {
-        self.page(path_of(&["projects", project_id, "databases"])?, page, options).await
+        self.transport.page(Call::get(path_of(&["projects", project_id, "databases"])?, options).page(page)).await
     }
 
     pub async fn list_databases(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<DatabaseInfo>> {
@@ -175,19 +161,7 @@ impl Projects {
             .query("limit", options.and_then(|o| o.limit).map(|l| l.to_string()))
             .query("cursor", options.and_then(|o| o.cursor.clone()).filter(|c| !c.is_empty()))
             .query("action", options.and_then(|o| o.action.clone()).filter(|a| !a.is_empty()));
-        let envelope: PageEnvelope<AuditLogEntry> = self.transport.json(call).await?;
-        Ok(envelope.into())
+        self.transport.page(call).await
     }
 
-    pub fn db(&self, project_id: &str, database: &str) -> Database {
-        Database::new(self.transport.clone(), Some(project_id.to_owned()), database.to_owned())
-    }
-
-    pub fn files(&self, project_id: &str) -> Files {
-        Files::new(self.transport.clone(), Some(project_id.to_owned()))
-    }
-
-    pub fn webhooks(&self, project_id: &str) -> Webhooks {
-        Webhooks::new(self.transport.clone(), Some(project_id.to_owned()))
-    }
 }

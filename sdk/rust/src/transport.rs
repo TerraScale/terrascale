@@ -11,8 +11,11 @@ use crate::bookmark::{BookmarkTracker, BOOKMARK_HEADER};
 use crate::error::{SdkError, SdkResult};
 use crate::handler::{Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
+use crate::models::{Page, PageEnvelope};
+use crate::pagination::PageOptions;
 use crate::path::{append_query, trim_trailing_slashes};
 use crate::progress::{guarded, millis, read_tracked, stalled, tracked_bytes, tracked_stream, Guard, Progress};
+use crate::token::{TokenProvider, TokenSource};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -33,11 +36,21 @@ pub enum TimeoutSetting {
     After(Duration),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RequestOptions {
     pub timeout: TimeoutSetting,
     pub headers: HeaderMap,
     pub max_attempts: Option<u32>,
+}
+
+impl std::fmt::Debug for RequestOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestOptions")
+            .field("timeout", &self.timeout)
+            .field("headers", &crate::redact::Headers(&self.headers))
+            .field("max_attempts", &self.max_attempts)
+            .finish()
+    }
 }
 
 impl RequestOptions {
@@ -158,6 +171,11 @@ impl<'a> Call<'a> {
         self
     }
 
+    pub fn page(self, page: Option<&PageOptions>) -> Self {
+        let [limit, cursor] = page.map(PageOptions::query).unwrap_or_default();
+        self.query(limit.0, limit.1).query(cursor.0, cursor.1)
+    }
+
     pub fn accept(mut self, accept: &'static str) -> Self {
         self.accept = Some(accept);
         self
@@ -182,10 +200,8 @@ impl<'a> Call<'a> {
 pub struct JsonWithHeaders<T> {
     pub data: T,
     pub headers: HeaderMap,
-    pub status: u16,
 }
 
-#[derive(Debug)]
 struct Shared {
     backend: Backend,
     base_url: String,
@@ -196,6 +212,21 @@ struct Shared {
     max_attempts: u32,
     forward_bookmarks: bool,
     api_key: Option<HeaderValue>,
+    default_auth: Option<HeaderValue>,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("backend", &self.backend)
+            .field("base_url", &self.base_url)
+            .field("default_headers", &crate::redact::Headers(&self.default_headers))
+            .field("timeout", &self.timeout)
+            .field("max_attempts", &self.max_attempts)
+            .field("forward_bookmarks", &self.forward_bookmarks)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]
@@ -214,6 +245,7 @@ impl std::fmt::Debug for TokenSlot {
 pub struct Transport {
     shared: Arc<Shared>,
     token: Arc<RwLock<Option<TokenSlot>>>,
+    source: Option<Arc<TokenSource>>,
     bookmarks: BookmarkTracker,
 }
 
@@ -227,6 +259,7 @@ pub(crate) struct TransportConfig {
     pub forward_bookmarks: bool,
     pub token: Option<String>,
     pub api_key: Option<String>,
+    pub token_provider: Option<Arc<dyn TokenProvider>>,
     pub bookmark: Option<String>,
 }
 
@@ -269,6 +302,7 @@ impl Transport {
         };
         let default_accept = config.headers.contains_key(ACCEPT);
         let default_bookmark = config.headers.contains_key(BOOKMARK_HEADER);
+        let default_auth = config.headers.get(AUTHORIZATION).cloned();
         let api_key = match config.api_key.as_deref().filter(|k| !k.is_empty()) {
             None => None,
             Some(key) => Some(bearer(key)?),
@@ -284,18 +318,16 @@ impl Transport {
                 max_attempts: config.max_attempts.max(1),
                 forward_bookmarks: config.forward_bookmarks,
                 api_key,
+                default_auth,
             }),
             token: Arc::new(RwLock::new(token_slot(config.token.as_deref())?)),
+            source: config.token_provider.map(|provider| Arc::new(TokenSource::new(provider))),
             bookmarks: BookmarkTracker::new(config.bookmark.as_deref()),
         })
     }
 
     pub fn base_url(&self) -> &str {
         &self.shared.base_url
-    }
-
-    pub fn bookmarks(&self) -> &BookmarkTracker {
-        &self.bookmarks
     }
 
     pub fn bookmark(&self) -> Option<Arc<str>> {
@@ -320,8 +352,20 @@ impl Transport {
         Ok(Self {
             shared: self.shared.clone(),
             token: Arc::new(RwLock::new(token_slot(token)?)),
+            source: None,
             bookmarks: self.bookmarks.detached(),
         })
+    }
+
+    pub(crate) fn credential(&self) -> Option<Arc<str>> {
+        self.token().or_else(|| self.source.as_ref().and_then(|source| source.last()))
+    }
+
+    pub(crate) async fn renew_token(&self, rejected: Option<&str>) -> bool {
+        match &self.source {
+            Some(source) if self.token().is_none() => source.renewal(rejected).await.is_some(),
+            _ => false,
+        }
     }
 
     fn plan(&self, call: &Call<'_>) -> Plan {
@@ -343,15 +387,29 @@ impl Transport {
         }
     }
 
-    fn headers_for(&self, call: &Call<'_>, accept: &'static str) -> HeaderMap {
+    fn headers_for(&self, call: &Call<'_>, accept: &'static str) -> (HeaderMap, Option<Arc<TokenSource>>) {
         let shared = &*self.shared;
         let mut headers = shared.default_headers.clone();
         if !shared.default_accept {
             headers.insert(ACCEPT, HeaderValue::from_static(accept));
         }
         let token = self.token.read().unwrap_or_else(PoisonError::into_inner).as_ref().map(|s| s.header.clone());
-        if let Some(auth) = token.or_else(|| shared.api_key.clone()) {
-            headers.insert(AUTHORIZATION, auth);
+        let mut source = None;
+        match (token, &self.source) {
+            (Some(auth), _) => {
+                headers.insert(AUTHORIZATION, auth);
+            }
+            (None, Some(provided)) => source = Some(provided.clone()),
+            (None, None) => {
+                if let Some(auth) = shared.api_key.clone() {
+                    headers.insert(AUTHORIZATION, auth);
+                }
+            }
+        }
+        let overridden = call.options.is_some_and(|o| o.headers.contains_key(AUTHORIZATION))
+            || call.headers.iter().any(|(name, _)| name == AUTHORIZATION);
+        if overridden {
+            source = None;
         }
         if shared.forward_bookmarks && !shared.default_bookmark {
             if let Some(raw) = self.bookmarks.get() {
@@ -371,11 +429,11 @@ impl Transport {
         if let Some(explicit) = call.accept {
             headers.insert(ACCEPT, HeaderValue::from_static(explicit));
         }
-        headers
+        (headers, source)
     }
 
     fn prepare(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Prepared> {
-        let mut headers = self.headers_for(&call, accept);
+        let (mut headers, source) = self.headers_for(&call, accept);
         let mut url = String::with_capacity(self.shared.base_url.len() + call.path.len() + 16);
         url.push_str(&self.shared.base_url);
         url.push_str(&call.path);
@@ -394,7 +452,7 @@ impl Transport {
                 }
             }
         };
-        Ok(Prepared { method: call.method, url, headers, payload, allow: call.allow_status })
+        Ok(Prepared { method: call.method, url, headers, payload, allow: call.allow_status, source })
     }
 
     async fn dispatch(&self, prepared: &mut Prepared, progress: Option<&Arc<Progress>>) -> SdkResult<Reply> {
@@ -480,11 +538,34 @@ impl Transport {
         let mut prepared = self.prepare(call, accept).map_err(|e| e.classify(plan.idempotent))?;
         let attempts = if prepared.replayable() { plan.attempts } else { 1 };
         let mut attempt: u32 = 1;
+        let mut renewed: Option<Arc<str>> = None;
+        let mut refreshed = false;
         loop {
+            let used = match prepared.source.clone() {
+                None => None,
+                Some(source) => {
+                    let token = match renewed.take() {
+                        Some(token) => Some(token),
+                        None => source.get().await?,
+                    };
+                    prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
+                    Some(token)
+                }
+            };
             let error = match self.bounded(&mut prepared, mode, &plan).await {
                 Ok(finished) => return Ok((finished, plan)),
-                Err(error) => error.classify(plan.idempotent),
+                Err(error) => error,
             };
+            if let (Some(rejected), Some(source)) = (&used, &prepared.source) {
+                if error.status == Some(401) && !refreshed && prepared.replayable() {
+                    refreshed = true;
+                    if let Some(next) = source.renewal(rejected.as_deref()).await {
+                        renewed = Some(next);
+                        continue;
+                    }
+                }
+            }
+            let error = error.classify(plan.idempotent);
             if attempt >= attempts || !error.is_retryable() {
                 return Err(error);
             }
@@ -507,11 +588,16 @@ impl Transport {
         }
     }
 
+    pub(crate) async fn page<T: DeserializeOwned>(&self, call: Call<'_>) -> SdkResult<Page<T>> {
+        let envelope: PageEnvelope<T> = self.json(call).await?;
+        Ok(envelope.into())
+    }
+
     pub(crate) async fn json_with_headers<T: DeserializeOwned>(&self, call: Call<'_>) -> SdkResult<JsonWithHeaders<T>> {
         match self.execute(call, JSON_MEDIA_TYPE, Mode::Json).await? {
             (Finished::Body { status, headers, bytes }, _) => {
                 let data = parse_json_body(&bytes, status)?;
-                Ok(JsonWithHeaders { data, headers, status })
+                Ok(JsonWithHeaders { data, headers })
             }
             (Finished::Reply(_), _) => Err(SdkError::invalid_request("Expected a buffered JSON response.")),
         }
@@ -552,11 +638,27 @@ struct Prepared {
     headers: HeaderMap,
     payload: Payload,
     allow: &'static [u16],
+    source: Option<Arc<TokenSource>>,
 }
 
 impl Prepared {
     fn replayable(&self) -> bool {
         !matches!(self.payload, Payload::Stream(_))
+    }
+
+    fn authorize(&mut self, token: Option<&str>, fallback: Option<&HeaderValue>) -> SdkResult<()> {
+        match (token, fallback) {
+            (Some(token), _) => {
+                self.headers.insert(AUTHORIZATION, bearer(token)?);
+            }
+            (None, Some(value)) => {
+                self.headers.insert(AUTHORIZATION, value.clone());
+            }
+            (None, None) => {
+                self.headers.remove(AUTHORIZATION);
+            }
+        }
+        Ok(())
     }
 }
 

@@ -96,34 +96,3 @@ fn query_response_cursor_page() {
     assert_eq!(response.next_cursor.as_deref(), Some("n"));
 }
 
-#[test]
-fn direct_query_encoding_matches_serde() {
-    use crate::enums::SortDirection;
-    use crate::filter::Filter;
-    use crate::models::{IncludeSpec, QueryRequest};
-    use crate::query::QueryBuilder;
-    let requests = [
-        QueryRequest::default(),
-        QueryBuilder::<Value>::detached()
-            .where_eq("category", "cat-1")
-            .where_gte("score", -3)
-            .where_lt("views", 9.5)
-            .where_is_not_null("title")
-            .where_in("tags", ["a\"b", "c\\d", "e\u{1}f", "ü"])
-            .or(Filter::not(Filter::relation("owner", Some(Filter::exists(String::from("na\nme"), true)))))
-            .where_eq("nested", json!({"k": [1, null, u64::MAX]}))
-            .sort("score", SortDirection::Desc)
-            .sort_by("views")
-            .include(IncludeSpec::new("owner"))
-            .select(["a", "b\"c"])
-            .limit(20)
-            .offset(0)
-            .cursor(Some("cur\u{7f}sor"))
-            .include_total(false)
-            .into_request(),
-        QueryBuilder::<Value>::detached().where_eq("x", Value::Null).limit(u32::MAX).include_total(true).into_request(),
-    ];
-    for request in requests {
-        assert_eq!(String::from_utf8(request.encode().unwrap()).unwrap(), serde_json::to_string(&request).unwrap());
-    }
-}

@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use crate::database::Database;
 use crate::enums::AnalyticsRange;
 use crate::error::SdkResult;
-use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, ItemsEnvelope, Page, PageEnvelope};
+use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, ItemsEnvelope, Page};
 use crate::models_account::{
     AccountUsage, BillingPlan, BillingPortalSession, BillingSubscription, CheckoutSession, CreatedOAuthClientResponse,
     DiscoveryResponse, HealthResponse, JsonWebKeySet, MetricsSummary, OAuthClientInfo, OAuthRevokeResponse,
@@ -123,10 +123,7 @@ impl Databases {
     }
 
     pub async fn list_page(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<DatabaseInfo>> {
-        let [limit, cursor] = page.map(PageOptions::query).unwrap_or_default();
-        let call = Call::get(String::from("/databases"), options).query(limit.0, limit.1).query(cursor.0, cursor.1);
-        let envelope: PageEnvelope<DatabaseInfo> = self.transport.json(call).await?;
-        Ok(envelope.into())
+        self.transport.page(Call::get(String::from("/databases"), options).page(page)).await
     }
 
     pub async fn list(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<DatabaseInfo>> {
@@ -183,10 +180,7 @@ impl OAuthClients {
     }
 
     pub async fn list_page(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<OAuthClientInfo>> {
-        let [limit, cursor] = page.map(PageOptions::query).unwrap_or_default();
-        let call = Call::get(path_of(&["projects", project_id, "oauth", "clients"])?, options).query(limit.0, limit.1).query(cursor.0, cursor.1);
-        let envelope: PageEnvelope<OAuthClientInfo> = self.transport.json(call).await?;
-        Ok(envelope.into())
+        self.transport.page(Call::get(path_of(&["projects", project_id, "oauth", "clients"])?, options).page(page)).await
     }
 
     pub async fn list(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Vec<OAuthClientInfo>> {

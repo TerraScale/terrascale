@@ -158,66 +158,6 @@ fn iso_formatting() {
     assert_eq!(format_iso_millis(1_767_225_599_999), "2025-12-31T23:59:59.999Z");
 }
 
-fn reference_bookmark(raw: &str) -> Option<(String, u64, u64)> {
-    let text = raw.trim();
-    let hlc_sep = text.rfind(':').filter(|&i| i > 0)?;
-    let seq_sep = text[..hlc_sep].rfind(':').filter(|&i| i > 0)?;
-    let origin = &text[..seq_sep];
-    let number = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten();
-    if origin.trim().is_empty() {
-        return None;
-    }
-    Some((origin.to_owned(), number(&text[seq_sep + 1..hlc_sep])?, number(&text[hlc_sep + 1..])?))
-}
-
-#[test]
-fn bookmark_fast_parser_matches_reference() {
-    let cases = [
-        "n:1:2",
-        " node-a:12:34 ",
-        "\u{3000}n:1:2\u{a0}",
-        "a:b:c:5:18446744073709551615",
-        "a:5:18446744073709551616",
-        "a:5:000000000000000000000000001",
-        "a:5:000000000000000000000000009999999999999999999",
-        "a:5:1234567812345678",
-        "a:5:12345678x2345678",
-        "a:5:123456781234567/",
-        "a:5:12345678123456789",
-        "a:5:1765000000000000255",
-        "  :5:1",
-        "a::1",
-        "a:1:",
-        ":::",
-        "a:1:2:",
-        "longer-origin-name-with:colons:inside:00:9",
-        "a:+1:2",
-        "a:1:-2",
-        "abc:12345678901234567:9",
-        "x:99999999999999999999:1",
-        "x:0000000000000000000000042:1",
-        "\u{e9}1:2:3",
-        "1234567:89:1234567890123456789",
-        "",
-    ];
-    for case in cases {
-        let fast = crate::bookmark::BookmarkRef::parse(case).map(|b| (b.origin_node.to_owned(), b.seq, b.hlc));
-        assert_eq!(fast, reference_bookmark(case), "{case:?}");
-    }
-    let base = "node-12345:987654:1765000000000000255";
-    for cut in 0..=base.len() {
-        for byte in *b"09:a/ " {
-            let mut bytes = base.as_bytes().to_vec();
-            if cut < bytes.len() {
-                bytes[cut] = byte;
-            }
-            let text = String::from_utf8(bytes).unwrap();
-            let fast = crate::bookmark::BookmarkRef::parse(&text).map(|b| (b.origin_node.to_owned(), b.seq, b.hlc));
-            assert_eq!(fast, reference_bookmark(&text), "{text:?}");
-        }
-    }
-}
-
 #[test]
 fn debug_redacts_bearer_token() {
     let secret = "ts_sess_SUPERSECRET_TOKEN_987654";

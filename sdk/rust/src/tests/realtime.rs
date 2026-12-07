@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 use crate::error::{ErrorKind, SdkError};
-use crate::realtime::{backoff, parse_event_id, termination, termination_error, to_change_event};
+use crate::realtime::{backoff, overflow_reason, parse_event_id, termination, termination_error, to_change_event, SubscriptionEvent};
 use crate::sse::ServerSentEvent;
 
 fn sse(event: &str, id: Option<&str>, data: &str) -> ServerSentEvent {
@@ -30,11 +30,10 @@ fn change_event_keeps_exact_hlc_and_decodes_document() {
 }
 
 #[test]
-fn overflow_uses_payload_event_id() {
-    let event = to_change_event::<Value>(&sse("overflow", Some("1"), r#"{"lastEventId":"n:0:5:9","reason":"lag"}"#), None).unwrap();
-    assert_eq!(event.event_id, "n:0:5:9");
-    assert_eq!(event.overflow_reason.as_deref(), Some("lag"));
-    assert_eq!(event.hlc, "9");
+fn overflow_carries_server_reason() {
+    assert_eq!(overflow_reason(&sse("overflow", Some("1"), r#"{"lastEventId":"n:0:5:9","reason":"catchup_unavailable"}"#)).as_deref(), Some("catchup_unavailable"));
+    assert_eq!(overflow_reason(&sse("overflow", None, "")).as_deref(), Some("overflow"));
+    assert!(overflow_reason(&sse("insert", None, "{}")).is_none());
 }
 
 #[test]
@@ -96,7 +95,9 @@ async fn custom_handler_serves_json_and_event_streams() {
     assert_eq!(client.bookmark().as_deref(), Some("n:1:5"));
     let options = crate::realtime::SubscribeOptions { reconnect: false, idle_timeout: None, ..Default::default() };
     let mut subscription = col.subscribe(options).unwrap();
-    let event = subscription.next().await.unwrap();
+    let Some(SubscriptionEvent::Change(event)) = subscription.next().await else {
+        panic!("expected a change event");
+    };
     assert_eq!((event.event_type.as_str(), event.seq, event.hlc.as_str()), ("insert", 3, "9"));
     assert_eq!(event.document, Some(json!({"a": 1})));
     assert!(subscription.next().await.is_none());

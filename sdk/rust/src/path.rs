@@ -26,7 +26,8 @@ pub fn encode_component_into(out: &mut String, value: &str) {
     }
 }
 
-pub fn encode_component(value: &str) -> String {
+#[cfg(test)]
+pub(crate) fn encode_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     encode_component_into(&mut out, value);
     out

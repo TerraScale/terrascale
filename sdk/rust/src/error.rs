@@ -98,6 +98,7 @@ pub const fn categorize(kind: ErrorKind, status: Option<u16>) -> ErrorCategory {
 
 pub const CONNECTION_FAILED: &str = "connection_failed";
 pub const EVENT_TOO_LARGE: &str = "event_too_large";
+pub const TOKEN_UNAVAILABLE: &str = "token_unavailable";
 
 const NON_RETRYABLE_CODES: [&str; 4] = [
     "feature_unavailable",
@@ -157,7 +158,7 @@ impl SdkError {
 
     pub(crate) fn classify(mut self, idempotent: bool) -> Self {
         let blocked = NON_RETRYABLE_CODES.contains(&self.code.as_str());
-        let never_sent = self.code == CONNECTION_FAILED;
+        let never_sent = self.code == CONNECTION_FAILED || self.code == TOKEN_UNAVAILABLE;
         let rate_limited = self.status == Some(429);
         let maybe_applied = !never_sent
             && (matches!(self.kind, ErrorKind::Timeout | ErrorKind::Network) || matches!(self.status, Some(502..=504)));
@@ -247,6 +248,10 @@ impl SdkError {
             format!("Could not connect to the server: {detail}"),
             None,
         )
+    }
+
+    pub fn token_unavailable(cause: &SdkError) -> Self {
+        Self::new(ErrorKind::Network, TOKEN_UNAVAILABLE, format!("The token provider failed: {cause}"), None)
     }
 
     pub fn event_too_large(limit_bytes: usize) -> Self {

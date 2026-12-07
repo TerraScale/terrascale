@@ -20,140 +20,25 @@ pub struct BookmarkRef<'a> {
     pub hlc: u64,
 }
 
-const SEVEN: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-const NIBBLE: u64 = 0x0F0F_0F0F_0F0F_0F0F;
-const HIGH_NIBBLE: u64 = 0xF0F0_F0F0_F0F0_F0F0;
-const ZEROS: u64 = 0x3030_3030_3030_3030;
-
-fn word_at(bytes: &[u8], at: usize) -> Option<u64> {
-    bytes.get(at..at.checked_add(8)?).and_then(|slice| <[u8; 8]>::try_from(slice).ok()).map(u64::from_le_bytes)
-}
-
-#[inline(always)]
-fn convert(word: u64) -> u64 {
-    let digits = word & NIBBLE;
-    let pairs = (digits.wrapping_mul(10).wrapping_add(digits >> 8)) & 0x00FF_00FF_00FF_00FF;
-    let quads = (pairs.wrapping_mul(100).wrapping_add(pairs >> 16)) & 0x0000_FFFF_0000_FFFF;
-    (quads.wrapping_mul(10_000).wrapping_add(quads >> 32)) & 0xFFFF_FFFF
-}
-
-fn eight_digits(word: u64) -> Option<u64> {
-    let digits = word & NIBBLE;
-    if word & HIGH_NIBBLE != ZEROS || digits.wrapping_add(0x0606_0606_0606_0606) & HIGH_NIBBLE != 0 {
+fn number(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    Some(convert(word))
-}
-
-#[inline(always)]
-fn non_digits(word: u64) -> u64 {
-    let shifted = word ^ ZEROS;
-    ((shifted & SEVEN).wrapping_add(0x7676_7676_7676_7676) | shifted) & !SEVEN
-}
-
-fn slow_tail(bytes: &[u8], end: usize) -> Option<(u64, usize)> {
-    let head = bytes.get(..end)?;
-    let sep = head.iter().rposition(|byte| !byte.is_ascii_digit())?;
-    digits(head.get(sep + 1..)?).map(|value| (value, sep))
-}
-
-#[inline(always)]
-fn tail_number(bytes: &[u8], end: usize) -> Option<(u64, usize)> {
-    let mut at = end;
-    let mut value = 0u64;
-    let mut scale = 1u64;
-    let mut count = 0usize;
-    while at >= 8 {
-        let word = word_at(bytes, at - 8)?;
-        let stops = non_digits(word);
-        if stops == 0 {
-            if count + 8 > 19 {
-                return slow_tail(bytes, end);
-            }
-            value += convert(word) * scale;
-            scale *= 100_000_000;
-            count += 8;
-            at -= 8;
-            continue;
-        }
-        let last = 7 - (stops.leading_zeros() / 8) as usize;
-        let taken = 7 - last;
-        if count + taken == 0 {
-            return None;
-        }
-        if count + taken > 19 {
-            return slow_tail(bytes, end);
-        }
-        if taken > 0 {
-            let low = u64::MAX >> (8 * taken);
-            value += convert((word & !low) | (ZEROS & low)) * scale;
-        }
-        return Some((value, at - 8 + last));
-    }
-    while let Some(&byte) = at.checked_sub(1).and_then(|prev| bytes.get(prev)) {
-        if !byte.is_ascii_digit() {
-            break;
-        }
-        if count == 19 {
-            return slow_tail(bytes, end);
-        }
-        value += u64::from(byte - b'0') * scale;
-        scale = scale.saturating_mul(10);
-        count += 1;
-        at -= 1;
-    }
-    (count > 0 && at > 0).then(|| (value, at - 1))
-}
-
-fn solid(byte: u8) -> bool {
-    byte > b' ' && byte < 0x7F
-}
-
-fn solid_ends(bytes: &[u8]) -> bool {
-    matches!((bytes.first(), bytes.last()), (Some(&first), Some(&last)) if solid(first) && solid(last))
-}
-
-fn digit(byte: u8) -> Option<u64> {
-    let value = byte.wrapping_sub(b'0');
-    (value <= 9).then_some(u64::from(value))
-}
-
-fn digits(bytes: &[u8]) -> Option<u64> {
-    if bytes.is_empty() {
-        return None;
-    }
-    if bytes.len() > 19 {
-        return bytes.iter().try_fold(0u64, |value, &byte| value.checked_mul(10)?.checked_add(digit(byte)?));
-    }
-    let head = bytes.len() % 8;
-    let mut value = 0u64;
-    for &byte in bytes.get(..head)? {
-        value = value * 10 + digit(byte)?;
-    }
-    let mut at = head;
-    while at < bytes.len() {
-        value = value * 100_000_000 + eight_digits(word_at(bytes, at)?)?;
-        at += 8;
-    }
-    Some(value)
+    text.parse().ok()
 }
 
 impl<'a> BookmarkRef<'a> {
     pub fn parse(raw: &'a str) -> Option<Self> {
-        let text = if solid_ends(raw.as_bytes()) { raw } else { raw.trim() };
-        let bytes = text.as_bytes();
-        let (hlc, hlc_sep) = tail_number(bytes, bytes.len())?;
-        if bytes.get(hlc_sep) != Some(&b':') {
+        let text = raw.trim();
+        let hlc_sep = text.rfind(':').filter(|&at| at > 0)?;
+        let head = text.get(..hlc_sep)?;
+        let seq_sep = head.rfind(':').filter(|&at| at > 0)?;
+        let origin = head.get(..seq_sep)?;
+        if origin.trim().is_empty() {
             return None;
         }
-        let (seq, seq_sep) = tail_number(bytes, hlc_sep)?;
-        if bytes.get(seq_sep) != Some(&b':') {
-            return None;
-        }
-        let origin = text.get(..seq_sep)?;
-        if !origin.as_bytes().first().is_some_and(|&first| solid(first)) && origin.trim_start().is_empty() {
-            return None;
-        }
+        let seq = number(head.get(seq_sep + 1..)?)?;
+        let hlc = number(text.get(hlc_sep + 1..)?)?;
         Some(Self { origin_node: origin, seq, hlc })
     }
 

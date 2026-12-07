@@ -4,7 +4,6 @@ use serde_json::Value;
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::watch;
 
@@ -16,27 +15,7 @@ use crate::error::SdkError;
 
 pub(crate) type SnapshotReceiver<T> = watch::Receiver<Arc<LiveSnapshot<T>>>;
 
-#[derive(Default)]
-struct PtrHasher(u64);
-
-impl Hasher for PtrHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0.rotate_left(8) ^ u64::from(*byte)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        let mixed = (value as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = mixed ^ (mixed >> 29);
-    }
-}
-
-type RowMap<V> = HashMap<usize, V, BuildHasherDefault<PtrHasher>>;
+type RowMap<V> = HashMap<usize, V>;
 
 struct TypedState<T> {
     raw_cell: Option<Arc<ItemsCell<Value>>>,
@@ -60,17 +39,6 @@ fn decode_row<T: DeserializeOwned>(row: &RawRow) -> Result<LiveRow<T>, SdkError>
             pending: row.pending,
         })
         .map_err(|e| SdkError::invalid_document(format!("Live row {:?} could not be decoded: {e}", row.id)))
-}
-
-fn aligned<T>(old_raw: &[Arc<RawRow>], old_typed: &[Arc<LiveRow<T>>], cursor: &mut usize, row: &Arc<RawRow>) -> Option<Arc<LiveRow<T>>> {
-    for skip in 0..2 {
-        let index = *cursor + skip;
-        if old_raw.get(index).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
-            *cursor = index + 1;
-            return old_typed.get(index).cloned();
-        }
-    }
-    None
 }
 
 impl<T: DeserializeOwned + Send + Sync + 'static> TypedSink<T> {
@@ -97,17 +65,7 @@ impl<T: DeserializeOwned + Send + Sync + 'static> TypedSink<T> {
             None => {
                 let mut items = Vec::with_capacity(raw.len());
                 let mut failure = None;
-                let previous = state.raw_cell.clone().zip(state.typed_cell.clone());
-                let (old_raw, old_typed): (&[Arc<RawRow>], &[Arc<LiveRow<T>>]) = match &previous {
-                    Some((raw_cell, typed_cell)) if raw_cell.items.len() == typed_cell.items.len() => (&raw_cell.items, &typed_cell.items),
-                    _ => (&[], &[]),
-                };
-                let mut cursor = 0usize;
                 for row in raw.items() {
-                    if let Some(typed) = aligned(old_raw, old_typed, &mut cursor, row) {
-                        items.push(typed);
-                        continue;
-                    }
                     let key = Arc::as_ptr(row) as usize;
                     if let Some((_, typed)) = state.rows.get(&key) {
                         items.push(typed.clone());
@@ -125,7 +83,7 @@ impl<T: DeserializeOwned + Send + Sync + 'static> TypedSink<T> {
                     }
                 }
                 if state.rows.len() > items.len().saturating_mul(2).saturating_add(32) {
-                    let mut kept = RowMap::with_capacity_and_hasher(raw.len(), BuildHasherDefault::default());
+                    let mut kept = RowMap::with_capacity(raw.len());
                     for row in raw.items() {
                         let key = Arc::as_ptr(row) as usize;
                         if let Some(entry) = state.rows.remove(&key) {

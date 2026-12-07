@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use terrascale_sdk::live::{LiveAggregateOptions, LiveQueryOptions};
 use terrascale_sdk::{
     AggregateFunction, AggregateMetric, AggregateRequest, BookmarkRef, ClientOptions, Database,
-    LiveQuery, LiveSessionOptions, LiveSnapshot, LiveStatus, SortDirection, SubscribeOptions,
+    LiveQuery, LiveSessionOptions, LiveSnapshot, LiveStatus, SortDirection, SubscribeOptions, SubscriptionEvent,
     TerraScaleClient,
 };
 
@@ -84,7 +84,7 @@ async fn sse_once(
     let mut documents = 0u64;
     while let Some(event) = subscription.next().await {
         events += 1;
-        if event.document.is_some() {
+        if matches!(&event, SubscriptionEvent::Change(change) if change.document.is_some()) {
             documents += 1;
         }
     }

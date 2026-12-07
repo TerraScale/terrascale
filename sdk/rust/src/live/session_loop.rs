@@ -238,6 +238,7 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
     let exhausted = |attempts: u32| max_attempts.is_some_and(|max| attempts >= max);
     let mut attempts: u32 = 0;
     let mut resyncs: u32 = 0;
+    let mut reauthed = false;
     loop {
         let sent = {
             let inner = shared.lock();
@@ -258,11 +259,11 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
         };
         let request = RequestOptions { timeout: TimeoutSetting::Default, headers: shared.options.headers.clone(), max_attempts: Some(1) };
         let call = Call::post(path, Some(&request)).idempotent(true).json_bytes(sent.body).accept(EVENT_STREAM_MEDIA_TYPE);
-        let token = shared.database.transport().token();
-        let response = match shared.database.transport().stream(call).await {
+        let transport = shared.database.transport();
+        let response = match transport.stream(call).await {
             Ok(response) => response,
             Err(error) => {
-                if stream_fatal(&error, shared.database.transport().token() != token) || exhausted(attempts) {
+                if stream_fatal(&error) || exhausted(attempts) {
                     announce(&shared, generation, LiveStatus::Error, Some(error));
                     return;
                 }
@@ -282,19 +283,22 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
             }
             inner.opened(&sent.resumed);
         }
-        match consume(&shared, generation, response).await {
+        let credential = transport.credential();
+        let mut framed = false;
+        let outcome = consume(&shared, generation, response, &mut framed).await;
+        reauthed &= !framed;
+        match outcome {
             Outcome::Stale => return,
             Outcome::Terminal { status, error } => {
-                let refreshed = error.status == Some(401) && shared.database.transport().token() != token;
-                if !refreshed {
+                let renewed = error.status == Some(401) && !reauthed && transport.renew_token(credential.as_deref()).await;
+                if !renewed {
                     announce(&shared, generation, status, Some(error));
                     return;
                 }
+                reauthed = true;
                 if !announce(&shared, generation, LiveStatus::Reconnecting, Some(error)) {
                     return;
                 }
-                tokio::time::sleep(reconnect_delay(None, attempts, &shared)).await;
-                attempts = attempts.saturating_add(1);
             }
             Outcome::Resync { delivered } => {
                 if delivered {
@@ -339,7 +343,7 @@ fn publish(shared: &SessionShared, generation: u64) {
     }
 }
 
-async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Outcome {
+async fn consume(shared: &SessionShared, generation: u64, response: Reply, framed: &mut bool) -> Outcome {
     let mut body = response.into_body();
     let mut parser = SseParser::new();
     let mut events = Vec::new();
@@ -386,6 +390,7 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Ou
                     return Outcome::Stale;
                 }
                 for sse in events.drain(..) {
+                    *framed |= sse.event == "live";
                     if let Some(ms) = sse.retry {
                         retry = Some(Duration::from_millis(ms));
                     }

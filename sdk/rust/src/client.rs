@@ -9,6 +9,7 @@ use crate::files::Files;
 use crate::handler::HttpHandler;
 use crate::platform::{Analytics, Billing, Databases, Discovery, OAuthClients};
 use crate::projects::Projects;
+use crate::token::TokenProvider;
 use crate::transport::{header_pair, Transport, TransportConfig, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT};
 use crate::webhooks::Webhooks;
 
@@ -17,6 +18,7 @@ pub struct ClientOptions {
     pub url: String,
     pub token: Option<String>,
     pub api_key: Option<String>,
+    pub token_provider: Option<Arc<dyn TokenProvider>>,
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
     pub max_attempts: u32,
@@ -32,7 +34,8 @@ impl std::fmt::Debug for ClientOptions {
             .field("url", &self.url)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("headers", &self.headers)
+            .field("token_provider", &self.token_provider.as_ref().map(|_| "TokenProvider"))
+            .field("headers", &crate::redact::Headers(&self.headers))
             .field("timeout", &self.timeout)
             .field("max_attempts", &self.max_attempts)
             .field("bookmark", &self.bookmark)
@@ -49,6 +52,7 @@ impl ClientOptions {
             url: url.into(),
             token: None,
             api_key: None,
+            token_provider: None,
             headers: HeaderMap::new(),
             timeout: Some(DEFAULT_TIMEOUT),
             max_attempts: DEFAULT_MAX_ATTEMPTS,
@@ -66,6 +70,11 @@ impl ClientOptions {
 
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
+        self
+    }
+
+    pub fn token_provider(mut self, provider: impl TokenProvider) -> Self {
+        self.token_provider = Some(Arc::new(provider));
         self
     }
 
@@ -123,13 +132,10 @@ impl TerraScaleClient {
             forward_bookmarks: options.forward_bookmarks,
             token: options.token,
             api_key: options.api_key,
+            token_provider: options.token_provider,
             bookmark: options.bookmark,
         })?;
         Ok(Self { transport })
-    }
-
-    pub fn transport(&self) -> &Transport {
-        &self.transport
     }
 
     pub fn url(&self) -> &str {

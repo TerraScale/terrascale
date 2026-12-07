@@ -1,12 +1,10 @@
-pub(crate) mod agg;
 pub(crate) mod cache;
-pub(crate) mod fast;
 pub(crate) mod optimistic;
 pub(crate) mod session;
 pub(crate) mod session_loop;
 pub(crate) mod store;
 pub(crate) mod view;
-pub mod wire;
+pub(crate) mod wire;
 
 use reqwest::header::HeaderMap;
 use serde::Serialize;

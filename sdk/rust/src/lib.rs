@@ -3,30 +3,31 @@ pub mod bookmark;
 pub mod client;
 pub mod collection;
 pub mod database;
-mod encode;
 pub mod enums;
 pub mod error;
 pub mod export;
 pub mod files;
 pub mod filter;
 pub mod handler;
-pub mod http_error;
+mod http_error;
 pub mod live;
 pub mod models;
 pub mod models_account;
 pub mod pagination;
-pub mod path;
+mod path;
 pub mod platform;
 mod progress;
 pub mod projects;
 pub mod query;
 pub mod realtime;
+mod redact;
 pub mod schema;
-pub mod sse;
+mod sse;
 mod text;
+mod token;
 pub mod transaction;
-pub mod transport;
-pub mod ulid;
+mod transport;
+mod ulid;
 pub mod unset;
 pub mod webhook_sig;
 pub mod webhooks;
@@ -34,22 +35,34 @@ pub mod webhooks;
 #[cfg(test)]
 mod tests;
 
+pub use auth::Auth;
 pub use bookmark::{BookmarkRef, BookmarkTracker, CausalBookmark, BOOKMARK_HEADER};
 pub use client::{ClientOptions, TerraScaleClient};
 pub use collection::{Collection, GetOptions, ListOptions, SearchOptions, UpdateOptions, WriteOptions};
-pub use database::Database;
+pub use database::{Database, DownloadedBackup};
 pub use enums::*;
-pub use error::{ErrorCategory, ErrorKind, SdkError, SdkResult, CONNECTION_FAILED, EVENT_TOO_LARGE};
+pub use error::{ErrorCategory, ErrorKind, SdkError, SdkResult, CONNECTION_FAILED, EVENT_TOO_LARGE, TOKEN_UNAVAILABLE};
 pub use export::{CollectionExportFormat, CollectionExportOptions, DownloadedExport, COLLECTION_EXPORT_MAX_LIMIT, NDJSON_MEDIA_TYPE};
+pub use files::{ByteRange, Disposition, DownloadedObject, Files, GetObjectOptions, ListObjectsOptions, ObjectMetadata, PutObjectOptions};
 pub use filter::{FieldName, Filter, FilterNode};
 pub use handler::{HandlerFuture, HttpHandler, HttpRequest, HttpResponse, ResponseBody};
-pub use live::{LiveQuery, LiveQueryCache, LiveSession, LiveSessionOptions, LiveSnapshot, LiveStatus};
+pub use live::{
+    CachedLiveQuery, InsertPosition, InvalidateGuard, LiveAggregateOptions, LiveCacheOptions, LiveDocOptions, LiveInsertOptions,
+    LiveMutation, LiveMutationStatus, LiveQuery, LiveQueryCache, LiveQueryOptions, LiveRow, LiveSearchOptions, LiveSession,
+    LiveSessionOptions, LiveSnapshot, LiveStatus, LiveUpdateOptions, RetainGuard, DEFAULT_LIVE_CACHE_GRACE,
+    DEFAULT_MAX_QUERIES_PER_SESSION,
+};
 pub use models::*;
 pub use models_account::*;
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
+pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
+pub use projects::{CreateApiKeyOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
-pub use realtime::{ChangeEvent, ChangeSubscription, SubscribeOptions};
+pub use realtime::{ChangeEvent, ChangeSubscription, OverflowPolicy, SubscribeOptions, SubscriptionEvent};
 pub use schema::{CollectionSchema, FieldSpec, RelationSpec};
+pub use token::{TokenFuture, TokenProvider, TokenRequest};
 pub use transaction::TransactionBuilder;
-pub use transport::{RequestOptions, TimeoutSetting, Transport, DEFAULT_MAX_ATTEMPTS, NO_PROGRESS_TIMEOUT};
-pub use webhook_sig::{verify_webhook_signature, VerifyWebhookOptions};
+pub use transport::{RequestOptions, TimeoutSetting, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, NO_PROGRESS_TIMEOUT};
+pub use unset::merge_unset_patch;
+pub use webhook_sig::{verify_webhook_signature, VerifiedWebhookSignature, VerifyWebhookOptions, DEFAULT_WEBHOOK_TOLERANCE_SECONDS, WEBHOOK_SIGNATURE_HEADER};
+pub use webhooks::{CreateWebhookRequest, ListDeliveriesOptions, UpdateWebhookRequest, Webhooks};

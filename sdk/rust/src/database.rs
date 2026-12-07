@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::collection::Collection;
 use crate::error::SdkResult;
@@ -7,12 +7,12 @@ use crate::files::{content_disposition_file_name, DownloadedObject};
 use crate::live::{LiveSession, LiveSessionOptions};
 use crate::models::{
     BackupInfo, BackupList, CollectionDefinition, CreateCollectionRequest, DatabaseDetails, DatabaseStorageStatus,
-    DeletedResponse, EvictDatabaseResponse, HydrateDatabaseResponse, IndexInfo, ItemsEnvelope, RestoreBackupResponse,
+    DeletedResponse, EvictDatabaseResponse, HydrateDatabaseResponse, ItemsEnvelope, RestoreBackupResponse,
     TransactionRequest, TransactionResponse,
 };
 use crate::path::scoped_path;
 use crate::realtime::{ChangeSubscription, SubscribeOptions};
-use crate::schema::{CollectionSchema, FieldSpec, RelationSpec};
+use crate::schema::CollectionSchema;
 use crate::transaction::TransactionBuilder;
 use crate::transport::{Call, RequestOptions, Transport};
 
@@ -97,34 +97,6 @@ impl Database {
         self.transport.json(Call::delete(self.path(&["collections", name])?, options)).await
     }
 
-    pub async fn add_field(&self, collection: &str, name: &str, spec: &FieldSpec, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
-        self.collection::<Value>(collection).add_field(name, spec, options).await
-    }
-
-    pub async fn drop_field(&self, collection: &str, field: &str, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
-        self.collection::<Value>(collection).drop_field(field, options).await
-    }
-
-    pub async fn add_relation(&self, collection: &str, name: &str, spec: &RelationSpec, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
-        self.collection::<Value>(collection).add_relation(name, spec, options).await
-    }
-
-    pub async fn drop_relation(&self, collection: &str, relation: &str, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
-        self.collection::<Value>(collection).drop_relation(relation, options).await
-    }
-
-    pub async fn create_index(&self, collection: &str, name: &str, fields: &[&str], unique: bool, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
-        self.collection::<Value>(collection).create_index(name, fields, unique, options).await
-    }
-
-    pub async fn list_indexes(&self, collection: &str, options: Option<&RequestOptions>) -> SdkResult<Vec<IndexInfo>> {
-        self.collection::<Value>(collection).list_indexes(options).await
-    }
-
-    pub async fn drop_index(&self, collection: &str, index: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.collection::<Value>(collection).drop_index(index, options).await
-    }
-
     pub async fn get_storage(&self, options: Option<&RequestOptions>) -> SdkResult<DatabaseStorageStatus> {
         self.transport.json(Call::get(self.path(&["storage"])?, options)).await
     }
@@ -143,10 +115,6 @@ impl Database {
             None => json!({}),
         };
         self.transport.json(Call::post(self.path(&["backups"])?, options).long_running().json(&body)?).await
-    }
-
-    pub async fn list_backups(&self, options: Option<&RequestOptions>) -> SdkResult<Vec<BackupInfo>> {
-        Ok(self.backup_list(options).await?.items)
     }
 
     pub async fn backup_list(&self, options: Option<&RequestOptions>) -> SdkResult<BackupList> {

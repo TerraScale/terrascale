@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use crate::redact::{redacted_debug, Redacted};
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UserInfo {
@@ -12,20 +14,29 @@ pub struct UserInfo {
     pub email_verified: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AuthResponse {
     pub token: String,
     pub user: UserInfo,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum LoginResponse {
     Authenticated(AuthResponse),
     MfaRequired { challenge_token: String },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+impl std::fmt::Debug for LoginResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Authenticated(auth) => f.debug_tuple("Authenticated").field(auth).finish(),
+            Self::MfaRequired { .. } => f.debug_struct("MfaRequired").field("challenge_token", &Redacted).finish(),
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct RawLoginResponse {
     pub token: Option<String>,
@@ -48,7 +59,7 @@ pub struct MfaStatus {
     pub enabled_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MfaSetup {
     pub secret: String,
@@ -149,7 +160,7 @@ pub struct ApiKeyInfo {
     pub last_used_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CreatedApiKeyResponse {
     pub key: ApiKeyInfo,
@@ -186,7 +197,7 @@ pub struct ProjectMembersResponse {
     pub invites: Vec<ProjectInviteInfo>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CreatedProjectInviteResponse {
     pub invite: ProjectInviteInfo,
@@ -440,7 +451,7 @@ pub struct WebhookInfo {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CreatedWebhookResponse {
     pub id: String,
@@ -474,7 +485,7 @@ pub struct WebhookDeliveryInfo {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RotatedWebhookSecretResponse {
     pub id: String,
@@ -496,14 +507,14 @@ pub struct OAuthClientInfo {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CreatedOAuthClientResponse {
     pub client: OAuthClientInfo,
     pub client_secret: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuthTokenResponse {
     pub access_token: String,
@@ -594,3 +605,13 @@ pub struct OpenIdConfiguration {
     pub code_challenge_methods_supported: Vec<String>,
     pub claims_supported: Vec<String>,
 }
+
+redacted_debug!(AuthResponse { user } secret { token });
+redacted_debug!(RawLoginResponse { user, mfa_required } secret { token, challenge_token });
+redacted_debug!(MfaSetup {  } secret { secret, otpauth_uri, recovery_codes });
+redacted_debug!(CreatedApiKeyResponse { key } secret { secret });
+redacted_debug!(CreatedProjectInviteResponse { invite } secret { token, accept_url });
+redacted_debug!(CreatedWebhookResponse { id, project_id, url, secret_prefix, events, enabled, description, created_at, updated_at } secret { secret });
+redacted_debug!(RotatedWebhookSecretResponse { id, secret_prefix, previous_secret_expires_at } secret { secret });
+redacted_debug!(CreatedOAuthClientResponse { client } secret { client_secret });
+redacted_debug!(OAuthTokenResponse { token_type, expires_in, scope } secret { access_token, refresh_token, id_token });

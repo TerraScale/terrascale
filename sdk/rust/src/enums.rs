@@ -6,6 +6,8 @@ pub enum CollectionMode {
     Schemaless,
     Schema,
     Hybrid,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -18,6 +20,8 @@ pub enum FieldType {
     DateTime,
     Json,
     Ref,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,6 +29,8 @@ pub enum OnDeleteAction {
     Restrict,
     Cascade,
     SetNull,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -64,6 +70,8 @@ pub enum AggregateFunction {
     Avg,
     Min,
     Max,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -72,6 +80,8 @@ pub enum TransactionOpKind {
     Update,
     Upsert,
     Delete,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -122,6 +132,8 @@ pub enum ProjectRole {
     Admin,
     Member,
     Viewer,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,4 +142,6 @@ pub enum ApiKeyScope {
     Read,
     Write,
     Admin,
+    #[serde(other)]
+    Unknown,
 }

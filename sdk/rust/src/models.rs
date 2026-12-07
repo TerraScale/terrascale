@@ -223,10 +223,7 @@ pub struct QueryRequest {
 
 impl QueryRequest {
     pub fn encode(&self) -> SdkResult<Vec<u8>> {
-        let mut out = Vec::with_capacity(512);
-        crate::encode::query(&mut out, self)
-            .map_err(|e| SdkError::invalid_request(format!("Failed to serialize request body: {e}")))?;
-        Ok(out)
+        serde_json::to_vec(self).map_err(|e| SdkError::invalid_request(format!("Failed to serialize request body: {e}")))
     }
 }
 

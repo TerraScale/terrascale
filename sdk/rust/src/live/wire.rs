@@ -272,10 +272,6 @@ struct RawFrame<'a> {
 }
 
 pub(crate) fn parse_frame(data: &str) -> Option<WireFrame<'_>> {
-    super::fast::parse_fast(data).or_else(|| parse_frame_serde(data))
-}
-
-pub(crate) fn parse_frame_serde(data: &str) -> Option<WireFrame<'_>> {
     if let Ok(frame) = serde_json::from_str::<FastFrame<'_>>(data) {
         let q = frame.q.map(|entries| entries.0.into_iter().map(|(name, delta)| (name, delta.0)).collect()).unwrap_or_default();
         return Some(WireFrame { w: frame.w, q });
@@ -434,7 +430,8 @@ pub(crate) fn apply_field_ops(mut row: RowFields<'_>, ops: Vec<FieldOp<'_>>) -> 
     ops.into_iter().all(|op| apply_op(&mut row, op))
 }
 
-pub fn digest_input(total: Option<i64>, order: &[String], hashes: &HashMap<String, String>) -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn digest_input(total: Option<i64>, order: &[String], hashes: &HashMap<String, String>) -> Vec<u8> {
     let rows = order.iter().map(|id| (id.as_str(), hashes.get(id).map_or("", String::as_str)));
     digest_rows(total, order.len(), rows)
 }
@@ -483,7 +480,8 @@ pub fn base64_url(bytes: &[u8]) -> String {
     out
 }
 
-pub fn live_digest(total: Option<i64>, order: &[String], hashes: &HashMap<String, String>) -> String {
+#[cfg(test)]
+pub(crate) fn live_digest(total: Option<i64>, order: &[String], hashes: &HashMap<String, String>) -> String {
     digest_text(&digest_input(total, order, hashes))
 }
 

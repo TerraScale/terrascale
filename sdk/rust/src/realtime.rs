@@ -30,7 +30,23 @@ pub struct SubscribeOptions {
     pub reconnect_delay: Duration,
     pub max_reconnect_attempts: u32,
     pub idle_timeout: Option<Duration>,
+    pub on_overflow: OverflowPolicy,
     pub headers: HeaderMap,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OverflowPolicy {
+    #[default]
+    Resync,
+    Stop,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubscriptionEvent<T> {
+    Change(ChangeEvent<T>),
+    Resync { reason: String },
+    Overflow { reason: String },
 }
 
 impl Default for SubscribeOptions {
@@ -44,6 +60,7 @@ impl Default for SubscribeOptions {
             reconnect_delay: Duration::from_secs(1),
             max_reconnect_attempts: u32::MAX,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            on_overflow: OverflowPolicy::Resync,
             headers: HeaderMap::new(),
         }
     }
@@ -63,7 +80,6 @@ pub struct ChangeEvent<T> {
     pub document: Option<T>,
     pub document_error: Option<String>,
     pub timestamp: String,
-    pub overflow_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,8 +144,6 @@ struct RawChange<'a, D> {
     #[serde(borrow, default)]
     event_type: Loose<'a>,
     #[serde(borrow, default)]
-    last_event_id: Loose<'a>,
-    #[serde(borrow, default)]
     seq: Option<&'a RawValue>,
     #[serde(borrow, default)]
     hlc: Option<&'a RawValue>,
@@ -147,8 +161,6 @@ struct RawChange<'a, D> {
     document: Option<D>,
     #[serde(borrow, default)]
     timestamp: Loose<'a>,
-    #[serde(borrow, default)]
-    reason: Loose<'a>,
 }
 
 pub(crate) fn raw_text(raw: Option<&RawValue>) -> String {
@@ -210,12 +222,9 @@ fn decode_change<T: DeserializeOwned, F: FnOnce() -> (String, Option<String>)>(d
 fn change_event<T, D>(names: (String, Option<String>), fallback_id: Option<&str>, raw: RawChange<'_, D>, document: Option<T>, document_error: Option<String>) -> ChangeEvent<T> {
     let (event, id) = names;
     let event_type = if !event.is_empty() && event != "message" { event } else { raw.event_type.into_string() };
-    let overflow = event_type == "overflow";
-    let payload_id = if overflow { Some(raw.last_event_id.as_str()).filter(|id| !id.is_empty()) } else { None };
-    let event_id = match (payload_id, id) {
-        (Some(payload), _) => payload.to_owned(),
-        (None, Some(id)) => id,
-        (None, None) => fallback_id.unwrap_or_default().to_owned(),
+    let event_id = match id {
+        Some(id) => id,
+        None => fallback_id.unwrap_or_default().to_owned(),
     };
     let parts = event_id_parts(&event_id);
     let seq = raw
@@ -240,7 +249,6 @@ fn change_event<T, D>(names: (String, Option<String>), fallback_id: Option<&str>
         document,
         document_error,
         timestamp: raw.timestamp.into_string(),
-        overflow_reason: if overflow { Some(raw.reason.into_string()) } else { None },
     }
 }
 
@@ -268,6 +276,14 @@ pub(crate) fn termination(sse: &ServerSentEvent) -> Option<Termination> {
     let reason = Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| sse.event.clone());
     let last_event_id = Some(raw_text(raw.last_event_id)).filter(|r| !r.is_empty());
     Some(Termination { event: sse.event.clone(), reason, last_event_id })
+}
+
+pub(crate) fn overflow_reason(sse: &ServerSentEvent) -> Option<String> {
+    if sse.event != "overflow" {
+        return None;
+    }
+    let raw: RawTermination<'_> = serde_json::from_str(&sse.data).unwrap_or_default();
+    Some(Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| sse.event.clone()))
 }
 
 pub(crate) fn termination_error(term: &Termination, what: &str) -> SdkError {
@@ -316,14 +332,10 @@ pub(crate) fn reconnect_wait(error: Option<&SdkError>, attempts: u32, base: Dura
     }
 }
 
-pub(crate) fn stream_fatal(error: &SdkError, token_refreshed: bool) -> bool {
+pub(crate) fn stream_fatal(error: &SdkError) -> bool {
     match error.kind {
         ErrorKind::Invalid => true,
-        ErrorKind::Http => match error.status {
-            Some(401) => !token_refreshed,
-            Some(400 | 403 | 404 | 409 | 422) => true,
-            _ => false,
-        },
+        ErrorKind::Http => matches!(error.status, Some(400 | 401 | 403 | 404 | 409 | 422)),
         ErrorKind::Network | ErrorKind::Timeout | ErrorKind::Aborted | ErrorKind::Parse => error.code == EVENT_TOO_LARGE,
     }
 }
@@ -354,8 +366,18 @@ pub struct ChangeSubscription<T> {
     pending_end: Option<SdkError>,
     attempts: u32,
     delay: Duration,
-    token: Option<Arc<str>>,
+    credential: Option<Arc<str>>,
+    reauthed: bool,
+    resync: Option<String>,
+    overflowed: bool,
     _marker: PhantomData<fn() -> T>,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Step<T> {
+    Deliver(SubscriptionEvent<T>),
+    Reopen,
+    Stop,
 }
 
 impl<T: DeserializeOwned> ChangeSubscription<T> {
@@ -376,7 +398,10 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             pending_end: None,
             attempts: 0,
             delay,
-            token: None,
+            credential: None,
+            reauthed: false,
+            resync: None,
+            overflowed: false,
             _marker: PhantomData,
         }
     }
@@ -398,9 +423,10 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         self.body = None;
         self.queue.clear();
         self.pending_end = None;
+        self.resync = None;
     }
 
-    pub fn into_stream(self) -> impl Stream<Item = ChangeEvent<T>> {
+    pub fn into_stream(self) -> impl Stream<Item = SubscriptionEvent<T>> {
         futures_util::stream::unfold(self, |mut sub| async move { sub.next().await.map(|event| (event, sub)) })
     }
 
@@ -437,52 +463,82 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             .query("events", if events.is_empty() { None } else { Some(events.join(",")) })
             .query("documentId", self.options.document_id.clone().filter(|d| !d.is_empty()))
             .accept(EVENT_STREAM_MEDIA_TYPE);
-        self.token = self.transport.token();
         let response = self.transport.stream(call).await?;
+        self.credential = self.transport.credential();
         self.body = Some(response.into_body());
         self.parser = SseParser::new();
         self.error = None;
         Ok(())
     }
 
-    pub async fn next(&mut self) -> Option<ChangeEvent<T>> {
+    async fn terminated(&mut self, term: Termination) -> Step<T> {
+        if let Some(id) = term.last_event_id.clone() {
+            self.last_event_id = Some(id);
+        }
+        self.queue.clear();
+        self.body = None;
+        let error = termination_error(&term, "event stream");
+        let fatal = term.event != "shutdown" && stream_fatal(&error);
+        let renewed = fatal && error.status == Some(401) && !self.reauthed && self.transport.renew_token(self.credential.as_deref()).await;
+        self.error = Some(error);
+        if renewed {
+            self.reauthed = true;
+            return Step::Reopen;
+        }
+        if fatal {
+            self.close();
+            return Step::Stop;
+        }
+        if self.wait_reconnect(None).await {
+            Step::Reopen
+        } else {
+            Step::Stop
+        }
+    }
+
+    async fn overflow(&mut self, reason: String) -> Step<T> {
+        self.queue.clear();
+        self.body = None;
+        if self.options.on_overflow == OverflowPolicy::Stop || !self.options.reconnect {
+            self.close();
+            return Step::Deliver(SubscriptionEvent::Overflow { reason });
+        }
+        self.last_event_id = None;
+        self.options.after_seq = None;
+        self.resync = Some(reason);
+        let repeated = std::mem::replace(&mut self.overflowed, true);
+        if repeated && !self.wait_reconnect(None).await {
+            return Step::Stop;
+        }
+        Step::Reopen
+    }
+
+    pub async fn next(&mut self) -> Option<SubscriptionEvent<T>> {
         loop {
             while let Some(sse) = self.queue.pop_front() {
                 if let Some(retry) = sse.retry {
                     self.delay = Duration::from_millis(retry);
                 }
-                if let Some(id) = sse.id.as_deref().filter(|id| !id.is_empty()) {
-                    remember(&mut self.last_event_id, id);
-                }
-                if let Some(term) = termination(&sse) {
-                    if let Some(id) = term.last_event_id.clone() {
-                        self.last_event_id = Some(id);
+                let step = if let Some(term) = termination(&sse) {
+                    self.terminated(term).await
+                } else if let Some(reason) = overflow_reason(&sse) {
+                    self.overflow(reason).await
+                } else {
+                    if let Some(id) = sse.id.as_deref().filter(|id| !id.is_empty()) {
+                        remember(&mut self.last_event_id, id);
                     }
-                    self.queue.clear();
-                    self.body = None;
-                    let error = termination_error(&term, "event stream");
-                    let fatal = term.event != "shutdown" && stream_fatal(&error, self.token_refreshed());
-                    self.error = Some(error);
-                    if fatal {
-                        self.close();
-                        return None;
-                    }
-                    if !self.wait_reconnect(None).await {
-                        return None;
-                    }
-                    break;
-                }
-                let Some(change) = into_change_event::<T>(sse, self.last_event_id.as_deref()) else {
-                    continue;
+                    let Some(change) = into_change_event::<T>(sse, self.last_event_id.as_deref()) else {
+                        continue;
+                    };
+                    self.reauthed = false;
+                    self.overflowed = false;
+                    Step::Deliver(SubscriptionEvent::Change(change))
                 };
-                if change.event_type == "overflow" {
-                    if !change.event_id.is_empty() {
-                        self.last_event_id = Some(change.event_id.clone());
-                    }
-                    self.close();
-                    return Some(change);
+                match step {
+                    Step::Deliver(event) => return Some(event),
+                    Step::Reopen => break,
+                    Step::Stop => return None,
                 }
-                return Some(change);
             }
             if self.closed {
                 return None;
@@ -495,25 +551,28 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                 continue;
             }
             if self.body.is_none() {
-                if let Err(error) = self.open().await {
-                    let fatal = stream_fatal(&error, self.token_refreshed());
-                    self.error = Some(error.clone());
-                    if fatal {
-                        self.close();
-                        return None;
+                match self.open().await {
+                    Ok(()) => {
+                        if let Some(reason) = self.resync.take() {
+                            return Some(SubscriptionEvent::Resync { reason });
+                        }
                     }
-                    if !self.wait_reconnect(Some(&error)).await {
-                        return None;
+                    Err(error) => {
+                        let fatal = stream_fatal(&error);
+                        self.error = Some(error.clone());
+                        if fatal {
+                            self.close();
+                            return None;
+                        }
+                        if !self.wait_reconnect(Some(&error)).await {
+                            return None;
+                        }
                     }
                 }
                 continue;
             }
             self.read_chunk().await;
         }
-    }
-
-    fn token_refreshed(&self) -> bool {
-        self.transport.token() != self.token
     }
 
     async fn read_chunk(&mut self) {
