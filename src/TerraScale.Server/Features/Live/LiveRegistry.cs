@@ -16,16 +16,25 @@ public sealed record LiveOpenRequest(
 
 public readonly union LiveOpenOutcome(LiveStreamSession, RealtimeCapacityExceeded, LiveSharedCapacityExceeded, LiveDatabaseGone);
 
+public readonly record struct LiveRetained;
+
+public readonly record struct LiveRetentionExceeded(long Limit, string Scope);
+
+public readonly union LiveRetainOutcome(LiveRetained, LiveRetentionExceeded);
+
 public sealed class LiveRegistry : IDisposable
 {
     private readonly RealtimeAdmission _admission;
     private readonly LiveDatabasePin? _pins;
     private readonly Lock _lock = new();
+    private readonly Lock _retentionLock = new();
+    private readonly Dictionary<string, long> _retainedByProject = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, LiveDatabase> _databases = new(StringComparer.Ordinal);
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
     private readonly IDisposable _restoredListener;
     private readonly IDisposable _deletedListener;
+    private long _retainedOnNode;
     private int _sharedQueries;
     private int _activeStreams;
     private int _disposed;
@@ -49,7 +58,7 @@ public sealed class LiveRegistry : IDisposable
         Logger = logger;
         _admission = admission;
         _pins = pins;
-        RequerySlots = new SemaphoreSlim(config.MaxConcurrentRequeries, config.MaxConcurrentRequeries);
+        Scheduler = new LiveScheduler(config.MaxConcurrentRequeries, timeProvider);
         EmptyWatermark = new LiveWatermark(0, engine.NodeId, 0, new Dictionary<string, long>(StringComparer.Ordinal) { [engine.NodeId] = 0 });
         _localListener = engine.AddLocalCommitListener(batch => OnCommitted(batch, replicated: false));
         _remoteListener = engine.AddRemoteApplyListener(batch => OnCommitted(batch, replicated: true));
@@ -65,7 +74,7 @@ public sealed class LiveRegistry : IDisposable
 
     public ILogger Logger { get; }
 
-    public SemaphoreSlim RequerySlots { get; }
+    public LiveScheduler Scheduler { get; }
 
     public LiveWatermark EmptyWatermark { get; }
 
@@ -132,6 +141,48 @@ public sealed class LiveRegistry : IDisposable
         }
     }
 
+    public LiveRetainOutcome Retain(string projectId, long bytes)
+    {
+        ArgumentNullException.ThrowIfNull(projectId);
+        lock (_retentionLock)
+        {
+            if (bytes <= 0)
+            {
+                ReleaseLocked(projectId, -bytes);
+                return new LiveRetained();
+            }
+
+            var project = _retainedByProject.GetValueOrDefault(projectId);
+            if (project + bytes > Config.MaxRetainedBytesPerProject)
+            {
+                return new LiveRetentionExceeded(Config.MaxRetainedBytesPerProject, "project");
+            }
+
+            if (_retainedOnNode + bytes > Config.MaxRetainedBytesPerNode)
+            {
+                return new LiveRetentionExceeded(Config.MaxRetainedBytesPerNode, "node");
+            }
+
+            _retainedByProject[projectId] = project + bytes;
+            _retainedOnNode += bytes;
+            return new LiveRetained();
+        }
+    }
+
+    public void Release(string projectId, long bytes)
+    {
+        ArgumentNullException.ThrowIfNull(projectId);
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        lock (_retentionLock)
+        {
+            ReleaseLocked(projectId, bytes);
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -151,6 +202,25 @@ public sealed class LiveRegistry : IDisposable
         _databases.Clear();
     }
 
+    private void ReleaseLocked(string projectId, long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        _retainedOnNode -= bytes;
+        var remaining = _retainedByProject.GetValueOrDefault(projectId) - bytes;
+        if (remaining > 0)
+        {
+            _retainedByProject[projectId] = remaining;
+        }
+        else
+        {
+            _retainedByProject.Remove(projectId);
+        }
+    }
+
     private LiveOpenOutcome Attach(LiveStreamSession stream, RealtimeLease lease, LiveOpenRequest request)
     {
         LiveDatabase? database = null;
@@ -165,7 +235,7 @@ public sealed class LiveRegistry : IDisposable
             }
             else
             {
-                database = new LiveDatabase(this, request.DatabaseKey);
+                database = new LiveDatabase(this, request.ProjectId, request.DatabaseKey);
                 _databases[request.DatabaseKey] = database;
                 created = true;
             }

@@ -86,7 +86,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<LiveBatchOutcome> EvaluateAtWatermarkAsync(
+    private async ValueTask<LiveBatchOutcome> EvaluateAtWatermarkAsync(
         ReadScope scope,
         LiveWatermark watermark,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
@@ -99,13 +99,16 @@ public sealed partial class DocumentEngine
             await onWatermark(watermark.Seq, cancellationToken).ConfigureAwait(false);
         }
 
+        if (specs.Count == 0)
+        {
+            return new LiveBatchResult(watermark, new Dictionary<string, LiveQueryItemOutcome>(StringComparer.Ordinal), new Dictionary<string, TimeSpan>(StringComparer.Ordinal));
+        }
+
         var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
-            Dictionary<string, CollectionDefinition> schemas => new LiveBatchResult(
-                watermark,
-                await EvaluateLiveSpecsAsync(scope, specs, limits, schemas, cancellationToken).ConfigureAwait(false)),
+            Dictionary<string, CollectionDefinition> schemas => await EvaluateLiveSpecsAsync(scope, watermark, specs, limits, schemas, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -168,20 +171,47 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<IReadOnlyDictionary<string, LiveQueryItemOutcome>> EvaluateLiveSpecsAsync(
+    private async ValueTask<LiveBatchResult> EvaluateLiveSpecsAsync(
         ReadScope scope,
+        LiveWatermark watermark,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
         LiveLimits limits,
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
         var results = new Dictionary<string, LiveQueryItemOutcome>(specs.Count, StringComparer.Ordinal);
+        var costs = new Dictionary<string, TimeSpan>(specs.Count, StringComparer.Ordinal);
+        var started = timeProvider.GetTimestamp();
         foreach (var (key, spec) in specs)
         {
-            results[key] = await EvaluateLiveSpecAsync(scope, spec, limits, schemas, cancellationToken).ConfigureAwait(false);
+            if (limits.TickSlice is { } slice && results.Count > 0 && timeProvider.GetElapsedTime(started) >= slice)
+            {
+                break;
+            }
+
+            var begun = timeProvider.GetTimestamp();
+            results[key] = limits.QueryBudget is { } budget
+                ? await EvaluateLiveSpecWithinAsync(scope, spec, limits, schemas, budget, cancellationToken).ConfigureAwait(false)
+                : await EvaluateLiveSpecAsync(scope, spec, limits, schemas, cancellationToken).ConfigureAwait(false);
+            costs[key] = timeProvider.GetElapsedTime(begun);
         }
 
-        return results;
+        return new LiveBatchResult(watermark, results, costs);
+    }
+
+    private async ValueTask<LiveQueryItemOutcome> EvaluateLiveSpecWithinAsync(
+        ReadScope scope,
+        LiveQuerySpec spec,
+        LiveLimits limits,
+        Dictionary<string, CollectionDefinition> schemas,
+        TimeSpan budget,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = new CommandDeadline(scope.Conn, budget, timeProvider);
+        var outcome = await EvaluateLiveSpecAsync(scope, spec, limits, schemas, cancellationToken).ConfigureAwait(false);
+        return deadline.Expired
+            ? LiveError(LiveErrorCodes.LimitExceeded, $"Live query evaluation exceeded its {(long)budget.TotalMilliseconds} ms budget; narrow the filter, lower the limit or index the sorted and filtered fields.")
+            : outcome;
     }
 
     private static async ValueTask<LiveQueryItemOutcome> EvaluateLiveSpecAsync(

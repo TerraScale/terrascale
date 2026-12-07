@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Live;
 
@@ -8,9 +9,9 @@ public sealed partial class LiveDatabase
     private const double EwmaWeight = 0.25;
     private const double IntervalFactor = 4;
 
-    private double _ewmaMs;
     private long _lastTickEnd;
-    private bool _backoff;
+    private long _retryAfter;
+    private long _heavyNotBefore;
 
     private sealed class LiveTick
     {
@@ -30,25 +31,30 @@ public sealed partial class LiveDatabase
         var reader = _wake.Reader;
         try
         {
-            while (await reader.WaitToReadAsync(cancellationToken))
+            while (true)
             {
                 while (reader.TryRead(out _))
                 {
                 }
 
-                if (!HasDirty())
+                var wait = NextWork();
+                if (wait is null)
                 {
-                    continue;
+                    if (!await reader.WaitToReadAsync(cancellationToken))
+                    {
+                        return;
+                    }
                 }
-
-                await PaceAsync(cancellationToken);
-                while (HasDirty())
+                else if (wait.Value > TimeSpan.Zero)
+                {
+                    if (!await SleepAsync(reader, wait.Value, cancellationToken))
+                    {
+                        return;
+                    }
+                }
+                else
                 {
                     await TickAsync(cancellationToken);
-                    if (HasDirty())
-                    {
-                        await Task.Delay(NextInterval(), _timeProvider, cancellationToken);
-                    }
                 }
             }
         }
@@ -57,43 +63,55 @@ public sealed partial class LiveDatabase
         }
     }
 
-    private bool HasDirty()
+    private async ValueTask<bool> SleepAsync(ChannelReader<bool> reader, TimeSpan wait, CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var woken = reader.WaitToReadAsync(stop.Token).AsTask();
+        var elapsed = Task.Delay(wait, _timeProvider, stop.Token);
+        var first = await Task.WhenAny(woken, elapsed);
+        await stop.CancelAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        return !ReferenceEquals(first, woken) || !woken.IsCompletedSuccessfully || woken.Result;
+    }
+
+    private TimeSpan? NextWork()
     {
         lock (_lock)
         {
-            return _dirty > 0 && !_deleted;
+            if (_deleted)
+            {
+                return null;
+            }
+
+            var now = _timeProvider.GetTimestamp();
+            long? due = _watermarkDue ? Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _retryAfter) : null;
+            if (_dirty > 0)
+            {
+                foreach (var query in _queries.Values)
+                {
+                    if (query.Dirty && DueAt(query) is var queryDue && (due is null || queryDue < due))
+                    {
+                        due = queryDue;
+                    }
+                }
+            }
+
+            return due is { } at ? Until(now, at) : null;
         }
     }
 
-    private TimeSpan NextInterval()
-    {
-        if (_backoff)
-        {
-            return _config.MaxTickInterval;
-        }
+    private long DueAt(LiveSharedQuery query) =>
+        Heavy(query) ? Math.Max(query.NextDue, _heavyNotBefore) : query.NextDue;
 
-        var millis = Math.Clamp(IntervalFactor * _ewmaMs, _config.MinTickInterval.TotalMilliseconds, _config.MaxTickInterval.TotalMilliseconds);
-        return TimeSpan.FromMilliseconds(millis);
-    }
+    private bool Heavy(LiveSharedQuery query) => query.CostMs >= _config.TickSlice.TotalMilliseconds;
 
-    private async ValueTask PaceAsync(CancellationToken cancellationToken)
-    {
-        if (_lastTickEnd == 0)
-        {
-            return;
-        }
+    private TimeSpan Until(long now, long at) => at <= now ? TimeSpan.Zero : _timeProvider.GetElapsedTime(now, at);
 
-        var wait = NextInterval() - _timeProvider.GetElapsedTime(_lastTickEnd);
-        if (wait > TimeSpan.Zero)
-        {
-            await Task.Delay(wait, _timeProvider, cancellationToken);
-        }
-    }
+    private long Ticks(TimeSpan interval) => (long)(interval.TotalSeconds * _timeProvider.TimestampFrequency);
 
     private async Task TickAsync(CancellationToken cancellationToken)
     {
-        await _registry.RequerySlots.WaitAsync(cancellationToken);
-        var started = _timeProvider.GetTimestamp();
+        using var slot = await _registry.Scheduler.AcquireAsync(ProjectId, cancellationToken);
         LiveTick? tick = null;
         try
         {
@@ -101,11 +119,6 @@ public sealed partial class LiveDatabase
             if (tick.Unresolved.Count > 0)
             {
                 await ResolveDependenciesAsync(tick.Unresolved, cancellationToken);
-            }
-
-            if (tick.Batch.Count == 0)
-            {
-                return;
             }
 
             var current = tick;
@@ -117,11 +130,10 @@ public sealed partial class LiveDatabase
                 cancellationToken);
             var failure = outcome switch
             {
-                LiveBatchResult result => Apply(current, result.Watermark, result.Results),
+                LiveBatchResult result => Apply(current, result),
                 DatabaseAbsent => ApplyAbsent(current),
                 StorageFailure storage => ApplyFailure(current, storage.Detail),
             };
-            _backoff = failure is not null;
             if (failure is { } detail)
             {
                 LogBatchFailure(_logger, DatabaseKey, detail);
@@ -134,14 +146,9 @@ public sealed partial class LiveDatabase
             {
                 ApplyFailure(tick, "Live evaluation failed; retrying.");
             }
-
-            _backoff = true;
         }
         finally
         {
-            _registry.RequerySlots.Release();
-            var elapsed = _timeProvider.GetElapsedTime(started).TotalMilliseconds;
-            _ewmaMs = _ewmaMs == 0 ? elapsed : (EwmaWeight * elapsed) + ((1 - EwmaWeight) * _ewmaMs);
             _lastTickEnd = _timeProvider.GetTimestamp();
         }
     }
@@ -149,11 +156,14 @@ public sealed partial class LiveDatabase
     private LiveTick Collect()
     {
         var tick = new LiveTick();
+        var due = new List<LiveSharedQuery>();
         lock (_lock)
         {
+            var now = _timeProvider.GetTimestamp();
             tick.RestoreGen = _restoreGen;
             var stale = _dependenciesStale;
             _dependenciesStale = false;
+            _watermarkDue = false;
             foreach (var query in _queries.Values)
             {
                 if (stale || !query.DependenciesResolved)
@@ -161,12 +171,18 @@ public sealed partial class LiveDatabase
                     tick.Unresolved.Add(query);
                 }
 
-                if (query.Dirty)
+                if (query.Dirty && DueAt(query) <= now)
                 {
-                    ClearDirty(query);
-                    tick.Batch[query.Key] = query.Spec;
-                    tick.Members.Add(query);
+                    due.Add(query);
                 }
+            }
+
+            due.Sort(static (a, b) => a.Deferred != b.Deferred ? (a.Deferred ? -1 : 1) : a.CostMs.CompareTo(b.CostMs));
+            foreach (var query in due)
+            {
+                query.Deferred = false;
+                tick.Batch[query.Key] = query.Spec;
+                tick.Members.Add(query);
             }
 
             tick.All = tick.Members.Count == _queries.Count;
@@ -183,7 +199,7 @@ public sealed partial class LiveDatabase
             var outcome = await _engine.ResolveLiveDependenciesAsync(DatabaseKey, single, cancellationToken);
             lock (_lock)
             {
-                if (!_queries.TryGetValue(query.Key, out var current) || !ReferenceEquals(current, query))
+                if (!IsCurrent(query))
                 {
                     continue;
                 }
@@ -221,7 +237,6 @@ public sealed partial class LiveDatabase
             if (tick.All || _notifiedSeq >= cutSeq)
             {
                 _notifiedSeq = Math.Max(_notifiedSeq, cutSeq);
-                TopUp(tick, cutSeq);
                 return;
             }
 
@@ -238,47 +253,105 @@ public sealed partial class LiveDatabase
                 _seqWaiter = null;
             }
 
-            if (_restoreGen != tick.RestoreGen)
+            if (_restoreGen != tick.RestoreGen || _notifiedSeq >= cutSeq)
             {
-                return;
-            }
-
-            if (_notifiedSeq >= cutSeq)
-            {
-                TopUp(tick, cutSeq);
                 return;
             }
 
             _notifiedSeq = cutSeq;
-            MarkAllDirty(cutSeq, force: true);
+            MarkAllDirty(cutSeq);
         }
     }
 
-    private void TopUp(LiveTick tick, long cutSeq)
+    private string? Apply(LiveTick tick, LiveBatchResult result)
     {
-        if (_dirty == 0)
+        var watermark = result.Watermark;
+        HashSet<LiveStreamSession>? notify = null;
+        lock (_lock)
         {
-            return;
+            if (_restoreGen != tick.RestoreGen)
+            {
+                return null;
+            }
+
+            var now = _timeProvider.GetTimestamp();
+            var heavy = 0.0;
+            foreach (var query in tick.Members)
+            {
+                if (!IsCurrent(query))
+                {
+                    continue;
+                }
+
+                if (!result.Results.TryGetValue(query.Key, out var outcome))
+                {
+                    query.Deferred = true;
+                    continue;
+                }
+
+                var cost = result.Costs.TryGetValue(query.Key, out var spent) ? spent.TotalMilliseconds : 0;
+                query.CostMs = query.CostMs == 0 ? cost : (EwmaWeight * cost) + ((1 - EwmaWeight) * query.CostMs);
+                if (Heavy(query))
+                {
+                    heavy += cost;
+                }
+
+                query.NextDue = now + Ticks(Pace(query.CostMs));
+                if (query.DirtySeq <= watermark.Seq)
+                {
+                    ClearDirty(query);
+                }
+                else
+                {
+                    query.MinDirtySeq = watermark.Seq + 1;
+                }
+
+                if (Store(query, outcome))
+                {
+                    notify = SubscribersOf(query, notify);
+                }
+            }
+
+            if (heavy > 0)
+            {
+                _heavyNotBefore = now + Ticks(Pace(heavy));
+            }
+
+            notify = Advance(watermark, notify);
         }
 
+        Notify(notify);
+        return null;
+    }
+
+    private TimeSpan Pace(double costMs) => TimeSpan.FromMilliseconds(Math.Clamp(
+        IntervalFactor * costMs,
+        _config.MinTickInterval.TotalMilliseconds,
+        _config.MaxTickInterval.TotalMilliseconds));
+
+    private HashSet<LiveStreamSession>? Advance(LiveWatermark watermark, HashSet<LiveStreamSession>? notify)
+    {
+        var advanced = _watermark is null || !LiveWire.SameWatermark(_watermark, watermark);
+        _watermark = watermark;
         foreach (var query in _queries.Values)
         {
-            if (!query.Dirty || !query.DependenciesResolved || tick.Batch.ContainsKey(query.Key))
+            if (query.Latest is not null && (!query.Dirty || query.MinDirtySeq > watermark.Seq))
             {
-                continue;
+                query.CurrentThrough = watermark;
             }
-
-            if (query.DirtySeq <= cutSeq)
-            {
-                ClearDirty(query);
-            }
-
-            tick.Batch[query.Key] = query.Spec;
-            tick.Members.Add(query);
         }
+
+        if (!advanced || _streams.Count == 0)
+        {
+            return notify;
+        }
+
+        notify ??= new HashSet<LiveStreamSession>(ReferenceEqualityComparer.Instance);
+        notify.UnionWith(_streams);
+        return notify;
     }
 
-    private string? Apply(LiveTick tick, LiveWatermark watermark, IReadOnlyDictionary<string, LiveQueryItemOutcome> results)
+    private string? ApplyAbsent(LiveTick tick)
     {
         HashSet<LiveStreamSession>? notify = null;
         lock (_lock)
@@ -288,34 +361,21 @@ public sealed partial class LiveDatabase
                 return null;
             }
 
-            _watermark = watermark;
-            foreach (var (key, outcome) in results)
-            {
-                if (_queries.TryGetValue(key, out var query))
-                {
-                    query.Apply(outcome);
-                    notify = SubscribersOf(query, notify);
-                }
-            }
-        }
-
-        Notify(notify);
-        return null;
-    }
-
-    private string? ApplyAbsent(LiveTick tick)
-    {
-        HashSet<LiveStreamSession>? notify = null;
-        lock (_lock)
-        {
-            _watermark ??= _registry.EmptyWatermark;
             foreach (var query in tick.Members)
             {
-                if (IsCurrent(query) && query.Apply(EmptySnapshot(query.Spec)))
+                if (!IsCurrent(query))
+                {
+                    continue;
+                }
+
+                ClearDirty(query);
+                if (Store(query, EmptySnapshot(query.Spec)))
                 {
                     notify = SubscribersOf(query, notify);
                 }
             }
+
+            notify = Advance(_watermark ?? _registry.EmptyWatermark, notify);
         }
 
         Notify(notify);
@@ -327,6 +387,9 @@ public sealed partial class LiveDatabase
         HashSet<LiveStreamSession>? notify = null;
         lock (_lock)
         {
+            var retryAt = _timeProvider.GetTimestamp() + Ticks(_config.MaxTickInterval);
+            _watermarkDue = true;
+            _retryAfter = retryAt;
             foreach (var query in tick.Members)
             {
                 if (!IsCurrent(query))
@@ -335,7 +398,8 @@ public sealed partial class LiveDatabase
                 }
 
                 MarkDirty(query);
-                if (query.Latest is null && query.Apply(new LiveQueryError(LiveErrorCodes.StorageFailure, detail, Retryable: true)))
+                query.NextDue = retryAt;
+                if (query.Latest is null && Store(query, new LiveQueryError(LiveErrorCodes.StorageFailure, detail, Retryable: true)))
                 {
                     notify = SubscribersOf(query, notify);
                 }

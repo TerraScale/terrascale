@@ -32,6 +32,8 @@ public sealed partial class LiveStreamSession : IDisposable
     private bool _pinned;
     private bool _initialSent;
     private LiveWatermark? _sentWatermark;
+    private long _lastWatermarkFrame;
+    private ITimer? _watermarkTimer;
     private int _disposed;
 
     internal LiveStreamSession(LiveRegistry registry, LiveOpenRequest request)
@@ -65,6 +67,12 @@ public sealed partial class LiveStreamSession : IDisposable
 
         _pending.Writer.TryComplete();
         _reauthorize.Writer.TryComplete();
+        lock (_lock)
+        {
+            _watermarkTimer?.Dispose();
+            _watermarkTimer = null;
+        }
+
         if (_database is { } database)
         {
             _registry.Detach(this, database, _shared);
@@ -217,15 +225,19 @@ public sealed partial class LiveStreamSession : IDisposable
             }
         }
 
-        var advanced = !LiveWire.SameWatermark(_sentWatermark, watermark);
-        if (initial || frame.Count > 0 || advanced)
+        var changed = initial || frame.Count > 0;
+        if (changed || (!LiveWire.SameWatermark(_sentWatermark, watermark) && WatermarkFrameDue()))
         {
-            if (!await SendAsync(sse, LiveEvents.Live, LiveWire.LiveFrame(watermark, frame), eventId, countFrame: initial || frame.Count > 0, cancellationToken))
+            if (!await SendAsync(sse, LiveEvents.Live, LiveWire.LiveFrame(watermark, frame), eventId, countFrame: changed, cancellationToken))
             {
                 return false;
             }
 
             _sentWatermark = watermark;
+            if (!changed)
+            {
+                _lastWatermarkFrame = _timeProvider.GetTimestamp();
+            }
         }
 
         foreach (var update in updates)
@@ -237,6 +249,31 @@ public sealed partial class LiveStreamSession : IDisposable
         }
 
         return true;
+    }
+
+    private bool WatermarkFrameDue()
+    {
+        if (_lastWatermarkFrame == 0)
+        {
+            return true;
+        }
+
+        var wait = _config.MaxTickInterval - _timeProvider.GetElapsedTime(_lastWatermarkFrame);
+        if (wait <= TimeSpan.Zero)
+        {
+            return true;
+        }
+
+        lock (_lock)
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                _watermarkTimer ??= _timeProvider.CreateTimer(static state => ((LiveStreamSession)state!).Signal(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                _watermarkTimer.Change(wait, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        return false;
     }
 
     private async ValueTask<bool> PublishDatastarAsync(SseClient sse, LiveDatastarFormatter datastar, string eventId, List<LiveQueryUpdate> updates, CancellationToken cancellationToken)

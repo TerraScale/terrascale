@@ -182,7 +182,7 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(await http.get(`/databases/${db}/collections/customers/count`, { token: readOnly.secret }), 401, "revoked key rejected");
   });
 
-  await step("TS SDK db.live(): optimistic update settles on vv even when no watched result changes, 409 conflict rolls back", async () => {
+  await step("TS SDK db.live(): optimistic update settles on vv even when no watched result changes, 409 conflict rolls back, unwatched write reaches vv", async () => {
     const session: LiveSession = createClient({ url: http.baseUrl, apiKey: token }).db(db).live({ debounceMs: 0 });
     try {
       const people = session.query("customers", { total: true });
@@ -214,6 +214,21 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       ok(outcome.ok && unseen.status === "settled", `a write no watched result reflects must settle on a watermark frame: ${unseen.status}`);
     } finally {
       quiet.close();
+    }
+    const idle = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: { queries: { customers: queries.customers } } });
+    try {
+      await nextFrame(idle, "idle stream initial");
+      const write = await http.send("PATCH", `${docs("orders")}/o1`, { token, json: { amount: 11 } });
+      expectStatus(write, 200, "PATCH orders/o1");
+      const mark = parseBookmark(write.headers.get("x-terrascale-bookmark"));
+      ok(mark !== null, "write to an unwatched collection returns a bookmark");
+      const covering = await nextFrame(idle, "watermark frame after a write to an unwatched collection", 1_500);
+      ok(
+        Object.keys(covering.q).length === 0 && BigInt(covering.vv[mark.originNode] ?? 0) >= mark.seq,
+        `a stream that watches none of the written collections must still receive a covering watermark: ${JSON.stringify(covering)}`,
+      );
+    } finally {
+      idle.close();
     }
   });
 }

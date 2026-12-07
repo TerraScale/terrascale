@@ -17,7 +17,9 @@ public sealed record LiveLimits(
     int MaxRowsPerQuery = 500,
     int MaxIncludeDepth = 2,
     int MaxIncludePerParent = 50,
-    int MaxAggregateRows = 500);
+    int MaxAggregateRows = 500,
+    TimeSpan? QueryBudget = null,
+    TimeSpan? TickSlice = null);
 
 public sealed record LiveWatermark(
     long RestoreEpoch,
@@ -44,7 +46,8 @@ public readonly union LiveQueryItemOutcome(LiveQuerySnapshot, LiveQueryError);
 
 public sealed record LiveBatchResult(
     LiveWatermark Watermark,
-    IReadOnlyDictionary<string, LiveQueryItemOutcome> Results);
+    IReadOnlyDictionary<string, LiveQueryItemOutcome> Results,
+    IReadOnlyDictionary<string, TimeSpan> Costs);
 
 public readonly union LiveBatchOutcome(LiveBatchResult, DatabaseAbsent, StorageFailure);
 

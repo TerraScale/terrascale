@@ -42,15 +42,19 @@ public sealed partial class LiveDatabase : IDisposable
     private long _seqTarget;
     private long _notifiedSeq;
     private long _restoreGen;
+    private long _retainedBytes;
     private int _dirty;
+    private bool _watermarkDue;
     private bool _dependenciesStale;
     private bool _deleted;
     private int _disposed;
 
-    public LiveDatabase(LiveRegistry registry, string databaseKey)
+    public LiveDatabase(LiveRegistry registry, string projectId, string databaseKey)
     {
         ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(projectId);
         ArgumentException.ThrowIfNullOrEmpty(databaseKey);
+        ProjectId = projectId;
         _registry = registry;
         _engine = registry.Engine;
         _config = registry.Config;
@@ -58,6 +62,8 @@ public sealed partial class LiveDatabase : IDisposable
         _logger = registry.Logger;
         DatabaseKey = databaseKey;
     }
+
+    public string ProjectId { get; }
 
     public string DatabaseKey { get; }
 
@@ -165,6 +171,8 @@ public sealed partial class LiveDatabase : IDisposable
                 _subscribers.Remove(query);
                 Unindex(query);
                 ClearDirty(query);
+                _retainedBytes -= query.RetainedBytes;
+                _registry.Release(ProjectId, query.RetainedBytes);
                 released++;
             }
 
@@ -179,14 +187,24 @@ public sealed partial class LiveDatabase : IDisposable
     {
         ArgumentNullException.ThrowIfNull(shared);
         var states = new LiveQueryState?[shared.Count];
+        LiveWatermark? watermark = null;
         lock (_lock)
         {
             for (var i = 0; i < shared.Count; i++)
             {
                 states[i] = shared[i].Latest;
+                if (shared[i].CurrentThrough is not { } through)
+                {
+                    return new LiveView(null, states);
+                }
+
+                if (watermark is null || Older(through, watermark))
+                {
+                    watermark = through;
+                }
             }
 
-            return new LiveView(_watermark, states);
+            return new LiveView(watermark, states);
         }
     }
 
@@ -231,6 +249,7 @@ public sealed partial class LiveDatabase : IDisposable
             }
 
             _notifiedSeq = maxSeq;
+            _watermarkDue = true;
             ReleaseSeqWaiter();
         }
 
@@ -321,7 +340,12 @@ public sealed partial class LiveDatabase : IDisposable
         if (!query.Dirty)
         {
             query.Dirty = true;
+            query.MinDirtySeq = seq;
             _dirty++;
+        }
+        else if (seq < query.MinDirtySeq)
+        {
+            query.MinDirtySeq = seq;
         }
     }
 
@@ -331,6 +355,7 @@ public sealed partial class LiveDatabase : IDisposable
         {
             query.Dirty = false;
             query.DirtySeq = 0;
+            query.MinDirtySeq = 0;
             _dirty--;
         }
     }
@@ -400,6 +425,63 @@ public sealed partial class LiveDatabase : IDisposable
         query.DependenciesResolved = true;
         Index(query);
     }
+
+    private static bool Older(LiveWatermark candidate, LiveWatermark than) =>
+        candidate.RestoreEpoch < than.RestoreEpoch || (candidate.RestoreEpoch == than.RestoreEpoch && candidate.Seq < than.Seq);
+
+    private bool Store(LiveSharedQuery query, LiveQueryItemOutcome outcome)
+    {
+        if (query.Matches(outcome))
+        {
+            return false;
+        }
+
+        var (rows, bytes) = LiveSharedQuery.Measure(outcome);
+        if (rows > _config.MaxMaterializedRowsPerStream || bytes > _config.MaxRetainedBytesPerStream)
+        {
+            return Replace(query, new LiveQueryError(
+                LiveErrorCodes.LimitExceeded,
+                $"This live query's result exceeds {_config.MaxMaterializedRowsPerStream} rows or {_config.MaxRetainedBytesPerStream} bytes; narrow the query.",
+                Retryable: false), 0, 0);
+        }
+
+        var growth = bytes - query.RetainedBytes;
+        if (growth > 0 && _retainedBytes + growth > _config.MaxRetainedBytesPerDatabase)
+        {
+            return Replace(query, RetentionExceeded(_config.MaxRetainedBytesPerDatabase, "database"), 0, 0);
+        }
+
+        return _registry.Retain(ProjectId, growth) switch
+        {
+            LiveRetained => Retained(query, outcome, rows, bytes, growth),
+            LiveRetentionExceeded exceeded => Replace(query, RetentionExceeded(exceeded.Limit, exceeded.Scope), 0, 0),
+        };
+    }
+
+    private bool Retained(LiveSharedQuery query, LiveQueryItemOutcome outcome, int rows, long bytes, long growth)
+    {
+        _retainedBytes += growth;
+        query.Replace(outcome, rows, bytes);
+        return true;
+    }
+
+    private bool Replace(LiveSharedQuery query, LiveQueryError error, int rows, long bytes)
+    {
+        if (query.Matches(error))
+        {
+            return false;
+        }
+
+        _retainedBytes -= query.RetainedBytes;
+        _registry.Release(ProjectId, query.RetainedBytes);
+        query.Replace(error, rows, bytes);
+        return true;
+    }
+
+    private static LiveQueryError RetentionExceeded(long limit, string scope) => new(
+        LiveErrorCodes.LimitExceeded,
+        $"Live results retained for this {scope} exceed {limit} bytes; close other live queries or narrow this one.",
+        Retryable: true);
 
     private HashSet<LiveStreamSession> SubscribersOf(LiveSharedQuery query, HashSet<LiveStreamSession>? notify)
     {

@@ -40,6 +40,18 @@ public sealed class LiveSharedQuery
 
     public long DirtySeq { get; set; }
 
+    public long MinDirtySeq { get; set; }
+
+    public LiveWatermark? CurrentThrough { get; set; }
+
+    public double CostMs { get; set; }
+
+    public long NextDue { get; set; }
+
+    public bool Deferred { get; set; }
+
+    public long RetainedBytes => Latest?.EstimatedBytes ?? 0;
+
     public bool StickyFailure => Latest is { Outcome: LiveQueryError { Retryable: false } };
 
     public int Subscribers { get; set; }
@@ -48,22 +60,19 @@ public sealed class LiveSharedQuery
 
     public LiveQueryState? Latest { get; private set; }
 
-    public bool Apply(LiveQueryItemOutcome outcome)
-    {
-        if (Latest is { } current && SameOutcome(current.Outcome, outcome))
-        {
-            return false;
-        }
+    public bool Matches(LiveQueryItemOutcome outcome) => Latest is { } current && SameOutcome(current.Outcome, outcome);
 
+    public void Replace(LiveQueryItemOutcome outcome, int rows, long bytes)
+    {
         Version++;
-        var (rows, bytes) = outcome switch
-        {
-            LiveQuerySnapshot snapshot => Measure(snapshot),
-            LiveQueryError => (0, 0L),
-        };
         Latest = new LiveQueryState(Version, outcome, rows, bytes);
-        return true;
     }
+
+    public static (int Rows, long Bytes) Measure(LiveQueryItemOutcome outcome) => outcome switch
+    {
+        LiveQuerySnapshot snapshot => MeasureSnapshot(snapshot),
+        LiveQueryError => (0, 0L),
+    };
 
     public LiveQueryDelta? DeltaFrom(LiveQueryState? previous, LiveQuerySnapshot? previousSnapshot, LiveQueryState target, LiveQuerySnapshot next)
     {
@@ -114,7 +123,7 @@ public sealed class LiveSharedQuery
         },
     };
 
-    private static (int Rows, long Bytes) Measure(LiveQuerySnapshot snapshot)
+    private static (int Rows, long Bytes) MeasureSnapshot(LiveQuerySnapshot snapshot)
     {
         long bytes = snapshot.Digest.Length;
         for (var i = 0; i < snapshot.Rows.Count; i++)
