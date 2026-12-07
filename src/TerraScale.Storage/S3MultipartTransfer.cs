@@ -107,7 +107,7 @@ internal sealed partial class S3MultipartTransfer
             },
             SigV4Signer.EmptyPayloadSha256,
             cancellationToken,
-            retryTransportFailures: false).ConfigureAwait(false);
+            retryAfterSend: false).ConfigureAwait(false);
 
         var response = exchange.Response;
         if (!response.IsSuccessStatusCode)

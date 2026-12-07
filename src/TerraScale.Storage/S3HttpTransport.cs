@@ -147,7 +147,7 @@ internal sealed class S3HttpTransport : IDisposable
         Func<HttpRequestMessage> createRequest,
         string payloadHash,
         CancellationToken cancellationToken,
-        bool retryTransportFailures = true)
+        bool retryAfterSend = true)
     {
         ArgumentNullException.ThrowIfNull(createRequest);
         var previousDelay = RetryBaseDelay;
@@ -162,7 +162,7 @@ internal sealed class S3HttpTransport : IDisposable
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException
-                && retryTransportFailures
+                && (retryAfterSend || NeverSent(ex))
                 && attempt < MaxAttempts
                 && !cancellationToken.IsCancellationRequested)
             {
@@ -205,6 +205,14 @@ internal sealed class S3HttpTransport : IDisposable
             await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private static bool NeverSent(Exception exception) =>
+        exception is HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.NameResolutionError
+                or HttpRequestError.ConnectionError
+                or HttpRequestError.SecureConnectionError,
+        };
 
     public static string ReadETag(HttpResponseMessage response)
     {

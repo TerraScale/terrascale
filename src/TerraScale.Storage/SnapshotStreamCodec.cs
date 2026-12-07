@@ -104,10 +104,11 @@ public sealed class SnapshotStreamCodec
             {
                 await linkedCts.CancelAsync().ConfigureAwait(false);
             }
+
+            await pipe.Reader.CompleteAsync().ConfigureAwait(false);
         }
 
         var produced = await producerTask.ConfigureAwait(false);
-        await pipe.Reader.CompleteAsync().ConfigureAwait(false);
         if (produced.Error is { } codecError)
         {
             return codecError;
@@ -283,6 +284,7 @@ public sealed class SnapshotStreamCodec
             await using var input = new FileStream(rawPath, FileMode.Open, FileAccess.Read, FileShare.Read, BufferBytes, useAsync: true);
             await using var output = writer.AsStream(leaveOpen: true);
             using var rawHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var foreign = false;
             await using (var compressor = new CompressionStream(output, Level, BufferBytes, leaveOpen: true))
             {
                 int read;
@@ -290,13 +292,19 @@ public sealed class SnapshotStreamCodec
                 {
                     if (rawBytes < MagicLength && !MagicPrefixMatches(rented.AsSpan(0, read), rawBytes))
                     {
-                        return await FailProducerAsync(writer, linkedCts, "Snapshot source is not a SQLite database.").ConfigureAwait(false);
+                        foreign = true;
+                        break;
                     }
 
                     rawHash.AppendData(rented, 0, read);
                     await compressor.WriteAsync(rented.AsMemory(0, read), token).ConfigureAwait(false);
                     rawBytes += read;
                 }
+            }
+
+            if (foreign)
+            {
+                return await FailProducerAsync(writer, linkedCts, "Snapshot source is not a SQLite database.").ConfigureAwait(false);
             }
 
             if (rawBytes < MagicLength)
