@@ -209,3 +209,30 @@ fn bookmark_fast_parser_matches_reference() {
         }
     }
 }
+
+#[test]
+fn debug_redacts_bearer_token() {
+    let secret = "ts_sess_SUPERSECRET_TOKEN_987654";
+    let client = crate::TerraScaleClient::new(crate::ClientOptions::new("http://127.0.0.1:8080").token(secret)).unwrap();
+    let db = client.db("main");
+    let files = client.files(None);
+    let auth = client.auth();
+    for formatted in [format!("{client:?}"), format!("{db:?}"), format!("{files:?}"), format!("{auth:?}")] {
+        assert!(!formatted.contains(secret), "token leaked in Debug: {formatted}");
+    }
+}
+
+#[test]
+fn parse_http_date_rejects_overflow_inputs() {
+    let bad = [
+        "Sun, 06 Nov 999999999999 08:49:37 GMT",
+        "Sun, 06 Jan 1970 -9223372036854775808:0:0 GMT",
+        "Sun, 06 Jan -9223372036854775808 08:49:37 GMT",
+        "Sun, 06 Jan 9223372036854775807 08:49:37 GMT",
+        "Sun, 06 Jan 1969 08:49:37 GMT",
+    ];
+    for input in bad {
+        assert_eq!(crate::http_error::parse_http_date(input), None, "{input}");
+    }
+    assert!(crate::http_error::parse_http_date("Sun, 06 Nov 2026 08:49:37 GMT").is_some());
+}

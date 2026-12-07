@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
@@ -13,29 +12,11 @@ public readonly union BulkInsertTypedDocumentsOutcome<T>(TypedBulkInsertResponse
 
 internal static class BulkInsertContent
 {
-    public static HttpContent Elements(IReadOnlyList<JsonElement> documents)
-    {
-        ArgumentNullException.ThrowIfNull(documents);
-        return SdkTransport.WriteJson(writer => Write(writer, documents, static (target, document) => document.WriteTo(target)));
-    }
-
-    public static HttpContent Objects(IReadOnlyList<JsonObject> documents)
-    {
-        ArgumentNullException.ThrowIfNull(documents);
-        return SdkTransport.WriteJson(writer => Write(writer, documents, static (target, document) =>
-        {
-            if (document is null)
-            {
-                target.WriteNullValue();
-                return;
-            }
-            document.WriteTo(target);
-        }));
-    }
-
     public static HttpContent Dictionaries(IReadOnlyList<IReadOnlyDictionary<string, object?>> documents)
     {
         ArgumentNullException.ThrowIfNull(documents);
+        ArgumentOutOfRangeException.ThrowIfZero(documents.Count, nameof(documents));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(documents.Count, CollectionClient.MaxBulkInsertDocuments, nameof(documents));
         return SdkTransport.WriteJson(writer => Write(writer, documents, static (target, document) =>
         {
             if (document is null)
@@ -50,6 +31,8 @@ internal static class BulkInsertContent
     public static HttpContent Typed<T>(IReadOnlyList<T> documents, JsonTypeInfo<T> typeInfo, ITerraScaleDocumentCodec<T>? codec)
     {
         ArgumentNullException.ThrowIfNull(documents);
+        ArgumentOutOfRangeException.ThrowIfZero(documents.Count, nameof(documents));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(documents.Count, CollectionClient.MaxBulkInsertDocuments, nameof(documents));
         ArgumentNullException.ThrowIfNull(typeInfo);
         return SdkTransport.WriteJson(typeInfo.Options, writer =>
         {

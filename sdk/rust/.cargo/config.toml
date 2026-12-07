@@ -1,6 +1,3 @@
-[build]
-jobs = 46
-
 [profile.dev]
 opt-level = 0
 debug = "line-tables-only"

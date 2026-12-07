@@ -56,9 +56,11 @@ pub(crate) enum FieldOp<'a> {
     Invalid,
 }
 
+const MAX_FIELD_OP_DEPTH: usize = 64;
+
 impl<'a> FieldOp<'a> {
     fn of(kind: &str, path: Vec<Cow<'a, str>>, value: Option<Value>) -> Self {
-        if path.is_empty() {
+        if path.is_empty() || path.len() > MAX_FIELD_OP_DEPTH {
             return Self::Invalid;
         }
         match (kind, value) {
@@ -338,43 +340,40 @@ pub(crate) fn parse_field_op(op: &Value) -> Option<FieldOp<'_>> {
 }
 
 fn apply_in(map: &mut Map<String, Value>, path: &[Cow<'_, str>], value: Option<Value>) -> bool {
-    let Some((key, rest)) = path.split_first() else {
+    let Some((last, parents)) = path.split_last() else {
         return false;
     };
-    let key = key.as_ref();
-    if rest.is_empty() {
-        match value {
-            Some(value) => match map.get_mut(key) {
-                Some(slot) => {
-                    if *slot != value {
-                        *slot = value;
-                    }
-                }
-                None => {
-                    map.insert(key.to_owned(), value);
-                }
-            },
-            None => {
-                map.remove(key);
+    let mut current = map;
+    for segment in parents {
+        let key = segment.as_ref();
+        if !current.contains_key(key) {
+            if value.is_none() {
+                return true;
             }
+            current.insert(key.to_owned(), Value::Object(Map::new()));
         }
-        return true;
+        match current.get_mut(key) {
+            Some(Value::Object(child)) => current = child,
+            _ => return false,
+        }
     }
-    match map.get_mut(key) {
-        None => match value {
-            None => true,
-            Some(value) => {
-                let mut child = Map::new();
-                if !apply_in(&mut child, rest, Some(value)) {
-                    return false;
+    let key = last.as_ref();
+    match value {
+        Some(value) => match current.get_mut(key) {
+            Some(slot) => {
+                if *slot != value {
+                    *slot = value;
                 }
-                map.insert(key.to_owned(), Value::Object(child));
-                true
+            }
+            None => {
+                current.insert(key.to_owned(), value);
             }
         },
-        Some(Value::Object(child)) => apply_in(child, rest, value),
-        Some(_) => false,
+        None => {
+            current.remove(key);
+        }
     }
+    true
 }
 
 pub(crate) struct RowFields<'a> {

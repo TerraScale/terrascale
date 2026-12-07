@@ -169,10 +169,16 @@ struct Shared {
     api_key: Option<HeaderValue>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct TokenSlot {
     raw: Arc<str>,
     header: HeaderValue,
+}
+
+impl std::fmt::Debug for TokenSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenSlot").field("raw", &"<redacted>").finish()
+    }
 }
 
 #[derive(Debug, Clone)]

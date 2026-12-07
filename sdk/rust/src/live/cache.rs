@@ -92,7 +92,7 @@ impl CacheShared {
         let mut best: Option<(u64, usize)> = None;
         for pool in &inner.pools {
             let size = pool.session.size();
-            if size < capacity && best.map_or(true, |(_, current)| size > current) {
+            if size < capacity && best.is_none_or(|(_, current)| size > current) {
                 best = Some((pool.session.id(), size));
             }
         }
@@ -190,7 +190,7 @@ impl CacheShared {
         for entry in inner.entries.values().filter(|entry| entry.collection == collection) {
             let count = counts.entry(entry.pool).or_insert(0);
             *count += 1;
-            if best.map_or(true, |(_, current)| *count > current) {
+            if best.is_none_or(|(_, current)| *count > current) {
                 best = Some((entry.pool, *count));
             }
         }

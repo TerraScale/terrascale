@@ -2,7 +2,7 @@
 name = "terrascale-sdk"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.88"
 license = "MIT"
 description = "Zero-copy, panic-free Rust SDK for TerraScale"
 repository = "https://github.com/TerraScale/terrascale"

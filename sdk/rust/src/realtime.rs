@@ -499,7 +499,13 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         };
         let mut events = std::mem::take(&mut self.scratch);
         match next {
-            Some(Ok(chunk)) => self.parser.push(&chunk, &mut events),
+            Some(Ok(chunk)) => {
+                self.parser.push(&chunk, &mut events);
+                if self.parser.overflowed() {
+                    self.body = None;
+                    self.pending_end = Some(SdkError::invalid_event_stream("SSE event exceeded the 8 MiB limit.", None));
+                }
+            }
             Some(Err(error)) => {
                 self.body = None;
                 self.pending_end = Some(error);

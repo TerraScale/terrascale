@@ -49,8 +49,8 @@ fn decode_hex32(text: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        let (&high, &low) = (pair.first()?, pair.get(1)?);
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, &[high, low]) in out.iter_mut().zip(pairs) {
         *slot = (hex_value(high)? << 4) | hex_value(low)?;
     }
     Some(out)

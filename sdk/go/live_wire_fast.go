@@ -359,7 +359,7 @@ func fastFieldOp(p *fastJSON) (LiveWireFieldOp, bool) {
 	}
 	path := make([]string, 0, 2)
 	if !p.list(func() bool {
-		if p.peek() != '"' {
+		if len(path) >= 64 || p.peek() != '"' {
 			return false
 		}
 		s, ok := p.key()

@@ -17,7 +17,7 @@ func fieldOpFromAny(v any) (LiveWireFieldOp, bool) {
 		return LiveWireFieldOp{}, false
 	}
 	segments, ok := arr[1].([]any)
-	if !ok || len(segments) == 0 {
+	if !ok || len(segments) == 0 || len(segments) > 64 {
 		return LiveWireFieldOp{}, false
 	}
 	path := make([]string, len(segments))

@@ -313,6 +313,9 @@ var fastSmallFloats = func() (out [1024]any) {
 
 func (p *fastJSON) scanNumber() (int, bool, bool) {
 	j := p.i
+	if j >= len(p.b) {
+		return 0, false, false
+	}
 	if p.b[j] == '-' {
 		j++
 	}

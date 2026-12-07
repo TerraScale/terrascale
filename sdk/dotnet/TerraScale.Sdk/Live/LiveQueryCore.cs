@@ -318,11 +318,14 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
         try
         {
             _view.Publish(new LiveRowsSnapshot(source, patches, _store.HasData || hasRows, _store.Total, Status, Watermark, Error));
-        }
-        finally
-        {
             journal.Restart();
             _lastPublishExact = exact;
+        }
+        catch
+        {
+            journal.Overflow();
+            _lastPublishExact = false;
+            throw;
         }
     }
 

@@ -60,7 +60,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "bun scripts/build.ts",
+    "build": "sh -c 'command -v bun >/dev/null 2>&1 && exec bun scripts/build.ts || exec npx tsc -p tsconfig.json'",
     "build:tsc": "tsc -p tsconfig.json",
     "test": "bun test",
     "prepack": "npm run build"

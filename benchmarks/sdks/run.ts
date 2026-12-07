@@ -110,10 +110,22 @@ function prepareRust(): string {
 
 type Invocation = { readonly command: string; readonly args: readonly string[]; readonly cwd: string; readonly env: NodeJS.ProcessEnv };
 
+function parseResultLine(line: string, label: string): RunnerReport | null {
+  try {
+    return JSON.parse(line.slice(9)) as RunnerReport;
+  } catch (error) {
+    console.log(`  ${label} malformed @@RESULT line: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+let activeChild: ReturnType<typeof spawn> | null = null;
+
 function runRunner(label: string, inv: Invocation, timeoutMs: number): Promise<{ code: number; report: RunnerReport | null }> {
   return new Promise((resolve) => {
     console.log(`\n▶ ${label}`);
     const child = spawn(inv.command, inv.args, { cwd: inv.cwd, env: inv.env, stdio: ["ignore", "pipe", "pipe"] });
+    activeChild = child;
     let report: RunnerReport | null = null;
     let buffer = "";
     const timer = setTimeout(() => {
@@ -127,7 +139,7 @@ function runRunner(label: string, inv: Invocation, timeoutMs: number): Promise<{
         const line = buffer.slice(0, index);
         buffer = buffer.slice(index + 1);
         if (line.startsWith("@@RESULT ")) {
-          report = JSON.parse(line.slice(9)) as RunnerReport;
+          report = parseResultLine(line, label);
         } else if (line.trim().length > 0) {
           console.log(`  ${line}`);
         }
@@ -137,8 +149,11 @@ function runRunner(label: string, inv: Invocation, timeoutMs: number): Promise<{
     child.stderr.on("data", (chunk: Buffer) => process.stdout.write(chunk.toString("utf8").replace(/^/gm, "  ")));
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (activeChild === child) {
+        activeChild = null;
+      }
       if (buffer.startsWith("@@RESULT ")) {
-        report = JSON.parse(buffer.slice(9)) as RunnerReport;
+        report = parseResultLine(buffer, label);
       }
       resolve({ code: code ?? 1, report });
     });
@@ -251,10 +266,12 @@ async function main(): Promise<number> {
   if (opts.sdks.some((s) => s.startsWith("ts-"))) {
     prepareTs();
   }
-  const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-bench-fixtures-"));
   const binary = resolveServerBinary();
   const server = await ServerProcess.create(binary);
+  const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-bench-fixtures-"));
   const stop = async (): Promise<void> => {
+    activeChild?.kill("SIGKILL");
+    activeChild = null;
     await server.stop();
     fs.rmSync(fixtureDir, { recursive: true, force: true });
   };

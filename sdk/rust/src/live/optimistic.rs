@@ -230,7 +230,7 @@ impl PendingMutation {
     }
 
     fn covered(&self, watermark: &LiveWatermark) -> bool {
-        self.parsed.as_ref().map_or(true, |parsed| watermark.covers(&parsed.origin_node, parsed.seq))
+        self.parsed.as_ref().is_none_or(|parsed| watermark.covers(&parsed.origin_node, parsed.seq))
     }
 }
 

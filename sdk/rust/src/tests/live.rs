@@ -348,3 +348,29 @@ fn fast_frame_parser_agrees_with_serde() {
     }
     assert!(accepted > 100);
 }
+
+#[test]
+fn deep_field_op_path_triggers_resync_without_stack_overflow() {
+    let mut path = Vec::with_capacity(10_001);
+    path.push(json!("data"));
+    for _ in 0..10_000 {
+        path.push(json!("p"));
+    }
+    let op = json!(["=", path, 1]);
+    assert_eq!(parse_field_op(&op), None);
+    let (mut store, _rx) = store_with_sink(LiveQueryKind::Query);
+    let put = delta(json!({"reset": true, "put": [row("a", "h1", json!({}))]}));
+    assert_eq!(store.apply_delta(put, &mark()), DeltaOutcome::Applied);
+    let chg = delta(json!({"chg": [["a", "h2", [op]]]}));
+    assert_eq!(store.apply_delta(chg, &mark()), DeltaOutcome::Resync);
+}
+
+#[test]
+fn self_anchor_move_does_not_drop_row() {
+    let (mut store, _rx) = store_with_sink(LiveQueryKind::Query);
+    let put = delta(json!({"reset": true, "put": [row("a", "h1", json!({"n": 1}))]}));
+    assert_eq!(store.apply_delta(put, &mark()), DeltaOutcome::Applied);
+    let mv = delta(json!({"mv": [["a", "a"]]}));
+    assert_eq!(store.apply_delta(mv, &mark()), DeltaOutcome::Resync);
+    assert_eq!(store.server_items().len(), 1);
+}

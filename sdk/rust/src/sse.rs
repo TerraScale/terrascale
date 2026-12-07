@@ -1,6 +1,7 @@
 use bytes::{Buf, BytesMut};
 
 const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
+const MAX_SSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSentEvent {
@@ -20,6 +21,7 @@ pub struct SseParser {
     has_data: bool,
     data: String,
     retry: Option<u64>,
+    overflowed: bool,
 }
 
 fn decode(bytes: &[u8]) -> String {
@@ -48,19 +50,17 @@ fn has_byte(word: u64, byte: u8) -> u64 {
 }
 
 pub(crate) fn find_eol(bytes: &[u8]) -> Option<usize> {
-    let mut chunks = bytes.chunks_exact(8);
+    let (chunks, remainder) = bytes.as_chunks::<8>();
     let mut offset = 0usize;
-    for chunk in &mut chunks {
-        let Ok(word) = <[u8; 8]>::try_from(chunk).map(u64::from_le_bytes) else {
-            break;
-        };
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
         let found = has_byte(word, b'\n') | has_byte(word, b'\r');
         if found != 0 {
             return Some(offset + (found.trailing_zeros() / 8) as usize);
         }
         offset += 8;
     }
-    bytes.get(offset..)?.iter().position(|&b| b == b'\n' || b == b'\r').map(|index| offset + index)
+    remainder.iter().position(|&b| b == b'\n' || b == b'\r').map(|index| offset + index)
 }
 
 fn parse_retry(value: &[u8]) -> Option<u64> {
@@ -79,7 +79,14 @@ impl SseParser {
         self.id.as_deref()
     }
 
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
     pub fn push(&mut self, chunk: &[u8], events: &mut Vec<ServerSentEvent>) {
+        if self.overflowed {
+            return;
+        }
         let mut input = chunk;
         if input.is_empty() {
             return;
@@ -89,6 +96,10 @@ impl SseParser {
             if let Some(rest) = input.strip_prefix(b"\n") {
                 input = rest;
             }
+        }
+        if self.buffer.len().saturating_add(input.len()) > MAX_SSE_BYTES {
+            self.fail_overflow();
+            return;
         }
         self.buffer.extend_from_slice(input);
         if !self.started {
@@ -101,6 +112,14 @@ impl SseParser {
             }
         }
         self.scan(events);
+    }
+
+    fn fail_overflow(&mut self) {
+        self.overflowed = true;
+        self.buffer.clear();
+        self.data.clear();
+        self.has_data = false;
+        self.event = None;
     }
 
     pub fn flush(&mut self, events: &mut Vec<ServerSentEvent>) {
@@ -176,6 +195,14 @@ impl SseParser {
     }
 
     fn append_data(&mut self, value: &[u8]) {
+        if self.overflowed {
+            return;
+        }
+        let extra = value.len().saturating_add(usize::from(self.has_data));
+        if self.data.len().saturating_add(extra) > MAX_SSE_BYTES {
+            self.fail_overflow();
+            return;
+        }
         if self.has_data {
             self.data.push('\n');
         } else {

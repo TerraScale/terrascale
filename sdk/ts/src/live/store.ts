@@ -660,6 +660,16 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       if (row === undefined || from < 0) {
         return false;
       }
+      let anchorRow: LiveRow<T> | undefined;
+      if (afterId !== null) {
+        if (afterId === id) {
+          return false;
+        }
+        anchorRow = this.#rows.get(afterId);
+        if (anchorRow === undefined || this.#position(afterId, anchorRow) < 0) {
+          return false;
+        }
+      }
       const items = this.#writable();
       items.splice(from, 1);
       this.#positions.delete(id);
@@ -668,8 +678,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
         this.#positions.set(id, 0);
         continue;
       }
-      const anchorRow = this.#rows.get(afterId);
-      const anchor = anchorRow === undefined ? -1 : this.#position(afterId, anchorRow);
+      const anchor = this.#position(afterId, anchorRow as LiveRow<T>);
       if (anchor < 0) {
         return false;
       }

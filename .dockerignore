@@ -5,7 +5,12 @@
 **/bin
 **/obj
 **/dist
+**/target
+**/.cache
 **/.terrascale-data
 .terrascale-data
 e2e/
+benchmarks/
 sdk/ts/
+sdk/go/
+sdk/rust/

@@ -394,7 +394,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
         await connection.DisposeAsync().ConfigureAwait(false);
     }
 
-    private static TimeSpan HealthyStreamThreshold(TimeSpan retryDelay) => retryDelay > MaxBackoff ? retryDelay : MaxBackoff;
+    private static TimeSpan HealthyStreamThreshold(TimeSpan _) => MaxBackoff;
 
     private static TimeSpan Backoff(int? retryAfterSeconds, int attempts, TimeSpan baseDelay)
     {

@@ -356,7 +356,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           break;
         }
         this.#error = dropError ?? createSdkError('network', 'stream_ended', 'The event stream ended.');
-        if (Date.now() - connectedAt >= Math.max(MAX_BACKOFF_MS, delayMs)) {
+        if (Date.now() - connectedAt >= MAX_BACKOFF_MS) {
           attempts = 0;
         }
         if (!reconnect || attempts >= maxAttempts) {

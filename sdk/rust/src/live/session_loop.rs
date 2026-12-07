@@ -358,6 +358,15 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply) -> Ou
                 Some(Ok(chunk)) => {
                     drained = drained.saturating_add(chunk.len());
                     parser.push(&chunk, &mut events);
+                    if parser.overflowed() {
+                        publish(shared, generation);
+                        return Outcome::Ended {
+                            error: SdkError::invalid_event_stream("SSE event exceeded the 8 MiB limit.", None),
+                            delivered,
+                            retry,
+                            shutdown: false,
+                        };
+                    }
                     false
                 }
             };

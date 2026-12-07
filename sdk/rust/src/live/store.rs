@@ -398,6 +398,11 @@ impl StoreCore {
             let Some(from) = position(&self.items, &row) else {
                 return false;
             };
+            if let Some(ref anchor_row) = anchor {
+                if Arc::ptr_eq(&row, anchor_row) || position(&self.items, anchor_row).is_none() {
+                    return false;
+                }
+            }
             let items = Arc::make_mut(&mut self.items);
             let moved = items.remove(from);
             match anchor {
