@@ -12,7 +12,8 @@ public sealed partial class SystemStore(
     DocumentEngine engine,
     CryptoService crypto,
     TimeProvider timeProvider,
-    PlatformEventBus events) : IServerInitializer
+    PlatformEventBus events,
+    AuthCache authCache) : IServerInitializer
 {
     public const string SystemDb = "_system";
 
@@ -241,17 +242,31 @@ public sealed partial class SystemStore(
 
     public async ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
     {
-        if (!token.StartsWith("ts_key_", StringComparison.Ordinal))
+        var tokenHash = crypto.HashToken(token);
+        var cached = authCache.FindCredential(tokenHash);
+        return cached switch
         {
-            return await AuthenticateSessionTokenAsync(token, cancellationToken);
-        }
+            CachedApiKey key => AdmitApiKey(key),
+            CachedSession session => AdmitSession(session),
+            UnknownApiKey unknown => new UnauthorizedCaller(unknown.Reason),
+            UnknownSession unknown => new UnauthorizedCaller(unknown.Reason),
+            CredentialNotCached => await ResolveCredentialAsync(token, tokenHash, cancellationToken),
+        };
+    }
 
-        var current = await AuthenticateWithHashAsync(token, crypto.HashToken(token), cancellationToken);
-        return current switch
+    private async ValueTask<CallerIdentity> ResolveCredentialAsync(string token, string tokenHash, CancellationToken cancellationToken)
+    {
+        var generation = authCache.Generation;
+        var resolved = token.StartsWith("ts_key_", StringComparison.Ordinal)
+            ? await ResolveApiKeyAsync(token, tokenHash, cancellationToken)
+            : await ResolveSessionAsync(token, tokenHash, cancellationToken);
+        return resolved switch
         {
-            UnauthorizedCaller => await AuthenticateWithHashAsync(token, crypto.LegacyHashToken(token), cancellationToken),
-            AuthenticatedUser user => user,
-            AuthenticatedApiKey key => key,
+            CachedApiKey key => AdmitApiKey(authCache.RememberCredential(tokenHash, key, generation)),
+            CachedSession session => AdmitSession(authCache.RememberCredential(tokenHash, session, generation)),
+            UnknownApiKey unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, generation).Reason),
+            UnknownSession unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, generation).Reason),
+            UnauthorizedCaller failure => failure,
         };
     }
 
@@ -281,16 +296,6 @@ public sealed partial class SystemStore(
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
-    }
-
-    private async ValueTask<CallerIdentity> AuthenticateWithHashAsync(string token, string tokenHash, CancellationToken cancellationToken)
-    {
-        if (token.StartsWith("ts_key_", StringComparison.Ordinal))
-        {
-            return await AuthenticateApiKeyAsync(tokenHash, cancellationToken);
-        }
-
-        return await AuthenticateSessionTokenAsync(token, cancellationToken);
     }
 
     private async ValueTask EnsureUserAccountFieldsAsync(CancellationToken cancellationToken)

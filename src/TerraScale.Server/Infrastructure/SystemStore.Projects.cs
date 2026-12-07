@@ -131,10 +131,16 @@ public sealed partial class SystemStore
 
     public async ValueTask<ProjectLookupOutcome> GetProjectAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (authCache.FindProject(projectId) is { } cached)
+        {
+            return cached;
+        }
+
+        var generation = authCache.Generation;
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
         return res switch
         {
-            StoredDocument doc => ToProjectInfo(doc),
+            StoredDocument doc => authCache.RememberProject(ToProjectInfo(doc), generation),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure => new SystemNotFound($"Project '{projectId}' not found."),
@@ -234,6 +240,12 @@ public sealed partial class SystemStore
 
     public async ValueTask<DatabaseLookupOutcome> GetDatabaseByNameAsync(string projectId, string name, CancellationToken cancellationToken)
     {
+        if (authCache.FindDatabase(projectId, name) is { } cached)
+        {
+            return cached;
+        }
+
+        var generation = authCache.Generation;
         var filter = new FilterNode(
             FilterOperator.And,
             Children:
@@ -241,10 +253,10 @@ public sealed partial class SystemStore
                 new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
                 new FilterNode(FilterOperator.Eq, "name", ToElement(name)),
             ]);
-        var res = await engine.QueryAsync(SystemDb, DatabasesCol, new QueryRequest(Where: filter, Limit: 1), cancellationToken);
+        var res = await engine.QueryAsync(SystemDb, DatabasesCol, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return res switch
         {
-            QueryResponse r when r.Items.Count == 1 => ToDatabaseInfo(r.Items[0]),
+            QueryResponse r when r.Items.Count == 1 => authCache.RememberDatabase(ToDatabaseInfo(r.Items[0]), generation),
             QueryResponse => new SystemNotFound($"Database '{name}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),

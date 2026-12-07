@@ -13,7 +13,7 @@ public readonly record struct ProjectRoleGranted(AuthenticatedUser User, Project
 
 public readonly union ProjectRoleOutcome(ProjectRoleGranted, AccessDenied);
 
-public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team)
+public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team, AuthCache authCache)
 {
     public const string SessionCookieName = "ts_session";
 

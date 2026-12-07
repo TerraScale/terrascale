@@ -11,33 +11,22 @@ public sealed partial class SystemStore
     private const int SessionPageSize = 500;
     private const int MaxSessionPages = 200;
 
-    private readonly record struct SessionRejected(string Reason);
-
-    private readonly record struct SessionMissing(string Reason);
-
-    private readonly union SessionResolveOutcome(AuthenticatedUser, SessionRejected, SessionMissing);
-
     private readonly union DocumentPageOutcome(IReadOnlyList<StoredDocument>, SystemStorageError);
 
-    private async ValueTask<CallerIdentity> AuthenticateSessionTokenAsync(string token, CancellationToken cancellationToken)
+    private async ValueTask<CredentialResolution> ResolveSessionAsync(string token, string tokenHash, CancellationToken cancellationToken)
     {
-        var current = await ResolveSessionHashAsync(crypto.HashToken(token), cancellationToken);
+        var current = await ResolveSessionHashAsync(tokenHash, cancellationToken);
         return current switch
         {
-            AuthenticatedUser user => user,
-            SessionRejected rejected => new UnauthorizedCaller(rejected.Reason),
-            SessionMissing => FromLegacy(await ResolveSessionHashAsync(crypto.LegacyHashToken(token), cancellationToken)),
+            UnknownSession => await ResolveSessionHashAsync(crypto.LegacyHashToken(token), cancellationToken),
+            CachedSession session => session,
+            CachedApiKey key => key,
+            UnknownApiKey unknown => unknown,
+            UnauthorizedCaller failure => failure,
         };
     }
 
-    private static CallerIdentity FromLegacy(SessionResolveOutcome legacy) => legacy switch
-    {
-        AuthenticatedUser user => user,
-        SessionRejected rejected => new UnauthorizedCaller(rejected.Reason),
-        SessionMissing missing => new UnauthorizedCaller(missing.Reason),
-    };
-
-    private async ValueTask<SessionResolveOutcome> ResolveSessionHashAsync(string tokenHash, CancellationToken cancellationToken)
+    private async ValueTask<CredentialResolution> ResolveSessionHashAsync(string tokenHash, CancellationToken cancellationToken)
     {
         var sessQuery = await engine.QueryAsync(
             SystemDb,
@@ -45,40 +34,46 @@ public sealed partial class SystemStore
             new QueryRequest(
                 Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(tokenHash)),
                 Include: [new IncludeSpec("user_id", As: "user")],
-                Limit: 1),
+                Limit: 1,
+                IncludeTotal: false),
             cancellationToken);
 
         return sessQuery switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => ValidateSessionDoc(resp.Items[0]),
-            QueryResponse => new SessionMissing("Invalid or expired session."),
-            CollectionNotFound => new SessionRejected("Auth store unavailable."),
-            EngineValidationFailure => new SessionRejected("Auth validation failed."),
-            StorageFailure => new SessionRejected("Auth storage unavailable."),
+            QueryResponse resp when resp.Items.Count == 1 => ReadSessionDoc(resp.Items[0]),
+            QueryResponse => new UnknownSession("Invalid or expired session."),
+            CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
+            EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
+            StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
 
-    private SessionResolveOutcome ValidateSessionDoc(StoredDocument sessionDoc)
+    private static CredentialResolution ReadSessionDoc(StoredDocument sessionDoc)
     {
-        if (SessionExpiry(sessionDoc) is not { } expiresAt || expiresAt <= timeProvider.GetUtcNow())
+        if (SessionExpiry(sessionDoc) is not { } expiresAt)
         {
-            return new SessionRejected("Session expired.");
+            return new UnauthorizedCaller("Session expired.");
         }
         if (!sessionDoc.Data.TryGetValue("user", out var userEl) || userEl.ValueKind != JsonValueKind.Object)
         {
-            return new SessionRejected("Session user missing.");
+            return new UnauthorizedCaller("Session user missing.");
         }
 
         var userId = userEl.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String && idEl.GetString() is { } uid ? uid : string.Empty;
         if (userId.Length == 0)
         {
-            return new SessionRejected("Session user missing.");
+            return new UnauthorizedCaller("Session user missing.");
         }
 
         var email = userEl.TryGetProperty("email", out var emEl) && emEl.ValueKind == JsonValueKind.String && emEl.GetString() is { } em ? em : string.Empty;
         var name = userEl.TryGetProperty("name", out var nmEl) && nmEl.ValueKind == JsonValueKind.String && nmEl.GetString() is { } nm ? nm : string.Empty;
-        return new AuthenticatedUser(userId, email, name);
+        return new CachedSession(sessionDoc.Id, userId, email, name, expiresAt);
     }
+
+    private CallerIdentity AdmitSession(CachedSession session) =>
+        session.ExpiresAt <= timeProvider.GetUtcNow()
+            ? new UnauthorizedCaller("Session expired.")
+            : new AuthenticatedUser(session.UserId, session.Email, session.Name);
 
     private static DateTimeOffset? SessionExpiry(StoredDocument sessionDoc) =>
         GetOptionalString(sessionDoc, "expires_at") is { } text

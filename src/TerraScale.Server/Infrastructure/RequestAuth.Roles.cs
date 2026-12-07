@@ -59,7 +59,7 @@ public sealed partial class RequestAuth
         ProjectRole required,
         CancellationToken cancellationToken)
     {
-        var membership = await team.GetMembershipAsync(project.Id, userId, cancellationToken);
+        var membership = await LookupMembershipAsync(project.Id, userId, cancellationToken);
         return membership switch
         {
             ProjectMembership member when member.Role >= required && member.Role != ProjectRole.None =>
@@ -69,6 +69,23 @@ public sealed partial class RequestAuth
                 new ApiError("insufficient_role", ProjectRoles.InsufficientMessage(member.Role, required))),
             ProjectNonMember => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "You do not have access to this project.")),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
+        };
+    }
+
+    private async ValueTask<MembershipLookupOutcome> LookupMembershipAsync(string projectId, string userId, CancellationToken cancellationToken)
+    {
+        if (authCache.FindMembership(projectId, userId) is { } cached)
+        {
+            return cached;
+        }
+
+        var generation = authCache.Generation;
+        var found = await team.GetMembershipAsync(projectId, userId, cancellationToken);
+        return found switch
+        {
+            ProjectMembership member => authCache.RememberMembership(member, generation),
+            ProjectNonMember nonMember => nonMember,
+            SystemStorageError failure => failure,
         };
     }
 }

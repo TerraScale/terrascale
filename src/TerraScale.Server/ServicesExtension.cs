@@ -121,6 +121,7 @@ public static class ServicesExtension
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
             services.AddSingleton<CryptoService>();
+            services.AddSingleton<AuthCache>();
             services.AddServerInitializer<SystemStore>();
             services.AddServerInitializer<FileCatalogStore>();
             services.AddSingleton<FileObjectService>();

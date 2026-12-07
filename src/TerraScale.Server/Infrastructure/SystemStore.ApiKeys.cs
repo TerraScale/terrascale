@@ -305,50 +305,71 @@ public sealed partial class SystemStore
         }
     }
 
-    private async ValueTask<CallerIdentity> AuthenticateApiKeyAsync(string tokenHash, CancellationToken cancellationToken)
+    private readonly union CredentialResolution(CachedApiKey, CachedSession, UnknownApiKey, UnknownSession, UnauthorizedCaller);
+
+    private async ValueTask<CredentialResolution> ResolveApiKeyAsync(string token, string tokenHash, CancellationToken cancellationToken)
+    {
+        var current = await ResolveApiKeyHashAsync(tokenHash, cancellationToken);
+        return current switch
+        {
+            UnknownApiKey => await ResolveApiKeyHashAsync(crypto.LegacyHashToken(token), cancellationToken),
+            CachedApiKey key => key,
+            CachedSession session => session,
+            UnknownSession unknown => unknown,
+            UnauthorizedCaller failure => failure,
+        };
+    }
+
+    private async ValueTask<CredentialResolution> ResolveApiKeyHashAsync(string keyHash, CancellationToken cancellationToken)
     {
         var keyQuery = await engine.QueryAsync(
             SystemDb,
             ApiKeysCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "key_hash", ToElement(tokenHash)), Limit: 1, IncludeTotal: false),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "key_hash", ToElement(keyHash)), Limit: 1, IncludeTotal: false),
             cancellationToken);
         return keyQuery switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => await AdmitApiKeyAsync(resp.Items[0], tokenHash, cancellationToken),
-            QueryResponse => new UnauthorizedCaller("Invalid API key."),
+            QueryResponse resp when resp.Items.Count == 1 => await ReadApiKeyStateAsync(resp.Items[0], keyHash, cancellationToken),
+            QueryResponse => new UnknownApiKey("Invalid API key."),
             CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
             EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
             StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
 
-    private async ValueTask<CallerIdentity> AdmitApiKeyAsync(StoredDocument doc, string tokenHash, CancellationToken cancellationToken)
+    private async ValueTask<CredentialResolution> ReadApiKeyStateAsync(StoredDocument doc, string keyHash, CancellationToken cancellationToken)
     {
-        var ledger = await ReadKeyLedgerAsync(doc.Id, tokenHash, cancellationToken);
+        var ledger = await ReadKeyLedgerAsync(doc.Id, keyHash, cancellationToken);
         return ledger switch
         {
-            ApiKeyLedgerState { Revoked: true } => new UnauthorizedCaller("Invalid API key."),
-            ApiKeyLedgerState state => AcceptApiKey(doc, state.LastUsedAt),
+            ApiKeyLedgerState { Revoked: true } => new UnknownApiKey("Invalid API key."),
+            ApiKeyLedgerState state => new CachedApiKey(
+                doc.Id,
+                GetString(doc, "project_id"),
+                GetString(doc, "name"),
+                ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField)),
+                GetOptionalString(doc, "prefix"),
+                OptionalInstant(doc, ApiKeyExpiresAtField),
+                Latest(state.LastUsedAt, OptionalInstant(doc, ApiKeyLastUsedAtField))),
             SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
 
-    private CallerIdentity AcceptApiKey(StoredDocument doc, DateTimeOffset? ledgerLastUsed)
+    private CallerIdentity AdmitApiKey(CachedApiKey key)
     {
         var now = timeProvider.GetUtcNow();
-        if (OptionalInstant(doc, ApiKeyExpiresAtField) is { } expiresAt && expiresAt <= now)
+        if (key.ExpiresAt is { } expiresAt && expiresAt <= now)
         {
             return new UnauthorizedCaller("API key expired.");
         }
 
-        var scopes = ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField));
-        if (scopes == ApiKeyScopes.None)
+        if (key.Scopes == ApiKeyScopes.None)
         {
             return new UnauthorizedCaller("API key has no scopes.");
         }
 
-        TrackKeyUsage(doc.Id, Latest(ledgerLastUsed, OptionalInstant(doc, ApiKeyLastUsedAtField)), now);
-        return new AuthenticatedApiKey(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), scopes, GetOptionalString(doc, "prefix"));
+        TrackKeyUsage(key.KeyId, key.LastUsedAt, now);
+        return new AuthenticatedApiKey(key.KeyId, key.ProjectId, key.Name, key.Scopes, key.Prefix);
     }
 
     private void TrackKeyUsage(string keyId, DateTimeOffset? storedLastUsed, DateTimeOffset now)
