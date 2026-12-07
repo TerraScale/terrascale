@@ -129,46 +129,66 @@ public sealed partial class MetricsFlushWorker(
             return;
         }
 
-        var listed = await store.ListPendingBillingAsync(BillingBatch, cancellationToken);
-        if (listed is AnalyticsStorageFailure listFailure)
+        var claimed = await store.ClaimPendingBillingAsync(BillingBatch, cancellationToken);
+        if (claimed is AnalyticsStorageFailure claimFailure)
         {
-            LogFlushFailed(logger, listFailure.Message);
+            LogFlushFailed(logger, claimFailure.Message);
             return;
         }
 
-        var pending = listed is IReadOnlyList<PendingBillingDelta> items ? items : [];
+        var pending = claimed is IReadOnlyList<PendingBillingDelta> items ? items : [];
         foreach (var delta in pending)
         {
-            var recorded = await billing.IncrementMonthlyRequestsAsync(delta.ProjectId, delta.Period, delta.Requests, cancellationToken);
-            var failure = recorded switch
+            var applied = await billing.ApplyRequestBatchAsync(delta.ProjectId, delta.Period, delta.Batch, delta.Requests, cancellationToken);
+            var settled = applied switch
             {
-                MonthlyRequestsRecorded => null,
-                BillingStorageError error => error.Message,
+                MonthlyRequestsRecorded => await CompleteAsync(delta, cancellationToken),
+                RequestsProjectGone => await DropAsync(delta, null, cancellationToken),
+                RequestsRejected rejected => await DropAsync(delta, rejected.Reason, cancellationToken),
+                BillingStorageError error => await DeferAsync(delta, error.Message, cancellationToken),
             };
-            if (failure is null)
+            if (settled is AnalyticsStorageFailure settleFailure)
             {
-                var completed = await store.CompleteBillingAsync(delta, cancellationToken);
-                if (completed is AnalyticsStorageFailure completeFailure)
-                {
-                    LogFlushFailed(logger, completeFailure.Message);
-                }
-
-                Interlocked.Add(ref _billedRequests, delta.Requests);
-                continue;
-            }
-
-            Interlocked.Increment(ref _billingFailures);
-            await store.DeferBillingAsync(delta, cancellationToken);
-            var attempts = delta.Attempts + 1;
-            if (attempts % MaxBillingAttempts == 0)
-            {
-                LogBillingDropped(logger, delta.ProjectId, delta.Requests, attempts, failure);
-            }
-            else
-            {
-                LogBillingDeferred(logger, delta.ProjectId, delta.Requests, attempts, failure);
+                LogFlushFailed(logger, settleFailure.Message);
             }
         }
+    }
+
+    private async ValueTask<AnalyticsFlushOutcome> CompleteAsync(PendingBillingDelta delta, CancellationToken cancellationToken)
+    {
+        Interlocked.Add(ref _billedRequests, delta.Requests);
+        return await store.CompleteBillingAsync(delta, cancellationToken);
+    }
+
+    private async ValueTask<AnalyticsFlushOutcome> DropAsync(PendingBillingDelta delta, string? rejection, CancellationToken cancellationToken)
+    {
+        if (rejection is { } reason)
+        {
+            Interlocked.Increment(ref _billingFailures);
+            LogBillingRejected(logger, delta.ProjectId, delta.Period, delta.Requests, reason);
+        }
+        else
+        {
+            LogBillingProjectGone(logger, delta.ProjectId, delta.Period, delta.Requests);
+        }
+
+        return await store.DropBillingAsync(delta, cancellationToken);
+    }
+
+    private async ValueTask<AnalyticsFlushOutcome> DeferAsync(PendingBillingDelta delta, string failure, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _billingFailures);
+        var attempts = delta.Attempts + 1;
+        if (attempts % MaxBillingAttempts == 0)
+        {
+            LogBillingStillFailing(logger, delta.ProjectId, delta.Requests, attempts, failure);
+        }
+        else
+        {
+            LogBillingDeferred(logger, delta.ProjectId, delta.Requests, attempts, failure);
+        }
+
+        return await store.DeferBillingAsync(delta, cancellationToken);
     }
 
     private async ValueTask PruneIfDueAsync(CancellationToken cancellationToken)
@@ -215,11 +235,17 @@ public sealed partial class MetricsFlushWorker(
     private static partial void LogBillingDeferred(ILogger logger, string projectId, long requests, int attempt, string reason);
 
     [LoggerMessage(EventId = 7606, Level = LogLevel.Error, Message = "Billing request metering still failing for project {ProjectId} ({Requests} requests kept after {Attempt} attempts): {Reason}")]
-    private static partial void LogBillingDropped(ILogger logger, string projectId, long requests, int attempt, string reason);
+    private static partial void LogBillingStillFailing(ILogger logger, string projectId, long requests, int attempt, string reason);
 
     [LoggerMessage(EventId = 7607, Level = LogLevel.Information, Message = "Metrics retention pruned {Rows} rollup rows")]
     private static partial void LogPruned(ILogger logger, int rows);
 
     [LoggerMessage(EventId = 7608, Level = LogLevel.Information, Message = "Metrics flush worker stopping")]
     private static partial void LogStopping(ILogger logger);
+
+    [LoggerMessage(EventId = 7615, Level = LogLevel.Information, Message = "Billing request metering dropped {Requests} requests for deleted project {ProjectId} in {Period}")]
+    private static partial void LogBillingProjectGone(ILogger logger, string projectId, string period, long requests);
+
+    [LoggerMessage(EventId = 7616, Level = LogLevel.Error, Message = "Billing request metering dead-lettered {Requests} requests for project {ProjectId} in {Period}: {Reason}")]
+    private static partial void LogBillingRejected(ILogger logger, string projectId, string period, long requests, string reason);
 }

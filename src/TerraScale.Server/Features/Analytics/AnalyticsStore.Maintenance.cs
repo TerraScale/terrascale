@@ -15,7 +15,7 @@ public sealed partial class AnalyticsStore
     public static string BillingPeriod(long minuteEpoch) =>
         DateTimeOffset.FromUnixTimeSeconds(minuteEpoch).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
-    public async ValueTask<PendingBillingOutcome> ListPendingBillingAsync(int limit, CancellationToken cancellationToken)
+    public async ValueTask<PendingBillingOutcome> ClaimPendingBillingAsync(int limit, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -23,17 +23,39 @@ public sealed partial class AnalyticsStore
             return await ExecuteAsync<PendingBillingOutcome>(
                 async (conn, ct) =>
                 {
-                    await using var command = conn.CreateCommand();
-                    command.CommandText = "SELECT project_id, period, requests, attempts FROM pending_billing WHERE requests > 0 ORDER BY period, project_id LIMIT @limit;";
-                    command.Parameters.AddWithValue("@limit", Math.Max(1, limit));
-                    var pending = new List<PendingBillingDelta>();
-                    await using var reader = await command.ExecuteReaderAsync(ct);
-                    while (await reader.ReadAsync(ct))
+                    await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+                    var rows = await ReadPendingBillingAsync(conn, tx, limit, ct);
+                    var lastBatch = await ReadLastBatchAsync(conn, tx, ct);
+                    var claimed = new List<PendingBillingDelta>(rows.Count);
+                    await using var claim = conn.CreateCommand();
+                    claim.Transaction = tx;
+                    claim.CommandText = "UPDATE pending_billing SET batch = @batch, batch_requests = requests, requests = 0 WHERE project_id = @project AND period = @period;";
+                    var batchParameter = claim.Parameters.Add(new SqliteParameter("@batch", 0L));
+                    var projectParameter = claim.Parameters.Add(new SqliteParameter("@project", string.Empty));
+                    var periodParameter = claim.Parameters.Add(new SqliteParameter("@period", string.Empty));
+                    foreach (var row in rows)
                     {
-                        pending.Add(new PendingBillingDelta(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt32(3)));
+                        if (row.BatchRequests > 0)
+                        {
+                            claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.BatchRequests, row.Attempts, row.Batch));
+                            continue;
+                        }
+
+                        lastBatch = Math.Max(lastBatch + 1, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                        batchParameter.Value = lastBatch;
+                        projectParameter.Value = row.ProjectId;
+                        periodParameter.Value = row.Period;
+                        await claim.ExecuteNonQueryAsync(ct);
+                        claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.Requests, row.Attempts, lastBatch));
                     }
 
-                    return pending;
+                    await using var sequence = conn.CreateCommand();
+                    sequence.Transaction = tx;
+                    sequence.CommandText = "INSERT INTO billing_sequence (id, last_batch) VALUES (1, @last) ON CONFLICT(id) DO UPDATE SET last_batch = excluded.last_batch;";
+                    sequence.Parameters.AddWithValue("@last", lastBatch);
+                    await sequence.ExecuteNonQueryAsync(ct);
+                    await tx.CommitAsync(ct);
+                    return claimed;
                 },
                 static failure => failure,
                 cancellationToken);
@@ -44,11 +66,42 @@ public sealed partial class AnalyticsStore
         }
     }
 
+    private readonly record struct PendingBillingRow(string ProjectId, string Period, long Requests, int Attempts, long Batch, long BatchRequests);
+
+    private static async Task<List<PendingBillingRow>> ReadPendingBillingAsync(SqliteConnection conn, SqliteTransaction tx, int limit, CancellationToken cancellationToken)
+    {
+        await using var command = conn.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText =
+            """
+            SELECT project_id, period, requests, attempts, batch, batch_requests FROM pending_billing
+            WHERE requests > 0 OR batch_requests > 0
+            ORDER BY attempts, period, project_id LIMIT @limit;
+            """;
+        command.Parameters.AddWithValue("@limit", Math.Max(1, limit));
+        var rows = new List<PendingBillingRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetInt64(4), reader.GetInt64(5)));
+        }
+
+        return rows;
+    }
+
+    private static async Task<long> ReadLastBatchAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken cancellationToken)
+    {
+        await using var command = conn.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SELECT last_batch FROM billing_sequence WHERE id = 1;";
+        return await command.ExecuteScalarAsync(cancellationToken) is long last ? last : 0L;
+    }
+
     public ValueTask<AnalyticsFlushOutcome> CompleteBillingAsync(PendingBillingDelta delta, CancellationToken cancellationToken) =>
         UpdateBillingAsync(
             """
-            UPDATE pending_billing SET requests = requests - @requests, attempts = 0 WHERE project_id = @project AND period = @period;
-            DELETE FROM pending_billing WHERE project_id = @project AND period = @period AND requests <= 0;
+            UPDATE pending_billing SET batch_requests = 0, attempts = 0 WHERE project_id = @project AND period = @period AND batch = @batch;
+            DELETE FROM pending_billing WHERE project_id = @project AND period = @period AND requests <= 0 AND batch_requests <= 0;
             """,
             delta,
             cancellationToken);
@@ -56,6 +109,12 @@ public sealed partial class AnalyticsStore
     public ValueTask<AnalyticsFlushOutcome> DeferBillingAsync(PendingBillingDelta delta, CancellationToken cancellationToken) =>
         UpdateBillingAsync(
             "UPDATE pending_billing SET attempts = attempts + 1 WHERE project_id = @project AND period = @period;",
+            delta,
+            cancellationToken);
+
+    public ValueTask<AnalyticsFlushOutcome> DropBillingAsync(PendingBillingDelta delta, CancellationToken cancellationToken) =>
+        UpdateBillingAsync(
+            "DELETE FROM pending_billing WHERE project_id = @project AND period = @period;",
             delta,
             cancellationToken);
 
@@ -72,6 +131,7 @@ public sealed partial class AnalyticsStore
                     command.Parameters.AddWithValue("@project", delta.ProjectId);
                     command.Parameters.AddWithValue("@period", delta.Period);
                     command.Parameters.AddWithValue("@requests", delta.Requests);
+                    command.Parameters.AddWithValue("@batch", delta.Batch);
                     var changed = await command.ExecuteNonQueryAsync(ct);
                     return new AnalyticsFlushed(changed, delta.Requests, new Dictionary<string, long>(StringComparer.Ordinal));
                 },
@@ -141,17 +201,7 @@ public sealed partial class AnalyticsStore
     {
         foreach (var table in (string[])[AnalyticsWindow.MinuteTable, AnalyticsWindow.HourTable])
         {
-            var existing = new HashSet<string>(StringComparer.Ordinal);
-            await using (var info = conn.CreateCommand())
-            {
-                info.CommandText = $"PRAGMA table_info({table});";
-                await using var reader = await info.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    existing.Add(reader.GetString(1));
-                }
-            }
-
+            var existing = await ColumnNamesAsync(conn, table, cancellationToken);
             var missing = new List<string>();
             for (var i = MetricTotals.LegacyHistogramBuckets; i < MetricTotals.HistogramBuckets; i++)
             {
@@ -167,12 +217,34 @@ public sealed partial class AnalyticsStore
                 missing.Add("max_latency_us");
             }
 
-            foreach (var column in missing)
-            {
-                await using var alter = conn.CreateCommand();
-                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;";
-                await alter.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await AddIntegerColumnsAsync(conn, table, missing, cancellationToken);
+        }
+
+        var billingColumns = await ColumnNamesAsync(conn, "pending_billing", cancellationToken);
+        await AddIntegerColumnsAsync(conn, "pending_billing", ((string[])["batch", "batch_requests"]).Where(column => !billingColumns.Contains(column)).ToList(), cancellationToken);
+    }
+
+    private static async Task<HashSet<string>> ColumnNamesAsync(SqliteConnection conn, string table, CancellationToken cancellationToken)
+    {
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        await using var info = conn.CreateCommand();
+        info.CommandText = $"PRAGMA table_info({table});";
+        await using var reader = await info.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            existing.Add(reader.GetString(1));
+        }
+
+        return existing;
+    }
+
+    private static async Task AddIntegerColumnsAsync(SqliteConnection conn, string table, List<string> missing, CancellationToken cancellationToken)
+    {
+        foreach (var column in missing)
+        {
+            await using var alter = conn.CreateCommand();
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;";
+            await alter.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 

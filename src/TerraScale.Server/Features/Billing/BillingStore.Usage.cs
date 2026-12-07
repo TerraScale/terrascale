@@ -1,7 +1,5 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Server.Features.Backups;
-using TerraScale.Server.Features.Files.Catalog;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -21,7 +19,12 @@ public sealed partial class BillingStore
         var plan = await ReadAccountPlanAsync(ownerId, cancellationToken);
         return plan switch
         {
-            AccountPlan account => await BuildProjectUsageAsync(projectId, account, CurrentPeriod(), cancellationToken),
+            AccountPlan account => await BuildProjectUsagesAsync([projectId], account, CurrentPeriod(), cancellationToken) switch
+            {
+                List<ProjectUsageResponse> { Count: 1 } usages => usages[0],
+                List<ProjectUsageResponse> => new BillingStorageError($"Usage for project '{projectId}' was not measured."),
+                BillingStorageError s => s,
+            },
             BillingStorageError s => s,
         };
     }
@@ -78,6 +81,8 @@ public sealed partial class BillingStore
         };
     }
 
+    private readonly union ProjectUsagesOutcome(List<ProjectUsageResponse>, BillingStorageError);
+
     private async ValueTask<AccountUsageOutcome> BuildAccountUsageAsync(
         string userId,
         AccountPlan account,
@@ -85,125 +90,87 @@ public sealed partial class BillingStore
     {
         var period = CurrentPeriod();
         var projects = await ListAllIdsAsync(ProjectsCol, CustomerProjectsOwnedBy(userId), [], cancellationToken);
-        if (projects is BillingStorageError projectFailure)
+        if (projects is not string[] projectIds)
         {
-            return projectFailure;
+            return projects is BillingStorageError projectFailure ? projectFailure : new BillingStorageError("Project listing failed.");
         }
 
-        var projectIds = projects switch
+        var usages = await BuildProjectUsagesAsync(projectIds, account, period, cancellationToken);
+        return usages switch
         {
-            string[] ids => ids,
-            BillingStorageError => [],
+            List<ProjectUsageResponse> items => new AccountUsageResponse(
+                userId,
+                period,
+                account.Subscription.PlanSlug,
+                account.Effective.Slug,
+                account.Subscription.Status,
+                projectIds.Length,
+                items.Sum(static item => item.DatabasesCount),
+                items.Sum(static item => item.BucketsCount),
+                items.Sum(static item => item.ObjectsCount),
+                items.Sum(static item => item.ApiKeysCount),
+                items.Sum(static item => item.ObjectBytes),
+                items.Sum(static item => item.DatabaseBytes),
+                items.Sum(static item => item.BackupBytes),
+                items.Sum(static item => item.StorageBytes) + ReservedBytes(userId),
+                items.Sum(static item => item.MonthlyRequests),
+                account.Effective.Limits,
+                items),
+            BillingStorageError s => s,
         };
-        var items = new List<ProjectUsageResponse>(projectIds.Length);
-        for (var i = 0; i < projectIds.Length; i++)
-        {
-            var usage = await BuildProjectUsageAsync(projectIds[i], account, period, cancellationToken);
-            BillingStorageError? failure = usage switch
-            {
-                ProjectUsageResponse response => Collect(items, response),
-                BillingStorageError s => s,
-            };
-            if (failure is { } failed)
-            {
-                return failed;
-            }
-        }
-
-        return new AccountUsageResponse(
-            userId,
-            period,
-            account.Subscription.PlanSlug,
-            account.Effective.Slug,
-            account.Subscription.Status,
-            projectIds.Length,
-            items.Sum(static item => item.DatabasesCount),
-            items.Sum(static item => item.BucketsCount),
-            items.Sum(static item => item.ObjectsCount),
-            items.Sum(static item => item.ApiKeysCount),
-            items.Sum(static item => item.ObjectBytes),
-            items.Sum(static item => item.DatabaseBytes),
-            items.Sum(static item => item.BackupBytes),
-            items.Sum(static item => item.StorageBytes) + ReservedBytes(userId),
-            items.Sum(static item => item.MonthlyRequests),
-            account.Effective.Limits,
-            items);
     }
 
-    private async ValueTask<ProjectUsageOutcome> BuildProjectUsageAsync(
-        string projectId,
+    private async ValueTask<ProjectUsagesOutcome> BuildProjectUsagesAsync(
+        string[] projectIds,
         AccountPlan account,
         string period,
         CancellationToken cancellationToken)
     {
-        var filter = Eq("project_id", projectId);
-        var databases = await CountAsync(DatabasesCol, filter, cancellationToken);
-        var apiKeys = await CountAsync(ApiKeysCol, filter, cancellationToken);
-        var fileStats = await fileCatalog.GetProjectStatsAsync(projectId, cancellationToken);
-        var databaseBytes = await SumDatabaseBytesAsync(filter, cancellationToken);
-        var backupBytes = await SumFieldAsync(
-            BackupStore.BackupsCollection,
-            new FilterNode(FilterOperator.And, Children: [filter, Eq("status", BackupStatus.Completed)]),
-            "compressed_bytes",
-            cancellationToken);
-        var requests = await SumProjectRequestsAsync(projectId, period, cancellationToken);
-        if (FirstFailure(databases, apiKeys, databaseBytes, backupBytes, requests) is { } countFailure)
+        var storage = await storageMeter.MeasureAsync(projectIds, cancellationToken);
+        if (storage is not IReadOnlyDictionary<string, ProjectStorage> measured)
         {
-            return countFailure;
+            return storage is BillingStorageError storageFailure ? storageFailure : new BillingStorageError("Storage measurement failed.");
         }
 
-        var dbBytes = Value(databaseBytes);
-        var backups = Value(backupBytes);
-        return fileStats switch
+        var apiKeys = await SumByProjectAsync(ApiKeysCol, projectIds, static filter => filter, new AggregateMetric("total", AggregateFunction.Count), cancellationToken);
+        if (apiKeys is not Dictionary<string, long> keyCounts)
         {
-            ProjectFileStats stats => new ProjectUsageResponse(
+            return apiKeys is BillingStorageError keyFailure ? keyFailure : new BillingStorageError("API key count failed.");
+        }
+
+        var requests = await SumByProjectAsync(
+            UsageRequestsCol,
+            projectIds,
+            filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
+            new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
+            cancellationToken);
+        if (requests is not Dictionary<string, long> requestCounts)
+        {
+            return requests is BillingStorageError requestFailure ? requestFailure : new BillingStorageError("Request count failed.");
+        }
+
+        var items = new List<ProjectUsageResponse>(projectIds.Length);
+        foreach (var projectId in projectIds)
+        {
+            var project = measured[projectId];
+            items.Add(new ProjectUsageResponse(
                 projectId,
                 period,
                 account.Subscription.PlanSlug,
-                ToInt(Value(databases)),
-                ToInt(stats.BucketCount),
-                ToInt(stats.ObjectCount),
-                stats.TotalBytes + dbBytes + backups,
-                ToInt(Value(apiKeys)),
-                Value(requests),
+                ToInt(project.Databases.DatabaseCount),
+                ToInt(project.Files.BucketCount),
+                ToInt(project.Files.ObjectCount),
+                project.TotalBytes,
+                ToInt(keyCounts.GetValueOrDefault(projectId)),
+                requestCounts.GetValueOrDefault(projectId),
                 account.Effective.Limits,
                 account.Subscription.Status,
                 account.Effective.Slug,
-                stats.TotalBytes,
-                dbBytes,
-                backups),
-            FileCatalogStorageError error => new BillingStorageError(error.Message),
-        };
-    }
-
-    private static BillingStorageError? Collect(List<ProjectUsageResponse> items, ProjectUsageResponse response)
-    {
-        items.Add(response);
-        return null;
-    }
-
-    private static long Value(CountOutcome outcome) =>
-        outcome switch
-        {
-            long value => value,
-            BillingStorageError => 0,
-        };
-
-    private static BillingStorageError? FirstFailure(params ReadOnlySpan<CountOutcome> outcomes)
-    {
-        foreach (var outcome in outcomes)
-        {
-            BillingStorageError? failure = outcome switch
-            {
-                long => null,
-                BillingStorageError s => s,
-            };
-            if (failure is { } found)
-            {
-                return found;
-            }
+                project.Files.TotalBytes,
+                project.Databases.DatabaseBytes,
+                project.Databases.BackupBytes));
         }
 
-        return null;
+        return items;
     }
 }

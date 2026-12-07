@@ -195,6 +195,7 @@ public static class ServicesExtension
 
         public IServiceCollection AddTerraScaleBilling()
         {
+            services.TryAddSingleton<StorageMeter>();
             services.AddServerInitializer<BillingStore>();
             services.AddSingleton<StripeAdapter>();
             services.AddSingleton<BillingEmailService>();
@@ -501,6 +502,7 @@ public static class ServicesExtension
     private static IServiceCollection AddAnalyticsServices(IServiceCollection services)
     {
         services.TryAddSingleton<MetricsAggregator>();
+        services.TryAddSingleton<StorageMeter>();
         services.TryAddSingleton<AnalyticsStore>();
         services.TryAddSingleton<MetricsFlushWorker>();
         services.AddHostedService(static sp => sp.GetRequiredService<MetricsFlushWorker>());

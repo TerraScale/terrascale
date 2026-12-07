@@ -144,6 +144,21 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectJson(await http.post("/projects", { name: "q4" }, { token: user.token }), 201, "fourth project after pro upgrade");
   });
 
+  await step("billing: metered requests reach monthly usage through the flush worker", async () => {
+    const user = await registerFresh(http, "meter");
+    const project = str(expectJson(await http.post("/projects", { name: "meter" }, { token: user.token }), 201, "meter project")["id"], "meter.id");
+    for (let i = 0; i < 5; i++) {
+      expectStatus(await http.get(`/projects/${project}/databases`, { token: user.token }), 200, `metered request ${i}`);
+    }
+    const deadline = Date.now() + 5_000;
+    let used = 0;
+    while (used < 5 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      used = Number(expectJson(await http.get(`/projects/${project}/usage`, { token: user.token }), 200, "project usage")["monthlyRequests"]);
+    }
+    equal(used, 5, "monthlyRequests counts each metered request exactly once");
+  });
+
   await step("billing: member seat cap (402), lifecycle emails and live account summary", async () => {
     const seen = new Set<string>();
     const owner = await registerFresh(http, "seats");

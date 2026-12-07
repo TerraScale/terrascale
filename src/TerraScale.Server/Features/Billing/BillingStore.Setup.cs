@@ -76,19 +76,6 @@ public sealed partial class BillingStore : IServerInitializer
         await EnsureFieldAsync(BillingEventsCol, new FieldDefinition(CompactedField, FieldType.Bool), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
-            UsageCol,
-            CollectionMode.Schema,
-            [
-                new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
-                new FieldDefinition("period", FieldType.Text, Required: true),
-                new FieldDefinition("requests_count", FieldType.Whole, Required: true, Min: 0),
-                new FieldDefinition("storage_bytes", FieldType.Whole, Required: true, Min: 0),
-            ],
-            [
-                new IndexDefinition("project_period", ["project_id", "period"], Unique: true),
-            ]), cancellationToken);
-
-        await EnsureCollectionAsync(new CreateCollectionRequest(
             UsageRequestsCol,
             CollectionMode.Schema,
             [
@@ -96,10 +83,13 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("period", FieldType.Text, Required: true),
                 new FieldDefinition("node_id", FieldType.Text, Required: true),
                 new FieldDefinition("requests_count", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition(AppliedBatchField, FieldType.Whole, Min: 0),
             ],
             [
                 new IndexDefinition("usage_requests_project_period", ["project_id", "period"]),
             ]), cancellationToken);
+        await EnsureFieldAsync(UsageRequestsCol, new FieldDefinition(AppliedBatchField, FieldType.Whole, Min: 0), cancellationToken);
+        await FoldLegacyUsageAsync(cancellationToken);
 
         var seeds = DefaultPlans();
         for (var i = 0; i < seeds.Length; i++)

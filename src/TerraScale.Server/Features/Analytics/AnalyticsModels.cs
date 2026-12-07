@@ -59,7 +59,7 @@ public readonly record struct AnalyticsStorageFailure(string Message);
 
 public readonly record struct AnalyticsFlushed(int Buckets, long Requests, IReadOnlyDictionary<string, long> ProjectRequests);
 
-public readonly record struct PendingBillingDelta(string ProjectId, string Period, long Requests, int Attempts);
+public readonly record struct PendingBillingDelta(string ProjectId, string Period, long Requests, int Attempts, long Batch);
 
 public readonly union PendingBillingOutcome(IReadOnlyList<PendingBillingDelta>, AnalyticsStorageFailure);
 

@@ -106,7 +106,7 @@ public sealed class CreateCheckoutEndpoint(
         var subscription = await billingStore.GetOrCreateSubscriptionAsync(user.UserId, cancellationToken);
         return subscription switch
         {
-            SubscriptionInfo info when HasLiveSubscription(info) => RequestAuth.ErrorResult(
+            SubscriptionInfo info when BillingStore.HoldsBillableSubscription(info) => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "subscription_exists",
                 "This account already has a Stripe subscription. Use the billing portal to change plans."),
@@ -115,10 +115,6 @@ public sealed class CreateCheckoutEndpoint(
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
-
-    private static bool HasLiveSubscription(SubscriptionInfo info) =>
-        info.StripeSubscriptionId is { Length: > 0 }
-        && info.Status is "active" or "trialing" or "past_due";
 
     private async ValueTask<IResult> EnsureCustomerAsync(
         AuthenticatedUser user,

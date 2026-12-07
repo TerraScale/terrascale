@@ -2,10 +2,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
-using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Files.Catalog;
-using TerraScale.Server.Features.Tiering;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -16,119 +13,97 @@ public readonly record struct StorageBreakdownBytes(long ObjectBytes, long Datab
 
 public sealed partial class BillingStore
 {
-    private const int DocPageSize = 500;
+    private readonly SingleFlightCache<StorageSumOutcome> _ownerDatabaseStorageCache = new(
+        timeProvider,
+        RequestQuotaCacheTtl,
+        MaxCachedQuotaEntries,
+        static outcome => outcome is StorageBreakdownBytes);
 
     private readonly union StorageSumOutcome(StorageBreakdownBytes, BillingStorageError);
 
-    private readonly union DocListOutcome(List<StoredDocument>, BillingStorageError);
+    private readonly union GroupedTotalsOutcome(Dictionary<string, long>, BillingStorageError);
 
     private async ValueTask<StorageSumOutcome> SumOwnerStorageBreakdownAsync(string ownerId, CancellationToken cancellationToken)
     {
         var projects = await ListAllIdsAsync(ProjectsCol, CustomerProjectsOwnedBy(ownerId), [], cancellationToken);
-        return projects switch
+        if (projects is not string[] projectIds)
         {
-            string[] { Length: 0 } => new StorageBreakdownBytes(0, 0, 0),
-            string[] projectIds => await SumProjectsBreakdownAsync(projectIds, cancellationToken),
+            return projects is BillingStorageError listFailure ? listFailure : new StorageBreakdownBytes(0, 0, 0);
+        }
+
+        var objects = await storageMeter.MeasureObjectsAsync(projectIds, cancellationToken);
+        if (objects is not IReadOnlyDictionary<string, ProjectFileStats> files)
+        {
+            return objects is BillingStorageError objectFailure ? objectFailure : new StorageBreakdownBytes(0, 0, 0);
+        }
+
+        var databases = await _ownerDatabaseStorageCache.GetAsync(
+            ownerId,
+            () => SumDatabaseStorageAsync(projectIds),
+            cancellationToken);
+        return databases switch
+        {
+            StorageBreakdownBytes measured => measured with { ObjectBytes = files.Values.Sum(static item => item.TotalBytes) },
             BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<StorageSumOutcome> SumProjectsBreakdownAsync(string[] projectIds, CancellationToken cancellationToken)
+    private async ValueTask<StorageSumOutcome> SumDatabaseStorageAsync(string[] projectIds)
     {
-        var statsOutcome = await fileCatalog.GetProjectsStatsAsync(projectIds, cancellationToken);
-        var (objectBytes, statsFailure) = statsOutcome switch
+        var measured = await storageMeter.MeasureDatabasesAsync(projectIds, CancellationToken.None);
+        return measured switch
         {
-            IReadOnlyList<ProjectFileStats> stats => (stats.Sum(static item => item.TotalBytes), (BillingStorageError?)null),
-            FileCatalogStorageError error => (0L, new BillingStorageError(error.Message)),
+            IReadOnlyDictionary<string, DatabaseStorage> databases => new StorageBreakdownBytes(
+                0,
+                databases.Values.Sum(static item => item.DatabaseBytes),
+                databases.Values.Sum(static item => item.BackupBytes)),
+            BillingStorageError s => s,
         };
-        if (statsFailure is { } fileFailure)
-        {
-            return fileFailure;
-        }
+    }
 
-        long databaseBytes = 0;
-        long backupBytes = 0;
+    private async ValueTask<GroupedTotalsOutcome> SumByProjectAsync(
+        string collection,
+        string[] projectIds,
+        Func<FilterNode, FilterNode> filterFor,
+        AggregateMetric metric,
+        CancellationToken cancellationToken)
+    {
+        var totals = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
         {
-            var inProjects = new FilterNode(FilterOperator.In, "project_id", StringArray(chunk));
-            var databases = await SumDatabaseBytesAsync(inProjects, cancellationToken);
-            if (databases is BillingStorageError databaseFailure)
+            var request = new AggregateRequest(
+                Where: filterFor(new FilterNode(FilterOperator.In, "project_id", StringArray(chunk))),
+                GroupBy: ["project_id"],
+                Metrics: [metric]);
+            var res = await engine.AggregateAsync(Db, collection, request, cancellationToken);
+            var failure = res switch
             {
-                return databaseFailure;
-            }
-
-            var backups = await SumFieldAsync(
-                BackupStore.BackupsCollection,
-                new FilterNode(FilterOperator.And, Children: [inProjects, Eq("status", BackupStatus.Completed)]),
-                "compressed_bytes",
-                cancellationToken);
-            if (backups is BillingStorageError backupFailure)
+                AggregateResponse r => Collect(totals, r, metric.As),
+                CollectionNotFound => null,
+                EngineValidationFailure v => Failed(v),
+                StorageFailure s => Failed(s),
+            };
+            if (failure is { } failed)
             {
-                return backupFailure;
-            }
-
-            databaseBytes += databases is long d ? d : 0;
-            backupBytes += backups is long b ? b : 0;
-        }
-
-        return new StorageBreakdownBytes(objectBytes, databaseBytes, backupBytes);
-    }
-
-    private async ValueTask<CountOutcome> SumDatabaseBytesAsync(FilterNode inProjects, CancellationToken cancellationToken)
-    {
-        var databases = await ListAllDocsAsync(DatabasesCol, inProjects, cancellationToken);
-        if (databases is not List<StoredDocument> databaseDocs)
-        {
-            return databases is BillingStorageError failure ? failure : 0L;
-        }
-
-        var cold = await ColdDatabaseBytesAsync(inProjects, cancellationToken);
-        if (cold is not Dictionary<string, long> coldBytes)
-        {
-            return cold is BillingStorageError coldFailure ? coldFailure : 0L;
-        }
-
-        long total = 0;
-        for (var i = 0; i < databaseDocs.Count; i++)
-        {
-            var key = SystemStore.ResolveEngineKey(RequiredString(databaseDocs[i].Data, "project_id"), RequiredString(databaseDocs[i].Data, "name"));
-            var local = DatabaseFileBytes(engine.ResolveDatabasePath(key));
-            total += local > 0 ? local : coldBytes.GetValueOrDefault(key);
-        }
-
-        return total;
-    }
-
-    private readonly union ColdBytesOutcome(Dictionary<string, long>, BillingStorageError);
-
-    private async ValueTask<ColdBytesOutcome> ColdDatabaseBytesAsync(FilterNode inProjects, CancellationToken cancellationToken)
-    {
-        var states = await ListAllDocsAsync(
-            TieredStorageStore.Collection,
-            new FilterNode(FilterOperator.And, Children: [inProjects, Eq("tier", StorageTier.Cold)]),
-            cancellationToken,
-            missingIsEmpty: true);
-        return states switch
-        {
-            List<StoredDocument> docs => DeduplicateColdBytes(docs),
-            BillingStorageError s => s,
-        };
-    }
-
-    private static Dictionary<string, long> DeduplicateColdBytes(List<StoredDocument> docs)
-    {
-        var result = new Dictionary<string, long>(StringComparer.Ordinal);
-        for (var i = 0; i < docs.Count; i++)
-        {
-            var key = RequiredString(docs[i].Data, "database_key");
-            var bytes = OptionalLong(docs[i].Data, "raw_bytes") ?? OptionalLong(docs[i].Data, "compressed_bytes") ?? 0L;
-            if (!result.TryGetValue(key, out var existing) || bytes > existing)
-            {
-                result[key] = bytes;
+                return failed;
             }
         }
 
-        return result;
+        return totals;
+    }
+
+    private static BillingStorageError? Collect(Dictionary<string, long> totals, AggregateResponse response, string metric)
+    {
+        foreach (var row in response.Rows)
+        {
+            if (row.TryGetValue("project_id", out var project) && project.ValueKind == JsonValueKind.String && project.GetString() is { } projectId
+                && OptionalLong(row, metric) is { } total)
+            {
+                totals[projectId] = total;
+            }
+        }
+
+        return null;
     }
 
     private async ValueTask<CountOutcome> SumFieldAsync(string collection, FilterNode filter, string field, CancellationToken cancellationToken)
@@ -142,63 +117,6 @@ public sealed partial class BillingStore
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
         };
-    }
-
-    private readonly union PageOutcome(QueryResponse, BillingStorageError);
-
-    private async ValueTask<DocListOutcome> ListAllDocsAsync(
-        string collection,
-        FilterNode filter,
-        CancellationToken cancellationToken,
-        bool missingIsEmpty = false)
-    {
-        var collected = new List<StoredDocument>();
-        while (true)
-        {
-            var res = await engine.QueryAsync(
-                Db,
-                collection,
-                new QueryRequest(Where: filter, Limit: DocPageSize, Offset: collected.Count),
-                cancellationToken);
-            PageOutcome outcome = res switch
-            {
-                QueryResponse r => r,
-                CollectionNotFound when missingIsEmpty => new QueryResponse([], 0, DocPageSize, 0),
-                CollectionNotFound nf => Failed(nf),
-                EngineValidationFailure v => Failed(v),
-                StorageFailure s => Failed(s),
-            };
-            if (outcome is BillingStorageError failure)
-            {
-                return failure;
-            }
-
-            var page = outcome is QueryResponse response ? response : new QueryResponse([], 0, DocPageSize, 0);
-            collected.AddRange(page.Items);
-            if (page.Items.Count < DocPageSize || collected.Count >= page.Total)
-            {
-                return collected;
-            }
-        }
-    }
-
-    private static long DatabaseFileBytes(string path) => FileBytes(path) + FileBytes(path + "-wal");
-
-    private static long FileBytes(string path)
-    {
-        try
-        {
-            var info = new FileInfo(path);
-            return info.Exists ? info.Length : 0;
-        }
-        catch (IOException)
-        {
-            return 0;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return 0;
-        }
     }
 
     private static long? OptionalLong(IReadOnlyDictionary<string, JsonElement> data, string field) =>

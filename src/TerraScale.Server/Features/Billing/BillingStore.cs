@@ -30,7 +30,13 @@ public readonly union WebhookProcessOutcome(WebhookApplied, WebhookAlreadyProces
 
 public readonly union ProjectUsageOutcome(ProjectUsageResponse, BillingStorageError);
 
-public sealed partial class BillingStore(DocumentEngine engine, FileCatalogStore fileCatalog, ServerConfig config, TimeProvider timeProvider)
+public sealed partial class BillingStore(
+    DocumentEngine engine,
+    FileCatalogStore fileCatalog,
+    StorageMeter storageMeter,
+    StripeAdapter stripe,
+    ServerConfig config,
+    TimeProvider timeProvider)
 {
     private const string Db = SystemStore.SystemDb;
     private const string UsersCol = "users";
@@ -40,7 +46,6 @@ public sealed partial class BillingStore(DocumentEngine engine, FileCatalogStore
     private const string PlansCol = "plans";
     private const string SubscriptionsCol = "subscriptions";
     private const string BillingEventsCol = "billing_events";
-    private const string UsageCol = "usage";
     private const string FreePlanSlug = "free";
     private const string PlanIncludeName = "plan";
     private const string ActiveStatus = "active";
@@ -103,8 +108,7 @@ public sealed partial class BillingStore(DocumentEngine engine, FileCatalogStore
     }
 
     public static bool HoldsBillableSubscription(SubscriptionInfo info) =>
-        info.StripeSubscriptionId is { Length: > 0 }
-        && info.Status is ActiveStatus or TrialingStatus or PastDueStatus;
+        HoldsLiveSubscription(info.Status, info.StripeSubscriptionId);
 
     public async ValueTask<SubscriptionOutcome> SetStripeCustomerIdAsync(
         string userId,

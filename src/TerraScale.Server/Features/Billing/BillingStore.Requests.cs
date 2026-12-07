@@ -11,7 +11,11 @@ namespace TerraScale.Server.Features.Billing;
 
 public readonly record struct MonthlyRequestsRecorded(string ProjectId, string Period, long RequestsCount);
 
-public readonly union RequestsIncrementOutcome(MonthlyRequestsRecorded, BillingStorageError);
+public readonly record struct RequestsProjectGone(string ProjectId);
+
+public readonly record struct RequestsRejected(string Reason);
+
+public readonly union RequestsIncrementOutcome(MonthlyRequestsRecorded, RequestsProjectGone, RequestsRejected, BillingStorageError);
 
 public readonly record struct ProjectOwner(string OwnerId);
 
@@ -21,35 +25,52 @@ public sealed partial class BillingStore
 {
     private const string UsageRequestsCol = "usage_requests";
 
+    private const string AppliedBatchField = "applied_batch";
+
     public const string MonthlyRequestsResource = "monthly_requests";
 
     private const int MaxCachedQuotaEntries = 10_000;
 
     private static readonly TimeSpan RequestQuotaCacheTtl = TimeSpan.FromSeconds(20);
 
-    private readonly SemaphoreSlim _requestsGate = new(1, 1);
-    private readonly Lock _quotaCacheLock = new();
-    private readonly Dictionary<string, CachedQuota> _requestQuotaCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CachedQuota> _storageQuotaCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CachedOwner> _projectOwnerCache = new(StringComparer.Ordinal);
+    private readonly SingleFlightCache<QuotaCheckOutcome> _requestQuotaCache = new(timeProvider, RequestQuotaCacheTtl, MaxCachedQuotaEntries, IsCacheableQuota);
+    private readonly SingleFlightCache<QuotaCheckOutcome> _storageQuotaCache = new(timeProvider, RequestQuotaCacheTtl, MaxCachedQuotaEntries, IsCacheableQuota);
+    private readonly SingleFlightCache<ProjectOwnerOutcome> _projectOwnerCache = new(timeProvider, RequestQuotaCacheTtl, MaxCachedQuotaEntries, static outcome => outcome is ProjectOwner);
 
-    private readonly record struct CachedQuota(QuotaCheckOutcome Outcome, DateTimeOffset ExpiresAt);
+    public ValueTask<ProjectOwnerOutcome> ResolveProjectOwnerAsync(string projectId, CancellationToken cancellationToken) =>
+        _projectOwnerCache.GetAsync(projectId, () => LoadProjectOwnerAsync(projectId), cancellationToken);
 
-    private readonly record struct CachedOwner(string OwnerId, DateTimeOffset ExpiresAt);
-
-    public async ValueTask<ProjectOwnerOutcome> ResolveProjectOwnerAsync(string projectId, CancellationToken cancellationToken)
+    public ValueTask<QuotaCheckOutcome> CheckMonthlyRequestQuotaAsync(
+        string ownerId,
+        string projectId,
+        CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
-        lock (_quotaCacheLock)
+        if (PlatformIdentity.IsPlatformProject(projectId))
         {
-            if (_projectOwnerCache.TryGetValue(projectId, out var cached) && cached.ExpiresAt > now)
-            {
-                return new ProjectOwner(cached.OwnerId);
-            }
+            return ValueTask.FromResult<QuotaCheckOutcome>(PlatformExempt(MonthlyRequestsResource));
         }
 
-        var found = await engine.GetDocumentAsync(Db, ProjectsCol, projectId, cancellationToken: cancellationToken);
-        ProjectOwnerOutcome outcome = found switch
+        return _requestQuotaCache.GetAsync(
+            string.Concat(ownerId, "/", projectId),
+            () => EvaluateMonthlyRequestsAsync(ownerId, projectId),
+            cancellationToken);
+    }
+
+    public ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(string ownerId, CancellationToken cancellationToken) =>
+        _storageQuotaCache.GetAsync(ownerId, () => CheckStorageQuotaAsync(ownerId, CancellationToken.None), cancellationToken);
+
+    private static bool IsCacheableQuota(QuotaCheckOutcome outcome) =>
+        outcome switch
+        {
+            QuotaAvailable => true,
+            PlanLimitExceeded => true,
+            BillingStorageError => false,
+        };
+
+    private async ValueTask<ProjectOwnerOutcome> LoadProjectOwnerAsync(string projectId)
+    {
+        var found = await engine.GetDocumentAsync(Db, ProjectsCol, projectId, cancellationToken: CancellationToken.None);
+        return found switch
         {
             StoredDocument doc => new ProjectOwner(RequiredString(doc.Data, "owner_id")),
             DocumentNotFound => new BillingNotFound($"Project '{projectId}' not found."),
@@ -57,178 +78,87 @@ public sealed partial class BillingStore
             CollectionNotFound nf => Failed(nf),
             StorageFailure s => Failed(s),
         };
-        if (outcome is ProjectOwner owner)
-        {
-            lock (_quotaCacheLock)
-            {
-                TrimCache(_projectOwnerCache);
-                _projectOwnerCache[projectId] = new CachedOwner(owner.OwnerId, now + RequestQuotaCacheTtl);
-            }
-        }
-
-        return outcome;
     }
 
-    public async ValueTask<QuotaCheckOutcome> CheckMonthlyRequestQuotaAsync(
-        string ownerId,
-        string projectId,
-        CancellationToken cancellationToken)
+    private async ValueTask<QuotaCheckOutcome> EvaluateMonthlyRequestsAsync(string ownerId, string projectId)
     {
-        if (PlatformIdentity.IsPlatformProject(projectId))
-        {
-            return PlatformExempt(MonthlyRequestsResource);
-        }
-
-        var now = timeProvider.GetUtcNow();
-        var cacheKey = string.Concat(ownerId, "/", projectId);
-        lock (_quotaCacheLock)
-        {
-            if (_requestQuotaCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > now)
-            {
-                return cached.Outcome;
-            }
-        }
-
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        var outcome = plan switch
+        var plan = await ResolveEffectivePlanAsync(ownerId, CancellationToken.None);
+        return plan switch
         {
             PlanInfo info => Evaluate(
                 MonthlyRequestsResource,
                 info,
                 info.Limits.MaxMonthlyRequests,
-                await SumProjectRequestsAsync(projectId, CurrentPeriod(), cancellationToken)),
+                await SumProjectRequestsAsync(projectId, CurrentPeriod(), CancellationToken.None)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
-        var cacheable = outcome switch
-        {
-            QuotaAvailable => true,
-            PlanLimitExceeded => true,
-            BillingStorageError => false,
-        };
-        if (cacheable)
-        {
-            lock (_quotaCacheLock)
-            {
-                TrimCache(_requestQuotaCache);
-                _requestQuotaCache[cacheKey] = new CachedQuota(outcome, now + RequestQuotaCacheTtl);
-            }
-        }
-
-        return outcome;
-    }
-
-    public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(
-        string ownerId,
-        CancellationToken cancellationToken)
-    {
-        var now = timeProvider.GetUtcNow();
-        lock (_quotaCacheLock)
-        {
-            if (_storageQuotaCache.TryGetValue(ownerId, out var cached) && cached.ExpiresAt > now)
-            {
-                return cached.Outcome;
-            }
-        }
-
-        var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
-        var cacheable = outcome switch
-        {
-            QuotaAvailable => true,
-            PlanLimitExceeded => true,
-            BillingStorageError => false,
-        };
-        if (cacheable)
-        {
-            lock (_quotaCacheLock)
-            {
-                TrimCache(_storageQuotaCache);
-                _storageQuotaCache[ownerId] = new CachedQuota(outcome, now + RequestQuotaCacheTtl);
-            }
-        }
-
-        return outcome;
     }
 
     private string CurrentPeriod() =>
         timeProvider.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
-    private async ValueTask<CountOutcome> SumProjectRequestsAsync(string projectId, string period, CancellationToken cancellationToken)
-    {
-        var filter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("period", period)]);
-        var nodes = await SumFieldAsync(UsageRequestsCol, filter, "requests_count", cancellationToken);
-        var legacy = await SumFieldAsync(UsageCol, filter, "requests_count", cancellationToken);
-        return nodes switch
-        {
-            long n => legacy switch
-            {
-                long l => n + l,
-                BillingStorageError s => s,
-            },
-            BillingStorageError s => s,
-        };
-    }
+    private ValueTask<CountOutcome> SumProjectRequestsAsync(string projectId, string period, CancellationToken cancellationToken) =>
+        SumFieldAsync(
+            UsageRequestsCol,
+            new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("period", period)]),
+            "requests_count",
+            cancellationToken);
 
-    private static void TrimCache<T>(Dictionary<string, T> cache)
-    {
-        if (cache.Count >= MaxCachedQuotaEntries)
-        {
-            cache.Clear();
-        }
-    }
-
-    public async ValueTask<RequestsIncrementOutcome> IncrementMonthlyRequestsAsync(
+    public async ValueTask<RequestsIncrementOutcome> ApplyRequestBatchAsync(
         string projectId,
         string period,
+        long batch,
         long delta,
         CancellationToken cancellationToken)
     {
-        if (delta < 0)
+        if (delta < 0 || batch <= 0)
         {
-            return new BillingStorageError("Request count delta must not be negative.");
+            return new RequestsRejected("Request batches must have a positive id and a non-negative count.");
         }
 
-        await _requestsGate.WaitAsync(cancellationToken);
-        try
+        var bucketId = RequestsBucketId(projectId, period, engine.NodeId);
+        var found = await engine.GetDocumentAsync(Db, UsageRequestsCol, bucketId, cancellationToken: cancellationToken);
+        return found switch
         {
-            var bucketId = RequestsBucketId(projectId, period, engine.NodeId);
-            var found = await engine.GetDocumentAsync(Db, UsageRequestsCol, bucketId, cancellationToken: cancellationToken);
-            return found switch
-            {
-                StoredDocument bucket => ToRequestsOutcome(
-                    projectId,
-                    period,
-                    await engine.UpdateDocumentAsync(
-                        Db,
-                        UsageRequestsCol,
-                        bucketId,
-                        BuildObject(writer => writer.WriteNumber("requests_count", RequiredLong(bucket.Data, "requests_count") + delta)),
-                        partial: true,
-                        cancellationToken: cancellationToken)),
-                DocumentNotFound => ToRequestsOutcome(
-                    projectId,
-                    period,
-                    await engine.InsertDocumentAsync(
-                        Db,
-                        UsageRequestsCol,
-                        BuildObject(writer =>
-                        {
-                            writer.WriteString("project_id", projectId);
-                            writer.WriteString("period", period);
-                            writer.WriteString("node_id", engine.NodeId);
-                            writer.WriteNumber("requests_count", delta);
-                        }),
-                        bucketId,
-                        cancellationToken)),
-                CollectionNotFound nf => Failed(nf),
-                EngineValidationFailure v => Failed(v),
-                StorageFailure s => Failed(s),
-            };
-        }
-        finally
-        {
-            _requestsGate.Release();
-        }
+            StoredDocument bucket when OptionalLong(bucket.Data, AppliedBatchField) is { } applied && applied >= batch =>
+                new MonthlyRequestsRecorded(projectId, period, RequiredLong(bucket.Data, "requests_count")),
+            StoredDocument bucket => await ToRequestsOutcomeAsync(
+                projectId,
+                period,
+                await engine.UpdateDocumentAsync(
+                    Db,
+                    UsageRequestsCol,
+                    bucketId,
+                    BuildObject(writer =>
+                    {
+                        writer.WriteNumber("requests_count", RequiredLong(bucket.Data, "requests_count") + delta);
+                        writer.WriteNumber(AppliedBatchField, batch);
+                    }),
+                    partial: true,
+                    cancellationToken: cancellationToken),
+                cancellationToken),
+            DocumentNotFound => await ToRequestsOutcomeAsync(
+                projectId,
+                period,
+                await engine.InsertDocumentAsync(
+                    Db,
+                    UsageRequestsCol,
+                    BuildObject(writer =>
+                    {
+                        writer.WriteString("project_id", projectId);
+                        writer.WriteString("period", period);
+                        writer.WriteString("node_id", engine.NodeId);
+                        writer.WriteNumber("requests_count", delta);
+                        writer.WriteNumber(AppliedBatchField, batch);
+                    }),
+                    bucketId,
+                    cancellationToken),
+                cancellationToken),
+            CollectionNotFound nf => Failed(nf),
+            EngineValidationFailure v => new RequestsRejected(v.Message),
+            StorageFailure s => Failed(s),
+        };
     }
 
     public static string RequestsBucketId(string projectId, string period, string nodeId)
@@ -239,17 +169,37 @@ public sealed partial class BillingStore
         return $"{projectId}_{period}_{node}";
     }
 
-    private static RequestsIncrementOutcome ToRequestsOutcome(string projectId, string period, WriteDocumentOutcome write) =>
+    private async ValueTask<RequestsIncrementOutcome> ToRequestsOutcomeAsync(
+        string projectId,
+        string period,
+        WriteDocumentOutcome write,
+        CancellationToken cancellationToken) =>
         write switch
         {
             StoredDocument doc => new MonthlyRequestsRecorded(projectId, period, RequiredLong(doc.Data, "requests_count")),
+            ForeignKeyFailure fk => await ProjectGoneOrFailedAsync(projectId, fk, cancellationToken),
+            EngineValidationFailure v => new RequestsRejected(v.Message),
             UniqueConstraintFailure u => Failed(u),
             DocumentNotFound dnf => Failed(dnf),
             CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            ForeignKeyFailure fk => Failed(fk),
             StorageFailure s => Failed(s),
         };
+
+    private async ValueTask<RequestsIncrementOutcome> ProjectGoneOrFailedAsync(
+        string projectId,
+        ForeignKeyFailure foreignKey,
+        CancellationToken cancellationToken)
+    {
+        var project = await engine.GetDocumentAsync(Db, ProjectsCol, projectId, cancellationToken: cancellationToken);
+        return project switch
+        {
+            DocumentNotFound => new RequestsProjectGone(projectId),
+            EngineValidationFailure v => new RequestsRejected(v.Message),
+            StoredDocument => Failed(foreignKey),
+            CollectionNotFound nf => Failed(nf),
+            StorageFailure s => Failed(s),
+        };
+    }
 
     private static long AggregateLong(AggregateResponse response, string metric) =>
         response.Rows is [var row, ..] && row.TryGetValue(metric, out var element)

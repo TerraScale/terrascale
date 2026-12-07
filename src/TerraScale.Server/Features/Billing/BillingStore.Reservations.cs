@@ -35,7 +35,6 @@ public sealed partial class BillingStore : IDisposable
 
     public void Dispose()
     {
-        _requestsGate.Dispose();
         _quotaGates.Dispose();
         _storageGates.Dispose();
         _customerGates.Dispose();

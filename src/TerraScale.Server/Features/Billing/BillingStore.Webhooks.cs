@@ -20,7 +20,7 @@ public sealed partial class BillingStore
         ["incomplete_expired"] = CanceledStatus,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    private readonly record struct SubscriptionWrite(string DocId, JsonElement Fields, StoredDocument Previous);
+    private readonly record struct SubscriptionWrite(string DocId, JsonElement Fields, StoredDocument Previous, string? Replaces = null);
 
     private readonly record struct NoTransition(string Reason);
 
@@ -87,11 +87,33 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken) =>
         plan switch
         {
+            SubscriptionWrite { Replaces: { } replaced } write => await CancelReplacedAsync(stripeEvent, write, replaced, cancellationToken),
             SubscriptionWrite write => await ExecuteEventTransactionAsync(stripeEvent, write, cancellationToken),
             NoTransition => await ExecuteEventTransactionAsync(stripeEvent, null, cancellationToken),
             RetryTransition retry => new WebhookRetryLater(stripeEvent.Id, stripeEvent.Type, retry.Reason),
             BillingStorageError s => s,
         };
+
+    private async ValueTask<WebhookProcessOutcome> CancelReplacedAsync(
+        VerifiedStripeEvent stripeEvent,
+        SubscriptionWrite write,
+        string replacedSubscriptionId,
+        CancellationToken cancellationToken)
+    {
+        var cancelled = await stripe.CancelSubscriptionAsync(replacedSubscriptionId, cancellationToken);
+        return cancelled switch
+        {
+            SubscriptionCancelled => await ExecuteEventTransactionAsync(stripeEvent, write, cancellationToken),
+            StripeNotConfigured nc => new WebhookRetryLater(
+                stripeEvent.Id,
+                stripeEvent.Type,
+                $"The replaced Stripe subscription '{replacedSubscriptionId}' must be cancelled first: {nc.Message}"),
+            StripeApiFailure failure => new WebhookRetryLater(
+                stripeEvent.Id,
+                stripeEvent.Type,
+                $"Cancelling the replaced Stripe subscription '{replacedSubscriptionId}' failed: {failure.Message}"),
+        };
+    }
 
     private async ValueTask<WebhookProcessOutcome> ExecuteEventTransactionAsync(
         VerifiedStripeEvent stripeEvent,
@@ -276,7 +298,7 @@ public sealed partial class BillingStore
 
         if (stripeEvent.Type is InvoicePaidEvent or InvoicePaymentSucceededEvent)
         {
-            return currentStatus == PastDueStatus && !IsForeignSubscription(currentSubscriptionId, stripeEvent)
+            return currentStatus == PastDueStatus && currentSubscriptionId is not null && !IsForeignSubscription(currentSubscriptionId, stripeEvent)
                 ? Write(doc, stripeEvent, writer => writer.WriteString("status", ActiveStatus))
                 : new NoTransition("Invoice payment does not change the subscription.");
         }
@@ -287,6 +309,11 @@ public sealed partial class BillingStore
         if ((downgrade || paymentFailed) && IsForeignSubscription(currentSubscriptionId, stripeEvent))
         {
             return new NoTransition("Event targets a replaced Stripe subscription.");
+        }
+
+        if (paymentFailed && currentSubscriptionId is null)
+        {
+            return new NoTransition("Payment failure targets no Stripe subscription held by this account.");
         }
 
         if (paymentFailed)
@@ -307,7 +334,12 @@ public sealed partial class BillingStore
         var plan = await ResolveEventPlanAsync(stripeEvent, cancellationToken);
         return plan switch
         {
-            PlanInfo resolved => Activate(doc, stripeEvent, status, resolved.Id),
+            PlanInfo resolved => Activate(doc, stripeEvent, status, resolved.Id) with
+            {
+                Replaces = HoldsLiveSubscription(currentStatus, currentSubscriptionId) && IsForeignSubscription(currentSubscriptionId, stripeEvent)
+                    ? currentSubscriptionId
+                    : null,
+            },
             BillingNotFound => new RetryTransition("The paid Stripe price or plan is not recognized."),
             BillingStorageError s => s,
         };
@@ -360,7 +392,7 @@ public sealed partial class BillingStore
         };
     }
 
-    private static TransitionPlan Activate(StoredDocument doc, VerifiedStripeEvent stripeEvent, string status, string? planId) =>
+    private static SubscriptionWrite Activate(StoredDocument doc, VerifiedStripeEvent stripeEvent, string status, string? planId) =>
         Write(doc, stripeEvent, writer =>
         {
             writer.WriteString("status", status);
@@ -426,6 +458,9 @@ public sealed partial class BillingStore
             }),
             doc);
     }
+
+    private static bool HoldsLiveSubscription(string status, string? subscriptionId) =>
+        subscriptionId is { Length: > 0 } && status is ActiveStatus or TrialingStatus or PastDueStatus;
 
     private static bool IsForeignSubscription(string? currentSubscriptionId, VerifiedStripeEvent stripeEvent) =>
         stripeEvent.SubscriptionId is { } eventSubscriptionId
