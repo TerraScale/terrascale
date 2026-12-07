@@ -19,6 +19,7 @@ export interface SubscribeOptions {
   readonly events?: readonly RealtimeDocumentEvent[];
   readonly documentId?: string;
   readonly reconnect?: boolean;
+  readonly resync?: boolean;
   readonly reconnectDelayMs?: number;
   readonly maxReconnectAttempts?: number;
   readonly idleTimeoutMs?: number | null;
@@ -151,7 +152,7 @@ export function subscribeTo<T>(
     if (resume) {
       headers.set('last-event-id', lastEventId);
     }
-    const afterSeq = resumable && !resume && options.afterSeq !== undefined ? String(options.afterSeq) : undefined;
+    const afterSeq = resumable && lastEventId === undefined && options.afterSeq !== undefined ? String(options.afterSeq) : undefined;
     const events = options.events === undefined || options.events.length === 0 ? undefined : options.events.join(',');
     const documentId = options.documentId === undefined || options.documentId === '' ? undefined : options.documentId;
     return transport.stream({
@@ -194,7 +195,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   }
 
   get lastEventId(): string | undefined {
-    return this.#lastEventId;
+    return this.#lastEventId || undefined;
   }
 
   get error(): SdkError | null {
@@ -239,16 +240,18 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     const signal = this.#controller.signal;
     const reconnect = this.#options.reconnect ?? true;
     const maxAttempts = this.#options.maxReconnectAttempts ?? Number.POSITIVE_INFINITY;
+    const resync = reconnect && maxAttempts > 0 && this.#options.resync !== false;
     const idleMs = resolveIdle(this.#options.idleTimeoutMs);
     let delayMs = validDelay(this.#options.reconnectDelayMs);
     let attempts = 0;
+    let refreshed = false;
+    let resynced: CollectionChangeEvent<T> | null = null;
     try {
       while (!signal.aborted) {
         const opened = await this.#open(this.#lastEventId, signal);
         if (signal.aborted) {
           if (opened.ok) {
-            opened.data.release();
-            await opened.data.response.body?.cancel().catch(() => undefined);
+            await discard(opened.data);
           }
           break;
         }
@@ -262,6 +265,22 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         }
         attempts = 0;
         this.#error = null;
+        if (resynced !== null) {
+          const change = resynced;
+          resynced = null;
+          let resumed = false;
+          try {
+            yield change;
+            resumed = !signal.aborted;
+          } finally {
+            if (!resumed) {
+              await discard(opened.data);
+            }
+          }
+          if (!resumed) {
+            break;
+          }
+        }
         let failure: SdkError | null = null;
         let fatal = false;
         const events = readEventStream(opened.data, signal, idleMs, 'event stream');
@@ -295,6 +314,11 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               continue;
             }
             if (change.eventType === 'overflow') {
+              if (resync) {
+                resynced = change;
+                this.#lastEventId = '';
+                break;
+              }
               if (change.eventId !== '') {
                 this.#lastEventId = change.eventId;
               }
@@ -302,6 +326,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
               yield change;
               break;
             }
+            refreshed = false;
             yield change;
           }
         } finally {
@@ -312,9 +337,10 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         }
         this.#error = failure;
         if (fatal) {
-          if (failure?.status !== 401 || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
+          if (failure?.status !== 401 || refreshed || this.#reauth === undefined || !(await this.#reauth()) || signal.aborted) {
             break;
           }
+          refreshed = true;
           await pause(reconnectDelay(0, delayMs, MAX_RECONNECT_DELAY_MS, null), signal);
           continue;
         }
@@ -329,6 +355,11 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
       this.#release();
     }
   }
+}
+
+async function discard(opened: OpenResponse): Promise<void> {
+  opened.release();
+  await opened.response.body?.cancel().catch(() => undefined);
 }
 
 function validDelay(raw: number | undefined): number {

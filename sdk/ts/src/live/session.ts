@@ -70,9 +70,17 @@ interface Entry {
   touched: boolean;
   verify: boolean;
   deltas: number;
+  idle: ReturnType<typeof setTimeout> | undefined;
+  idleDigest: string;
+  idleVersion: number;
+  idleAt: number;
 }
 
 const DIGEST_SAMPLE = 16;
+
+const IDLE_DIGEST_MS = 1000;
+
+const RELEASE_CLEANUP_MS = 30_000;
 
 const NO_RESYNC: readonly string[] = Object.freeze([]);
 
@@ -96,6 +104,7 @@ export class LiveSession {
   #closed = false;
   #scheduled = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #cleanup: ReturnType<typeof setTimeout> | undefined;
   #controller: AbortController | null = null;
   #verify: boolean;
   #status: LiveStatus = 'connecting';
@@ -105,6 +114,7 @@ export class LiveSession {
   #detach: (() => void) | undefined;
   #unwatch: (() => void) | undefined;
   #activeAt = 0;
+  #framed = false;
 
   constructor(transport: Transport, path: (...rest: readonly string[]) => RequestPath, options: LiveSessionOptions = {}) {
     this.#transport = transport;
@@ -295,11 +305,13 @@ export class LiveSession {
     this.#closed = true;
     this.#status = 'closed';
     this.#cancelSchedule();
+    this.#cancelCleanup();
     this.#controller?.abort();
     this.#controller = null;
     const entries = [...this.#entries.values()];
     this.#entries.clear();
     for (const entry of entries) {
+      clearTimeout(entry.idle);
       entry.store.markClosed(null);
     }
     this.#layer.close(createSdkError('aborted', 'aborted', 'The live session was closed before the write was confirmed.'));
@@ -374,7 +386,8 @@ export class LiveSession {
       store.markClosed(null);
       return store;
     }
-    this.#entries.set(name, { store, input: invalid === null ? (input as LiveQueryInput) : { collection }, invalid, resume: false, touched: false, verify: true, deltas: 0 });
+    const query = invalid === null ? (input as LiveQueryInput) : { collection };
+    this.#entries.set(name, { store, input: query, invalid, resume: false, touched: false, verify: true, deltas: 0, idle: undefined, idleDigest: '', idleVersion: 0, idleAt: 0 });
     if (invalid !== null) {
       store.setStatus('error', invalid);
       store.refresh();
@@ -389,10 +402,21 @@ export class LiveSession {
       this.close();
       return;
     }
-    if (this.#entries.get(store.name)?.store === store) {
+    const entry = this.#entries.get(store.name);
+    if (entry?.store === store) {
+      clearTimeout(entry.idle);
       this.#entries.delete(store.name);
       if (this.#entries.size === 0) {
+        this.#cancelCleanup();
         this.#schedule();
+      } else if (entry.invalid === null && this.#controller !== null) {
+        this.#cancelCleanup();
+        this.#cleanup = setTimeout(() => {
+          this.#cleanup = undefined;
+          if (this.#status === 'live') {
+            this.#connect();
+          }
+        }, RELEASE_CLEANUP_MS);
       }
       this.#layer.release(store.collection);
     }
@@ -420,6 +444,11 @@ export class LiveSession {
         this.#connect();
       }, delay);
     });
+  }
+
+  #cancelCleanup(): void {
+    clearTimeout(this.#cleanup);
+    this.#cleanup = undefined;
   }
 
   #cancelSchedule(): void {
@@ -472,11 +501,13 @@ export class LiveSession {
     const maxDelay = nonNegative(options.maxReconnectDelayMs, MAX_RECONNECT_DELAY_MS);
     let attempts = 0;
     let resyncs = 0;
+    let refreshed = false;
     while (!signal.aborted && !this.#closed) {
       const sent = this.#request();
       if (sent === null) {
         return;
       }
+      this.#cancelCleanup();
       const headers = options.headers;
       const opened = await this.#transport.stream({
         method: 'POST',
@@ -505,16 +536,18 @@ export class LiveSession {
       attempts = 0;
       this.#opened(sent.resumed);
       this.#activeAt = Date.now();
+      this.#framed = false;
       const outcome = await this.#consume(opened.data, signal);
       if (signal.aborted || outcome === null) {
         return;
       }
       switch (outcome.kind) {
         case 'terminal':
-          if (outcome.error.status !== 401 || !(await this.#transport.refreshToken()) || signal.aborted) {
+          if (outcome.error.status !== 401 || (refreshed && !this.#framed) || !(await this.#transport.refreshToken()) || signal.aborted) {
             this.#broadcast(outcome.status, outcome.error);
             return;
           }
+          refreshed = true;
           this.#broadcast('reconnecting', outcome.error);
           await pause(reconnectDelay(0, baseDelay, maxDelay, null), signal);
           break;
@@ -662,6 +695,7 @@ export class LiveSession {
   }
 
   #apply(frame: LiveWireFrame): readonly string[] {
+    this.#framed = true;
     this.#watermark = frame.w;
     this.#status = 'live';
     this.#error = null;
@@ -711,9 +745,35 @@ export class LiveSession {
     const reset = record['reset'] === true;
     const sampled = ++entry.deltas % DIGEST_SAMPLE === 0;
     if (!reset && !entry.verify && !sampled) {
+      entry.idleDigest = expected;
+      entry.idleVersion = entry.store.version;
+      entry.idleAt = Date.now();
+      entry.idle ??= setTimeout(() => this.#idle(name, entry), IDLE_DIGEST_MS);
       return;
     }
+    entry.idleDigest = '';
     entry.verify = false;
+    this.#verifyDigest(name, entry, expected, reset);
+  }
+
+  #idle(name: string, entry: Entry): void {
+    entry.idle = undefined;
+    const expected = entry.idleDigest;
+    if (expected === '' || this.#closed || this.#entries.get(name) !== entry) {
+      return;
+    }
+    const wait = entry.idleAt + IDLE_DIGEST_MS - Date.now();
+    if (wait > 0) {
+      entry.idle = setTimeout(() => this.#idle(name, entry), wait);
+      return;
+    }
+    entry.idleDigest = '';
+    if (this.#verify && entry.store.version === entry.idleVersion) {
+      this.#verifyDigest(name, entry, expected, false);
+    }
+  }
+
+  #verifyDigest(name: string, entry: Entry, expected: string, reset: boolean): void {
     const store = entry.store;
     const version = store.version;
     const state = store.digestState();
