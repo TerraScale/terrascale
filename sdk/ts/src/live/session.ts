@@ -69,6 +69,7 @@ interface Entry {
   readonly invalid: SdkError | null;
   resume: boolean;
   touched: boolean;
+  fresh: boolean;
   verify: boolean;
   deltas: number;
   idle: ReturnType<typeof setTimeout> | undefined;
@@ -116,6 +117,7 @@ export class LiveSession {
   #unwatch: (() => void) | undefined;
   #activeAt = 0;
   #framed = false;
+  #held: SdkError | null = null;
 
   constructor(transport: Transport, path: (...rest: readonly string[]) => RequestPath, options: LiveSessionOptions = {}) {
     this.#transport = transport;
@@ -366,7 +368,7 @@ export class LiveSession {
       return store;
     }
     const query = invalid === null ? (input as LiveQueryInput) : { collection };
-    this.#entries.set(name, { store, input: query, invalid, resume: false, touched: false, verify: true, deltas: 0, idle: undefined, idleDigest: '', idleVersion: 0, idleAt: 0 });
+    this.#entries.set(name, { store, input: query, invalid, resume: false, touched: false, fresh: false, verify: true, deltas: 0, idle: undefined, idleDigest: '', idleVersion: 0, idleAt: 0 });
     if (invalid !== null) {
       store.setStatus('error', invalid);
       store.refresh();
@@ -481,7 +483,6 @@ export class LiveSession {
     let attempts = 0;
     let resyncs = 0;
     let refreshed = false;
-    let strike = false;
     while (!signal.aborted && !this.#closed) {
       const sent = this.#request();
       if (sent === null) {
@@ -513,20 +514,26 @@ export class LiveSession {
         await pause(reconnectDelay(attempts++, baseDelay, maxDelay, opened.error), signal);
         continue;
       }
-      if (!strike) {
+      if (this.#held === null) {
         attempts = 0;
       }
-      this.#opened(sent.resumed, strike ? this.#error : null);
+      this.#opened(sent.resumed, this.#held);
       this.#activeAt = Date.now();
       this.#framed = false;
       const outcome = await this.#consume(opened.data, signal);
       if (signal.aborted || outcome === null) {
         return;
       }
-      if (this.#framed) {
+      if (outcome.kind === 'ended' && outcome.oversized === true) {
+        this.#held = outcome.error;
+        for (const entry of this.#entries.values()) {
+          entry.resume = false;
+          entry.store.invalidate();
+        }
+      } else if (this.#framed) {
+        this.#held = null;
         attempts = 0;
       }
-      strike = outcome.kind === 'ended' && outcome.oversized === true;
       switch (outcome.kind) {
         case 'terminal':
           if (outcome.error.status !== 401 || (refreshed && !this.#framed) || !(await this.#transport.refreshToken()) || signal.aborted) {
@@ -596,6 +603,7 @@ export class LiveSession {
         continue;
       }
       entry.verify = true;
+      entry.fresh = false;
       if (resumed.has(name) && held === null) {
         entry.store.setStatus('live', null);
       } else if (!entry.store.hasSnapshot) {
@@ -686,7 +694,6 @@ export class LiveSession {
     this.#framed = true;
     this.#watermark = frame.w;
     this.#status = 'live';
-    this.#error = null;
     let resync: string[] | null = null;
     let touched = 0;
     const queries = frame.q;
@@ -705,10 +712,15 @@ export class LiveSession {
       }
       entry.resume = true;
       entry.touched = true;
+      entry.fresh = true;
       touched++;
       entry.store.setStatus('live', null);
       this.#check(name, entry, delta);
     }
+    if (this.#held !== null && [...this.#entries.values()].every((entry) => entry.fresh || entry.invalid !== null)) {
+      this.#held = null;
+    }
+    this.#error = this.#held;
     const settled = this.#layer.observe(frame.w);
     if (touched > 0 || settled.size > 0) {
       for (const entry of this.#entries.values()) {
