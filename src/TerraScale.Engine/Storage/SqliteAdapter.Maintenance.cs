@@ -59,6 +59,7 @@ internal static partial class SqliteAdapter
         {
             if (truncate)
             {
+                ForgetHandleConfiguration(connection);
                 using var timeout = connection.CreateCommand();
                 timeout.CommandText = TruncateBusyTimeoutPragma;
                 await timeout.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

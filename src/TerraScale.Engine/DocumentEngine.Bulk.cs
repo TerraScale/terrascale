@@ -210,9 +210,9 @@ public sealed partial class DocumentEngine
             var outcome = await UpdateInTransactionAsync(conn, tx, schema, ids[i], patch, partial: true, cancellationToken).ConfigureAwait(false);
             switch (outcome)
             {
-                case StoredDocument doc:
+                case WrittenDocument doc:
                     pending.Add(DocumentWriteOp(OpLogKinds.DocumentUpdate, schema.Name, doc));
-                    written.Add(doc.Id);
+                    written.Add(doc.Document.Id);
                     break;
                 case DocumentNotFound:
                     break;

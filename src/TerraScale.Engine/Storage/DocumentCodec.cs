@@ -15,7 +15,8 @@ public readonly record struct PreparedDocument(
     IReadOnlyDictionary<string, object?> Columns,
     string ExtraJson,
     string FullDataJson,
-    string SearchText);
+    string SearchText,
+    IReadOnlyDictionary<string, JsonElement> Fields);
 
 public readonly union PrepareDocumentOutcome(PreparedDocument, DocumentValidationError);
 
@@ -48,6 +49,7 @@ internal static class DocumentCodec
             return new DocumentValidationError("Document payload contains a non-finite number.");
         }
 
+        var source = input.Clone();
         var merged = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         if (isPartialUpdate && existingData is not null)
         {
@@ -59,7 +61,7 @@ internal static class DocumentCodec
 
         string? payloadId = null;
         List<string>? unset = null;
-        foreach (var prop in input.EnumerateObject())
+        foreach (var prop in source.EnumerateObject())
         {
             if (prop.Name == "id")
             {
@@ -88,7 +90,7 @@ internal static class DocumentCodec
                 unset = unsetOutcome.Keys;
                 continue;
             }
-            merged[prop.Name] = prop.Value.Clone();
+            merged[prop.Name] = prop.Value;
         }
 
         if (unset is not null && ApplyUnset(schema, merged, unset) is { } unsetFailure)
@@ -105,7 +107,7 @@ internal static class DocumentCodec
         if (schema.Mode == CollectionMode.Schemaless)
         {
             var fullJson = EngineJson.SerializeObject(merged);
-            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, ComputeSearchText(schema, merged));
+            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, ComputeSearchText(schema, merged), merged);
         }
 
         var fieldMap = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
@@ -176,8 +178,34 @@ internal static class DocumentCodec
         }
 
         var extraJson = EngineJson.SerializeObject(extras);
-        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, merged));
+        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, merged), extras);
     }
+
+    public static Dictionary<string, JsonElement> StoredColumns(CollectionDefinition schema, PreparedDocument prepared)
+    {
+        var data = new Dictionary<string, JsonElement>(schema.Fields.Count + prepared.Fields.Count, StringComparer.Ordinal);
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            var field = schema.Fields[i];
+            data[field.Name] = StoredColumnElement(field.Type, prepared.Columns.GetValueOrDefault(field.Name));
+        }
+
+        return data;
+    }
+
+    private static JsonElement StoredColumnElement(FieldType type, object? value) => value is null
+        ? EngineJson.Null
+        : type switch
+        {
+            FieldType.Text or FieldType.DateTime or FieldType.Ref => EngineJson.ToElement((string)value),
+            FieldType.Whole => EngineJson.ToElement((long)value),
+            FieldType.Real => EngineJson.ToElement(StoredReal((double)value)),
+            FieldType.Bool => EngineJson.ToElement((long)value != 0),
+            FieldType.Json => ParseOrString((string)value),
+            _ => throw new UnreachableException(),
+        };
+
+    private static double StoredReal(double value) => value == 0d ? 0d : value;
 
     public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader)
     {
@@ -200,7 +228,7 @@ internal static class DocumentCodec
             var ordinal = colOffset + i;
             if (reader.IsDBNull(ordinal))
             {
-                data[field.Name] = EngineJson.ToElement(null);
+                data[field.Name] = EngineJson.Null;
                 continue;
             }
 
@@ -474,7 +502,7 @@ internal static class DocumentCodec
                     return new DocumentValidationError($"Required field '{key}' cannot be unset.");
                 }
 
-                merged[key] = EngineJson.ToElement(null);
+                merged[key] = EngineJson.Null;
                 continue;
             }
 

@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 
 namespace TerraScale.Engine.Storage;
 
@@ -68,6 +71,12 @@ internal static partial class SqliteAdapter
 
     public const int CommandTimeoutSeconds = 5;
 
+    private const int MaxCachedCommands = 64;
+
+    private static readonly ConditionalWeakTable<sqlite3, ConfiguredHandle> ConfiguredHandles = new();
+
+    private static readonly ConditionalWeakTable<SqliteConnection, CommandCache> CommandCaches = new();
+
     public static readonly TimeSpan ReadCommandTimeout = TimeSpan.FromSeconds(CommandTimeoutSeconds);
 
     private static int _cacheSizeKb = DefaultCacheSizeKb;
@@ -80,8 +89,8 @@ internal static partial class SqliteAdapter
 
     public static int CacheSizeKb => Volatile.Read(ref _cacheSizeKb);
 
-    public static string ConnectionPragmas =>
-        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{CacheSizeKb.ToString(System.Globalization.CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;";
+    private static string ConnectionPragmas(int cacheSizeKb) =>
+        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{cacheSizeKb.ToString(CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;";
 
     public static void ConfigureCacheSizeKb(int kilobytes)
     {
@@ -104,9 +113,7 @@ internal static partial class SqliteAdapter
         {
             connection = new SqliteConnection(connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            using var pragma = connection.CreateCommand();
-            pragma.CommandText = ConnectionPragmas;
-            await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await ConfigureHandleAsync(connection, cancellationToken).ConfigureAwait(false);
             var opened = connection;
             connection = null;
             return opened;
@@ -129,6 +136,32 @@ internal static partial class SqliteAdapter
         }
     }
 
+    private static async ValueTask ConfigureHandleAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        var cacheSizeKb = CacheSizeKb;
+        var handle = connection.Handle;
+        if (handle is not null && ConfiguredHandles.TryGetValue(handle, out var configured) && configured.CacheSizeKb == cacheSizeKb)
+        {
+            return;
+        }
+
+        using var pragma = connection.CreateCommand();
+        pragma.CommandText = ConnectionPragmas(cacheSizeKb);
+        await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (handle is not null)
+        {
+            ConfiguredHandles.AddOrUpdate(handle, new ConfiguredHandle(cacheSizeKb));
+        }
+    }
+
+    internal static void ForgetHandleConfiguration(SqliteConnection connection)
+    {
+        if (connection.Handle is { } handle)
+        {
+            ConfiguredHandles.Remove(handle);
+        }
+    }
+
     public static void ClearPool(string path)
     {
         using var connection = new SqliteConnection(PooledConnectionString(path));
@@ -141,7 +174,6 @@ internal static partial class SqliteAdapter
             DataSource = path,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Default,
-            ForeignKeys = true,
         }.ToString();
 
     public static async ValueTask<SqliteWriteOutcome> ExecuteAsync(
@@ -153,8 +185,8 @@ internal static partial class SqliteAdapter
     {
         try
         {
-            using var command = BuildCommand(connection, transaction, sql, parameters);
-            var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            using var rented = RentCommand(connection, transaction, sql, parameters);
+            var affected = await rented.Command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return affected;
         }
         catch (SqliteException ex)
@@ -172,8 +204,8 @@ internal static partial class SqliteAdapter
     {
         try
         {
-            using var command = BuildCommand(connection, transaction, sql, parameters);
-            var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            using var rented = RentCommand(connection, transaction, sql, parameters);
+            var value = await rented.Command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             return new SqliteScalarValue(value == DBNull.Value ? null : value);
         }
         catch (SqliteException ex)
@@ -192,8 +224,8 @@ internal static partial class SqliteAdapter
     {
         try
         {
-            using var command = BuildCommand(connection, transaction, sql, parameters);
-            using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            using var rented = RentCommand(connection, transaction, sql, parameters);
+            using var reader = await rented.Command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             var list = new List<T>();
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -405,23 +437,68 @@ internal static partial class SqliteAdapter
         DeleteQuietly($"{dbPath}-shm");
     }
 
-    private static SqliteCommand BuildCommand(
+    private static RentedCommand RentCommand(
         SqliteConnection connection,
         SqliteTransaction? transaction,
         string sql,
         IReadOnlyList<(string Name, object? Value)> parameters)
     {
-        var command = connection.CreateCommand();
+        var cache = CommandCaches.GetValue(connection, static _ => new CommandCache());
+        var command = cache.Find(connection.Handle, sql);
+        var owned = false;
+        if (command is null)
+        {
+            command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.CommandTimeout = CommandTimeoutSeconds;
+            owned = !cache.TryAdd(sql, command);
+        }
+
         command.Transaction = transaction;
-        command.CommandText = sql;
-        command.CommandTimeout = CommandTimeoutSeconds;
+        command.Parameters.Clear();
         for (var i = 0; i < parameters.Count; i++)
         {
             var (name, value) = parameters[i];
             command.Parameters.AddWithValue(name, value ?? DBNull.Value);
         }
-        return command;
+        return new RentedCommand(command, owned);
     }
+
+    private readonly struct RentedCommand(SqliteCommand command, bool owned) : IDisposable
+    {
+        public SqliteCommand Command { get; } = command;
+
+        public void Dispose()
+        {
+            if (owned)
+            {
+                Command.Dispose();
+            }
+        }
+    }
+
+    private sealed class CommandCache
+    {
+        private readonly Dictionary<string, SqliteCommand> _commands = new(StringComparer.Ordinal);
+        private sqlite3? _handle;
+
+        public SqliteCommand? Find(sqlite3? handle, string sql)
+        {
+            if (!ReferenceEquals(_handle, handle))
+            {
+                _commands.Clear();
+                _handle = handle;
+                return null;
+            }
+
+            return _commands.GetValueOrDefault(sql);
+        }
+
+        public bool TryAdd(string sql, SqliteCommand command) =>
+            _commands.Count < MaxCachedCommands && _commands.TryAdd(sql, command);
+    }
+
+    private sealed record ConfiguredHandle(int CacheSizeKb);
 
     private static SqliteWriteOutcome MapWriteError(SqliteException ex)
     {

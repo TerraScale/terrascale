@@ -43,6 +43,8 @@ internal static class EngineJson
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
+    public static readonly JsonElement Null = JsonSerializer.SerializeToElement<object?>(null, Options);
+
     public static ParseJsonOutcome ParseElement(string json)
     {
         try
@@ -77,8 +79,24 @@ internal static class EngineJson
     public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields) =>
         JsonSerializer.Serialize(fields, Options);
 
-    public static string SerializeDocumentSnapshot(DocumentSnapshotPayload payload) =>
-        JsonSerializer.Serialize(payload, Options);
+    public static string SerializeDocumentSnapshot(string id, string createdAt, string updatedAt, string dataJson) =>
+        string.Concat(
+            [
+                "{\"id\":\"",
+                JsonEncodedText.Encode(id).Value,
+                "\",\"createdAt\":\"",
+                JsonEncodedText.Encode(createdAt).Value,
+                "\",\"updatedAt\":\"",
+                JsonEncodedText.Encode(updatedAt).Value,
+                "\",\"data\":",
+                dataJson,
+                "}",
+            ]);
+
+    public static string ConcatObjects(string head, string tail) =>
+        tail.Length <= 2 ? head
+        : head.Length <= 2 ? tail
+        : string.Concat(head.AsSpan(0, head.Length - 1), ",", tail.AsSpan(1));
 
     public static string SerializeCollectionAddField(CollectionAddFieldPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
@@ -197,22 +215,17 @@ internal static class EngineJson
             ? value
             : new JsonParseFailed(error);
 
-    public static JsonElement ToElement(object? value)
+    public static JsonElement ToElement(object? value) => value switch
     {
-        var bytes = value switch
-        {
-            null => "null"u8.ToArray(),
-            string s => JsonSerializer.SerializeToUtf8Bytes(s, Options),
-            long l => JsonSerializer.SerializeToUtf8Bytes(l, Options),
-            int i => JsonSerializer.SerializeToUtf8Bytes(i, Options),
-            double d => JsonSerializer.SerializeToUtf8Bytes(d, Options),
-            bool b => JsonSerializer.SerializeToUtf8Bytes(b, Options),
-            JsonElement e => JsonSerializer.SerializeToUtf8Bytes(e, Options),
-            _ => JsonSerializer.SerializeToUtf8Bytes(value.ToString() ?? string.Empty, Options),
-        };
-        using var doc = JsonDocument.Parse(bytes);
-        return doc.RootElement.Clone();
-    }
+        null => Null,
+        string text => JsonSerializer.SerializeToElement(text, Options),
+        long whole => JsonSerializer.SerializeToElement(whole, Options),
+        int number => JsonSerializer.SerializeToElement(number, Options),
+        double real => JsonSerializer.SerializeToElement(real, Options),
+        bool flag => JsonSerializer.SerializeToElement(flag, Options),
+        JsonElement element => JsonSerializer.SerializeToElement(element, Options),
+        _ => JsonSerializer.SerializeToElement(value.ToString() ?? string.Empty, Options),
+    };
 
     private static bool TryDeserialize<T>(
         string json,

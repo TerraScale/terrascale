@@ -392,16 +392,8 @@ public sealed partial class DocumentEngine
 
     private readonly union OpLogStatsOutcome(OpLogStats, StorageFailure);
 
-    private static PendingOp DocumentWriteOp(string kind, string collection, StoredDocument doc) =>
-        new(
-            kind,
-            collection,
-            doc.Id,
-            EngineJson.SerializeDocumentSnapshot(new DocumentSnapshotPayload(
-                doc.Id,
-                QueryCompiler.FormatTimestamp(doc.CreatedAt),
-                QueryCompiler.FormatTimestamp(doc.UpdatedAt),
-                doc.Data)));
+    private static PendingOp DocumentWriteOp(string kind, string collection, WrittenDocument written) =>
+        new(kind, collection, written.Document.Id, written.Snapshot);
 
     private static PendingOp DocumentDeleteOp(string collection, string id, long hlc) =>
         new(OpLogKinds.DocumentDelete, collection, id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(id)), hlc);

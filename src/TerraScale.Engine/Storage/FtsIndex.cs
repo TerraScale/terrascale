@@ -37,7 +37,7 @@ internal static class FtsIndex
         var rowid = await LookupRowidAsync(conn, tx, collection, id, cancellationToken).ConfigureAwait(false);
         return rowid switch
         {
-            IReadOnlyList<long> found when found.Count > 0 => await WriteAsync(conn, tx, collection, found[0], id, searchText, freshInsert, cancellationToken).ConfigureAwait(false),
+            IReadOnlyList<long> found when found.Count > 0 => await WriteRowAsync(conn, tx, collection, found[0], id, searchText, freshInsert, cancellationToken).ConfigureAwait(false),
             IReadOnlyList<long> => 0,
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
@@ -110,7 +110,7 @@ internal static class FtsIndex
 
             for (var i = 0; i < rows.Count; i++)
             {
-                var written = await WriteAsync(
+                var written = await WriteRowAsync(
                     conn,
                     tx,
                     schema.Name,
@@ -135,7 +135,7 @@ internal static class FtsIndex
         }
     }
 
-    private static async ValueTask<SqliteWriteOutcome> WriteAsync(
+    public static async ValueTask<SqliteWriteOutcome> WriteRowAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string collection,

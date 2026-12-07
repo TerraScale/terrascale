@@ -1,4 +1,7 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -9,6 +12,21 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    private sealed record WrittenDocument(StoredDocument Document, string Snapshot);
+
+    private readonly union WriteStepOutcome(
+        WrittenDocument,
+        CollectionNotFound,
+        DocumentNotFound,
+        EngineValidationFailure,
+        UniqueConstraintFailure,
+        ForeignKeyFailure,
+        StorageFailure);
+
+    private readonly record struct ExistingRow(StoredDocument Document, long Rowid);
+
+    private readonly union FetchExistingOutcome(ExistingRow, DocumentNotFound, StorageFailure);
+
     private EngineValidationFailure? CheckDocumentSize(JsonElement payload)
     {
         if (payload.ValueKind != JsonValueKind.Object)
@@ -16,13 +34,14 @@ public sealed partial class DocumentEngine
             return null;
         }
 
-        var bytes = System.Text.Encoding.UTF8.GetByteCount(payload.GetRawText());
+        var raw = JsonMarshal.GetRawUtf8Value(payload);
+        var bytes = Utf8.IsValid(raw) ? raw.Length : Encoding.UTF8.GetByteCount(payload.GetRawText());
         return bytes > _maxDocumentBytes
             ? new EngineValidationFailure($"Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes.")
             : null;
     }
 
-    private async ValueTask<WriteDocumentOutcome> InsertInTransactionAsync(
+    private async ValueTask<WriteStepOutcome> InsertInTransactionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
@@ -48,7 +67,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<WriteDocumentOutcome> ExecuteInsertPreparedAsync(
+    private async ValueTask<WriteStepOutcome> ExecuteInsertPreparedAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
@@ -67,20 +86,72 @@ public sealed partial class DocumentEngine
         };
         AppendDataColumns(schema, prepared, colNames, paramNames, parameters);
 
-        var sql = $"INSERT INTO {table} ({string.Join(", ", colNames)}) VALUES ({string.Join(", ", paramNames)});";
-        var execOutcome = await SqliteAdapter.ExecuteAsync(conn, tx, sql, parameters, cancellationToken).ConfigureAwait(false);
-        if (MapWriteFailure(execOutcome) is { } failed)
+        var sql = $"INSERT INTO {table} ({string.Join(", ", colNames)}) VALUES ({string.Join(", ", paramNames)}) RETURNING rowid;";
+        var inserted = await SqliteAdapter.ScalarAsync(conn, tx, sql, parameters, cancellationToken).ConfigureAwait(false);
+        return inserted switch
         {
-            return failed;
-        }
+            SqliteScalarValue { Value: long rowid } => await IndexInsertedAsync(conn, tx, schema, prepared, rowid, now, cancellationToken).ConfigureAwait(false),
+            SqliteScalarValue => new StorageFailure("Document insert did not return a rowid."),
+            SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+            SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
 
-        var ftsOutcome = await FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: true, cancellationToken).ConfigureAwait(false);
+    private static async ValueTask<WriteStepOutcome> IndexInsertedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        PreparedDocument prepared,
+        long rowid,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var ftsOutcome = await FtsIndex.WriteRowAsync(conn, tx, schema.Name, rowid, prepared.Id, prepared.SearchText, freshInsert: true, cancellationToken).ConfigureAwait(false);
         if (MapWriteFailure(ftsOutcome) is { } ftsFailed)
         {
             return ftsFailed;
         }
 
-        return await FetchWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
+        var written = QueryCompiler.ParseTimestamp(now);
+        return BuildWritten(schema, prepared, written, written);
+    }
+
+    private static WrittenDocument BuildWritten(CollectionDefinition schema, PreparedDocument prepared, DateTimeOffset createdAt, DateTimeOffset updatedAt)
+    {
+        IReadOnlyDictionary<string, JsonElement> data;
+        string dataJson;
+        switch (schema.Mode)
+        {
+            case CollectionMode.Schemaless:
+                data = prepared.Fields;
+                dataJson = prepared.FullDataJson;
+                break;
+            case CollectionMode.Hybrid:
+                var columns = DocumentCodec.StoredColumns(schema, prepared);
+                dataJson = EngineJson.ConcatObjects(EngineJson.SerializeObject(columns), prepared.ExtraJson);
+                foreach (var extra in prepared.Fields)
+                {
+                    columns.TryAdd(extra.Key, extra.Value);
+                }
+                data = columns;
+                break;
+            default:
+                var fields = DocumentCodec.StoredColumns(schema, prepared);
+                dataJson = EngineJson.SerializeObject(fields);
+                data = fields;
+                break;
+        }
+
+        var document = new StoredDocument(prepared.Id, createdAt, updatedAt, data);
+        var snapshot = EngineJson.SerializeDocumentSnapshot(
+            document.Id,
+            QueryCompiler.FormatTimestamp(document.CreatedAt),
+            QueryCompiler.FormatTimestamp(document.UpdatedAt),
+            dataJson);
+        return new WrittenDocument(document, snapshot);
     }
 
     private static void AppendDataColumns(
@@ -115,7 +186,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<WriteDocumentOutcome> UpdateInTransactionAsync(
+    private async ValueTask<WriteStepOutcome> UpdateInTransactionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
@@ -134,38 +205,55 @@ public sealed partial class DocumentEngine
             return tooLarge;
         }
 
-        var existingOutcome = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        var existingOutcome = await FetchExistingAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
         return existingOutcome switch
         {
             DocumentNotFound nf => nf,
             StorageFailure f => f,
-            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, schema, id, payload, partial, existing, cancellationToken).ConfigureAwait(false),
+            ExistingRow existing => await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial, existing, cancellationToken).ConfigureAwait(false),
         };
     }
 
-    private async ValueTask<WriteDocumentOutcome> ExecuteUpdateWithExistingAsync(
+    private async ValueTask<WriteStepOutcome> UpdateExistingInTransactionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
-        string id,
+        ExistingRow existing,
         JsonElement payload,
         bool partial,
-        StoredDocument existing,
         CancellationToken cancellationToken)
     {
-        var preparedOutcome = DocumentCodec.PrepareForWrite(schema, id, payload, partial, existing.Data, timeProvider);
+        if (CheckDocumentSize(payload) is { } tooLarge)
+        {
+            return tooLarge;
+        }
+
+        return await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial, existing, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<WriteStepOutcome> ExecuteUpdateWithExistingAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        JsonElement payload,
+        bool partial,
+        ExistingRow existing,
+        CancellationToken cancellationToken)
+    {
+        var preparedOutcome = DocumentCodec.PrepareForWrite(schema, existing.Document.Id, payload, partial, existing.Document.Data, timeProvider);
         return preparedOutcome switch
         {
             DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
-            PreparedDocument prepared => await ExecuteUpdatePreparedAsync(conn, tx, schema, prepared, cancellationToken).ConfigureAwait(false),
+            PreparedDocument prepared => await ExecuteUpdatePreparedAsync(conn, tx, schema, prepared, existing, cancellationToken).ConfigureAwait(false),
         };
     }
 
-    private async ValueTask<WriteDocumentOutcome> ExecuteUpdatePreparedAsync(
+    private async ValueTask<WriteStepOutcome> ExecuteUpdatePreparedAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
         PreparedDocument prepared,
+        ExistingRow existing,
         CancellationToken cancellationToken)
     {
         var released = await CaptureUniqueValuesAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
@@ -197,7 +285,7 @@ public sealed partial class DocumentEngine
             return failed;
         }
 
-        var ftsOutcome = await FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken).ConfigureAwait(false);
+        var ftsOutcome = await FtsIndex.WriteRowAsync(conn, tx, schema.Name, existing.Rowid, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken).ConfigureAwait(false);
         if (MapWriteFailure(ftsOutcome) is { } ftsFailed)
         {
             return ftsFailed;
@@ -212,7 +300,34 @@ public sealed partial class DocumentEngine
             }
         }
 
-        return await FetchWrittenAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false);
+        return BuildWritten(schema, prepared, existing.Document.CreatedAt, QueryCompiler.ParseTimestamp(now));
+    }
+
+    private static async ValueTask<FetchExistingOutcome> FetchExistingAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        var selectCols = DocumentCodec.BuildSelectColumns(schema, "t0");
+        var rowidOrdinal = DocumentCodec.SelectColumnCount(schema);
+        var query = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"SELECT {selectCols}, t0.rowid FROM {table} t0 WHERE t0.id = @id LIMIT 1;",
+            [("@id", id)],
+            reader => new ExistingRow(DocumentCodec.ReadRow(schema, reader), reader.GetInt64(rowidOrdinal)),
+            cancellationToken).ConfigureAwait(false);
+
+        return query switch
+        {
+            IReadOnlyList<ExistingRow> rows when rows.Count > 0 => rows[0],
+            IReadOnlyList<ExistingRow> => new DocumentNotFound(schema.Name, id),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     private readonly record struct UniqueCapture(DisplacedRow? Row, StorageFailure? Failure);
@@ -234,22 +349,6 @@ public sealed partial class DocumentEngine
         {
             DisplacedRow row => new UniqueCapture(row, null),
             StorageFailure failure => new UniqueCapture(null, failure),
-        };
-    }
-
-    private static async ValueTask<WriteDocumentOutcome> FetchWrittenAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        var fetched = await FetchSingleAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-        return fetched switch
-        {
-            StoredDocument doc => doc,
-            DocumentNotFound nf => nf,
-            StorageFailure f => f,
         };
     }
 
@@ -285,6 +384,19 @@ public sealed partial class DocumentEngine
             };
         }
 
+        return await DeleteRowAsync(conn, tx, schemas, schema, id, liveRowid, deleteHlc, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<DeleteDocumentOutcome> DeleteRowAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        string id,
+        long liveRowid,
+        long deleteHlc,
+        CancellationToken cancellationToken)
+    {
         var released = await CaptureUniqueValuesAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
         if (released.Failure is { } captureFailure)
         {
@@ -327,7 +439,7 @@ public sealed partial class DocumentEngine
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
-    private static WriteDocumentOutcome? MapWriteFailure(SqliteWriteOutcome outcome) => outcome switch
+    private static WriteStepOutcome? MapWriteFailure(SqliteWriteOutcome outcome) => outcome switch
     {
         int => null,
         SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
