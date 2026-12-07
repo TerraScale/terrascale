@@ -1,7 +1,6 @@
 use bytes::{Buf, BytesMut};
 
 const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
-pub(crate) const MAX_SSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSentEvent {
@@ -11,8 +10,9 @@ pub struct ServerSentEvent {
     pub retry: Option<u64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SseParser {
+    limit: usize,
     buffer: BytesMut,
     started: bool,
     pending_cr: bool,
@@ -71,8 +71,23 @@ fn parse_retry(value: &[u8]) -> Option<u64> {
 }
 
 impl SseParser {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            limit,
+            buffer: BytesMut::new(),
+            started: false,
+            pending_cr: false,
+            id: None,
+            event: None,
+            has_data: false,
+            data: String::new(),
+            retry: None,
+            overflowed: false,
+        }
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     pub fn overflowed(&self) -> bool {
@@ -104,7 +119,7 @@ impl SseParser {
             }
         }
         self.scan(events);
-        if self.buffer.len() > MAX_SSE_BYTES {
+        if self.buffer.len().saturating_add(self.data.len()) > self.limit {
             self.fail_overflow();
         }
     }
@@ -194,7 +209,7 @@ impl SseParser {
             return;
         }
         let extra = value.len().saturating_add(usize::from(self.has_data));
-        if self.data.len().saturating_add(extra) > MAX_SSE_BYTES {
+        if self.data.len().saturating_add(extra) > self.limit {
             self.fail_overflow();
             return;
         }

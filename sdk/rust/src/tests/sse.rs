@@ -1,7 +1,7 @@
 use crate::sse::{ServerSentEvent, SseParser};
 
 fn feed(chunks: &[&[u8]]) -> Vec<ServerSentEvent> {
-    let mut parser = SseParser::new();
+    let mut parser = SseParser::with_limit(crate::realtime::DEFAULT_MAX_EVENT_BYTES);
     let mut events = Vec::new();
     for chunk in chunks {
         parser.push(chunk, &mut events);

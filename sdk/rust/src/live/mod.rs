@@ -53,13 +53,14 @@ pub struct LiveSessionOptions {
     pub max_reconnect_delay: Duration,
     pub max_reconnect_attempts: Option<u32>,
     pub idle_timeout: Option<Duration>,
+    pub max_event_bytes: usize,
     pub verify_digests: bool,
     pub settle_timeout: Duration,
     pub max_queries: usize,
 }
 
 headers_debug!(LiveSessionOptions {
-    debounce, reconnect_delay, max_reconnect_delay, max_reconnect_attempts, idle_timeout, verify_digests, settle_timeout, max_queries
+    debounce, reconnect_delay, max_reconnect_delay, max_reconnect_attempts, idle_timeout, max_event_bytes, verify_digests, settle_timeout, max_queries
 } headers { headers });
 
 impl Default for LiveSessionOptions {
@@ -71,6 +72,7 @@ impl Default for LiveSessionOptions {
             max_reconnect_delay: MAX_LIVE_BACKOFF,
             max_reconnect_attempts: None,
             idle_timeout: Some(crate::realtime::DEFAULT_IDLE_TIMEOUT),
+            max_event_bytes: crate::realtime::DEFAULT_MAX_EVENT_BYTES,
             verify_digests: true,
             settle_timeout: DEFAULT_SETTLE_TIMEOUT,
             max_queries: DEFAULT_MAX_QUERIES_PER_SESSION,

@@ -14,10 +14,11 @@ use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
 use crate::handler::ResponseBody;
 use crate::redact::headers_debug;
 use crate::transport::{Call, RequestOptions, Transport, EVENT_STREAM_MEDIA_TYPE};
-use crate::sse::{ServerSentEvent, SseParser, MAX_SSE_BYTES};
+use crate::sse::{ServerSentEvent, SseParser};
 use crate::text::Loose;
 
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 pub const LAST_EVENT_ID_HEADER: &str = "last-event-id";
 
@@ -31,6 +32,7 @@ pub struct SubscribeOptions {
     pub reconnect_delay: Duration,
     pub max_reconnect_attempts: u32,
     pub idle_timeout: Option<Duration>,
+    pub max_event_bytes: usize,
     pub on_overflow: OverflowPolicy,
     pub headers: HeaderMap,
 }
@@ -51,7 +53,7 @@ pub enum SubscriptionEvent<T> {
 }
 
 headers_debug!(SubscribeOptions {
-    last_event_id, after_seq, events, document_id, reconnect, reconnect_delay, max_reconnect_attempts, idle_timeout, on_overflow
+    last_event_id, after_seq, events, document_id, reconnect, reconnect_delay, max_reconnect_attempts, idle_timeout, max_event_bytes, on_overflow
 } headers { headers });
 
 impl Default for SubscribeOptions {
@@ -65,6 +67,7 @@ impl Default for SubscribeOptions {
             reconnect_delay: Duration::from_secs(1),
             max_reconnect_attempts: u32::MAX,
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            max_event_bytes: DEFAULT_MAX_EVENT_BYTES,
             on_overflow: OverflowPolicy::Resync,
             headers: HeaderMap::new(),
         }
@@ -341,7 +344,7 @@ pub(crate) fn stream_fatal(error: &SdkError) -> bool {
     match error.kind {
         ErrorKind::Invalid => true,
         ErrorKind::Http => matches!(error.status, Some(400 | 401 | 403 | 404 | 409 | 422)),
-        ErrorKind::Network | ErrorKind::Timeout | ErrorKind::Aborted | ErrorKind::Parse => error.code == EVENT_TOO_LARGE,
+        ErrorKind::Network | ErrorKind::Timeout | ErrorKind::Aborted | ErrorKind::Parse => false,
     }
 }
 
@@ -375,6 +378,8 @@ pub struct ChangeSubscription<T> {
     reauthed: bool,
     resync: Option<String>,
     overflowed: bool,
+    oversized: bool,
+    applied: bool,
     _marker: PhantomData<fn() -> T>,
 }
 
@@ -388,6 +393,7 @@ enum Step<T> {
 impl<T: DeserializeOwned> ChangeSubscription<T> {
     pub(crate) fn new(transport: Transport, path: String, options: SubscribeOptions, resumable: bool) -> Self {
         let delay = options.reconnect_delay;
+        let parser = SseParser::with_limit(options.max_event_bytes);
         Self {
             transport,
             path,
@@ -397,7 +403,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             error: None,
             closed: false,
             body: None,
-            parser: SseParser::new(),
+            parser,
             queue: VecDeque::new(),
             scratch: Vec::new(),
             pending_end: None,
@@ -407,6 +413,8 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             reauthed: false,
             resync: None,
             overflowed: false,
+            oversized: false,
+            applied: false,
             _marker: PhantomData,
         }
     }
@@ -471,12 +479,26 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         let response = self.transport.stream(call).await?;
         self.credential = self.transport.credential();
         self.body = Some(response.into_body());
-        self.parser = SseParser::new();
-        self.error = None;
+        self.parser = SseParser::with_limit(self.options.max_event_bytes);
+        self.applied = false;
+        if !self.oversized {
+            self.error = None;
+        }
         Ok(())
     }
 
+    fn connection_ended(&mut self, too_large: bool) {
+        if too_large {
+            self.oversized = true;
+        } else if self.applied {
+            self.oversized = false;
+            self.attempts = 0;
+        }
+        self.applied = false;
+    }
+
     async fn terminated(&mut self, term: Termination) -> Step<T> {
+        self.connection_ended(false);
         if let Some(id) = term.last_event_id.clone() {
             self.last_event_id = Some(id);
         }
@@ -502,6 +524,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
     }
 
     async fn overflow(&mut self, reason: String) -> Step<T> {
+        self.connection_ended(false);
         self.queue.clear();
         self.body = None;
         if self.options.on_overflow == OverflowPolicy::Stop || !self.options.reconnect {
@@ -537,6 +560,10 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                     };
                     self.reauthed = false;
                     self.overflowed = false;
+                    self.applied = true;
+                    if self.oversized {
+                        self.error = None;
+                    }
                     Step::Deliver(SubscriptionEvent::Change(change))
                 };
                 match step {
@@ -549,6 +576,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                 return None;
             }
             if let Some(error) = self.pending_end.take() {
+                self.connection_ended(error.code == EVENT_TOO_LARGE);
                 self.error = Some(error);
                 if !self.wait_reconnect(None).await {
                     return None;
@@ -599,14 +627,12 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         let mut events = std::mem::take(&mut self.scratch);
         match next {
             Some(Ok(chunk)) => {
-                if !chunk.is_empty() {
-                    self.attempts = 0;
-                }
                 self.parser.push(&chunk, &mut events);
                 if self.parser.overflowed() {
                     self.body = None;
-                    self.closed = true;
-                    self.error = Some(SdkError::event_too_large(MAX_SSE_BYTES));
+                    self.pending_end = Some(SdkError::event_too_large(self.parser.limit()));
+                } else if !chunk.is_empty() && !self.oversized {
+                    self.attempts = 0;
                 }
             }
             Some(Err(error)) => {

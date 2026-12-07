@@ -98,6 +98,7 @@ pub const fn categorize(kind: ErrorKind, status: Option<u16>) -> ErrorCategory {
 
 pub const CONNECTION_FAILED: &str = "connection_failed";
 pub const EVENT_TOO_LARGE: &str = "event_too_large";
+pub const INVALID_CURSOR: &str = "invalid_cursor";
 pub const TOKEN_UNAVAILABLE: &str = "token_unavailable";
 
 const NON_RETRYABLE_CODES: [&str; 4] = [
@@ -262,7 +263,16 @@ impl SdkError {
         Self::new(
             ErrorKind::Parse,
             EVENT_TOO_LARGE,
-            format!("A server-sent event exceeded the {limit_bytes}-byte limit."),
+            format!("A server-sent event exceeded the {limit_bytes}-byte limit; the stream reconnects with backoff. Raise the max_event_bytes option to accept larger events."),
+            None,
+        )
+    }
+
+    pub fn invalid_cursor(cursor: &str) -> Self {
+        Self::new(
+            ErrorKind::Parse,
+            INVALID_CURSOR,
+            format!("The server returned cursor {cursor:?} a second time; the page stream stopped instead of looping."),
             None,
         )
     }

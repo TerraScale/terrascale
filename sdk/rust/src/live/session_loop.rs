@@ -8,10 +8,10 @@ use super::session::{SessionInner, SessionShared};
 use super::store::DeltaOutcome;
 use super::wire::{parse_frame, parse_wire_error, LiveWireError, WireDelta, WireFrame};
 use super::{LiveQueryKind, LiveStatus};
-use crate::error::{ErrorKind, SdkError};
+use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
 use crate::handler::Reply;
 use crate::realtime::{reconnect_wait, stream_fatal, termination, termination_error};
-use crate::sse::{ServerSentEvent, SseParser, MAX_SSE_BYTES};
+use crate::sse::{ServerSentEvent, SseParser};
 use crate::transport::{Call, RequestOptions, TimeoutSetting, EVENT_STREAM_MEDIA_TYPE};
 
 const SHUTDOWN_RETRY: Duration = Duration::from_secs(5);
@@ -78,7 +78,10 @@ impl SessionInner {
         serde_json::to_vec(&body).ok().map(|body| Sent { body, resumed })
     }
 
-    pub(crate) fn opened(&mut self, resumed: &HashSet<String>) {
+    pub(crate) fn opened(&mut self, resumed: &HashSet<String>, oversized: bool) {
+        if oversized {
+            return;
+        }
         self.error = None;
         for (name, entry) in &mut self.entries {
             if entry.invalid.is_some() {
@@ -239,6 +242,7 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
     let mut attempts: u32 = 0;
     let mut resyncs: u32 = 0;
     let mut reauthed = false;
+    let mut oversized = false;
     loop {
         let sent = {
             let inner = shared.lock();
@@ -281,12 +285,13 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
             if inner.closed || inner.generation != generation {
                 return;
             }
-            inner.opened(&sent.resumed);
+            inner.opened(&sent.resumed, oversized);
         }
         let credential = transport.credential();
         let mut framed = false;
         let outcome = consume(&shared, generation, response, &mut framed).await;
         reauthed &= !framed;
+        oversized &= !framed;
         match outcome {
             Outcome::Stale => return,
             Outcome::Terminal { status, error } => {
@@ -301,7 +306,7 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
                 }
             }
             Outcome::Resync { delivered } => {
-                if delivered {
+                if delivered && !oversized {
                     attempts = 0;
                 }
                 resyncs = resyncs.saturating_add(1);
@@ -310,9 +315,10 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
                 }
             }
             Outcome::Ended { error, delivered, retry, shutdown } => {
-                if delivered {
+                if delivered && !oversized {
                     attempts = 0;
                 }
+                oversized |= error.code == EVENT_TOO_LARGE;
                 resyncs = 0;
                 if exhausted(attempts) {
                     announce(&shared, generation, LiveStatus::Error, Some(error));
@@ -345,7 +351,7 @@ fn publish(shared: &SessionShared, generation: u64) {
 
 async fn consume(shared: &SessionShared, generation: u64, response: Reply, framed: &mut bool) -> Outcome {
     let mut body = response.into_body();
-    let mut parser = SseParser::new();
+    let mut parser = SseParser::with_limit(shared.options.max_event_bytes);
     let mut events = Vec::new();
     let mut delivered = false;
     let mut retry: Option<Duration> = None;
@@ -363,6 +369,7 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply, frame
         };
         let mut step = Some(first);
         let mut drained = 0usize;
+        let mut oversized = false;
         while let Some(next) = step.take() {
             let done = match next {
                 None => {
@@ -377,10 +384,7 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply, frame
                     drained = drained.saturating_add(chunk.len());
                     delivered |= !chunk.is_empty();
                     parser.push(&chunk, &mut events);
-                    if parser.overflowed() {
-                        publish(shared, generation);
-                        return Outcome::Terminal { status: LiveStatus::Error, error: SdkError::event_too_large(MAX_SSE_BYTES) };
-                    }
+                    oversized = parser.overflowed();
                     false
                 }
             };
@@ -400,6 +404,10 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply, frame
                         return outcome;
                     }
                 }
+            }
+            if oversized {
+                publish(shared, generation);
+                return Outcome::Ended { error: SdkError::event_too_large(parser.limit()), delivered: false, retry, shutdown: false };
             }
             if done {
                 publish(shared, generation);

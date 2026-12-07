@@ -3,7 +3,7 @@ use futures_util::stream;
 use std::collections::HashSet;
 use std::future::Future;
 
-use crate::error::SdkResult;
+use crate::error::{SdkError, SdkResult};
 use crate::models::{Page, QueryResponse};
 
 pub trait CursorPage {
@@ -49,19 +49,30 @@ struct CursorState<F> {
     fetch: F,
     cursor: Option<String>,
     seen: HashSet<String>,
+    repeated: Option<SdkError>,
     done: bool,
 }
 
-pub(crate) fn next_cursor_step<P: CursorPage>(page: &SdkResult<P>, seen: &mut HashSet<String>) -> Option<String> {
-    let page = page.as_ref().ok()?;
+pub(crate) enum CursorStep {
+    Next(String),
+    Repeated(SdkError),
+    Done,
+}
+
+pub(crate) fn next_cursor_step<P: CursorPage>(page: &SdkResult<P>, seen: &mut HashSet<String>) -> CursorStep {
+    let Ok(page) = page.as_ref() else {
+        return CursorStep::Done;
+    };
     if page.has_more() == Some(false) {
-        return None;
+        return CursorStep::Done;
     }
-    let next = page.next_cursor().filter(|c| !c.is_empty())?;
+    let Some(next) = page.next_cursor().filter(|c| !c.is_empty()) else {
+        return CursorStep::Done;
+    };
     if !seen.insert(next.to_owned()) {
-        return None;
+        return CursorStep::Repeated(SdkError::invalid_cursor(next));
     }
-    Some(next.to_owned())
+    CursorStep::Next(next.to_owned())
 }
 
 pub fn stream_cursor_pages<P, F, Fut>(fetch: F, initial_cursor: Option<String>) -> impl Stream<Item = SdkResult<P>>
@@ -75,15 +86,20 @@ where
     if let Some(start) = &cursor {
         seen.insert(start.clone());
     }
-    let state = CursorState { fetch, cursor, seen, done: false };
+    let state = CursorState { fetch, cursor, seen, repeated: None, done: false };
     stream::unfold(state, |mut state| async move {
+        if let Some(error) = state.repeated.take() {
+            state.done = true;
+            return Some((Err(error), state));
+        }
         if state.done {
             return None;
         }
         let page = (state.fetch)(state.cursor.take()).await;
         match next_cursor_step(&page, &mut state.seen) {
-            Some(next) => state.cursor = Some(next),
-            None => state.done = true,
+            CursorStep::Next(next) => state.cursor = Some(next),
+            CursorStep::Repeated(error) => state.repeated = Some(error),
+            CursorStep::Done => state.done = true,
         }
         Some((page, state))
     })

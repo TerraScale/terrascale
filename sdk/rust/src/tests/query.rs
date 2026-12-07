@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 use crate::enums::SortDirection;
-use crate::error::SdkError;
+use crate::error::{ErrorKind, SdkError};
 use crate::filter::Filter;
 use crate::models::{Page, QueryResponse};
 use crate::pagination::stream_cursor_pages;
@@ -59,7 +59,7 @@ fn page(items: &[i64], cursor: Option<&str>) -> Page<i64> {
 }
 
 #[tokio::test]
-async fn cursor_stream_follows_cursors_and_stops_on_cycle() {
+async fn cursor_stream_follows_cursors_and_fails_on_cycle() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let pages = stream_cursor_pages(
@@ -76,7 +76,11 @@ async fn cursor_stream_follows_cursors_and_stops_on_cycle() {
         None,
     );
     let collected: Vec<_> = pages.collect().await;
-    assert_eq!(collected.len(), 3);
+    assert_eq!(collected.len(), 4);
+    assert!(collected[..3].iter().all(Result::is_ok));
+    let error = collected[3].as_ref().unwrap_err();
+    assert_eq!((error.code.as_str(), error.kind), ("invalid_cursor", ErrorKind::Parse));
+    assert!(error.message.contains("\"a\""));
     assert_eq!(*seen.lock().unwrap(), vec![None, Some("a".into()), Some("b".into())]);
 }
 
@@ -85,7 +89,9 @@ async fn cursor_stream_stops_after_error_and_on_initial_cursor_repeat() {
     let errors = stream_cursor_pages(|_: Option<String>| async { Err::<Page<i64>, _>(SdkError::network("x")) }, None);
     assert_eq!(errors.collect::<Vec<_>>().await.len(), 1);
     let repeat = stream_cursor_pages(|_: Option<String>| async { Ok(page(&[1], Some("start"))) }, Some("start".into()));
-    assert_eq!(repeat.collect::<Vec<_>>().await.len(), 1);
+    let repeat = repeat.collect::<Vec<_>>().await;
+    assert_eq!(repeat.len(), 2);
+    assert_eq!(repeat[1].as_ref().unwrap_err().code, "invalid_cursor");
     let empty = stream_cursor_pages(|_: Option<String>| async { Ok(page(&[1], Some(""))) }, None);
     assert_eq!(empty.collect::<Vec<_>>().await.len(), 1);
 }

@@ -18,6 +18,8 @@ use crate::schema::{CollectionSchema, FieldSpec, RelationSpec};
 use crate::transport::{Call, RequestOptions, Transport};
 use crate::unset::{encode_object, encode_patch};
 
+pub const MAX_BULK_INSERT_DOCUMENTS: usize = 250;
+
 #[derive(Debug, Clone, Default)]
 pub struct GetOptions {
     pub include: Vec<String>,
@@ -317,6 +319,12 @@ where
     }
 
     pub async fn bulk_insert<D: Serialize>(&self, documents: &[D], options: Option<&RequestOptions>) -> SdkResult<BulkInsertResponse<T>> {
+        if documents.len() > MAX_BULK_INSERT_DOCUMENTS {
+            return Err(SdkError::validation_error(format!(
+                "bulk_insert accepts at most {MAX_BULK_INSERT_DOCUMENTS} documents per call; got {}. Nothing was sent. Insert in chunks of at most {MAX_BULK_INSERT_DOCUMENTS} and handle each chunk's result.",
+                documents.len()
+            )));
+        }
         let mut body = Vec::with_capacity(documents.len() * 64 + 16);
         body.extend_from_slice(b"{\"documents\":[");
         for (index, document) in documents.iter().enumerate() {
