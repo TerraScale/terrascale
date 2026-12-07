@@ -40,7 +40,7 @@ internal static class AccountRenderer
     }
 }
 
-public sealed class AccountTabEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : WorkspaceTabEndpoint(scopes)
+public sealed class AccountTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, AccountViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => AccountRoutes.Key;
 

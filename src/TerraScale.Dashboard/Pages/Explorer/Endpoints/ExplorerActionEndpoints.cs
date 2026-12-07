@@ -5,7 +5,7 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Explorer.Endpoints;
 
-public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, ExplorerViewModel viewModel) : WorkspaceActionEndpoint(scopes)
+public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, ExplorerViewModel viewModel) : WorkspaceActionEndpoint(scopes)
 {
     protected override string TabKey => ExplorerRoutes.Key;
 
@@ -30,9 +30,10 @@ public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, ExplorerVie
 
         return ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
         {
+            var rendered = live.RenderMark();
             var model = await viewModel.LoadAsync(scope, state, null, null, ct);
             await ExplorerRenderer.PatchAsync(writer, model, ct);
-            await DashboardResponses.RepointStreamAsync(writer, model.State.StreamUrl(projectId), ct);
+            await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(model.State.StreamUrl(projectId), rendered), ct);
             await DashboardResponses.ReplaceUrlAsync(writer, model.State.PageUrl(projectId), ct);
             await DashboardResponses.TabLoadedAsync(writer, ct);
         }));

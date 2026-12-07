@@ -34,7 +34,7 @@ internal static class ProjectsRenderer
             cancellationToken);
 }
 
-public sealed class ProjectsTabEndpoint(DashboardTabScopes scopes, ProjectsViewModel viewModel) : WorkspaceTabEndpoint(scopes)
+public sealed class ProjectsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, ProjectsViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => ProjectsRoutes.Key;
 

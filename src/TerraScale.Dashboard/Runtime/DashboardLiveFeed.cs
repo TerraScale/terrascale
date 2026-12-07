@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Threading.Channels;
 using TerraScale.Endpoints.Datastar;
 
@@ -5,17 +6,25 @@ namespace TerraScale.Dashboard.Runtime;
 
 public delegate ValueTask DashboardLiveRender(DatastarWriter writer, DashboardLiveEvent? trigger, CancellationToken cancellationToken);
 
-public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider timeProvider)
+public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider timeProvider)
 {
+    public const string RenderedQuery = "rendered";
+
+    public const string PausedSignal = "_tsLivePaused";
+
     public static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(250);
 
     public static readonly TimeSpan Heartbeat = TimeSpan.FromSeconds(15);
 
-    public DatastarResponse Stream(DashboardTabScope scope, DashboardLiveRender render, Func<DashboardLiveEvent, bool>? filter = null)
+    public string RenderMark() => share.RenderMark();
+
+    public static string WithRenderMark(string streamUrl, string mark) => DashboardUrls.Append(streamUrl, RenderedQuery, mark);
+
+    public DatastarResponse Stream(DashboardTabScope scope, DashboardLiveRender render, Func<DashboardLiveEvent, bool>? filter = null, string? rendered = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, true, cancellationToken));
+        return DatastarResults.Stream((writer, cancellationToken) => RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, true, rendered, cancellationToken));
     }
 
     public ValueTask FollowAsync(
@@ -28,7 +37,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, false, cancellationToken);
+        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, render, filter, false, null, cancellationToken);
     }
 
     public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render)
@@ -45,6 +54,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
         bool tab,
+        string? rendered,
         CancellationToken cancellationToken)
     {
         var pending = Channel.CreateBounded<DashboardLiveEvent>(new BoundedChannelOptions(1)
@@ -53,7 +63,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
             SingleReader = true,
             SingleWriter = false,
         });
-        using var subscription = source.Subscribe(projectId, userId, live =>
+        var acquired = share.Acquire(userId, projectId, live =>
         {
             if (filter is null || filter(live))
             {
@@ -62,12 +72,39 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
         });
         try
         {
+            await (acquired switch
+            {
+                DashboardLiveLease lease => FollowLeaseAsync(writer, lease, pending.Reader, render, tab, rendered, cancellationToken),
+                DashboardLiveLimitReached limit => PausedAsync(writer, limit, render, tab, cancellationToken),
+            });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+    }
+
+    private async ValueTask FollowLeaseAsync(
+        DatastarWriter writer,
+        DashboardLiveLease lease,
+        ChannelReader<DashboardLiveEvent> pending,
+        DashboardLiveRender render,
+        bool tab,
+        string? rendered,
+        CancellationToken cancellationToken)
+    {
+        using (lease)
+        {
             if (tab)
             {
                 await MarkLiveAsync(writer, cancellationToken);
             }
 
-            await render(writer, null, cancellationToken);
+            if (!share.RenderedSince(rendered, lease))
+            {
+                await render(writer, null, cancellationToken);
+            }
+
             if (tab)
             {
                 await MarkRenderedAsync(writer, cancellationToken);
@@ -77,7 +114,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
             {
                 using var heartbeat = new CancellationTokenSource(Heartbeat, timeProvider);
                 using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, heartbeat.Token);
-                var signalled = await WaitAsync(pending.Reader, wait.Token, cancellationToken);
+                var signalled = await WaitAsync(pending, wait.Token, cancellationToken);
                 if (!signalled)
                 {
                     await writer.HeartbeatAsync(cancellationToken);
@@ -86,7 +123,7 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
 
                 await Task.Delay(Debounce, timeProvider, cancellationToken);
                 DashboardLiveEvent? latest = null;
-                while (pending.Reader.TryRead(out var next))
+                while (pending.TryRead(out var next))
                 {
                     latest = next;
                 }
@@ -94,9 +131,34 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
                 await render(writer, latest, cancellationToken);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    }
+
+    private async ValueTask PausedAsync(
+        DatastarWriter writer,
+        DashboardLiveLimitReached limit,
+        DashboardLiveRender render,
+        bool tab,
+        CancellationToken cancellationToken)
+    {
+        await render(writer, null, cancellationToken);
+        if (tab)
         {
-            return;
+            await MarkRenderedAsync(writer, cancellationToken);
+        }
+
+        await writer.PatchSignalsAsync(PausedSignals, cancellationToken: cancellationToken);
+        await DashboardResponses.PatchToastAsync(
+            writer,
+            DashboardTones.Warn,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"This view is not updating live: your account already has {limit.MaxStreams} live console views open on this server. Close console tabs you no longer need, then reload this one."),
+            "Live updates paused",
+            cancellationToken);
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await Task.Delay(Heartbeat, timeProvider, cancellationToken);
+            await writer.HeartbeatAsync(cancellationToken);
         }
     }
 
@@ -132,7 +194,9 @@ public sealed class DashboardLiveFeed(IDashboardLiveSource source, TimeProvider 
     public static ValueTask MarkRenderedAsync(DatastarWriter writer, CancellationToken cancellationToken) =>
         DashboardResponses.TabLoadedAsync(writer, cancellationToken);
 
-    private static readonly string LiveSignals = $"{{\"{DashboardTabs.LiveSignal}\":true}}";
+    private static readonly string LiveSignals = $"{{\"{DashboardTabs.LiveSignal}\":true,\"{PausedSignal}\":false}}";
+
+    private static readonly string PausedSignals = $"{{\"{DashboardTabs.LiveSignal}\":false,\"{PausedSignal}\":true}}";
 
     private static async ValueTask<bool> WaitAsync(ChannelReader<DashboardLiveEvent> reader, CancellationToken wait, CancellationToken request)
     {

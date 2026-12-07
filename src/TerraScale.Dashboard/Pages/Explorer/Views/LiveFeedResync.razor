@@ -1,0 +1,11 @@
+<p class="muted" id="explorer-live-resync" role="status">
+    The feed fell behind (<span class="mono">@Reason</span>) and reopened at @DashboardFormat.Time(At). Earlier entries were cleared because changes committed while it was behind cannot be replayed; new changes appear above.
+</p>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Reason { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public DateTimeOffset At { get; set; }
+}

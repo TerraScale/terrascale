@@ -65,11 +65,23 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
         }
     }
 
-    private static ValueTask RenderAsync(DatastarWriter writer, ChangeStreamEvent item, CancellationToken cancellationToken) => item switch
+    private ValueTask RenderAsync(DatastarWriter writer, ChangeStreamEvent item, CancellationToken cancellationToken) => item switch
     {
         CollectionChangeEvent change => AppendAsync(writer, change, cancellationToken),
-        ChangeResync resync => StatusAsync(writer, $"Live · resynced after {resync.Reason}; reload to see changes made while the feed was behind", cancellationToken),
+        ChangeResync resync => ReloadAsync(writer, resync, cancellationToken),
     };
+
+    private async ValueTask ReloadAsync(DatastarWriter writer, ChangeResync resync, CancellationToken cancellationToken)
+    {
+        await writer.PatchComponentAsync<LiveFeedResync>(
+            DashboardResponses.Parameters(
+                (nameof(LiveFeedResync.Reason), resync.Reason),
+                (nameof(LiveFeedResync.At), timeProvider.GetUtcNow())),
+            $"#{ExplorerRoutes.FeedId}",
+            DatastarPatchMode.Inner,
+            cancellationToken);
+        await StatusAsync(writer, $"Live · reloaded after {resync.Reason}", cancellationToken);
+    }
 
     private static async ValueTask AppendAsync(DatastarWriter writer, CollectionChangeEvent change, CancellationToken cancellationToken)
     {

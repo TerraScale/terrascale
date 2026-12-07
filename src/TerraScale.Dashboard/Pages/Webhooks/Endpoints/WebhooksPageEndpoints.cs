@@ -31,7 +31,7 @@ internal static class WebhooksRenderer
     }
 }
 
-public sealed class WebhooksTabEndpoint(DashboardTabScopes scopes, WebhooksViewModel viewModel) : EndpointWithoutRequest<DatastarResponse>
+public sealed class WebhooksTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, WebhooksViewModel viewModel) : EndpointWithoutRequest<DatastarResponse>
 {
     public override void Configure()
     {
@@ -44,15 +44,17 @@ public sealed class WebhooksTabEndpoint(DashboardTabScopes scopes, WebhooksViewM
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
     {
         var query = HttpContext.Request.Query;
+        var selected = WebhooksRequest.SelectedOf(HttpContext);
         return scopes.RespondAsync(
             HttpContext,
             WebhooksRoutes.Key,
-            scope => ValueTask.FromResult(WebhooksRenderer.Fragment(viewModel, scope, WebhooksRequest.SelectedOf(HttpContext))
-                .Then(async (writer, ct) =>
-                {
-                    await DashboardResponses.RepointStreamAsync(writer, DashboardTabs.StreamUrl(WebhooksRoutes.Key, scope.ProjectId, query), ct);
-                    await DashboardResponses.TabLoadedAsync(writer, ct);
-                })),
+            scope => ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
+            {
+                var rendered = live.RenderMark();
+                await WebhooksRenderer.RenderAsync(viewModel, writer, scope, selected, null, ct);
+                await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(DashboardTabs.StreamUrl(WebhooksRoutes.Key, scope.ProjectId, query), rendered), ct);
+                await DashboardResponses.TabLoadedAsync(writer, ct);
+            })),
             cancellationToken);
     }
 }
@@ -75,6 +77,7 @@ public sealed class WebhooksStreamEndpoint(DashboardTabScopes scopes, DashboardL
             return ValueTask.FromResult(live.Stream(
                 scope,
                 (writer, trigger, ct) => WebhooksRenderer.RenderAsync(viewModel, writer, scope, selected, trigger, ct),
-                WebhooksRoutes.Relevant));
+                WebhooksRoutes.Relevant,
+                DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery)));
         }, cancellationToken);
 }

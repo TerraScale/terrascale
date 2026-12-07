@@ -38,7 +38,7 @@ internal static class FilesRenderer
         (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, bucket, prefix, string.Empty, null, error, cancellationToken);
 }
 
-public sealed class FilesTabEndpoint(DashboardTabScopes scopes, FilesViewModel viewModel) : WorkspaceTabEndpoint(scopes)
+public sealed class FilesTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, FilesViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => FilesRoutes.Key;
 

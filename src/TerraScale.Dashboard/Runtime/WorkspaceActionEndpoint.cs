@@ -35,7 +35,7 @@ public abstract class WorkspaceActionEndpoint(DashboardTabScopes scopes) : Endpo
         WorkspaceResponses.Invalid("Select or create a project first.");
 }
 
-public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes) : EndpointWithoutRequest<DatastarResponse>
+public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : EndpointWithoutRequest<DatastarResponse>
 {
     protected abstract string TabKey { get; }
 
@@ -57,8 +57,9 @@ public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes) : Endpoint
             TabKey,
             scope => ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
             {
+                var rendered = live.RenderMark();
                 await RenderAsync(writer, scope, view, ct);
-                await DashboardResponses.RepointStreamAsync(writer, DashboardTabs.StreamUrl(TabKey, scope.ProjectId, query), ct);
+                await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(DashboardTabs.StreamUrl(TabKey, scope.ProjectId, query), rendered), ct);
                 await DashboardResponses.TabLoadedAsync(writer, ct);
             })),
             cancellationToken);
@@ -89,7 +90,8 @@ public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, Dashboa
             scope => ValueTask.FromResult(live.Stream(
                 scope,
                 (writer, trigger, ct) => RenderAsync(writer, scope, view, trigger, ct),
-                change => Accepts(change, view))),
+                change => Accepts(change, view),
+                DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery))),
             cancellationToken);
     }
 

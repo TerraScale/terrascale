@@ -24,6 +24,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
             [DashboardTabs.ProjectSignal] = active?.Id ?? string.Empty,
             [DashboardTabs.NavSignal] = false,
             [DashboardTabs.LiveSignal] = false,
+            [DashboardLiveFeed.PausedSignal] = false,
         };
         if (needsProject)
         {

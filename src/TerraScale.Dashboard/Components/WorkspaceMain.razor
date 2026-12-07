@@ -22,7 +22,7 @@
             {
                 <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
                     <span class="live-dot" aria-hidden="true"></span>
-                    <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : 'Connecting…'")">Connecting…</span>
+                    <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : ${DashboardLiveFeed.PausedSignal} ? 'Paused' : 'Connecting…'")">Connecting…</span>
                 </span>
             }
         </div>

@@ -118,6 +118,7 @@
             var signals = new Dictionary<string, object?>(DashboardConfirm.Signals(), StringComparer.Ordinal)
             {
                 [DashboardTabs.LiveSignal] = false,
+                [DashboardLiveFeed.PausedSignal] = false,
                 [DashboardTabs.NavSignal] = false,
                 [DashboardTabs.LoadingSignal] = false,
                 [DashboardTabs.ProjectSignal] = ActiveProjectId ?? string.Empty,

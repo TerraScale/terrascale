@@ -10,6 +10,7 @@ public static class DashboardRegistration
         public IServiceCollection AddTerraScaleDashboard(DashboardOptions options)
         {
             services.AddTerraScaleUi(options);
+            services.AddSingleton<DashboardLiveShare>();
             services.AddSingleton<DashboardLiveFeed>();
             services.AddSingleton<DashboardTabScopes>();
             services.AddSingleton<Pages.Account.ViewModels.AccountViewModel>();

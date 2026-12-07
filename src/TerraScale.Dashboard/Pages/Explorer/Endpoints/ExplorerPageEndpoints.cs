@@ -50,7 +50,7 @@ internal static class ExplorerRenderer
         (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, state, null, error, cancellationToken);
 }
 
-public sealed class ExplorerTabEndpoint(DashboardTabScopes scopes, ExplorerViewModel viewModel) : WorkspaceTabEndpoint(scopes)
+public sealed class ExplorerTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, ExplorerViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => ExplorerRoutes.Key;
 

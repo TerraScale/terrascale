@@ -30,7 +30,7 @@ internal static class DatabasesRenderer
         (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, database, null, error, cancellationToken);
 }
 
-public sealed class DatabasesTabEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : WorkspaceTabEndpoint(scopes)
+public sealed class DatabasesTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DatabasesViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => DatabasesRoutes.Key;
 
