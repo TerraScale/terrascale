@@ -24,7 +24,6 @@ public sealed partial class WebhookEventBridge(
     WebhookStore store,
     WebhookDispatcher dispatcher,
     WebhookConfig config,
-    ServerConfig serverConfig,
     TimeProvider time,
     ILogger<WebhookEventBridge> logger) : BackgroundService
 {
@@ -32,7 +31,6 @@ public sealed partial class WebhookEventBridge(
 
     public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
 
-    private readonly WebhookOutboxCursors _outboxCursors = new(Path.Combine(serverConfig.DataDirectory, WebhookOutboxCursors.FileName));
     private readonly CancellationTokenSource _outboxStop = new();
     private readonly Channel<WebhookSource> _queue = Channel.CreateBounded<WebhookSource>(new BoundedChannelOptions(QueueCapacity)
     {
@@ -59,7 +57,6 @@ public sealed partial class WebhookEventBridge(
                 _subscriptions.Add(engine.AddLocalCommitListener(OnLocalCommit));
                 _subscriptions.Add(engine.AddRemoteApplyListener(OnRemoteApply));
                 _subscriptions.Add(engine.AddDatabaseDeletedListener(OnDatabaseDeleted));
-                _subscriptions.Add(engine.AddDatabaseRestoredListener(OnDatabaseRestored));
                 _subscriptions.Add(engine.AddDatabaseOpenedListener(OnDatabaseOpened));
                 _subscriptions.Add(bus.Subscribe(OnPlatformEvent));
             }

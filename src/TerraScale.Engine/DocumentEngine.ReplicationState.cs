@@ -205,7 +205,7 @@ public sealed partial class DocumentEngine
             var cleared = await SqliteAdapter.ExecuteAsync(
                 conn,
                 transaction: null,
-                "DELETE FROM _ts_peer_cursors WHERE peer_node = @self;",
+                "DELETE FROM _ts_peer_cursors WHERE peer_node = @self; DELETE FROM _ts_local_consumers;",
                 [("@self", nodeId)],
                 cancellationToken).ConfigureAwait(false);
             if (MapReplicationWriteFailure(cleared) is { } clearFailure)

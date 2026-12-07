@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { arr, equal, isObject, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
@@ -310,5 +312,36 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     ok(rejected.text.includes("Already exists") && /unique/i.test(rejected.text) && !rejected.text.includes("Documents imported"), "explorer import must surface the exact atomic failure");
     expectStatus(await http.get(`${docs}/n3`, { token: key }), 404, "failed import rolled back atomically");
     equal(expectJson(await http.get(`/databases/${db}/collections/${col}/count`, { token: key }), 200, "count after import")["count"], 5, "explorer import inserted two documents");
+  });
+
+  await step("webhook outbox: a committed write reaches the subscriber once, earlier writes never", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const received: JsonObject[] = [];
+    const receiver = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received.push(obj(JSON.parse(Buffer.concat(chunks).toString("utf8")), "webhook body"));
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = receiver.address() as AddressInfo;
+      expectJson(await http.post("/webhooks", { url: `http://127.0.0.1:${port}/hook`, events: ["document.created"] }, { token }), 201, "POST /webhooks");
+      expectJson(await http.post(`/databases/${db}/collections/${col}/documents`, { id: "w1", sku: "W", status: "open" }, { token }), 201, "insert w1");
+      const deadline = Date.now() + 5_000;
+      while (received.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      equal(received.length, 1, "exactly one delivery for one write after the webhook was created");
+      const event = at(received, 0, "delivery");
+      equal([event["type"], obj(event["data"], "delivery.data")["documentId"]], ["document.created", "w1"], "delivered event");
+      ok(str(event["id"], "delivery.id").startsWith("evt_"), `event id derives from the op log (got ${String(event["id"])})`);
+    } finally {
+      receiver.close();
+    }
   });
 }

@@ -4,16 +4,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public sealed record OutboxProject(WebhookRecord[] OpLogHooks, WebhookRecord[] DatabaseCreatedHooks, DateTimeOffset Since);
+public sealed record OutboxProject(WebhookRecord[] OpLogHooks, WebhookRecord[] DatabaseCreatedHooks, DateTimeOffset Since, string HookIds);
 
 public sealed partial class WebhookEventBridge
 {
-    public static readonly TimeSpan RebootTolerance = TimeSpan.FromMinutes(1);
-
-    private readonly Dictionary<string, string> _knownHooks = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, WebhookCursor?> _unsavedCursors = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string?> _unsavedHooks = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _unsavedMeta = new(StringComparer.Ordinal);
     private Dictionary<string, OutboxProject> _projects = new(StringComparer.Ordinal);
     private DateTimeOffset _bridgeStartedAt = DateTimeOffset.MaxValue;
 
@@ -21,12 +15,14 @@ public sealed partial class WebhookEventBridge
     {
         try
         {
-            var loaded = await _outboxCursors.LoadAsync(cancellationToken);
-            return loaded switch
+            var read = await engine.ReadLocalConsumerAsync(SystemStore.SystemDb, OutboxConsumer, cancellationToken);
+            var started = read switch
             {
-                WebhookOutboxState state => await ResumeOutboxAsync(state, cancellationToken),
-                WebhookStorageFailure failure => Failed(failure.Message),
+                LocalConsumerPosition position => await ResolveStartedAtAsync(position, cancellationToken),
+                DatabaseNotLocal => Failed(SystemNotLocal),
+                TerraScale.Engine.StorageFailure failure => Failed(failure.Detail),
             };
+            return started && await ResumeOutboxAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -39,62 +35,54 @@ public sealed partial class WebhookEventBridge
         }
     }
 
-    private async ValueTask<bool> ResumeOutboxAsync(WebhookOutboxState state, CancellationToken cancellationToken)
+    private async ValueTask<bool> ResolveStartedAtAsync(LocalConsumerPosition position, CancellationToken cancellationToken)
     {
-        var bootedAt = time.GetUtcNow() - time.GetElapsedTime(0);
-        var powerLost = !state.StoppedCleanly && state.BootedAt is { } previous && (previous - bootedAt).Duration() > RebootTolerance;
-        _cursors.Clear();
-        _knownHooks.Clear();
-        _unsavedCursors.Clear();
-        _unsavedHooks.Clear();
-        _unsavedMeta.Clear();
-        foreach (var (key, cursor) in state.Cursors)
+        if (position.Mark is { } mark)
         {
-            if (powerLost)
-            {
-                _unsavedCursors[key] = null;
-            }
-            else
-            {
-                _cursors[key] = cursor;
-            }
+            _outboxStartedAt = mark.StartedAt;
+            return true;
         }
 
-        foreach (var (hookId, projectId) in state.KnownHooks)
+        _outboxStartedAt = _bridgeStartedAt;
+        var found = await engine.FindOriginOpLogStartAsync(SystemStore.SystemDb, engine.NodeId, SeekFrom(DateTimeOffset.MinValue), cancellationToken);
+        return found switch
         {
-            _knownHooks[hookId] = projectId;
-        }
+            OpLogStart start => await CreateSystemCursorAsync(position, start.AfterSeq, cancellationToken),
+            DatabaseNotLocal => Failed(SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => Failed(failure.Detail),
+        };
+    }
 
-        _outboxStartedAt = state.StartedAt ?? _bridgeStartedAt;
-        _unsavedMeta[WebhookOutboxCursors.StartedAtKey] = WebhookOutboxCursors.FormatMeta(_outboxStartedAt);
-        _unsavedMeta[WebhookOutboxCursors.BootedAtKey] = WebhookOutboxCursors.FormatMeta(bootedAt);
-        _unsavedMeta[WebhookOutboxCursors.CleanStopKey] = "0";
+    private async ValueTask<bool> CreateSystemCursorAsync(LocalConsumerPosition position, long afterSeq, CancellationToken cancellationToken)
+    {
+        var created = await engine.AdvanceLocalConsumerAsync(
+            new LocalConsumerAdvance(SystemStore.SystemDb, OutboxConsumer, null, position.RestoreEpoch, afterSeq, null, string.Empty, _outboxStartedAt),
+            cancellationToken);
+        return created switch
+        {
+            LocalConsumerAdvanced => true,
+            LocalConsumerMoved => false,
+            DatabaseNotLocal => Failed(SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => Failed(failure.Detail),
+        };
+    }
+
+    private async ValueTask<bool> ResumeOutboxAsync(CancellationToken cancellationToken)
+    {
         Volatile.Write(ref _hooksChanged, 0);
         var listed = await store.ListAllWebhookRecordsAsync(cancellationToken);
         var applied = listed switch
         {
-            IReadOnlyList<WebhookRecord> hooks => await ApplyHooksAsync(hooks, cancellationToken),
+            IReadOnlyList<WebhookRecord> hooks => ApplyHooks(hooks),
             WebhookStorageFailure failure => Failed(failure.Message),
         };
         if (!applied)
         {
-            _outboxStartedAt = DateTimeOffset.MaxValue;
             return false;
         }
 
-        List<string> keys = [SystemStore.SystemDb, .. engine.ListDatabaseKeys().Where(key => TryParseDatabaseKey(key, out var projectId, out _) && IsActive(projectId))];
-        if (!await SaveOutboxAsync(false, cancellationToken))
-        {
-            _outboxStartedAt = DateTimeOffset.MaxValue;
-            return false;
-        }
-
-        foreach (var key in keys)
-        {
-            _dirty.TryAdd(key, 0);
-        }
-
-        LogOutboxStarted(logger, _outboxStartedAt, _cursors.Count, keys.Count, powerLost ? state.Cursors.Count : 0);
+        _dirty.TryAdd(SystemStore.SystemDb, 0);
+        LogOutboxStarted(logger, _outboxStartedAt, _dirty.Count);
         return true;
     }
 
@@ -107,7 +95,7 @@ public sealed partial class WebhookEventBridge
             var listed = await store.ListAllWebhookRecordsAsync(cancellationToken);
             reloaded = listed switch
             {
-                IReadOnlyList<WebhookRecord> hooks => await ApplyHooksAsync(hooks, cancellationToken),
+                IReadOnlyList<WebhookRecord> hooks => ApplyHooks(hooks),
                 WebhookStorageFailure failure => Failed(failure.Message),
             };
         }
@@ -128,136 +116,53 @@ public sealed partial class WebhookEventBridge
         }
     }
 
-    private async ValueTask<bool> ApplyHooksAsync(IReadOnlyList<WebhookRecord> hooks, CancellationToken cancellationToken)
+    private bool ApplyHooks(IReadOnlyList<WebhookRecord> hooks)
     {
+        var previous = _projects;
         var projects = BuildProjects(hooks);
-        var rewinds = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        var current = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (projectId, project) in projects)
+        _projects = projects;
+        Volatile.Write(ref _activeProjects, projects.Where(static pair => pair.Value.OpLogHooks.Length > 0).Select(static pair => pair.Key).ToFrozenSet(StringComparer.Ordinal));
+        HashSet<string> rewound = [.. projects
+            .Where(pair => pair.Value.OpLogHooks.Length > 0
+                && !(previous.TryGetValue(pair.Key, out var before) && string.Equals(before.HookIds, pair.Value.HookIds, StringComparison.Ordinal)))
+            .Select(static pair => pair.Key)];
+        if (rewound.Count > 0)
         {
-            foreach (var hook in project.OpLogHooks)
+            foreach (var key in engine.ListDatabaseKeys())
             {
-                current.Add(hook.Id);
-                if (_knownHooks.TryAdd(hook.Id, projectId))
+                if (TryParseDatabaseKey(key, out var projectId, out _) && rewound.Contains(projectId))
                 {
-                    _unsavedHooks[hook.Id] = projectId;
-                    rewinds[projectId] = rewinds.TryGetValue(projectId, out var earliest) && earliest <= hook.UpdatedAt ? earliest : hook.UpdatedAt;
+                    _dirty.TryAdd(key, 0);
                 }
             }
         }
 
-        foreach (var hookId in _knownHooks.Keys.Where(id => !current.Contains(id)).ToArray())
-        {
-            _knownHooks.Remove(hookId);
-            _unsavedHooks[hookId] = null;
-        }
-
-        _projects = projects;
-        Volatile.Write(ref _activeProjects, projects.Where(static pair => pair.Value.OpLogHooks.Length > 0).Select(static pair => pair.Key).ToFrozenSet(StringComparer.Ordinal));
-        foreach (var key in _cursors.Keys.ToArray())
-        {
-            if (TryParseDatabaseKey(key, out var projectId, out _) && !IsActive(projectId))
-            {
-                DropCursor(key);
-            }
-        }
-
-        if (rewinds.Count == 0)
-        {
-            return true;
-        }
-
-        var onDisk = engine.ListDatabaseKeys();
-        foreach (var (projectId, since) in rewinds)
-        {
-            var prefix = $"{ProjectDatabasePrefix}{projectId}_";
-            HashSet<string> keys = [.. onDisk.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)), .. _cursors.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))];
-            foreach (var key in keys)
-            {
-                await RewindAsync(key, since, cancellationToken);
-                _dirty.TryAdd(key, 0);
-            }
-        }
-
         return true;
     }
 
-    private async ValueTask RewindAsync(string databaseKey, DateTimeOffset since, CancellationToken cancellationToken)
+    private static DateTimeOffset? RewindSince(LocalConsumerMark? mark, OutboxProject project)
     {
-        var found = await engine.FindOriginOpLogStartAsync(databaseKey, engine.NodeId, SeekFrom(since), cancellationToken);
-        var start = found switch
+        if (mark is null)
         {
-            OpLogStart located => located,
-            DatabaseNotLocal => null,
-            TerraScale.Engine.StorageFailure failure => SkipRewind(failure.Detail),
-        };
-        if (start is null)
-        {
-            DropCursor(databaseKey);
-        }
-        else if (!_cursors.TryGetValue(databaseKey, out var cursor))
-        {
-            SetCursor(databaseKey, new WebhookCursor(start.AfterSeq, start.RestoreEpoch));
-        }
-        else if (cursor.RestoreEpoch != start.RestoreEpoch)
-        {
-            DropCursor(databaseKey);
-        }
-        else if (start.AfterSeq < cursor.Seq)
-        {
-            SetCursor(databaseKey, cursor with { Seq = start.AfterSeq });
-        }
-    }
-
-    private OpLogStart? SkipRewind(string detail)
-    {
-        LogStorageFailed(logger, detail);
-        return null;
-    }
-
-    private bool IsActive(string projectId) =>
-        _projects.TryGetValue(projectId, out var project) && project.OpLogHooks.Length > 0;
-
-    private void SetCursor(string databaseKey, WebhookCursor cursor)
-    {
-        _cursors[databaseKey] = cursor;
-        _unsavedCursors[databaseKey] = cursor;
-    }
-
-    private void DropCursor(string databaseKey)
-    {
-        if (_cursors.Remove(databaseKey))
-        {
-            _unsavedCursors[databaseKey] = null;
-        }
-    }
-
-    private async ValueTask<bool> SaveOutboxAsync(bool stopping, CancellationToken cancellationToken)
-    {
-        if (stopping)
-        {
-            _unsavedMeta[WebhookOutboxCursors.CleanStopKey] = "1";
+            return project.Since;
         }
 
-        if (_unsavedCursors.Count == 0 && _unsavedHooks.Count == 0 && _unsavedMeta.Count == 0)
+        if (string.Equals(mark.State, project.HookIds, StringComparison.Ordinal))
         {
-            return true;
+            return null;
         }
 
-        var saved = await _outboxCursors.SaveAsync(new WebhookOutboxChanges(_unsavedCursors, _unsavedHooks, _unsavedMeta), cancellationToken);
-        return saved switch
+        HashSet<string> known = [.. mark.State.Split(',', StringSplitOptions.RemoveEmptyEntries)];
+        DateTimeOffset? since = null;
+        foreach (var hook in project.OpLogHooks)
         {
-            WebhookCursorsSaved => ClearUnsaved(),
-            WebhookStorageFailure failure => Failed(failure.Message),
-        };
-    }
+            if (!known.Contains(hook.Id) && (since is not { } earliest || hook.UpdatedAt < earliest))
+            {
+                since = hook.UpdatedAt;
+            }
+        }
 
-    private bool ClearUnsaved()
-    {
-        _unsavedCursors.Clear();
-        _unsavedHooks.Clear();
-        _unsavedMeta.Clear();
-        return true;
+        return since;
     }
 
     private bool Failed(string detail)
@@ -275,7 +180,11 @@ public sealed partial class WebhookEventBridge
             WebhookRecord[] created = [.. group.Where(static hook => hook.Subscribes(WebhookEventTypes.DatabaseCreated))];
             if (opLog.Length > 0 || created.Length > 0)
             {
-                projects[group.Key] = new OutboxProject(opLog, created, opLog.Length > 0 ? opLog.Min(static hook => hook.CreatedAt) : DateTimeOffset.MaxValue);
+                projects[group.Key] = new OutboxProject(
+                    opLog,
+                    created,
+                    opLog.Length > 0 ? opLog.Min(static hook => hook.CreatedAt) : DateTimeOffset.MaxValue,
+                    string.Join(',', opLog.Select(static hook => hook.Id).Order(StringComparer.Ordinal)));
             }
         }
 

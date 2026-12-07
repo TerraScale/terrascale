@@ -9,7 +9,11 @@ namespace TerraScale.Server.Features.Webhooks;
 
 public sealed partial class WebhookEventBridge
 {
+    private const string OutboxConsumer = "webhooks";
+
     public const int OpLogPageSize = 256;
+
+    private const string SystemNotLocal = "The system database is not on local disk.";
 
     public static readonly TimeSpan OutboxRetryDelay = TimeSpan.FromSeconds(5);
 
@@ -19,14 +23,11 @@ public sealed partial class WebhookEventBridge
 
     private readonly ConcurrentDictionary<string, byte> _dirty = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _committed = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _forgotten = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _reseek = new(StringComparer.Ordinal);
     private readonly Channel<bool> _outboxWake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
         SingleReader = true,
     });
-    private readonly Dictionary<string, WebhookCursor> _cursors = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _retryAt = new(StringComparer.Ordinal);
     private FrozenSet<string>? _activeProjects;
     private int _hooksChanged;
@@ -64,33 +65,17 @@ public sealed partial class WebhookEventBridge
         _outboxWake.Writer.TryWrite(true);
     }
 
-    private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
-    {
-        _forgotten.TryAdd(deleted.DatabaseKey, 0);
-        _outboxWake.Writer.TryWrite(true);
-    }
-
-    private void OnDatabaseRestored(DatabaseRestoredEvent restored) => Reseek(restored.DatabaseKey);
+    private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted) => _committed.TryRemove(deleted.DatabaseKey, out _);
 
     private void OnDatabaseOpened(DatabaseOpenedEvent opened)
     {
-        if (opened.Hydrated)
-        {
-            Reseek(opened.DatabaseKey);
-        }
-    }
-
-    private void Reseek(string databaseKey)
-    {
-        if (TryParseDatabaseKey(databaseKey, out var projectId, out _)
+        if (opened.Hydrated
+            && TryGetProjectId(opened.DatabaseKey, out var projectId)
             && Volatile.Read(ref _activeProjects) is { } active
-            && !active.Contains(projectId))
+            && active.GetAlternateLookup<ReadOnlySpan<char>>().Contains(projectId))
         {
-            return;
+            MarkDirty(opened.DatabaseKey);
         }
-
-        _reseek.TryAdd(databaseKey, 0);
-        _outboxWake.Writer.TryWrite(true);
     }
 
     private async Task RunOutboxAsync(CancellationToken stoppingToken)
@@ -106,7 +91,7 @@ public sealed partial class WebhookEventBridge
             while (!stoppingToken.IsCancellationRequested)
             {
                 await AdvanceDirtyAsync(stoppingToken);
-                if (!_dirty.IsEmpty || !_forgotten.IsEmpty || !_reseek.IsEmpty)
+                if (!_dirty.IsEmpty)
                 {
                     continue;
                 }
@@ -137,13 +122,6 @@ public sealed partial class WebhookEventBridge
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
-        finally
-        {
-            if (_outboxStartedAt != DateTimeOffset.MaxValue)
-            {
-                await SaveOutboxAsync(true, CancellationToken.None);
-            }
-        }
     }
 
     private DateTimeOffset? NextOutboxTimer()
@@ -166,18 +144,6 @@ public sealed partial class WebhookEventBridge
         if (Volatile.Read(ref _hooksChanged) == 1 && now >= _hooksRetryAt)
         {
             await ReloadHooksSafelyAsync(cancellationToken);
-        }
-
-        foreach (var key in Drain(_forgotten))
-        {
-            DropCursor(key);
-            _retryAt.Remove(key);
-        }
-
-        foreach (var key in Drain(_reseek))
-        {
-            DropCursor(key);
-            _dirty.TryAdd(key, 0);
         }
 
         foreach (var (key, due) in _retryAt)
@@ -212,8 +178,6 @@ public sealed partial class WebhookEventBridge
                     break;
             }
         }
-
-        await SaveOutboxAsync(false, cancellationToken);
     }
 
     private async ValueTask<OutboxStep> AdvanceSafelyAsync(string databaseKey, CancellationToken cancellationToken)
@@ -245,39 +209,71 @@ public sealed partial class WebhookEventBridge
             return OutboxStep.Done;
         }
 
-        if (!_cursors.TryGetValue(databaseKey, out var cursor))
+        var read = await engine.ReadLocalConsumerAsync(databaseKey, OutboxConsumer, cancellationToken);
+        var step = read switch
         {
-            var found = await engine.FindOriginOpLogStartAsync(databaseKey, engine.NodeId, SeekFrom(project.Since), cancellationToken);
-            return found switch
-            {
-                OpLogStart start => Begin(databaseKey, start),
-                DatabaseNotLocal => await NotLocalAsync(databaseKey, committed, cancellationToken),
-                TerraScale.Engine.StorageFailure failure => RetryLater(databaseKey, committed, failure.Detail),
-            };
-        }
-
-        var pulled = await engine.PullLocalOpLogBatchAsync(databaseKey, cursor.Seq, OpLogPageSize, cancellationToken);
-        return pulled switch
-        {
-            OpLogBatch batch => await ApplyBatchAsync(databaseKey, projectId, database, project, cursor, batch, cancellationToken),
+            LocalConsumerPosition position => await ScanProjectDatabaseAsync(position, projectId, database, project, committed, cancellationToken),
             DatabaseNotLocal => await NotLocalAsync(databaseKey, committed, cancellationToken),
             TerraScale.Engine.StorageFailure failure => RetryLater(databaseKey, committed, failure.Detail),
+        };
+        if (step == OutboxStep.More && committed)
+        {
+            _committed.TryAdd(databaseKey, 0);
+        }
+
+        return step;
+    }
+
+    private async ValueTask<OutboxStep> ScanProjectDatabaseAsync(
+        LocalConsumerPosition position,
+        string projectId,
+        string database,
+        OutboxProject project,
+        bool committed,
+        CancellationToken cancellationToken)
+    {
+        var start = await ResumeAfterAsync(position, RewindSince(position.Mark, project), cancellationToken);
+        var pulled = start switch
+        {
+            OpLogStart after => await engine.PullLocalOpLogBatchAsync(position.DatabaseKey, after.AfterSeq, OpLogPageSize, cancellationToken),
+            DatabaseNotLocal notLocal => notLocal,
+            TerraScale.Engine.StorageFailure failure => failure,
+        };
+        return pulled switch
+        {
+            OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, committed, cancellationToken),
+            DatabaseNotLocal => await NotLocalAsync(position.DatabaseKey, committed, cancellationToken),
+            TerraScale.Engine.StorageFailure failure => RetryLater(position.DatabaseKey, committed, failure.Detail),
+        };
+    }
+
+    private async ValueTask<LocalOpLogStartOutcome> ResumeAfterAsync(LocalConsumerPosition position, DateTimeOffset? since, CancellationToken cancellationToken)
+    {
+        if (since is not { } from)
+        {
+            return new OpLogStart(position.DatabaseKey, position.Mark?.Seq ?? 0, position.RestoreEpoch);
+        }
+
+        var found = await engine.FindOriginOpLogStartAsync(position.DatabaseKey, engine.NodeId, SeekFrom(from), cancellationToken);
+        return found switch
+        {
+            OpLogStart start => position.Mark is { } mark && mark.Seq < start.AfterSeq ? start with { AfterSeq = mark.Seq } : start,
+            DatabaseNotLocal notLocal => notLocal,
+            TerraScale.Engine.StorageFailure failure => failure,
         };
     }
 
     private async ValueTask<OutboxStep> ApplyBatchAsync(
-        string databaseKey,
+        LocalConsumerPosition position,
+        OpLogBatch batch,
         string projectId,
         string database,
         OutboxProject project,
-        WebhookCursor cursor,
-        OpLogBatch batch,
+        bool committed,
         CancellationToken cancellationToken)
     {
-        if (batch.RestoreEpoch != cursor.RestoreEpoch || batch.LastSeq < cursor.Seq)
+        if (batch.RestoreEpoch != position.RestoreEpoch)
         {
-            LogCursorReset(logger, databaseKey, cursor.Seq, cursor.RestoreEpoch, batch.LastSeq, batch.RestoreEpoch);
-            DropCursor(databaseKey);
             return OutboxStep.More;
         }
 
@@ -293,34 +289,39 @@ public sealed partial class WebhookEventBridge
 
         return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
         {
-            WebhookDeliveriesInserted => Advanced(databaseKey, cursor, batch.Entries, batch.HasMore),
-            WebhookStorageFailure failure => RetryLater(databaseKey, false, failure.Message),
+            WebhookDeliveriesInserted => await AdvanceCursorAsync(position, batch.Entries, project.HookIds, batch.HasMore, committed, cancellationToken),
+            WebhookStorageFailure failure => RetryLater(position.DatabaseKey, committed, failure.Message),
         };
     }
 
     private async ValueTask<OutboxStep> AdvanceSystemAsync(CancellationToken cancellationToken)
     {
-        var key = SystemStore.SystemDb;
-        if (!_cursors.TryGetValue(key, out var cursor))
-        {
-            var found = await engine.FindOriginOpLogStartAsync(key, engine.NodeId, SeekFrom(DateTimeOffset.MinValue), cancellationToken);
-            return found switch
-            {
-                OpLogStart start => Begin(key, start),
-                DatabaseNotLocal => RetryLater(key, false, "The system database is not on local disk."),
-                TerraScale.Engine.StorageFailure failure => RetryLater(key, false, failure.Detail),
-            };
-        }
-
-        var read = await engine.ReadChangeFeedSinceAsync(key, DatabasesCollection, cursor.Seq, OpLogPageSize, cancellationToken);
+        var read = await engine.ReadLocalConsumerAsync(SystemStore.SystemDb, OutboxConsumer, cancellationToken);
         return read switch
         {
-            IReadOnlyList<OpLogEntry> entries => await ApplyDatabaseEntriesAsync(key, cursor, entries, cancellationToken),
-            TerraScale.Engine.StorageFailure failure => RetryLater(key, false, failure.Detail),
+            LocalConsumerPosition position => await ScanSystemAsync(position, cancellationToken),
+            DatabaseNotLocal => RetryLater(SystemStore.SystemDb, false, SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => RetryLater(SystemStore.SystemDb, false, failure.Detail),
         };
     }
 
-    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(string key, WebhookCursor cursor, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    private async ValueTask<OutboxStep> ScanSystemAsync(LocalConsumerPosition position, CancellationToken cancellationToken)
+    {
+        var start = await ResumeAfterAsync(position, position.Mark is null ? DateTimeOffset.MinValue : null, cancellationToken);
+        var read = start switch
+        {
+            OpLogStart after => await engine.ReadChangeFeedSinceAsync(SystemStore.SystemDb, DatabasesCollection, after.AfterSeq, OpLogPageSize, cancellationToken),
+            DatabaseNotLocal => new TerraScale.Engine.StorageFailure(SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => failure,
+        };
+        return read switch
+        {
+            IReadOnlyList<OpLogEntry> entries => await ApplyDatabaseEntriesAsync(position, entries, cancellationToken),
+            TerraScale.Engine.StorageFailure failure => RetryLater(SystemStore.SystemDb, false, failure.Detail),
+        };
+    }
+
+    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
     {
         var floor = ReplayFloor(time.GetUtcNow());
         var deliveries = new List<NewWebhookDelivery>();
@@ -337,25 +338,35 @@ public sealed partial class WebhookEventBridge
 
         return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
         {
-            WebhookDeliveriesInserted => Advanced(key, cursor, entries, entries.Count >= OpLogPageSize),
-            WebhookStorageFailure failure => RetryLater(key, false, failure.Message),
+            WebhookDeliveriesInserted => await AdvanceCursorAsync(position, entries, string.Empty, entries.Count >= OpLogPageSize, false, cancellationToken),
+            WebhookStorageFailure failure => RetryLater(position.DatabaseKey, false, failure.Message),
         };
     }
 
-    private OutboxStep Advanced(string databaseKey, WebhookCursor cursor, IReadOnlyList<OpLogEntry> entries, bool hasMore)
+    private async ValueTask<OutboxStep> AdvanceCursorAsync(
+        LocalConsumerPosition position,
+        IReadOnlyList<OpLogEntry> entries,
+        string state,
+        bool hasMore,
+        bool committed,
+        CancellationToken cancellationToken)
     {
-        if (entries.Count > 0 && entries[^1].Seq != cursor.Seq)
+        if (entries.Count == 0)
         {
-            SetCursor(databaseKey, cursor with { Seq = entries[^1].Seq });
+            return OutboxStep.Done;
         }
 
-        return hasMore ? OutboxStep.More : OutboxStep.Done;
-    }
-
-    private OutboxStep Begin(string databaseKey, OpLogStart start)
-    {
-        SetCursor(databaseKey, new WebhookCursor(start.AfterSeq, start.RestoreEpoch));
-        return OutboxStep.More;
+        var last = entries[^1];
+        var advanced = await engine.AdvanceLocalConsumerAsync(
+            new LocalConsumerAdvance(position.DatabaseKey, OutboxConsumer, position.Mark, position.RestoreEpoch, last.Seq, last.OpId, state, _outboxStartedAt),
+            cancellationToken);
+        return advanced switch
+        {
+            LocalConsumerAdvanced => hasMore ? OutboxStep.More : OutboxStep.Done,
+            LocalConsumerMoved => OutboxStep.More,
+            DatabaseNotLocal => await NotLocalAsync(position.DatabaseKey, true, cancellationToken),
+            TerraScale.Engine.StorageFailure failure => RetryLater(position.DatabaseKey, committed, failure.Detail),
+        };
     }
 
     private async ValueTask<OutboxStep> NotLocalAsync(string databaseKey, bool committed, CancellationToken cancellationToken)
@@ -368,23 +379,11 @@ public sealed partial class WebhookEventBridge
         var ensured = await engine.EnsureLocalAsync(databaseKey, cancellationToken);
         return ensured switch
         {
-            DbAlreadyLocal => Recommitted(databaseKey),
-            DbHydrated => Rescanned(databaseKey),
+            DbAlreadyLocal => OutboxStep.More,
+            DbHydrated => OutboxStep.More,
             DbNotInColdStore => OutboxStep.Done,
             TerraScale.Engine.StorageFailure failure => RetryLater(databaseKey, true, failure.Detail),
         };
-    }
-
-    private OutboxStep Recommitted(string databaseKey)
-    {
-        _committed.TryAdd(databaseKey, 0);
-        return OutboxStep.More;
-    }
-
-    private OutboxStep Rescanned(string databaseKey)
-    {
-        DropCursor(databaseKey);
-        return OutboxStep.More;
     }
 
     private OutboxStep RetryLater(string databaseKey, bool committed, string detail)
@@ -452,9 +451,6 @@ public sealed partial class WebhookEventBridge
         return keys;
     }
 
-    [LoggerMessage(EventId = 7615, Level = LogLevel.Information, Message = "Webhook outbox started (events since {StartedAt}); {Cursors} database cursors, {Databases} databases to scan, cursors discarded after power loss: {Discarded}")]
-    private static partial void LogOutboxStarted(ILogger logger, DateTimeOffset startedAt, int cursors, int databases, int discarded);
-
-    [LoggerMessage(EventId = 7617, Level = LogLevel.Warning, Message = "Webhook outbox cursor for {DatabaseKey} at {Seq} (epoch {Epoch}) does not match the op log at {LastSeq} (epoch {LastEpoch}); rescanning from the replay floor")]
-    private static partial void LogCursorReset(ILogger logger, string databaseKey, long seq, long epoch, long lastSeq, long lastEpoch);
+    [LoggerMessage(EventId = 7615, Level = LogLevel.Information, Message = "Webhook outbox started (events since {StartedAt}); {Databases} databases to scan")]
+    private static partial void LogOutboxStarted(ILogger logger, DateTimeOffset startedAt, int databases);
 }

@@ -66,6 +66,16 @@ internal static class ReplicationSchema
             max_hlc INTEGER NOT NULL,
             updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS _ts_local_consumers (
+            consumer TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            restore_epoch INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (consumer, node_id)
+        ) WITHOUT ROWID;
         """;
 
     public const string UpsertTombstoneSql = """
