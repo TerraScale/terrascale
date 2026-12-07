@@ -304,7 +304,7 @@ internal sealed partial class LiveRowsCore
         return written switch
         {
             LiveWriteAccepted accepted => await AwaitSettledAsync(pending, accepted, cancellationToken).ConfigureAwait(false),
-            ApiFailure failure => Rejected(pending, failure),
+            ApiFailure failure => Failed(pending, failure),
         };
     }
 
@@ -360,10 +360,12 @@ internal sealed partial class LiveRowsCore
         return new MutationTimedOut(pending.Id, accepted.Bookmark);
     }
 
-    private MutationRejected Rejected(PendingMutation pending, ApiFailure failure)
+    private LiveMutationOutcome Failed(PendingMutation pending, ApiFailure failure)
     {
         Rollback(pending);
-        return new MutationRejected(pending.Id, failure);
+        return failure.OutcomeUnknown
+            ? new MutationOutcomeUnknown(pending.Id, failure)
+            : new MutationRejected(pending.Id, failure);
     }
 
     private void Rollback(PendingMutation pending)

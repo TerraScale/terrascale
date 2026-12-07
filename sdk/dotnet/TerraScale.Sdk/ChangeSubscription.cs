@@ -92,8 +92,6 @@ public sealed class ChangeSubscription : IAsyncDisposable
         while (CurrentConnection() is { } connection)
         {
             var stop = StreamStop.Reconnect;
-            var openedAt = _transport.TimeProvider.GetTimestamp();
-            var healthy = false;
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var watchdog = new IdleWatchdog(_transport.TimeProvider, _options.IdleTimeout, idle))
             using (var reader = new ServerSentEventReader(connection.Stream, watchdog.Touch))
@@ -137,15 +135,12 @@ public sealed class ChangeSubscription : IAsyncDisposable
                     }
                     else
                     {
-                        attempts = 0;
                         lastFailure = null;
                     }
                     yield return item;
                 }
                 RememberEventId(reader.LastEventId);
-                var idleFired = watchdog.Fired;
-                healthy = !idleFired && _transport.TimeProvider.GetElapsedTime(openedAt, watchdog.LastActivity) >= HealthyStreamThreshold(retryDelay);
-                if (idleFired && !token.IsCancellationRequested)
+                if (watchdog.Fired && !token.IsCancellationRequested)
                 {
                     lastFailure = new TransportFailure(
                         string.Create(CultureInfo.InvariantCulture, $"No data or heartbeat received for {_options.IdleTimeout.TotalSeconds:0.#}s; the connection was presumed dead."));
@@ -163,10 +158,6 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 yield break;
             }
 
-            if (healthy)
-            {
-                attempts = 0;
-            }
             SseConnection? fresh = null;
             var delay = Backoff(lastFailure?.RetryAfterSeconds, attempts, retryDelay);
             while (fresh is null)
@@ -194,7 +185,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 var opened = attempt.Connection;
                 if (attempt.Failure is { } rejected)
                 {
-                    if (!rejected.IsRetryable)
+                    if (rejected.EndsStream)
                     {
                         Finish(rejected);
                         yield break;
@@ -219,6 +210,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
                 await fresh.DisposeAsync().ConfigureAwait(false);
                 yield break;
             }
+            attempts = 0;
         }
     }
 
@@ -285,7 +277,7 @@ public sealed class ChangeSubscription : IAsyncDisposable
             {
                 return opened;
             }
-            if (!options.Reconnect || !error.IsRetryable || attempts >= options.MaxReconnectAttempts || cancellationToken.IsCancellationRequested)
+            if (!options.Reconnect || error.EndsStream || attempts >= options.MaxReconnectAttempts || cancellationToken.IsCancellationRequested)
             {
                 return error;
             }
@@ -394,8 +386,6 @@ public sealed class ChangeSubscription : IAsyncDisposable
         await connection.DisposeAsync().ConfigureAwait(false);
     }
 
-    private static TimeSpan HealthyStreamThreshold(TimeSpan _) => MaxBackoff;
-
     private static TimeSpan Backoff(int? retryAfterSeconds, int attempts, TimeSpan baseDelay)
     {
         if (baseDelay < TimeSpan.Zero)
@@ -407,8 +397,8 @@ public sealed class ChangeSubscription : IAsyncDisposable
             return TimeSpan.FromSeconds(Math.Min(seconds, MaxBackoff.TotalSeconds));
         }
         var factor = Math.Pow(2, Math.Min(attempts, 16));
-        var scaled = baseDelay.TotalMilliseconds * factor;
-        return TimeSpan.FromMilliseconds(Math.Min(scaled, MaxBackoff.TotalMilliseconds));
+        var ceiling = Math.Min(baseDelay.TotalMilliseconds * factor, MaxBackoff.TotalMilliseconds);
+        return TimeSpan.FromMilliseconds(Random.Shared.NextDouble() * ceiling);
     }
 
     private async ValueTask<bool> DelayAsync(TimeSpan delay, CancellationToken cancellationToken)

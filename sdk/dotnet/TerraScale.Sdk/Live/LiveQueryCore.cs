@@ -30,6 +30,8 @@ internal interface ILiveView
     void NotifyChanged();
 
     void Complete();
+
+    void Fault(LiveError error);
 }
 
 internal interface ILiveRowsView : ILiveView
@@ -48,6 +50,9 @@ internal abstract class LiveQueryCore
     private bool _dirty;
     private bool _excluded;
     private bool _closed;
+    private bool _faulted;
+    private bool _appliedSincePublish;
+    private int _faults;
 
     protected LiveQueryCore(LiveClient session, string name, string collection, JsonObject spec, ILiveView view)
     {
@@ -80,25 +85,45 @@ internal abstract class LiveQueryCore
     {
         lock (Gate)
         {
-            return _excluded || _closed ? null : new LiveRequestEntry(Name, Spec, CaptureResumeLocked());
+            if (_excluded || _closed)
+            {
+                return null;
+            }
+            _faulted = false;
+            return new LiveRequestEntry(Name, Spec, CaptureResumeLocked());
         }
     }
 
     public LiveApplyOutcome Apply(LiveQueryFrame frame, LiveWatermark? watermark)
     {
+        LiveApplyOutcome result;
+        var faulted = false;
         lock (Gate)
         {
-            if (_closed || _excluded)
+            if (_closed || _excluded || _faulted)
             {
                 return LiveApplied.Empty;
             }
-            var outcome = ApplyLocked(frame);
-            return outcome switch
+            try
             {
-                LiveApplied applied => MarkApplied(applied, watermark),
-                LiveIntegrityFailed failed => failed,
-            };
+                result = ApplyLocked(frame) switch
+                {
+                    LiveApplied applied => MarkApplied(applied, watermark),
+                    LiveIntegrityFailed failed => failed,
+                };
+            }
+            catch (Exception ex)
+            {
+                FaultLocked(ex);
+                faulted = true;
+                result = LiveApplied.Empty;
+            }
         }
+        if (faulted)
+        {
+            _view.NotifyChanged();
+        }
+        return result;
     }
 
     public virtual IReadOnlyList<PendingMutation> Settle(LiveWatermark? watermark) => [];
@@ -203,7 +228,23 @@ internal abstract class LiveQueryCore
     protected void PublishLocked()
     {
         _dirty = false;
-        PublishSnapshotLocked();
+        if (_faulted)
+        {
+            return;
+        }
+        try
+        {
+            PublishSnapshotLocked();
+            if (_appliedSincePublish)
+            {
+                _appliedSincePublish = false;
+                _faults = 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            FaultLocked(ex);
+        }
     }
 
     protected void PublishAndNotify()
@@ -225,7 +266,27 @@ internal abstract class LiveQueryCore
         Error = null;
         Watermark = watermark ?? Watermark;
         _dirty = true;
+        _appliedSincePublish = true;
         return applied;
+    }
+
+    private void FaultLocked(Exception exception)
+    {
+        _dirty = false;
+        _faulted = true;
+        _appliedSincePublish = false;
+        _faults++;
+        Status = _closed ? LiveStatus.Closed : LiveStatus.Error;
+        Error = new LiveError(
+            LiveErrorCodes.QueryFailed,
+            $"Live query '{Name}' failed and will resync: {LiveClient.Describe(exception)}",
+            Retryable: true);
+        InvalidateResumeLocked();
+        _view.Fault(Error);
+        if (!_closed)
+        {
+            Session.RequestResync(_faults);
+        }
     }
 
     private void Transition(Func<bool> change)

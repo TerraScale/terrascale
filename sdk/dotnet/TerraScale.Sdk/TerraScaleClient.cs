@@ -20,11 +20,26 @@ public sealed class TerraScaleClientOptions
 
     public bool ForwardBookmarks { get; init; } = true;
 
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(100);
+    public TimeSpan Timeout { get; init; } = SdkPolicy.DefaultTimeout;
+
+    public int MaxAttempts { get; init; } = SdkPolicy.DefaultMaxAttempts;
+
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    public TimeSpan NoProgressTimeout { get; init; } = SdkPolicy.DefaultNoProgressTimeout;
 
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     public IJsonTypeInfoResolver? TypeInfoResolver { get; init; }
+}
+
+public sealed record TerraScaleRequestOptions
+{
+    public int? MaxAttempts { get; init; }
+
+    public TimeSpan? Timeout { get; init; }
+
+    public TimeSpan? NoProgressTimeout { get; init; }
 }
 
 public sealed class TerraScaleClient : IDisposable
@@ -148,6 +163,13 @@ public sealed class TerraScaleClient : IDisposable
         return new TerraScaleClient(_lease.Acquire(), _transport.WithSession(_transport.Session.WithHeaders(headers)));
     }
 
+    public TerraScaleClient WithRequestOptions(TerraScaleRequestOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ThrowIfDisposed();
+        return new TerraScaleClient(_lease.Acquire(), _transport.WithPolicy(_transport.Policy.With(options)));
+    }
+
     public void SetToken(string? token)
     {
         ThrowIfDisposed();
@@ -179,10 +201,15 @@ public sealed class TerraScaleClient : IDisposable
         {
             return new SdkHttpLease(callerClient, ownsHttpClient: false);
         }
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Timeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.ConnectTimeout, TimeSpan.Zero);
         var client = options.HttpMessageHandler is { } handler
-            ? new HttpClient(handler, options.DisposeHandler) { Timeout = options.Timeout }
-            : new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = PooledConnectionLifetime, UseCookies = false }, disposeHandler: true) { Timeout = options.Timeout };
+            ? new HttpClient(handler, options.DisposeHandler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan }
+            : new HttpClient(
+                new SocketsHttpHandler { PooledConnectionLifetime = PooledConnectionLifetime, ConnectTimeout = options.ConnectTimeout, UseCookies = false },
+                disposeHandler: true)
+            {
+                Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+            };
         return new SdkHttpLease(client, ownsHttpClient: true);
     }
 
@@ -201,7 +228,8 @@ public sealed class TerraScaleClient : IDisposable
         var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks);
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
-        return client => new SdkTransport(client, baseAddress, session, timeProvider, userJsonOptions);
+        var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);
+        return client => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions);
     }
 
     private static Uri CreateBaseAddress(TerraScaleClientOptions options)

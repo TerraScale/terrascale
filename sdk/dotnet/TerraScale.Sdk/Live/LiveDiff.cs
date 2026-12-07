@@ -472,20 +472,29 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
     }
 }
 
-internal sealed class LiveFeed<TChange>
+internal sealed class LiveFeed<TChange>(Func<TChange> resync)
 {
+    public const int Capacity = 1024;
+
+    private static readonly BoundedChannelOptions Options = new(Capacity)
+    {
+        FullMode = BoundedChannelFullMode.Wait,
+        SingleReader = false,
+        SingleWriter = false,
+    };
+
     private readonly Lock _gate = new();
     private readonly List<Channel<TChange>> _subscribers = [];
     private bool _completed;
 
     public Channel<TChange> Subscribe(IEnumerable<TChange> initial)
     {
-        var channel = Channel.CreateUnbounded<TChange>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        var channel = Channel.CreateBounded<TChange>(Options);
         lock (_gate)
         {
             foreach (var item in initial)
             {
-                channel.Writer.TryWrite(item);
+                Offer(channel, item);
             }
             if (_completed)
             {
@@ -505,7 +514,7 @@ internal sealed class LiveFeed<TChange>
         {
             foreach (var subscriber in _subscribers)
             {
-                subscriber.Writer.TryWrite(change);
+                Offer(subscriber, change);
             }
         }
     }
@@ -540,6 +549,18 @@ internal sealed class LiveFeed<TChange>
             }
             channel.Writer.TryComplete();
         }
+    }
+
+    private void Offer(Channel<TChange> channel, TChange change)
+    {
+        if (channel.Writer.TryWrite(change))
+        {
+            return;
+        }
+        while (channel.Reader.TryRead(out _))
+        {
+        }
+        channel.Writer.TryWrite(resync());
     }
 }
 

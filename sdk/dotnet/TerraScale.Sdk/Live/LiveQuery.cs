@@ -15,7 +15,7 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
     private readonly Lock _gate = new();
     private readonly CollectionClient<T> _collection;
     private readonly LiveRowsCore _core;
-    private readonly LiveFeed<LiveChange<T>> _feed = new();
+    private readonly LiveFeed<LiveChange<T>> _feed;
     private readonly LiveRowsProjection<TypedDocument<T>, LiveOp<T>> _projection;
     private LiveResult<T> _current = new([], new Dictionary<string, TypedDocument<T>>(), null, LiveStatus.Connecting, null, null);
     private bool _hasData;
@@ -23,6 +23,7 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
     internal LiveQuery(LiveClient session, string name, CollectionClient<T> collection, JsonObject spec)
     {
         _collection = collection;
+        _feed = new(Resync);
         _projection = new(Factory, Convert);
         _core = new LiveRowsCore(session, name, collection.Untyped, spec, this);
     }
@@ -117,6 +118,18 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
 
     void ILiveView.Complete() => _feed.Complete();
 
+    void ILiveView.Fault(LiveError error)
+    {
+        lock (_gate)
+        {
+            _current = _current with { Status = LiveStatus.Error, Error = error };
+            _feed.Write(new LiveFailed(error));
+        }
+    }
+
+    private LiveChange<T> Resync() =>
+        _hasData || _current.Error is not { } error ? new LiveReset<T>(_current) : new LiveFailed(error);
+
     private LiveConverted<TypedDocument<T>> Convert(StoredDocument document) =>
         new(_collection.TryConvert(document, out var error), error);
 
@@ -144,13 +157,16 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
 
     private readonly Lock _gate = new();
     private readonly LiveRowsCore _core;
-    private readonly LiveFeed<LiveChange> _feed = new();
+    private readonly LiveFeed<LiveChange> _feed;
     private readonly LiveRowsProjection<StoredDocument, LiveOp> _projection = new(Factory, static document => new(document, null));
     private LiveResult _current = new([], new Dictionary<string, StoredDocument>(), null, LiveStatus.Connecting, null, null);
     private bool _hasData;
 
-    internal LiveQuery(LiveClient session, string name, CollectionClient collection, JsonObject spec) =>
+    internal LiveQuery(LiveClient session, string name, CollectionClient collection, JsonObject spec)
+    {
+        _feed = new(Resync);
         _core = new LiveRowsCore(session, name, collection, spec, this);
+    }
 
     public event Action? Changed;
 
@@ -226,6 +242,18 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
 
     void ILiveView.Complete() => _feed.Complete();
 
+    void ILiveView.Fault(LiveError error)
+    {
+        lock (_gate)
+        {
+            _current = _current with { Status = LiveStatus.Error, Error = error };
+            _feed.Write(new LiveFailed(error));
+        }
+    }
+
+    private LiveChange Resync() =>
+        _hasData || _current.Error is not { } error ? new LiveReset(_current) : new LiveFailed(error);
+
     private async IAsyncEnumerable<LiveChange> StreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         System.Threading.Channels.Channel<LiveChange> channel;
@@ -244,12 +272,15 @@ public sealed class LiveAggregateQuery : ILiveAggregateView, IDisposable
 {
     private readonly Lock _gate = new();
     private readonly LiveAggregateCore _core;
-    private readonly LiveFeed<LiveAggregateResult> _feed = new();
+    private readonly LiveFeed<LiveAggregateResult> _feed;
     private LiveAggregateResult _current = new([], LiveStatus.Connecting, null, null);
     private bool _hasData;
 
-    internal LiveAggregateQuery(LiveClient session, string name, string collection, JsonObject spec) =>
+    internal LiveAggregateQuery(LiveClient session, string name, string collection, JsonObject spec)
+    {
+        _feed = new(() => _current);
         _core = new LiveAggregateCore(session, name, collection, spec, this);
+    }
 
     public event Action? Changed;
 
@@ -291,6 +322,18 @@ public sealed class LiveAggregateQuery : ILiveAggregateView, IDisposable
     void ILiveView.NotifyChanged() => LiveEvents.Raise(Changed);
 
     void ILiveView.Complete() => _feed.Complete();
+
+    void ILiveView.Fault(LiveError error)
+    {
+        lock (_gate)
+        {
+            _current = _current with { Status = LiveStatus.Error, Error = error };
+            if (_hasData)
+            {
+                _feed.Write(_current);
+            }
+        }
+    }
 
     private async IAsyncEnumerable<LiveAggregateResult> StreamAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {

@@ -16,15 +16,15 @@ public readonly record struct PayloadTooLarge(string Code, string Message, strin
 
 public readonly record struct RateLimited(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null);
 
-public readonly record struct ServiceUnavailable(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null);
+public readonly record struct ServiceUnavailable(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null, bool OutcomeUnknown = false);
 
-public readonly record struct ServerFailure(int StatusCode, string Code, string Message, string? RequestId = null);
+public readonly record struct ServerFailure(int StatusCode, string Code, string Message, string? RequestId = null, bool OutcomeUnknown = false);
 
 public readonly record struct UnexpectedResponse(int StatusCode, string Code, string Message, string? RequestId = null);
 
-public readonly record struct TransportFailure(string Message);
+public readonly record struct TransportFailure(string Message, bool OutcomeUnknown = false);
 
-public readonly record struct RequestTimedOut(string Message);
+public readonly record struct RequestTimedOut(string Message, bool OutcomeUnknown = false);
 
 public readonly union ApiFailure(
     ValidationFailed,
@@ -240,10 +240,10 @@ public static class ApiFailureExtensions
         public bool IsRetryable => failure switch
         {
             RateLimited => true,
-            ServiceUnavailable s => !string.Equals(s.Code, ApiErrorCodes.FeatureUnavailable, StringComparison.Ordinal),
-            ServerFailure => true,
-            TransportFailure => true,
-            RequestTimedOut => true,
+            ServiceUnavailable s => !s.OutcomeUnknown && !string.Equals(s.Code, ApiErrorCodes.FeatureUnavailable, StringComparison.Ordinal),
+            ServerFailure s => !s.OutcomeUnknown && s.StatusCode is 502 or 504,
+            TransportFailure t => !t.OutcomeUnknown,
+            RequestTimedOut t => !t.OutcomeUnknown,
             ValidationFailed => false,
             Unauthorized => false,
             PlanLimitExceeded => false,
@@ -253,9 +253,43 @@ public static class ApiFailureExtensions
             PayloadTooLarge => false,
             UnexpectedResponse => false,
         };
+
+        public bool OutcomeUnknown => failure switch
+        {
+            ServiceUnavailable s => s.OutcomeUnknown,
+            ServerFailure s => s.OutcomeUnknown,
+            TransportFailure t => t.OutcomeUnknown,
+            RequestTimedOut t => t.OutcomeUnknown,
+            RateLimited => false,
+            ValidationFailed => false,
+            Unauthorized => false,
+            PlanLimitExceeded => false,
+            Forbidden => false,
+            NotFound => false,
+            Conflict => false,
+            PayloadTooLarge => false,
+            UnexpectedResponse => false,
+        };
+
+        internal bool EndsStream => failure switch
+        {
+            ValidationFailed => true,
+            Unauthorized => true,
+            Forbidden => true,
+            NotFound => true,
+            Conflict => true,
+            PlanLimitExceeded => false,
+            PayloadTooLarge => false,
+            RateLimited => false,
+            ServiceUnavailable => false,
+            ServerFailure => false,
+            UnexpectedResponse => false,
+            TransportFailure => false,
+            RequestTimedOut => false,
+        };
     }
 
-    internal static ApiFailure FromStatus(int status, string code, string message, string? requestId, int? retryAfterSeconds) => status switch
+    internal static ApiFailure FromStatus(int status, string code, string message, string? requestId, int? retryAfterSeconds, bool idempotent) => status switch
     {
         400 => new ValidationFailed(code, message, requestId),
         401 => new Unauthorized(code, message, requestId),
@@ -266,8 +300,8 @@ public static class ApiFailureExtensions
         413 => new PayloadTooLarge(code, message, requestId),
         422 => new ValidationFailed(code, message, requestId),
         429 => new RateLimited(code, message, retryAfterSeconds, requestId),
-        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId),
-        >= 500 => new ServerFailure(status, code, message, requestId),
+        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent),
+        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504),
         < 500 => new UnexpectedResponse(status, code, message, requestId),
     };
 

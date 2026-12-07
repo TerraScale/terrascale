@@ -46,6 +46,10 @@ public static class LiveErrorCodes
 
     public const string ReconnectExhausted = "live_reconnect_exhausted";
 
+    public const string QueryFailed = "live_query_failed";
+
+    public const string SessionFailed = "live_session_failed";
+
     public const string InvalidDocument = ApiErrorCodes.InvalidDocument;
 }
 
@@ -113,4 +117,6 @@ public sealed record MutationRejected(string Id, ApiFailure Failure);
 
 public sealed record MutationTimedOut(string Id, CausalBookmark? Bookmark);
 
-public readonly union LiveMutationOutcome(MutationSettled, MutationRejected, MutationTimedOut);
+public sealed record MutationOutcomeUnknown(string Id, ApiFailure Failure);
+
+public readonly union LiveMutationOutcome(MutationSettled, MutationRejected, MutationTimedOut, MutationOutcomeUnknown);

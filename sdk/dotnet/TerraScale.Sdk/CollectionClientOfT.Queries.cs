@@ -59,9 +59,9 @@ public sealed partial class CollectionClient<T>
             error = $"Document '{document.Id}' does not match {typeof(T).Name}: {ex.Message}";
             return null;
         }
-        catch (NotSupportedException ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            error = $"Document '{document.Id}' could not be converted to {typeof(T).Name}: {ex.Message}";
+            error = $"Document '{document.Id}' could not be converted to {typeof(T).Name}: {ex.GetType().Name}: {ex.Message}";
             return null;
         }
         if (value is null)

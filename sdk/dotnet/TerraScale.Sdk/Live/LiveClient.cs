@@ -11,6 +11,7 @@ public sealed partial class LiveClient : IAsyncDisposable
     private readonly CancellationTokenSource _disposed = new();
     private readonly CancellationToken _disposedToken;
     private readonly ITimer _debounce;
+    private readonly ITimer _resync;
     private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? _connection;
     private Task? _loop;
@@ -37,6 +38,11 @@ public sealed partial class LiveClient : IAsyncDisposable
         _disposedToken = _disposed.Token;
         _debounce = TimeProvider.CreateTimer(
             static state => ((LiveClient)state!).OnDebounceElapsed(),
+            this,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
+        _resync = TimeProvider.CreateTimer(
+            static state => ((LiveClient)state!).OnResyncElapsed(),
             this,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan);
@@ -213,6 +219,7 @@ public sealed partial class LiveClient : IAsyncDisposable
         }
         await _disposed.CancelAsync().ConfigureAwait(false);
         await _debounce.DisposeAsync().ConfigureAwait(false);
+        await _resync.DisposeAsync().ConfigureAwait(false);
         TaskCompletionSource wake;
         Task? loop;
         List<LiveQueryCore> cores;
@@ -342,6 +349,34 @@ public sealed partial class LiveClient : IAsyncDisposable
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    internal void RequestResync(int faults)
+    {
+        if (Volatile.Read(ref _disposeState) != 0)
+        {
+            return;
+        }
+        try
+        {
+            _resync.Change(FullJitter(faults), Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void OnResyncElapsed()
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposeState) != 0 || _terminated)
+            {
+                return;
+            }
+            _generation++;
+        }
+        ScheduleReopen();
     }
 
     private void OnDebounceElapsed()

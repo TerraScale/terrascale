@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 
 namespace TerraScale.Sdk;
 
@@ -7,7 +6,7 @@ internal sealed record LivePlan(int Generation, IReadOnlyList<LiveRequestEntry> 
 
 internal sealed record LiveQuerySetChanged;
 
-internal sealed record LiveReconnect(LiveError Error, int? RetryAfterSeconds, bool Healthy);
+internal sealed record LiveReconnect(LiveError Error, int? RetryAfterSeconds);
 
 internal sealed record LiveShutdown(string Reason, int? RetryMilliseconds);
 
@@ -43,6 +42,21 @@ public sealed partial class LiveClient
 
     private async Task RunAsync()
     {
+        try
+        {
+            await LoopAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!_disposedToken.IsCancellationRequested)
+        {
+            Terminate(new LiveError(LiveErrorCodes.SessionFailed, $"The live session stopped after an internal failure: {Describe(ex)}", Retryable: false));
+        }
+        catch (Exception) when (_disposedToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task LoopAsync()
+    {
         var hold = -1;
         while (!_disposedToken.IsCancellationRequested)
         {
@@ -51,7 +65,15 @@ public sealed partial class LiveClient
                 return;
             }
             hold = -1;
-            var stop = await ConnectAsync(plan).ConfigureAwait(false);
+            LiveStop stop;
+            try
+            {
+                stop = await ConnectAsync(plan).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!_disposedToken.IsCancellationRequested)
+            {
+                stop = StreamFault(ex);
+            }
             var decision = stop switch
             {
                 LiveQuerySetChanged => LiveDecision.Immediately,
@@ -175,15 +197,14 @@ public sealed partial class LiveClient
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
             using var watchdog = new IdleWatchdog(TimeProvider, Options.IdleTimeout, idle);
             using var reader = new ServerSentEventReader(stream.Stream, watchdog.Touch);
-            var healthy = false;
             while (true)
             {
                 var outcome = await reader.NextAsync(idle.Token).ConfigureAwait(false);
                 var stop = outcome switch
                 {
-                    ServerSentEvent received => Dispatch(received, ref healthy),
-                    SseStreamEnded ended => Ended(connection, watchdog, ended.Reason, healthy),
-                    TransportFailure failure => Ended(connection, watchdog, failure.Message, healthy),
+                    ServerSentEvent received => Dispatch(received),
+                    SseStreamEnded ended => Ended(connection, watchdog, ended.Reason),
+                    TransportFailure failure => Ended(connection, watchdog, failure.Message),
                 };
                 if (stop is { } result)
                 {
@@ -193,12 +214,11 @@ public sealed partial class LiveClient
         }
     }
 
-    private LiveStop? Dispatch(ServerSentEvent received, ref bool healthy)
+    private LiveStop? Dispatch(ServerSentEvent received)
     {
         var type = received.EventType;
         if (string.Equals(type, LiveWire.LiveEvent, StringComparison.Ordinal))
         {
-            healthy = true;
             return LiveWire.ParseFrame(received.DataUtf8) switch
             {
                 LiveFrame frame => ApplyFrame(frame),
@@ -289,7 +309,7 @@ public sealed partial class LiveClient
         }
         if (received.Retryable)
         {
-            return new LiveReconnect(error, null, Healthy: true);
+            return new LiveReconnect(error, null);
         }
         return new LiveRejected(error);
     }
@@ -305,10 +325,15 @@ public sealed partial class LiveClient
         {
             core.InvalidateResume();
         }
-        return new LiveReconnect(new LiveError(LiveErrorCodes.ProtocolError, message, Retryable: true), null, Healthy: false);
+        return new LiveReconnect(new LiveError(LiveErrorCodes.ProtocolError, message, Retryable: true), null);
     }
 
-    private LiveStop Ended(CancellationTokenSource connection, IdleWatchdog watchdog, string reason, bool healthy)
+    private LiveReconnect StreamFault(Exception exception) =>
+        ProtocolFailure($"The live stream failed and will resync: {Describe(exception)}");
+
+    internal static string Describe(Exception exception) => $"{exception.GetType().Name}: {exception.Message}";
+
+    private LiveStop Ended(CancellationTokenSource connection, IdleWatchdog watchdog, string reason)
     {
         if (connection.IsCancellationRequested)
         {
@@ -317,7 +342,7 @@ public sealed partial class LiveClient
         var message = watchdog.Fired
             ? string.Create(CultureInfo.InvariantCulture, $"No live data or heartbeat arrived for {Options.IdleTimeout.TotalSeconds:0.#}s.")
             : $"The live stream ended: {reason}";
-        return new LiveReconnect(new LiveError(StreamInterrupted, message, Retryable: true), null, healthy);
+        return new LiveReconnect(new LiveError(StreamInterrupted, message, Retryable: true), null);
     }
 
     private LiveStop Interrupted() =>
@@ -325,13 +350,13 @@ public sealed partial class LiveClient
 
     private static LiveStop Classify(ApiFailure failure)
     {
-        var error = new LiveError(failure.Code, failure.Message, failure.IsRetryable);
-        return failure.IsRetryable ? new LiveReconnect(error, failure.RetryAfterSeconds, Healthy: false) : new LiveRejected(error);
+        var error = new LiveError(failure.Code, failure.Message, !failure.EndsStream);
+        return failure.EndsStream ? new LiveRejected(error) : new LiveReconnect(error, failure.RetryAfterSeconds);
     }
 
     private LiveDecision Reconnect(LiveReconnect reconnect, LivePlan plan)
     {
-        _attempt = reconnect.Healthy ? 1 : _attempt + 1;
+        _attempt++;
         if (_attempt > Options.MaxReconnectAttempts)
         {
             _attempt = 0;
@@ -382,6 +407,7 @@ public sealed partial class LiveClient
 
     private void MarkOpened(LivePlan plan)
     {
+        _attempt = 0;
         lock (_gate)
         {
             _status = LiveStatus.Live;
@@ -414,10 +440,14 @@ public sealed partial class LiveClient
             var requested = TimeSpan.FromSeconds(seconds);
             return requested < max ? requested : max;
         }
-        var exponent = Math.Clamp(_attempt - 1, 0, 16);
-        var scaled = Math.Min(Options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, exponent), max.TotalMilliseconds);
-        var jitter = RandomNumberGenerator.GetInt32(800, 1201) / 1000d;
-        return TimeSpan.FromMilliseconds(Math.Min(scaled * jitter, max.TotalMilliseconds));
+        return FullJitter(_attempt);
+    }
+
+    internal TimeSpan FullJitter(int attempt)
+    {
+        var exponent = Math.Clamp(attempt - 1, 0, 16);
+        var ceiling = Math.Min(Options.ReconnectDelay.TotalMilliseconds * Math.Pow(2, exponent), Options.MaxReconnectDelay.TotalMilliseconds);
+        return TimeSpan.FromMilliseconds(Random.Shared.NextDouble() * ceiling);
     }
 
     private async Task<bool> DelayAsync(TimeSpan delay)
