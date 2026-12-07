@@ -12,23 +12,39 @@ public sealed partial class DocumentEngine
 
     private const string PendingDeleteColumns = "database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at";
 
-    private const string HlcSpanSql = "SELECT COALESCE(MIN(CASE WHEN superseded = 0 THEN hlc END), 9223372036854775807), COALESCE(MAX(hlc), 0) FROM _ts_oplog;";
+    private const string RemoteDeleteProbeSql = """
+        SELECT COALESCE((SELECT MAX(hlc) FROM _ts_oplog), 0),
+               EXISTS (SELECT 1 FROM _ts_oplog WHERE hlc <= @tombstone AND superseded = 0),
+               COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @restored), 0);
+        """;
 
     private readonly SemaphoreSlim _pendingDeletesGate = new(1, 1);
 
-    private readonly record struct HlcSpan(long MinLive, long Max);
+    private readonly record struct RemoteDeleteProbe(long MaxHlc, bool LiveAtOrBelow, long RestoredHlc);
 
-    private readonly union HlcSpanOutcome(HlcSpan, StorageFailure);
+    private readonly union RemoteDeleteProbeOutcome(RemoteDeleteProbe, StorageFailure);
+
+    private readonly record struct LocalReady;
+
+    private readonly record struct NothingLocal;
+
+    private readonly union LocalForDeleteOutcome(LocalReady, NothingLocal, StorageFailure);
 
     private readonly record struct RemoteDeleteApplied;
+
+    private readonly record struct RemoteDeleteShellRemoved;
 
     private readonly record struct RemoteDeleteSettled;
 
     private readonly record struct RemoteDeleteBusy(int ActiveReaders);
 
-    private readonly record struct RemoteDeleteNewer(long MinLiveHlc, long MaxHlc);
+    private readonly record struct RemoteDeleteNewer(long MaxHlc);
 
-    private readonly union RemoteDeleteVerdict(RemoteDeleteApplied, RemoteDeleteSettled, RemoteDeleteBusy, RemoteDeleteNewer, StorageFailure);
+    private readonly union RemoteDeleteVerdict(RemoteDeleteApplied, RemoteDeleteShellRemoved, RemoteDeleteSettled, RemoteDeleteBusy, RemoteDeleteNewer, StorageFailure);
+
+    private readonly record struct PendingSettled(PendingDatabaseDeletesRetried Totals, string? StillPendingReason);
+
+    private readonly union PendingSettleOutcome(PendingSettled, StorageFailure);
 
     public async ValueTask<ListPendingDatabaseDeletesOutcome> ListPendingDatabaseDeletesAsync(int limit, CancellationToken cancellationToken = default)
     {
@@ -47,9 +63,42 @@ public sealed partial class DocumentEngine
     }
 
     public ValueTask<RetryPendingDatabaseDeletesOutcome> RetryPendingDatabaseDeletesAsync(CancellationToken cancellationToken = default) =>
-        ProcessPendingDatabaseDeletesAsync(null, dueOnly: false, cancellationToken);
+        ProcessPendingDatabaseDeletesAsync(dueOnly: false, cancellationToken);
 
-    private async ValueTask<RetryPendingDatabaseDeletesOutcome> ProcessPendingDatabaseDeletesAsync(string? databaseKey, bool dueOnly, CancellationToken cancellationToken)
+    private async ValueTask<StorageFailure?> SettlePendingDeleteBeforeNewerOpsAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!DatabaseExists(SystemDatabaseKey))
+        {
+            return null;
+        }
+
+        var loaded = await LoadPendingDeletesAsync(databaseKey, dueOnly: false, null, 1, cancellationToken).ConfigureAwait(false);
+        if (loaded is not IReadOnlyList<PendingDatabaseDeleteInfo> rows)
+        {
+            return loaded switch
+            {
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<PendingDatabaseDeleteInfo> => null,
+            };
+        }
+
+        if (rows.Count == 0)
+        {
+            return null;
+        }
+
+        var settled = await SettlePendingDeleteAsync(rows[0], new PendingDatabaseDeletesRetried(0, 0, 0, 0, 0), cancellationToken).ConfigureAwait(false);
+        return settled switch
+        {
+            PendingSettled { StillPendingReason: { } reason } => new StorageFailure(
+                $"The remote delete of '{databaseKey}' at HLC {rows[0].Hlc} must be applied before newer ops, and is still pending: {reason}"),
+            PendingSettled => null,
+            StorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<RetryPendingDatabaseDeletesOutcome> ProcessPendingDatabaseDeletesAsync(bool dueOnly, CancellationToken cancellationToken)
     {
         var totals = new PendingDatabaseDeletesRetried(0, 0, 0, 0, 0);
         if (!DatabaseExists(SystemDatabaseKey))
@@ -57,8 +106,7 @@ public sealed partial class DocumentEngine
             return totals;
         }
 
-        var waitForGate = databaseKey is null && !dueOnly;
-        if (waitForGate)
+        if (!dueOnly)
         {
             await _pendingDeletesGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -72,7 +120,7 @@ public sealed partial class DocumentEngine
             string? after = null;
             while (true)
             {
-                var loaded = await LoadPendingDeletesAsync(databaseKey, dueOnly, after, PendingDeleteBatch, cancellationToken).ConfigureAwait(false);
+                var loaded = await LoadPendingDeletesAsync(null, dueOnly, after, PendingDeleteBatch, cancellationToken).ConfigureAwait(false);
                 if (loaded is not IReadOnlyList<PendingDatabaseDeleteInfo> rows)
                 {
                     return loaded switch
@@ -88,15 +136,15 @@ public sealed partial class DocumentEngine
                     var settled = await SettlePendingDeleteAsync(rows[i], totals, cancellationToken).ConfigureAwait(false);
                     switch (settled)
                     {
-                        case PendingDatabaseDeletesRetried next:
-                            totals = next;
+                        case PendingSettled next:
+                            totals = next.Totals;
                             break;
                         case StorageFailure failure:
                             return failure;
                     }
                 }
 
-                if (databaseKey is not null || dueOnly || rows.Count < PendingDeleteBatch)
+                if (dueOnly || rows.Count < PendingDeleteBatch)
                 {
                     return totals;
                 }
@@ -110,7 +158,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<RetryPendingDatabaseDeletesOutcome> SettlePendingDeleteAsync(
+    private async ValueTask<PendingSettleOutcome> SettlePendingDeleteAsync(
         PendingDatabaseDeleteInfo pending,
         PendingDatabaseDeletesRetried totals,
         CancellationToken cancellationToken)
@@ -118,27 +166,39 @@ public sealed partial class DocumentEngine
         var verdict = await DeleteDatabaseUpToAsync(pending.DatabaseKey, pending.Hlc, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
         var attempted = totals with { Attempted = totals.Attempted + 1 };
+        var stillPending = verdict switch
+        {
+            RemoteDeleteBusy busy => $"Database has {busy.ActiveReaders} active reader(s).",
+            StorageFailure failure => failure.Detail,
+            RemoteDeleteApplied => null,
+            RemoteDeleteShellRemoved => null,
+            RemoteDeleteSettled => null,
+            RemoteDeleteNewer => null,
+        };
         var written = verdict switch
         {
-            RemoteDeleteApplied => await RemovePendingDeleteAsync(pending, cancellationToken).ConfigureAwait(false),
-            RemoteDeleteSettled => await RemovePendingDeleteAsync(pending, cancellationToken).ConfigureAwait(false),
-            RemoteDeleteBusy busy => await ReschedulePendingDeleteAsync(pending, $"Database has {busy.ActiveReaders} active reader(s).", now, cancellationToken).ConfigureAwait(false),
-            StorageFailure failure => await ReschedulePendingDeleteAsync(pending, failure.Detail, now, cancellationToken).ConfigureAwait(false),
             RemoteDeleteNewer newer => await DeadLetterPendingDeleteAsync(pending, newer, now, cancellationToken).ConfigureAwait(false),
+            RemoteDeleteBusy => await ReschedulePendingDeleteAsync(pending, stillPending ?? string.Empty, now, cancellationToken).ConfigureAwait(false),
+            StorageFailure => await ReschedulePendingDeleteAsync(pending, stillPending ?? string.Empty, now, cancellationToken).ConfigureAwait(false),
+            RemoteDeleteApplied => await RemovePendingDeleteAsync(pending, cancellationToken).ConfigureAwait(false),
+            RemoteDeleteShellRemoved => await RemovePendingDeleteAsync(pending, cancellationToken).ConfigureAwait(false),
+            RemoteDeleteSettled => await RemovePendingDeleteAsync(pending, cancellationToken).ConfigureAwait(false),
         };
         if (written is { } writeFailure)
         {
             return writeFailure;
         }
 
-        return verdict switch
+        var next = verdict switch
         {
             RemoteDeleteApplied => attempted with { Deleted = attempted.Deleted + 1 },
+            RemoteDeleteShellRemoved => attempted with { Deleted = attempted.Deleted + 1 },
             RemoteDeleteSettled => attempted with { Resolved = attempted.Resolved + 1 },
             RemoteDeleteBusy => attempted with { StillPending = attempted.StillPending + 1 },
             StorageFailure => attempted with { StillPending = attempted.StillPending + 1 },
             RemoteDeleteNewer => attempted with { DeadLettered = attempted.DeadLettered + 1 },
         };
+        return new PendingSettled(next, stillPending);
     }
 
     private async ValueTask<RemoteDeleteVerdict> DeleteDatabaseUpToAsync(string databaseKey, long tombstoneHlc, CancellationToken cancellationToken)
@@ -146,14 +206,11 @@ public sealed partial class DocumentEngine
         RemoteDeleteVerdict verdict;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            HlcSpanOutcome span = DatabaseExists(databaseKey)
-                ? await ReadHlcSpanLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false)
-                : new HlcSpan(long.MaxValue, 0);
-            verdict = span switch
+            var local = await EnsureLocalForRemoteDeleteLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            verdict = local switch
             {
-                HlcSpan s when s.Max <= tombstoneHlc => await RemoveForRemoteDeleteLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false),
-                HlcSpan s when s.MinLive > tombstoneHlc => new RemoteDeleteSettled(),
-                HlcSpan s => new RemoteDeleteNewer(s.MinLive, s.Max),
+                LocalReady => await DecideRemoteDeleteLockedAsync(databaseKey, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+                NothingLocal => new RemoteDeleteApplied(),
                 StorageFailure failure => failure,
             };
         }
@@ -166,7 +223,52 @@ public sealed partial class DocumentEngine
         return verdict;
     }
 
-    private async ValueTask<RemoteDeleteVerdict> RemoveForRemoteDeleteLockedAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<LocalForDeleteOutcome> EnsureLocalForRemoteDeleteLockedAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_hot.IsHot(databaseKey))
+        {
+            return new LocalReady();
+        }
+
+        var path = DatabasePath(databaseKey);
+        var hydrated = false;
+        if (!File.Exists(path))
+        {
+            if (Volatile.Read(ref _coldHydrator) is not { } hydrator)
+            {
+                return new NothingLocal();
+            }
+
+            var outcome = await HydrateLockedAsync(databaseKey, path, hydrator, cancellationToken).ConfigureAwait(false);
+            if (outcome is not DbHydrated)
+            {
+                return outcome switch
+                {
+                    DbNotInColdStore => new NothingLocal(),
+                    StorageFailure failure => new StorageFailure($"The cold copy of '{databaseKey}' could not be checked against the remote delete: {failure.Detail}"),
+                    DbHydrated => new LocalReady(),
+                };
+            }
+
+            hydrated = true;
+        }
+
+        var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken, hydratedHint: hydrated).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await DisposeAsLocalReadyAsync(conn).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<LocalForDeleteOutcome> DisposeAsLocalReadyAsync(SqliteConnection conn)
+    {
+        await conn.DisposeAsync().ConfigureAwait(false);
+        return new LocalReady();
+    }
+
+    private async ValueTask<RemoteDeleteVerdict> DecideRemoteDeleteLockedAsync(string databaseKey, long tombstoneHlc, CancellationToken cancellationToken)
     {
         var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (!exclusive.Acquired)
@@ -177,8 +279,23 @@ public sealed partial class DocumentEngine
         var removed = false;
         try
         {
-            RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
-            removed = true;
+            var probe = await ProbeForRemoteDeleteAsync(exclusive.Slot?.Path ?? DatabasePath(databaseKey), tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            RemoteDeleteVerdict verdict = probe switch
+            {
+                RemoteDeleteProbe p when p.RestoredHlc > tombstoneHlc => new RemoteDeleteSettled(),
+                RemoteDeleteProbe p when p.MaxHlc == 0 => new RemoteDeleteShellRemoved(),
+                RemoteDeleteProbe p when p.MaxHlc <= tombstoneHlc => new RemoteDeleteApplied(),
+                RemoteDeleteProbe p when !p.LiveAtOrBelow => new RemoteDeleteSettled(),
+                RemoteDeleteProbe p => new RemoteDeleteNewer(p.MaxHlc),
+                StorageFailure failure => failure,
+            };
+            if (verdict is RemoteDeleteApplied or RemoteDeleteShellRemoved)
+            {
+                RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
+                removed = true;
+            }
+
+            return verdict;
         }
         finally
         {
@@ -187,30 +304,34 @@ public sealed partial class DocumentEngine
                 EndExclusive(exclusive);
             }
         }
-
-        return new RemoteDeleteApplied();
     }
 
-    private async ValueTask<HlcSpanOutcome> ReadHlcSpanLockedAsync(string databaseKey, CancellationToken cancellationToken)
+    private static async ValueTask<RemoteDeleteProbeOutcome> ProbeForRemoteDeleteAsync(string path, long tombstoneHlc, CancellationToken cancellationToken)
     {
-        var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var opened = await SqliteAdapter.OpenDirectAsync(path, cancellationToken).ConfigureAwait(false);
         if (opened is not SqliteConnection conn)
         {
             return opened switch
             {
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
-                SqliteConnection => new StorageFailure("Database could not be opened."),
+                SqliteConnection => new StorageFailure("The database could not be opened."),
             };
         }
 
         await using (conn)
         {
-            var rows = await SqliteAdapter.QueryAsync(conn, transaction: null, HlcSpanSql, [], static reader => new HlcSpan(reader.GetInt64(0), reader.GetInt64(1)), cancellationToken).ConfigureAwait(false);
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                RemoteDeleteProbeSql,
+                [("@tombstone", tombstoneHlc), ("@restored", RestoredHlcMetaKey)],
+                static reader => new RemoteDeleteProbe(reader.GetInt64(0), reader.GetInt64(1) != 0, reader.GetInt64(2)),
+                cancellationToken).ConfigureAwait(false);
             return rows switch
             {
-                IReadOnlyList<HlcSpan> found when found.Count > 0 => found[0],
-                IReadOnlyList<HlcSpan> => new HlcSpan(long.MaxValue, 0),
+                IReadOnlyList<RemoteDeleteProbe> found when found.Count > 0 => found[0],
+                IReadOnlyList<RemoteDeleteProbe> => new StorageFailure("The op log probe returned no row."),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -241,7 +362,7 @@ public sealed partial class DocumentEngine
                     ("@hlc", pending.Hlc),
                     ("@reason", reason),
                     ("@now", QueryCompiler.FormatTimestamp(now)),
-                    ("@next", QueryCompiler.FormatTimestamp(now + ParkBackoff(pending.Attempts + 1))),
+                    ("@next", QueryCompiler.FormatTimestamp(now + RetryBackoff(pending.Attempts + 1))),
                 ],
                 cancellationToken).ConfigureAwait(false)),
             cancellationToken);
@@ -262,7 +383,7 @@ public sealed partial class DocumentEngine
             entry,
             string.Empty,
             DeadLetterReasons.DatabaseNewerOps,
-            $"Database '{pending.DatabaseKey}' holds live ops from HLC {newer.MinLiveHlc} to {newer.MaxHlc}; the delete at HLC {pending.Hlc} covers only part of them, so it was not applied.",
+            $"Database '{pending.DatabaseKey}' holds live ops at or below HLC {pending.Hlc} and ops up to HLC {newer.MaxHlc}; the delete covers only part of them, so it was not applied.",
             pending.Attempts + 1,
             pending.FirstAttemptAt)
         {
@@ -317,8 +438,7 @@ public sealed partial class DocumentEngine
         int limit,
         CancellationToken cancellationToken)
     {
-        await using var lease = await _gates.AcquireAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
-        var opened = await OpenAndBootstrapLockedAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
+        var opened = await OpenAndBootstrapAsync(SystemDatabaseKey, cancellationToken).ConfigureAwait(false);
         if (opened is not SqliteConnection conn)
         {
             return opened switch
@@ -333,12 +453,9 @@ public sealed partial class DocumentEngine
         {
             var (sql, parameters) = (databaseKey, dueOnly) switch
             {
-                ({ } key, true) => (
-                    $"SELECT {PendingDeleteColumns} FROM _ts_pending_db_deletes WHERE database_key = @key AND next_attempt_at <= @now;",
-                    (IReadOnlyList<(string Name, object? Value)>)[("@key", key), ("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))]),
-                ({ } key, false) => (
+                ({ } key, _) => (
                     $"SELECT {PendingDeleteColumns} FROM _ts_pending_db_deletes WHERE database_key = @key;",
-                    [("@key", key)]),
+                    (IReadOnlyList<(string Name, object? Value)>)[("@key", key)]),
                 (null, true) => (
                     $"SELECT {PendingDeleteColumns} FROM _ts_pending_db_deletes WHERE next_attempt_at <= @now ORDER BY next_attempt_at ASC LIMIT @limit;",
                     [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@limit", limit)]),

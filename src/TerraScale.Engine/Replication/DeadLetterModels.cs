@@ -4,7 +4,6 @@ public static class DeadLetterReasons
 {
     public const string Invalid = "invalid";
     public const string ParkCapacity = "park_capacity";
-    public const string ParkExpired = "park_expired";
     public const string DatabaseNewerOps = "db_newer_ops";
 }
 
@@ -40,9 +39,10 @@ public sealed record ReplicationBacklog(
     int DeadLettered,
     IReadOnlyList<DeadLetterReasonCount> DeadLettersByReason,
     int PendingDatabaseDeletes,
-    string? OldestPendingDatabaseDeleteAt)
+    string? OldestPendingDatabaseDeleteAt,
+    long DeadLettersDropped)
 {
-    public static ReplicationBacklog Empty { get; } = new(0, null, 0, [], 0, null);
+    public static ReplicationBacklog Empty { get; } = new(0, null, 0, [], 0, null, 0);
 }
 
 public readonly union ReplicationBacklogOutcome(ReplicationBacklog, StorageFailure);

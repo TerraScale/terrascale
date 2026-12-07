@@ -219,7 +219,7 @@ internal static partial class SqliteAdapter
             await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadOnly));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog;";
+            command.CommandText = "SELECT MAX((SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog), COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = 'restored_hlc'), 0));";
             var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             return new[] { value is long hlc ? hlc : 0L };
         }

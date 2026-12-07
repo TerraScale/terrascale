@@ -71,13 +71,14 @@ public sealed partial class DocumentEngine
             long hlc => hlc,
             StorageFailure => 0L,
         };
-        if (tombstoneHlc > 0 && DatabaseExists(databaseKey)
-            && await ProcessPendingDatabaseDeletesAsync(databaseKey, dueOnly: true, cancellationToken).ConfigureAwait(false) is StorageFailure pendingFailure)
+        var allTombstoned = AllTombstoned(entries, tombstoneHlc);
+        if (tombstoneHlc > 0 && !allTombstoned
+            && await SettlePendingDeleteBeforeNewerOpsAsync(databaseKey, cancellationToken).ConfigureAwait(false) is { } pendingFailure)
         {
             return pendingFailure;
         }
 
-        if (tombstoneHlc > 0 && AllTombstoned(entries, tombstoneHlc) && !DatabaseExists(databaseKey))
+        if (tombstoneHlc > 0 && allTombstoned && !DatabaseExists(databaseKey))
         {
             return TombstonedResult(entries, tombstoneHlc);
         }
@@ -88,10 +89,13 @@ public sealed partial class DocumentEngine
             return outcome;
         }
 
-        var processed = await ProcessPendingDatabaseDeletesAsync(null, dueOnly: true, cancellationToken).ConfigureAwait(false);
-        return outcome is ApplyRemoteBatchResult result && processed is StorageFailure failure
-            ? new ApplyRemoteBatchPartial(result, failure)
-            : outcome;
+        var processed = await ProcessPendingDatabaseDeletesAsync(dueOnly: true, cancellationToken).ConfigureAwait(false);
+        return outcome switch
+        {
+            ApplyRemoteBatchResult result => result with { PendingDatabaseDeletes = processed },
+            ApplyRemoteBatchPartial partial => partial with { Applied = partial.Applied with { PendingDatabaseDeletes = processed } },
+            StorageFailure failure => failure,
+        };
     }
 
     private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchGatedAsync(
@@ -145,7 +149,7 @@ public sealed partial class DocumentEngine
         {
             if (entries[i] is { } entry)
             {
-                tally.Record(entry, new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete));
+                tally.Superseded(entry, new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete));
             }
         }
 

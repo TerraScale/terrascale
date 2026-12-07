@@ -34,9 +34,15 @@ public sealed partial class DocumentEngine
                 var outcome = tombstoneHlc > 0 && entry.Hlc <= tombstoneHlc
                     ? new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
                     : await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
-                var step = outcome is RemoteOpDeferred deferred
-                    ? await ParkOrDeadLetterAsync(conn, tally, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false)
-                    : tally.Record(entry, outcome);
+                var step = outcome switch
+                {
+                    RemoteOpApplied applied => tally.Applied(entry, applied),
+                    RemoteOpDuplicate duplicate => tally.Duplicate(entry, duplicate),
+                    RemoteOpSuperseded superseded => tally.Superseded(entry, superseded),
+                    RemoteOpInvalid invalid => tally.Invalid(entry, invalid),
+                    RemoteOpDeferred deferred => await ParkOrDeadLetterAsync(conn, tally, entry, sourcePeerNode, deferred, cancellationToken).ConfigureAwait(false),
+                    StorageFailure stopped => tally.Failed(stopped),
+                };
                 tally.AnnounceIfDue();
                 if (step == BatchStep.Stop)
                 {
@@ -46,7 +52,7 @@ public sealed partial class DocumentEngine
 
             if (tally.Failure is null)
             {
-                var retried = await RetryParkedOpsAsync(conn, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                var retried = await RetryParkedOpsAsync(conn, tally, tally.AppliedEntries, tombstoneHlc, cancellationToken).ConfigureAwait(false);
                 if (retried is { } retryFailure)
                 {
                     tally.Fail(retryFailure);
@@ -91,18 +97,32 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         tally.Note(deferred);
-        var parked = await ParkDeferredAsync(conn, null, entry, sourcePeerNode, deferred.Reason, cancellationToken).ConfigureAwait(false);
+        var waitKey = await ResolveWaitKeyAsync(conn, entry, cancellationToken).ConfigureAwait(false);
+        if (waitKey is StorageFailure keyFailure)
+        {
+            return tally.Failed(keyFailure);
+        }
+
+        var key = waitKey switch
+        {
+            string found => found,
+            StorageFailure => string.Empty,
+        };
+        var parked = await ParkDeferredAsync(conn, null, entry, sourcePeerNode, deferred.Reason, key, cancellationToken).ConfigureAwait(false);
         return parked switch
         {
             int rows when rows > 0 => tally.RecordParked(entry),
-            int => tally.DeadLettered(entry, DeadLetterReasons.ParkCapacity, $"The parked-op table is full ({MaxParkedOps} ops); deferred because: {deferred.Reason}"),
-            SqliteUniqueViolation u => tally.Record(entry, new StorageFailure(u.Detail)),
-            SqliteForeignKeyViolation fk => tally.Record(entry, new StorageFailure(fk.Detail)),
-            SqliteConstraintViolation c => tally.Record(entry, new StorageFailure(c.Detail)),
-            SqliteBusy b => tally.Record(entry, new StorageFailure(b.Detail)),
-            SqliteStorageFailure f => tally.Record(entry, new StorageFailure(f.Detail)),
+            int => tally.DeadLettered(entry, DeadLetterReasons.ParkCapacity, ParkCapacityReason(deferred.Reason), key),
+            SqliteUniqueViolation u => tally.Failed(new StorageFailure(u.Detail)),
+            SqliteForeignKeyViolation fk => tally.Failed(new StorageFailure(fk.Detail)),
+            SqliteConstraintViolation c => tally.Failed(new StorageFailure(c.Detail)),
+            SqliteBusy b => tally.Failed(new StorageFailure(b.Detail)),
+            SqliteStorageFailure f => tally.Failed(new StorageFailure(f.Detail)),
         };
     }
+
+    private static string ParkCapacityReason(string reason) =>
+        $"The parked-op table is full ({MaxParkedOps} ops); deferred because: {reason}";
 
     private async ValueTask<StorageFailure?> FinalizeBatchAsync(
         SqliteConnection conn,

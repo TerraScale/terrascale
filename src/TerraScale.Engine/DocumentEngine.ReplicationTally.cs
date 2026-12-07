@@ -1,9 +1,5 @@
 using System.Collections.Frozen;
-using System.Diagnostics;
-using Microsoft.Data.Sqlite;
-using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
-using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
@@ -24,6 +20,8 @@ public sealed partial class DocumentEngine
         string? FirstAttemptAt)
     {
         public string? LetterId { get; init; }
+
+        public string WaitKey { get; init; } = string.Empty;
     }
 
     private static readonly TimeSpan RemoteAnnounceInterval = TimeSpan.FromMilliseconds(50);
@@ -113,8 +111,6 @@ public sealed partial class DocumentEngine
 
         public int SupersededCount { get; private set; }
 
-        public int DeferredCount { get; private set; }
-
         public int ParkedCount { get; private set; }
 
         public int DeadLetteredCount { get; private set; }
@@ -127,29 +123,12 @@ public sealed partial class DocumentEngine
 
         public ApplyRemoteOpOutcome? LastOutcome { get; private set; }
 
-        public BatchStep Record(OpLogEntry entry, ApplyRemoteOpOutcome outcome)
-        {
-            LastOutcome = outcome;
-            return Dispatch(entry, outcome);
-        }
-
-        private BatchStep Dispatch(OpLogEntry entry, ApplyRemoteOpOutcome outcome) => outcome switch
-        {
-            RemoteOpApplied applied => Applied(entry, applied),
-            RemoteOpDuplicate => Duplicate(entry),
-            RemoteOpSuperseded => Superseded(entry),
-            RemoteOpDeferred => Deferred(),
-            RemoteOpInvalid invalid => DeadLettered(entry, DeadLetterReasons.Invalid, invalid.Reason),
-            StorageFailure failure => Failed(failure),
-        };
-
         public void Fail(StorageFailure failure) => Failure ??= failure;
 
         public ApplyRemoteBatchResult ToResult() => new(
             AppliedCount,
             DuplicateCount,
             SupersededCount,
-            DeferredCount,
             LastProcessedSourceSeq,
             _appliedEntries)
         {
@@ -164,55 +143,48 @@ public sealed partial class DocumentEngine
         {
             AnnounceIfDue();
             ParkedCount++;
-            ProcessedCount++;
-            LastProcessedSourceSeq = entry.Seq;
+            Processed(entry);
             return BatchStep.Continue;
         }
 
-        public BatchStep DeadLettered(OpLogEntry entry, string reasonCode, string reason)
+        public BatchStep DeadLettered(OpLogEntry entry, string reasonCode, string reason, string waitKey)
         {
             DeadLetteredCount++;
-            ProcessedCount++;
-            LastProcessedSourceSeq = entry.Seq;
-            _deadLetters.Add(new PendingDeadLetter(entry, sourcePeerNode ?? string.Empty, reasonCode, reason, 1, null));
+            Processed(entry);
+            _deadLetters.Add(new PendingDeadLetter(entry, sourcePeerNode ?? string.Empty, reasonCode, reason, 1, null) { WaitKey = waitKey });
             return BatchStep.Continue;
         }
 
         public void RecordRetried(OpLogEntry entry, RemoteOpApplied applied)
         {
             AppliedCount++;
-            ParkedCount = Math.Max(0, ParkedCount - 1);
             AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
             _resolvedOpIds.Add(entry.OpId);
         }
-
-        public void RecordRetiredPark() => ParkedCount = Math.Max(0, ParkedCount - 1);
 
         public void RecordMovedToDeadLetters() => DeadLetteredCount++;
 
-        private BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
+        public BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
         {
-            AppliedCount++;
-            ProcessedCount++;
-            LastProcessedSourceSeq = entry.Seq;
-            AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
-            _resolvedOpIds.Add(entry.OpId);
+            LastOutcome = applied;
+            RecordRetried(entry, applied);
+            Processed(entry);
             return BatchStep.Continue;
         }
 
-        private BatchStep Duplicate(OpLogEntry entry)
+        public BatchStep Duplicate(OpLogEntry entry, RemoteOpDuplicate duplicate)
         {
+            LastOutcome = duplicate;
             DuplicateCount++;
-            ProcessedCount++;
-            LastProcessedSourceSeq = entry.Seq;
+            Processed(entry);
             return BatchStep.Continue;
         }
 
-        private BatchStep Superseded(OpLogEntry entry)
+        public BatchStep Superseded(OpLogEntry entry, RemoteOpSuperseded superseded)
         {
+            LastOutcome = superseded;
             SupersededCount++;
-            ProcessedCount++;
-            LastProcessedSourceSeq = entry.Seq;
+            Processed(entry);
             if (!string.IsNullOrWhiteSpace(entry.OpId))
             {
                 _resolvedOpIds.Add(entry.OpId);
@@ -221,16 +193,23 @@ public sealed partial class DocumentEngine
             return BatchStep.Continue;
         }
 
-        private BatchStep Deferred()
+        public BatchStep Invalid(OpLogEntry entry, RemoteOpInvalid invalid)
         {
-            DeferredCount++;
+            LastOutcome = invalid;
+            return DeadLettered(entry, DeadLetterReasons.Invalid, invalid.Reason, string.Empty);
+        }
+
+        public BatchStep Failed(StorageFailure failure)
+        {
+            LastOutcome = failure;
+            Failure = failure;
             return BatchStep.Stop;
         }
 
-        private BatchStep Failed(StorageFailure failure)
+        private void Processed(OpLogEntry entry)
         {
-            Failure = failure;
-            return BatchStep.Stop;
+            ProcessedCount++;
+            LastProcessedSourceSeq = entry.Seq;
         }
     }
 }

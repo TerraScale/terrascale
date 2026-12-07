@@ -85,20 +85,7 @@ public sealed partial class DocumentEngine
         var epoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
         return epoch switch
         {
-            long value => await WithBacklogAsync(conn, summary with { RestoreEpoch = value }, cancellationToken).ConfigureAwait(false),
-            StorageFailure failure => failure,
-        };
-    }
-
-    private static async ValueTask<DatabaseSummaryOutcome> WithBacklogAsync(
-        SqliteConnection conn,
-        DatabaseReplicationSummary summary,
-        CancellationToken cancellationToken)
-    {
-        var backlog = await ReadBacklogAsync(conn, cancellationToken).ConfigureAwait(false);
-        return backlog switch
-        {
-            ReplicationBacklog found => summary with { Backlog = found },
+            long value => summary with { RestoreEpoch = value },
             StorageFailure failure => failure,
         };
     }

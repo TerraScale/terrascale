@@ -8,34 +8,32 @@ public sealed partial class DocumentEngine
 {
     private const string FtsRowidLinkedMetaKey = "fts_rowid_linked";
 
-    private const string PendingDeletesSeededMetaKey = "pending_db_deletes_seeded";
+    private static readonly (string CountSql, string AlterSql)[] AddedColumns =
+    [
+        (ReplicationSchema.SupersededColumnCountSql, ReplicationSchema.AddSupersededColumnSql),
+        (ReplicationSchema.CollectionVersionColumnCountSql, ReplicationSchema.AddCollectionVersionColumnsSql),
+        (ReplicationSchema.DeferredNextAttemptColumnCountSql, ReplicationSchema.AddDeferredNextAttemptColumnSql),
+        (ReplicationSchema.DeferredWaitKeyColumnCountSql, ReplicationSchema.AddDeferredWaitKeyColumnSql),
+        (ReplicationSchema.DeferredRetriesColumnCountSql, ReplicationSchema.AddDeferredRetriesColumnSql),
+        (ReplicationSchema.TombstoneQueuedColumnCountSql, ReplicationSchema.AddTombstoneQueuedColumnSql),
+    ];
 
     private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
-        var superseded = await EnsureColumnAsync(conn, ReplicationSchema.SupersededColumnCountSql, ReplicationSchema.AddSupersededColumnSql, cancellationToken).ConfigureAwait(false);
-        if (superseded is { } supersededFailure)
+        for (var i = 0; i < AddedColumns.Length; i++)
         {
-            return supersededFailure;
+            if (await EnsureColumnAsync(conn, AddedColumns[i].CountSql, AddedColumns[i].AlterSql, cancellationToken).ConfigureAwait(false) is { } columnFailure)
+            {
+                return columnFailure;
+            }
         }
 
-        var versions = await EnsureColumnAsync(conn, ReplicationSchema.CollectionVersionColumnCountSql, ReplicationSchema.AddCollectionVersionColumnsSql, cancellationToken).ConfigureAwait(false);
-        if (versions is { } versionsFailure)
-        {
-            return versionsFailure;
-        }
-
-        var nextAttempt = await EnsureColumnAsync(conn, ReplicationSchema.DeferredNextAttemptColumnCountSql, ReplicationSchema.AddDeferredNextAttemptColumnSql, cancellationToken).ConfigureAwait(false);
-        if (nextAttempt is { } nextAttemptFailure)
-        {
-            return nextAttemptFailure;
-        }
-
-        if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.DeferredDueIndexSql, [], cancellationToken).ConfigureAwait(false)) is { } indexFailure)
+        if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.DeferredIndexesSql, [], cancellationToken).ConfigureAwait(false)) is { } indexFailure)
         {
             return indexFailure;
         }
 
-        if (await SeedPendingDatabaseDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
+        if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
         {
             return seedFailure;
         }
@@ -43,41 +41,37 @@ public sealed partial class DocumentEngine
         return await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<StorageFailure?> SeedPendingDatabaseDeletesAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private async ValueTask<StorageFailure?> QueueUncoveredRemoteTombstonesAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
-        var marker = await ReadMetaLongAsync(conn, null, PendingDeletesSeededMetaKey, cancellationToken).ConfigureAwait(false);
-        var seeded = marker switch
+        var uncovered = await SqliteAdapter.ScalarAsync(conn, transaction: null, ReplicationSchema.UnqueuedRemoteTombstonesSql, [("@self", nodeId)], cancellationToken).ConfigureAwait(false);
+        var pending = uncovered switch
         {
-            long value => value == 1,
-            StorageFailure => false,
+            SqliteScalarValue { Value: long flag } => flag != 0,
+            SqliteScalarValue => false,
+            SqliteUniqueViolation => false,
+            SqliteForeignKeyViolation => false,
+            SqliteConstraintViolation => false,
+            SqliteBusy => false,
+            SqliteStorageFailure => false,
         };
-        if (seeded)
+        if (MapScalarFailure(uncovered) is { } readFailure)
+        {
+            return readFailure;
+        }
+
+        if (!pending)
         {
             return null;
         }
 
         await using var tx = conn.BeginTransaction();
-        var inserted = await SqliteAdapter.ExecuteAsync(
+        var seeded = await SqliteAdapter.ExecuteAsync(
             conn,
             tx,
             ReplicationSchema.SeedPendingDatabaseDeletesSql,
             [("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow())), ("@self", nodeId)],
             cancellationToken).ConfigureAwait(false);
-        var stamped = inserted switch
-        {
-            int => await SqliteAdapter.ExecuteAsync(
-                conn,
-                tx,
-                "INSERT INTO _ts_meta (key, value) VALUES (@key, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
-                [("@key", PendingDeletesSeededMetaKey)],
-                cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation => inserted,
-            SqliteForeignKeyViolation => inserted,
-            SqliteConstraintViolation => inserted,
-            SqliteBusy => inserted,
-            SqliteStorageFailure => inserted,
-        };
-        if (MapReplicationWriteFailure(stamped) is { } failure)
+        if (MapReplicationWriteFailure(seeded) is { } failure)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             return failure;
@@ -85,6 +79,16 @@ public sealed partial class DocumentEngine
 
         return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
+
+    private static StorageFailure? MapScalarFailure(SqliteScalarOutcome outcome) => outcome switch
+    {
+        SqliteScalarValue => null,
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
 
     private static async ValueTask<StorageFailure?> EnsureColumnAsync(SqliteConnection conn, string countSql, string alterSql, CancellationToken cancellationToken)
     {

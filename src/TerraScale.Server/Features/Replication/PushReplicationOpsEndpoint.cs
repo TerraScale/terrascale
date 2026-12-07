@@ -64,7 +64,7 @@ public sealed class PushReplicationOpsEndpoint(
 
         if (request.Entries is not { Count: > 0 } entries)
         {
-            return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, 0, []), cancellationToken);
+            return await RespondAsync(request.DatabaseKey, new ApplyRemoteBatchResult(0, 0, 0, 0, []), cancellationToken);
         }
 
         var view = await coordinator.ReadRestoreEpochViewAsync(request.DatabaseKey, cancellationToken);
@@ -120,7 +120,7 @@ public sealed class PushReplicationOpsEndpoint(
                     result.AppliedCount,
                     result.DuplicateCount,
                     result.SupersededCount,
-                    result.DeferredCount,
+                    result.ParkedCount,
                     found.LastSeq,
                     found.MaxHlc),
                 ReplicationWireKind.Control,

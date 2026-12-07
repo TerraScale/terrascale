@@ -12,14 +12,25 @@ public sealed partial class DocumentEngine
 
     private const int ResolvedLookupChunk = 400;
 
+    private const int MaxDeadLetters = 10_000;
+
+    private const string DeadLettersDroppedMetaKey = "dead_letters_dropped";
+
     private const string UpsertDeadLetterSql = """
-        INSERT INTO _ts_dead_letters (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at)
-        VALUES (@letterId, @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @reasonCode, @reason, @attempts, @firstAt, @now)
+        INSERT INTO _ts_dead_letters (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at, wait_key)
+        SELECT @letterId, @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @reasonCode, @reason, @attempts, @firstAt, @now, @waitKey
+        WHERE (SELECT COUNT(*) FROM _ts_dead_letters) < @max OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE letter_id = @letterId)
         ON CONFLICT(letter_id) DO UPDATE SET
             attempts = _ts_dead_letters.attempts + excluded.attempts,
             reason_code = excluded.reason_code,
             reason = excluded.reason,
-            last_attempt_at = excluded.last_attempt_at;
+            last_attempt_at = excluded.last_attempt_at,
+            wait_key = excluded.wait_key;
+        """;
+
+    private const string CountDroppedDeadLetterSql = """
+        INSERT INTO _ts_meta (key, value) VALUES (@key, '1')
+        ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);
         """;
 
     private const string DeadLetterColumns = "letter_id, source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, source_peer, reason_code, reason, attempts, first_attempt_at, last_attempt_at";
@@ -29,10 +40,12 @@ public sealed partial class DocumentEngine
         UNION ALL
         SELECT 1, reason_code, COUNT(*), MIN(first_attempt_at) FROM _ts_dead_letters GROUP BY reason_code
         UNION ALL
-        SELECT 2, '', COUNT(*), MIN(first_attempt_at) FROM _ts_pending_db_deletes;
+        SELECT 2, '', COUNT(*), MIN(first_attempt_at) FROM _ts_pending_db_deletes
+        UNION ALL
+        SELECT 3, '', COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @dropped), 0), NULL;
         """;
 
-    private readonly record struct BacklogRow(int Source, string ReasonCode, int Count, string? OldestAt);
+    private readonly record struct BacklogRow(int Source, string ReasonCode, long Count, string? OldestAt);
 
     private readonly record struct RedriveCounts(int Attempted, int Applied, int Resolved, int Parked, int Remaining)
     {
@@ -101,7 +114,7 @@ public sealed partial class DocumentEngine
             after = last;
         }
 
-        if (requeued && await ProcessPendingDatabaseDeletesAsync(null, dueOnly: false, cancellationToken).ConfigureAwait(false) is StorageFailure pendingFailure)
+        if (requeued && await ProcessPendingDatabaseDeletesAsync(dueOnly: false, cancellationToken).ConfigureAwait(false) is StorageFailure pendingFailure)
         {
             return pendingFailure;
         }
@@ -181,7 +194,7 @@ public sealed partial class DocumentEngine
                 requeued |= requeue;
             }
 
-            if (counts.Applied > 0 && await RetryParkedOpsAsync(conn, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false) is { } retryFailure)
+            if (counts.Applied > 0 && await RetryParkedOpsAsync(conn, tally, [.. tally.AppliedEntries], tombstoneHlc, cancellationToken).ConfigureAwait(false) is { } retryFailure)
             {
                 return retryFailure;
             }
@@ -219,7 +232,7 @@ public sealed partial class DocumentEngine
             RemoteOpDuplicate => await RemoveLetterAsync(conn, letter, false, now, static () => { }, new RedriveCounts(1, 0, 1, 0, 0), cancellationToken).ConfigureAwait(false),
             RemoteOpSuperseded => await RemoveLetterAsync(conn, letter, false, now, static () => { }, new RedriveCounts(1, 0, 1, 0, 0), cancellationToken).ConfigureAwait(false),
             RemoteOpDeferred deferred => await ParkLetterAsync(conn, letter, deferred.Reason, now, cancellationToken).ConfigureAwait(false),
-            RemoteOpInvalid invalid => await KeepLetterAsync(conn, letter, DeadLetterReasons.Invalid, invalid.Reason, now, cancellationToken).ConfigureAwait(false),
+            RemoteOpInvalid invalid => await KeepLetterAsync(conn, letter, DeadLetterReasons.Invalid, invalid.Reason, now, string.Empty, cancellationToken).ConfigureAwait(false),
             StorageFailure failure => failure,
         };
     }
@@ -270,8 +283,19 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<RedriveStepOutcome> ParkLetterAsync(SqliteConnection conn, DeadLetterInfo letter, string reason, string now, CancellationToken cancellationToken)
     {
+        var resolved = await ResolveWaitKeyAsync(conn, letter.Op, cancellationToken).ConfigureAwait(false);
+        if (resolved is StorageFailure keyFailure)
+        {
+            return keyFailure;
+        }
+
+        var waitKey = resolved switch
+        {
+            string found => found,
+            StorageFailure => string.Empty,
+        };
         await using var tx = conn.BeginTransaction();
-        var parked = await ParkDeferredAsync(conn, tx, letter.Op, letter.SourcePeer, reason, cancellationToken).ConfigureAwait(false);
+        var parked = await ParkDeferredAsync(conn, tx, letter.Op, letter.SourcePeer, reason, waitKey, cancellationToken).ConfigureAwait(false);
         var outcome = parked switch
         {
             int rows when rows > 0 => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, "DELETE FROM _ts_dead_letters WHERE letter_id = @id;", [("@id", letter.LetterId)], cancellationToken).ConfigureAwait(false)),
@@ -295,16 +319,16 @@ public sealed partial class DocumentEngine
 
         return parked is int count && count > 0
             ? new RedriveCounts(1, 0, 0, 1, 0)
-            : await KeepLetterAsync(conn, letter, DeadLetterReasons.ParkCapacity, $"The parked-op table is full ({MaxParkedOps} ops); deferred because: {reason}", now, cancellationToken).ConfigureAwait(false);
+            : await KeepLetterAsync(conn, letter, DeadLetterReasons.ParkCapacity, ParkCapacityReason(reason), now, waitKey, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<RedriveStepOutcome> KeepLetterAsync(SqliteConnection conn, DeadLetterInfo letter, string reasonCode, string reason, string now, CancellationToken cancellationToken)
+    private static async ValueTask<RedriveStepOutcome> KeepLetterAsync(SqliteConnection conn, DeadLetterInfo letter, string reasonCode, string reason, string now, string waitKey, CancellationToken cancellationToken)
     {
         var updated = await SqliteAdapter.ExecuteAsync(
             conn,
             transaction: null,
-            "UPDATE _ts_dead_letters SET attempts = attempts + 1, reason_code = @code, reason = @reason, last_attempt_at = @now WHERE letter_id = @id;",
-            [("@id", letter.LetterId), ("@code", reasonCode), ("@reason", reason), ("@now", now)],
+            "UPDATE _ts_dead_letters SET attempts = attempts + 1, reason_code = @code, reason = @reason, last_attempt_at = @now, wait_key = @waitKey WHERE letter_id = @id;",
+            [("@id", letter.LetterId), ("@code", reasonCode), ("@reason", reason), ("@now", now), ("@waitKey", waitKey)],
             cancellationToken).ConfigureAwait(false);
         return MapReplicationWriteFailure(updated) is { } failure ? failure : new RedriveCounts(1, 0, 0, 0, 1);
     }
@@ -341,8 +365,15 @@ public sealed partial class DocumentEngine
                     ("@attempts", letter.Attempts),
                     ("@firstAt", letter.FirstAttemptAt ?? now),
                     ("@now", now),
+                    ("@waitKey", letter.WaitKey),
+                    ("@max", MaxDeadLetters),
                 ],
                 cancellationToken).ConfigureAwait(false);
+            if (written is int stored && stored == 0)
+            {
+                written = await SqliteAdapter.ExecuteAsync(conn, tx, CountDroppedDeadLetterSql, [("@key", DeadLettersDroppedMetaKey)], cancellationToken).ConfigureAwait(false);
+            }
+
             if (MapReplicationWriteFailure(written) is { } failure)
             {
                 return failure;
@@ -418,7 +449,7 @@ public sealed partial class DocumentEngine
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                $"SELECT {DeadLetterColumns} FROM _ts_dead_letters ORDER BY hlc ASC, origin_node ASC, letter_id ASC LIMIT @limit;",
+                $"SELECT {DeadLetterColumns} FROM _ts_dead_letters ORDER BY hlc ASC, letter_id ASC LIMIT @limit;",
                 [("@limit", limit)],
                 ReadDeadLetter,
                 cancellationToken).ConfigureAwait(false);
@@ -446,16 +477,16 @@ public sealed partial class DocumentEngine
                 transaction: null,
                 $"""
                 SELECT {DeadLetterColumns} FROM _ts_dead_letters
-                WHERE (hlc, COALESCE(origin_node, ''), letter_id) > (@hlc, @origin, @id)
-                ORDER BY hlc ASC, COALESCE(origin_node, '') ASC, letter_id ASC LIMIT @limit;
+                WHERE (hlc, letter_id) > (@hlc, @id)
+                ORDER BY hlc ASC, letter_id ASC LIMIT @limit;
                 """,
-                [("@hlc", last.Op.Hlc), ("@origin", last.Op.OriginNode ?? string.Empty), ("@id", last.LetterId), ("@limit", RedriveChunk)],
+                [("@hlc", last.Op.Hlc), ("@id", last.LetterId), ("@limit", RedriveChunk)],
                 ReadDeadLetter,
                 cancellationToken),
             (null, null) => SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                $"SELECT {DeadLetterColumns} FROM _ts_dead_letters ORDER BY hlc ASC, COALESCE(origin_node, '') ASC, letter_id ASC LIMIT @limit;",
+                $"SELECT {DeadLetterColumns} FROM _ts_dead_letters ORDER BY hlc ASC, letter_id ASC LIMIT @limit;",
                 [("@limit", RedriveChunk)],
                 ReadDeadLetter,
                 cancellationToken),
@@ -484,14 +515,38 @@ public sealed partial class DocumentEngine
     private static string? NullableString(SqliteDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
+    public async ValueTask<ReplicationBacklogOutcome> GetReplicationBacklogAsync(string databaseKey, CancellationToken cancellationToken = default)
+    {
+        if (!DatabaseExists(databaseKey))
+        {
+            return ReplicationBacklog.Empty;
+        }
+
+        var opened = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await ReadBacklogAndCloseAsync(conn, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<ReplicationBacklogOutcome> ReadBacklogAndCloseAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            return await ReadBacklogAsync(conn, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static async ValueTask<ReplicationBacklogOutcome> ReadBacklogAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             transaction: null,
             BacklogSql,
-            [],
-            static reader => new BacklogRow(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetString(3)),
+            [("@dropped", DeadLettersDroppedMetaKey)],
+            static reader => new BacklogRow(reader.GetInt32(0), reader.GetString(1), reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetString(3)),
             cancellationToken).ConfigureAwait(false);
         return rows switch
         {
@@ -509,28 +564,32 @@ public sealed partial class DocumentEngine
         var byReason = new List<DeadLetterReasonCount>();
         var pendingDeletes = 0;
         string? oldestPendingDelete = null;
+        long dropped = 0;
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
             switch (row.Source)
             {
                 case 0:
-                    parked = row.Count;
+                    parked = (int)row.Count;
                     oldestParked = row.OldestAt;
                     break;
                 case 1:
-                    deadLettered += row.Count;
-                    byReason.Add(new DeadLetterReasonCount(row.ReasonCode, row.Count, row.OldestAt ?? string.Empty));
+                    deadLettered += (int)row.Count;
+                    byReason.Add(new DeadLetterReasonCount(row.ReasonCode, (int)row.Count, row.OldestAt ?? string.Empty));
+                    break;
+                case 2:
+                    pendingDeletes = (int)row.Count;
+                    oldestPendingDelete = row.OldestAt;
                     break;
                 default:
-                    pendingDeletes = row.Count;
-                    oldestPendingDelete = row.OldestAt;
+                    dropped = row.Count;
                     break;
             }
         }
 
-        return parked == 0 && deadLettered == 0 && pendingDeletes == 0
+        return parked == 0 && deadLettered == 0 && pendingDeletes == 0 && dropped == 0
             ? ReplicationBacklog.Empty
-            : new ReplicationBacklog(parked, oldestParked, deadLettered, byReason, pendingDeletes, oldestPendingDelete);
+            : new ReplicationBacklog(parked, oldestParked, deadLettered, byReason, pendingDeletes, oldestPendingDelete, dropped);
     }
 }

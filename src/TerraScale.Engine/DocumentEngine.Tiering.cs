@@ -44,6 +44,8 @@ public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, Stor
 
 public sealed partial class DocumentEngine
 {
+    private const string RestoredHlcMetaKey = "restored_hlc";
+
     private Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>>? _coldHydrator;
     private Func<DbHydrated, CancellationToken, ValueTask>? _hydrationInstalled;
 
@@ -264,12 +266,50 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
+            var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
+            if (stats is not OpLogStats opLog)
+            {
+                return stats switch
+                {
+                    StorageFailure failure => failure,
+                    OpLogStats => new StorageFailure("The restored op log could not be read."),
+                };
+            }
+
+            var fileEpoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            if (fileEpoch is not long carriedEpoch)
+            {
+                return fileEpoch switch
+                {
+                    StorageFailure failure => failure,
+                    long => new StorageFailure("The restored database epoch could not be read."),
+                };
+            }
+
+            Clock.SeedFrom(opLog.MaxHlc);
+            var stamps = new List<(string Name, object? Value)>
+            {
+                ("@epochKey", RestoreEpochMetaKey),
+                ("@epoch", restoreEpoch.ToString(CultureInfo.InvariantCulture)),
+            };
+            if (carriedEpoch < restoreEpoch)
+            {
+                stamps.Add(("@restoredKey", RestoredHlcMetaKey));
+                stamps.Add(("@restored", Clock.Next().ToString(CultureInfo.InvariantCulture)));
+            }
+
             await using var tx = conn.BeginTransaction();
-            var stamped = await WriteMetaAsync(
+            var stamped = await SqliteAdapter.ExecuteAsync(
                 conn,
                 tx,
-                RestoreEpochMetaKey,
-                restoreEpoch.ToString(CultureInfo.InvariantCulture),
+                $"""
+                INSERT INTO _ts_meta (key, value) VALUES (@epochKey, @epoch) ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                {(stamps.Count > 2 ? "INSERT INTO _ts_meta (key, value) VALUES (@restoredKey, @restored) ON CONFLICT(key) DO UPDATE SET value = excluded.value;" : string.Empty)}
+                DELETE FROM _ts_peer_cursors;
+                DELETE FROM _ts_deferred_ops;
+                DELETE FROM _ts_dead_letters;
+                """,
+                stamps,
                 cancellationToken).ConfigureAwait(false);
             if (MapReplicationWriteFailure(stamped) is { } stampFailure)
             {
@@ -277,29 +317,9 @@ public sealed partial class DocumentEngine
                 return stampFailure;
             }
 
-            var cleared = await SqliteAdapter.ExecuteAsync(
-                conn,
-                tx,
-                "DELETE FROM _ts_peer_cursors; DELETE FROM _ts_deferred_ops;",
-                [],
-                cancellationToken).ConfigureAwait(false);
-            if (MapReplicationWriteFailure(cleared) is { } clearFailure)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return clearFailure;
-            }
-
-            if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
-            {
-                return commitFailure;
-            }
-
-            var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
-            return stats switch
-            {
-                OpLogStats s => CompleteRestore(databaseKey, restoreEpoch, s),
-                StorageFailure f => f,
-            };
+            return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure
+                ? commitFailure
+                : CompleteRestore(databaseKey, restoreEpoch, opLog);
         }
     }
 
@@ -379,12 +399,23 @@ public sealed partial class DocumentEngine
             }
 
             var epochRead = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            var restoredRead = await ReadMetaLongAsync(conn, null, RestoredHlcMetaKey, cancellationToken).ConfigureAwait(false);
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
+            var restored = restoredRead switch
+            {
+                long value => value,
+                StorageFailure => 0L,
+            };
+            if (restoredRead is StorageFailure restoredFailure)
+            {
+                return restoredFailure;
+            }
+
             return stats switch
             {
                 OpLogStats s => epochRead switch
                 {
-                    long epoch => await BackupForEvictionAsync(conn, databaseKey, tempPath, s, epoch, cancellationToken).ConfigureAwait(false),
+                    long epoch => await BackupForEvictionAsync(conn, databaseKey, tempPath, s with { MaxHlc = Math.Max(s.MaxHlc, restored) }, epoch, cancellationToken).ConfigureAwait(false),
                     StorageFailure f => f,
                 },
                 StorageFailure f => f,

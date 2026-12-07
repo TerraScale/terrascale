@@ -111,8 +111,8 @@ public sealed partial class ReplicationCoordinator
         {
             ApplyRemoteBatchResult result => new PullStep(
                 Math.Max(since, result.LastProcessedSourceSeq),
-                Continue: response.HasMore && result.DeferredCount == 0 && result.LastProcessedSourceSeq > since,
-                CaughtUp: !response.HasMore && result.DeferredCount == 0,
+                Continue: response.HasMore && result.LastProcessedSourceSeq > since,
+                CaughtUp: !response.HasMore,
                 response.OriginMaxHlc ?? -1,
                 authoritative),
             ApplyRemoteBatchPartial => PullStep.Stopped(since),

@@ -28,7 +28,8 @@ internal static class ReplicationSchema
             database_key TEXT PRIMARY KEY,
             hlc INTEGER NOT NULL,
             origin_node TEXT NOT NULL,
-            deleted_at TEXT NOT NULL
+            deleted_at TEXT NOT NULL,
+            queued_hlc INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS _ts_peer_cursors (
             peer_node TEXT PRIMARY KEY,
@@ -58,7 +59,9 @@ internal static class ReplicationSchema
             reason TEXT NOT NULL,
             first_deferred_at TEXT NOT NULL,
             last_attempt_at TEXT NOT NULL,
-            next_attempt_at TEXT NOT NULL DEFAULT ''
+            next_attempt_at TEXT NOT NULL DEFAULT '',
+            wait_key TEXT NOT NULL DEFAULT '',
+            retries INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_hlc ON _ts_deferred_ops (hlc, origin_node);
         CREATE TABLE IF NOT EXISTS _ts_dead_letters (
@@ -77,10 +80,12 @@ internal static class ReplicationSchema
             reason TEXT NOT NULL,
             attempts INTEGER NOT NULL,
             first_attempt_at TEXT NOT NULL,
-            last_attempt_at TEXT NOT NULL
+            last_attempt_at TEXT NOT NULL,
+            wait_key TEXT NOT NULL DEFAULT ''
         );
-        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_order ON _ts_dead_letters (hlc, origin_node, letter_id);
+        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_order ON _ts_dead_letters (hlc, letter_id);
         CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_reason ON _ts_dead_letters (reason_code, first_attempt_at);
+        CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_wait ON _ts_dead_letters (wait_key, reason_code);
         CREATE TABLE IF NOT EXISTS _ts_pending_db_deletes (
             database_key TEXT PRIMARY KEY,
             op_id TEXT NOT NULL,
@@ -112,9 +117,9 @@ internal static class ReplicationSchema
         """;
 
     public const string UpsertTombstoneSql = """
-        INSERT INTO _ts_db_tombstones (database_key, hlc, origin_node, deleted_at)
-        VALUES (@key, @hlc, @origin, @at)
-        ON CONFLICT(database_key) DO UPDATE SET hlc = excluded.hlc, origin_node = excluded.origin_node, deleted_at = excluded.deleted_at
+        INSERT INTO _ts_db_tombstones (database_key, hlc, origin_node, deleted_at, queued_hlc)
+        VALUES (@key, @hlc, @origin, @at, @hlc)
+        ON CONFLICT(database_key) DO UPDATE SET hlc = excluded.hlc, origin_node = excluded.origin_node, deleted_at = excluded.deleted_at, queued_hlc = excluded.hlc
         WHERE excluded.hlc > _ts_db_tombstones.hlc
            OR (excluded.hlc = _ts_db_tombstones.hlc AND excluded.origin_node > _ts_db_tombstones.origin_node);
         """;
@@ -130,19 +135,42 @@ internal static class ReplicationSchema
             next_attempt_at = '';
         """;
 
+    public const string UnqueuedRemoteTombstonesSql = "SELECT EXISTS (SELECT 1 FROM _ts_db_tombstones WHERE origin_node <> @self AND hlc > queued_hlc);";
+
     public const string SeedPendingDatabaseDeletesSql = """
-        INSERT OR IGNORE INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at)
+        INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at)
         SELECT t.database_key,
                COALESCE((SELECT o.op_id FROM _ts_oplog o WHERE o.kind = 'db_delete' AND o.hlc = t.hlc AND o.origin_node = t.origin_node LIMIT 1), ''),
-               t.hlc, t.origin_node, 'Recorded from an existing tombstone during upgrade.', 0, @now, @now, ''
-        FROM _ts_db_tombstones t WHERE t.origin_node <> @self;
+               t.hlc, t.origin_node, 'Recorded from a tombstone that no pending delete covered yet.', 0, @now, @now, ''
+        FROM _ts_db_tombstones t WHERE t.origin_node <> @self AND t.hlc > t.queued_hlc
+        ON CONFLICT(database_key) DO UPDATE SET
+            op_id = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.op_id ELSE _ts_pending_db_deletes.op_id END,
+            origin_node = CASE WHEN excluded.hlc > _ts_pending_db_deletes.hlc THEN excluded.origin_node ELSE _ts_pending_db_deletes.origin_node END,
+            hlc = MAX(_ts_pending_db_deletes.hlc, excluded.hlc),
+            next_attempt_at = '';
+        UPDATE _ts_db_tombstones SET queued_hlc = hlc WHERE origin_node <> @self AND hlc > queued_hlc;
         """;
 
     public const string DeferredNextAttemptColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_deferred_ops') WHERE name = 'next_attempt_at';";
 
     public const string AddDeferredNextAttemptColumnSql = "ALTER TABLE _ts_deferred_ops ADD COLUMN next_attempt_at TEXT NOT NULL DEFAULT '';";
 
-    public const string DeferredDueIndexSql = "CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_due ON _ts_deferred_ops (next_attempt_at);";
+    public const string DeferredWaitKeyColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_deferred_ops') WHERE name = 'wait_key';";
+
+    public const string AddDeferredWaitKeyColumnSql = "ALTER TABLE _ts_deferred_ops ADD COLUMN wait_key TEXT NOT NULL DEFAULT '';";
+
+    public const string DeferredRetriesColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_deferred_ops') WHERE name = 'retries';";
+
+    public const string AddDeferredRetriesColumnSql = "ALTER TABLE _ts_deferred_ops ADD COLUMN retries INTEGER NOT NULL DEFAULT 0;";
+
+    public const string TombstoneQueuedColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_db_tombstones') WHERE name = 'queued_hlc';";
+
+    public const string AddTombstoneQueuedColumnSql = "ALTER TABLE _ts_db_tombstones ADD COLUMN queued_hlc INTEGER NOT NULL DEFAULT 0;";
+
+    public const string DeferredIndexesSql = """
+        CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_due ON _ts_deferred_ops (next_attempt_at);
+        CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_wait ON _ts_deferred_ops (wait_key);
+        """;
 
     public const string SupersededColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_oplog') WHERE name = 'superseded';";
 
