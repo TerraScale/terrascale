@@ -96,7 +96,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         return consumed switch
         {
             AuthCodeGrant grant => await IssueTokensAsync(
-                new TokenGrant(client.ClientId, grant.UserId, grant.Scope, grant.Scope, grant.Nonce, grant.FamilyId, RefreshToken: null),
+                new TokenGrant(client.ClientId, grant.UserId, grant.Scope, grant.Scope, grant.Nonce, grant, RefreshToken: null),
                 cancellationToken),
             AuthCodeInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", invalid.Reason),
             SystemStorageError s => ServerError(s.Message),
@@ -116,7 +116,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
             RotatedRefreshToken token when !OAuthScopes.Includes(token.GrantedScope, OAuthScopes.OfflineAccess) =>
                 AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", "The grant does not include the offline_access scope."),
             RotatedRefreshToken token => await IssueTokensAsync(
-                new TokenGrant(client.ClientId, token.UserId, token.GrantedScope, token.IssuedScope, Nonce: null, FamilyId: null, token.Token),
+                new TokenGrant(client.ClientId, token.UserId, token.GrantedScope, token.IssuedScope, Nonce: null, Code: null, token.Token),
                 cancellationToken),
             RefreshTokenInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", invalid.Reason),
             RefreshScopeInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_scope", invalid.Reason),
@@ -130,7 +130,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         string GrantedScope,
         string IssuedScope,
         string? Nonce,
-        string? FamilyId,
+        AuthCodeGrant? Code,
         string? RefreshToken);
 
     private async ValueTask<IResult> IssueTokensAsync(TokenGrant grant, CancellationToken cancellationToken)
@@ -139,8 +139,8 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         return lookup switch
         {
             OidcUserClaims user when grant.RefreshToken is { } rotated => await TokenResultAsync(user, grant, rotated, cancellationToken),
-            OidcUserClaims user when grant.FamilyId is { } familyId && OAuthScopes.Includes(grant.GrantedScope, OAuthScopes.OfflineAccess) =>
-                await IssueWithNewRefreshTokenAsync(user, grant, familyId, cancellationToken),
+            OidcUserClaims user when grant.Code is { } code && OAuthScopes.Includes(grant.GrantedScope, OAuthScopes.OfflineAccess) =>
+                await IssueWithNewRefreshTokenAsync(user, grant, code, cancellationToken),
             OidcUserClaims user => await TokenResultAsync(user, grant, refreshToken: null, cancellationToken),
             UserNotFound => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", "The user for this grant no longer exists."),
             SystemStorageError s => ServerError(s.Message),
@@ -150,13 +150,14 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
     private async ValueTask<IResult> IssueWithNewRefreshTokenAsync(
         OidcUserClaims user,
         TokenGrant grant,
-        string familyId,
+        AuthCodeGrant code,
         CancellationToken cancellationToken)
     {
-        var issued = await authStore.IssueRefreshTokenAsync(grant.ClientId, user.User.Id, grant.GrantedScope, familyId, cancellationToken);
+        var issued = await authStore.IssueRefreshTokenAsync(grant.ClientId, user.User.Id, grant.GrantedScope, code, cancellationToken);
         return issued switch
         {
             IssuedRefreshToken token => await TokenResultAsync(user, grant, token.Token, cancellationToken),
+            RefreshTokenInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", invalid.Reason),
             SystemStorageError s => ServerError(s.Message),
         };
     }

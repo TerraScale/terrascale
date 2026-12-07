@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -79,6 +79,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_REPLICATION_INTERVAL_MS: "250",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
+    TS_OIDC_ISSUER: "http://repl-cluster.test",
   };
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
     const dataDir = path.join(root, `${name}-data`);
@@ -173,6 +174,51 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(obj(expectJson(await read(h2, "y"), 200, "causal read y on fra-1")["data"], "y.data")["u"], "k2", "y moved on fra-1");
     expectStatus(await read(h2, "x_tx"), 404, "x_tx deleted on fra-1");
     expectStatus(await read(h2, "x_u"), 404, "x_u deleted on fra-1");
+  });
+
+  await step("refresh token redeemed on gru-1 and fra-1 ends with its family revoked on both", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const redirectUri = "https://app.example.com/callback";
+    const created = expectJson(await h1.post(`${projectBase}/oauth/clients`, { name: "repl-app", redirectUris: [redirectUri] }, { token }), 201, "create OAuth client on gru-1");
+    const clientId = str(obj(created["client"], "created.client")["clientId"], "client.clientId");
+    const session = { token, headers: { cookie: `ts_session=${token}` }, redirect: "manual" as const };
+    const login = async (): Promise<string> => {
+      const verifier = randomBytes(32).toString("base64url");
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirectUri, scope: "openid offline_access", state: "s", code_challenge: challenge, code_challenge_method: "S256" });
+      const authorize = await h1.get(`/oauth/authorize?${query.toString()}`, session);
+      equal(authorize.status, 302, "authorize redirects to consent");
+      const consentPath = str(authorize.headers.get("location"), "consent location");
+      const page = await h1.get(consentPath, session);
+      const request = new URL(consentPath, n1.url).searchParams.get("request") ?? "";
+      const csrf = /name="csrf_token" value="([^"]+)"/.exec(page.text)?.[1] ?? "";
+      ok(request.length > 0 && csrf.length > 0, "consent page carries request and csrf token");
+      const decided = await h1.form("/oauth/consent", { request, csrf_token: csrf, decision: "approve" }, session);
+      equal(decided.status, 302, "consent approve redirects with code");
+      const code = new URL(str(decided.headers.get("location"), "code location")).searchParams.get("code") ?? "";
+      const issued = expectJson(await h1.form("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier }), 200, "exchange code on gru-1");
+      return str(issued["refresh_token"], "refresh_token");
+    };
+    const refresh = (http: HttpClient, refreshToken: string): Promise<HttpResponse> =>
+      http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId });
+    let lineages: string[] = [];
+    let original = "";
+    for (let attempt = 0; attempt < 5 && lineages.length < 2; attempt++) {
+      original = await login();
+      await delay(1_000);
+      const redeemed = await Promise.all([refresh(h1, original), refresh(h2, original)]);
+      lineages = redeemed.filter((res) => res.status === 200).map((res) => str(obj(res.body, "refresh body")["refresh_token"], "rotated refresh_token"));
+    }
+    equal(lineages.length, 2, "both nodes accepted the same refresh token before seeing each other");
+    await delay(2_000);
+    for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
+      for (const candidate of [...lineages, original]) {
+        equal((await refresh(http, candidate)).status, 400, `${name} rejects a token from the reused family`);
+      }
+    }
+    const fresh = await login();
+    await delay(1_000);
+    expectJson(await refresh(h2, fresh), 200, "a new sign-in refreshes on fra-1");
   });
 
   await step("offline peer catches up via anti-entropy after restart", async () => {

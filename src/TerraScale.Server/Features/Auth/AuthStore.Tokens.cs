@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -18,7 +19,7 @@ public readonly record struct IssuedAuthCode(string Code);
 
 public readonly union AuthCodeCreateOutcome(IssuedAuthCode, SystemStorageError);
 
-public readonly record struct AuthCodeGrant(string UserId, string Scope, string? Nonce, string FamilyId);
+public readonly record struct AuthCodeGrant(string UserId, string Scope, string? Nonce, string FamilyId, long FamilyHlc, string? CredentialFingerprint);
 
 public readonly record struct AuthCodeInvalid(string Reason);
 
@@ -26,7 +27,7 @@ public readonly union AuthCodeConsumeOutcome(AuthCodeGrant, AuthCodeInvalid, Sys
 
 public readonly record struct IssuedRefreshToken(string Token);
 
-public readonly union RefreshTokenIssueOutcome(IssuedRefreshToken, SystemStorageError);
+public readonly union RefreshTokenIssueOutcome(IssuedRefreshToken, RefreshTokenInvalid, SystemStorageError);
 
 public readonly record struct RotatedRefreshToken(string UserId, string GrantedScope, string IssuedScope, string Token);
 
@@ -43,6 +44,9 @@ public readonly union RefreshTokenRevokeOutcome(RefreshTokenRevoked, SystemStora
 public sealed partial class AuthStore
 {
     private const int MaxFamilyTokensRevoked = 1000;
+    private const string IssuedHlcField = "issued_hlc";
+    private const string FamilyHlcField = "family_hlc";
+    private const string CredentialFingerprintField = "cred_fp";
 
     private readonly Lock _refreshGate = new();
     private readonly HashSet<string> _refreshInFlight = new(StringComparer.Ordinal);
@@ -50,9 +54,17 @@ public sealed partial class AuthStore
 
     public async ValueTask<AuthCodeCreateOutcome> CreateAuthCodeAsync(PendingAuthCode pending, CancellationToken cancellationToken)
     {
+        var user = await engine.GetDocumentAsync(SystemDb, UsersCol, pending.UserId, cancellationToken: cancellationToken);
+        var fingerprint = user is StoredDocument userDoc ? ledger.CredentialFingerprint(GetOptionalString(userDoc, "password_hash")) : null;
         var code = crypto.GenerateUrlSafeToken(32);
         var payload = Payload(writer =>
         {
+            writer.WriteNumber(IssuedHlcField, ledger.NextHlc());
+            if (fingerprint is not null)
+            {
+                writer.WriteString(CredentialFingerprintField, fingerprint);
+            }
+
             writer.WriteString("code_hash", crypto.HashToken(code));
             writer.WriteString("client_id", pending.ClientId);
             writer.WriteString("user_id", pending.UserId);
@@ -95,7 +107,7 @@ public sealed partial class AuthStore
             return found switch
             {
                 StoredDocument doc when GetOptionalBool(doc, "consumed") => await RejectCodeReplayAsync(doc, clientId, cancellationToken),
-                StoredDocument doc => await RedeemAuthCodeAsync(doc, clientId, redirectUri, codeVerifier, cancellationToken),
+                StoredDocument doc => await RedeemAuthCodeAsync(doc, codeHash, clientId, redirectUri, codeVerifier, cancellationToken),
                 NoMatchingDocument => new AuthCodeInvalid("Authorization code is invalid."),
                 SystemStorageError s => s,
             };
@@ -110,11 +122,22 @@ public sealed partial class AuthStore
         string clientId,
         string userId,
         string scope,
-        string familyId,
+        AuthCodeGrant grant,
         CancellationToken cancellationToken)
     {
+        var denied = await ledger.IsFamilyDeniedAsync(grant.FamilyId, clientId, userId, grant.FamilyHlc, grant.CredentialFingerprint, cancellationToken);
+        if (denied is not false)
+        {
+            return denied switch
+            {
+                bool => new RefreshTokenInvalid("The authorization grant was revoked."),
+                SystemStorageError s => s,
+            };
+        }
+
         var token = crypto.GenerateSecretToken("ts_rt");
-        var inserted = await InsertAsync(RefreshTokensCol, RefreshTokenPayload(token, clientId, userId, scope, familyId, parentTokenId: null), cancellationToken);
+        var origin = new FamilyOrigin(grant.FamilyId, grant.FamilyHlc, grant.CredentialFingerprint);
+        var inserted = await InsertAsync(RefreshTokensCol, RefreshTokenPayload(token, clientId, userId, scope, origin, parentTokenId: null), cancellationToken);
         return inserted switch
         {
             StoredDocument => new IssuedRefreshToken(token),
@@ -140,7 +163,7 @@ public sealed partial class AuthStore
             var found = await FindRefreshTokenAsync(refreshToken, tokenHash, cancellationToken);
             return found switch
             {
-                StoredDocument doc => await RotateFoundRefreshTokenAsync(doc, clientId, requestedScope, cancellationToken),
+                StoredDocument doc => await RotateFoundRefreshTokenAsync(doc, tokenHash, clientId, requestedScope, cancellationToken),
                 NoMatchingDocument => new RefreshTokenInvalid("Refresh token is invalid."),
                 SystemStorageError s => s,
             };
@@ -200,7 +223,7 @@ public sealed partial class AuthStore
             return new AuthCodeInvalid("Authorization code is invalid or was already used.");
         }
 
-        var revoked = await RevokeFamilyByIdAsync(familyId, cancellationToken);
+        var revoked = await RevokeFamilyByIdAsync(familyId, GetString(doc, "user_id"), cancellationToken);
         return revoked switch
         {
             RefreshTokenRevoked => new AuthCodeInvalid("Authorization code was already used; every token minted from it has been revoked."),
@@ -210,28 +233,80 @@ public sealed partial class AuthStore
 
     private async ValueTask<AuthCodeConsumeOutcome> RedeemAuthCodeAsync(
         StoredDocument doc,
+        string codeHash,
         string clientId,
         string redirectUri,
         string codeVerifier,
         CancellationToken cancellationToken)
     {
         var familyId = crypto.GenerateUrlSafeToken(16);
-        var marked = await UpdateAsync(
-            OAuthCodesCol,
-            doc.Id,
-            Payload(writer =>
-            {
-                writer.WriteBoolean("consumed", true);
-                writer.WriteString(FamilyIdField, familyId);
-            }),
+        var userId = GetString(doc, "user_id");
+        var expiresAt = ParseExpiry(doc);
+        var committed = await engine.ExecuteTransactionAsync(
+            SystemDb,
+            new TransactionRequest(
+            [
+                new TransactionOperation(
+                    TransactionOpKind.Update,
+                    OAuthCodesCol,
+                    doc.Id,
+                    Payload(writer =>
+                    {
+                        writer.WriteBoolean("consumed", true);
+                        writer.WriteString(FamilyIdField, familyId);
+                    })),
+                ledger.Redeem(new Redemption(RedemptionKind.AuthCode, codeHash, userId, familyId, null, expiresAt)),
+            ]),
             cancellationToken);
-        return marked switch
+        return committed switch
         {
-            StoredDocument => ValidateAuthCode(doc, clientId, redirectUri, codeVerifier, familyId),
-            DocumentNotFound => new AuthCodeInvalid("Authorization code is invalid or was already used."),
+            TransactionResponse => await ValidateUnlessReusedAsync(doc, codeHash, clientId, redirectUri, codeVerifier, familyId, cancellationToken),
+            DocumentNotFound or UniqueConstraintFailure => new AuthCodeInvalid("Authorization code is invalid or was already used."),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure st => new SystemStorageError(st.Detail),
+        };
+    }
+
+    private async ValueTask<AuthCodeConsumeOutcome> ValidateUnlessReusedAsync(
+        StoredDocument doc,
+        string codeHash,
+        string clientId,
+        string redirectUri,
+        string codeVerifier,
+        string familyId,
+        CancellationToken cancellationToken)
+    {
+        var reuse = await ledger.ResolveReuseAsync(codeHash, cancellationToken);
+        return reuse switch
+        {
+            SingleRedemption => await UnlessGrantRevokedAsync(ValidateAuthCode(doc, clientId, redirectUri, codeVerifier, familyId), clientId, cancellationToken),
+            ReuseDetected => new AuthCodeInvalid("Authorization code was already redeemed on another node; every token minted from it has been revoked."),
             SystemStorageError s => s,
         };
     }
+
+    private async ValueTask<AuthCodeConsumeOutcome> UnlessGrantRevokedAsync(AuthCodeConsumeOutcome validated, string clientId, CancellationToken cancellationToken)
+    {
+        if (validated is not AuthCodeGrant grant)
+        {
+            return validated;
+        }
+
+        var denied = await ledger.IsFamilyDeniedAsync(grant.FamilyId, clientId, grant.UserId, grant.FamilyHlc, grant.CredentialFingerprint, cancellationToken);
+        return denied switch
+        {
+            bool revoked when revoked => new AuthCodeInvalid("The authorization grant was revoked."),
+            bool => grant,
+            SystemStorageError s => s,
+        };
+    }
+
+    private DateTimeOffset ParseExpiry(StoredDocument doc) =>
+        DateTimeOffset.TryParse(GetOptionalString(doc, "expires_at"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expiresAt)
+            ? expiresAt
+            : timeProvider.GetUtcNow();
 
     private AuthCodeConsumeOutcome ValidateAuthCode(StoredDocument doc, string clientId, string redirectUri, string codeVerifier, string familyId)
     {
@@ -253,11 +328,18 @@ public sealed partial class AuthStore
             return new AuthCodeInvalid("PKCE code_verifier does not match the code_challenge.");
         }
 
-        return new AuthCodeGrant(GetString(doc, "user_id"), GetString(doc, "scope"), GetOptionalString(doc, "nonce"), familyId);
+        return new AuthCodeGrant(
+            GetString(doc, "user_id"),
+            GetString(doc, "scope"),
+            GetOptionalString(doc, "nonce"),
+            familyId,
+            AuthLedger.IssuedHlc(doc, IssuedHlcField),
+            GetOptionalString(doc, CredentialFingerprintField));
     }
 
     private async ValueTask<RefreshTokenRotateOutcome> RotateFoundRefreshTokenAsync(
         StoredDocument found,
+        string tokenHash,
         string clientId,
         string? requestedScope,
         CancellationToken cancellationToken)
@@ -275,6 +357,17 @@ public sealed partial class AuthStore
             return new RefreshTokenInvalid("Refresh token expired.");
         }
 
+        var origin = Origin(found);
+        var denied = await ledger.IsFamilyDeniedAsync(origin.FamilyKey, clientId, GetString(found, "user_id"), origin.FamilyHlc, origin.CredentialFingerprint, cancellationToken);
+        if (denied is not false)
+        {
+            return denied switch
+            {
+                bool => new RefreshTokenInvalid("Refresh token was revoked."),
+                SystemStorageError s => s,
+            };
+        }
+
         var grantedScope = GetString(found, "scope");
         var issuedScope = grantedScope;
         if (requestedScope is { Length: > 0 })
@@ -290,7 +383,7 @@ public sealed partial class AuthStore
             issuedScope = OAuthScopes.Join(requested);
         }
 
-        return await ReplaceRefreshTokenAsync(found, clientId, grantedScope, issuedScope, cancellationToken);
+        return await ReplaceRefreshTokenAsync(found, tokenHash, origin, clientId, grantedScope, issuedScope, cancellationToken);
     }
 
     private async ValueTask<RefreshTokenRotateOutcome> RevokeFamilyAfterReuseAsync(StoredDocument doc, CancellationToken cancellationToken)
@@ -300,7 +393,7 @@ public sealed partial class AuthStore
             return new RefreshTokenInvalid("Refresh token was already used or revoked.");
         }
 
-        var revoked = await RevokeFamilyByIdAsync(familyId, cancellationToken);
+        var revoked = await RevokeFamilyByIdAsync(familyId, GetString(doc, "user_id"), cancellationToken);
         return revoked switch
         {
             RefreshTokenRevoked => new RefreshTokenInvalid("Refresh token reuse detected; every token in its family has been revoked."),
@@ -312,15 +405,19 @@ public sealed partial class AuthStore
     {
         if (GetOptionalString(doc, FamilyIdField) is { Length: > 0 } familyId)
         {
-            return await RevokeFamilyByIdAsync(familyId, cancellationToken);
+            return await RevokeFamilyByIdAsync(familyId, GetString(doc, "user_id"), cancellationToken);
         }
 
-        var updated = await UpdateAsync(RefreshTokensCol, doc.Id, Payload(writer => writer.WriteBoolean("revoked", true)), cancellationToken);
-        return updated switch
+        var denied = await ledger.WriteAsync(
+            [
+                ledger.DenyFamily(Origin(doc).FamilyKey, GetString(doc, "user_id")),
+                new TransactionOperation(TransactionOpKind.Update, RefreshTokensCol, doc.Id, Payload(writer => writer.WriteBoolean("revoked", true))),
+            ],
+            cancellationToken);
+        return denied switch
         {
-            StoredDocument => new RefreshTokenRevoked(1),
-            DocumentNotFound => new RefreshTokenRevoked(0),
-            SystemStorageError s => s,
+            null => new RefreshTokenRevoked(1),
+            { } failure => failure,
         };
     }
 
@@ -339,8 +436,15 @@ public sealed partial class AuthStore
         };
     }
 
-    private ValueTask<RefreshTokenRevokeOutcome> RevokeFamilyByIdAsync(string familyId, CancellationToken cancellationToken) =>
-        RevokeMatchingAsync(new FilterNode(FilterOperator.And, Children: [Eq(FamilyIdField, familyId), Eq("revoked", false)]), cancellationToken);
+    private async ValueTask<RefreshTokenRevokeOutcome> RevokeFamilyByIdAsync(string familyId, string userId, CancellationToken cancellationToken)
+    {
+        if (await ledger.WriteAsync([ledger.DenyFamily(familyId, userId)], cancellationToken) is { } failure)
+        {
+            return failure;
+        }
+
+        return await RevokeAllMatchingAsync(new FilterNode(FilterOperator.And, Children: [Eq(FamilyIdField, familyId), Eq("revoked", false)]), 0, cancellationToken);
+    }
 
     private async ValueTask<RefreshTokenRevokeOutcome> RevokeMatchingAsync(FilterNode filter, CancellationToken cancellationToken)
     {
@@ -368,13 +472,15 @@ public sealed partial class AuthStore
 
     private async ValueTask<RefreshTokenRotateOutcome> ReplaceRefreshTokenAsync(
         StoredDocument doc,
+        string tokenHash,
+        FamilyOrigin origin,
         string clientId,
         string grantedScope,
         string issuedScope,
         CancellationToken cancellationToken)
     {
         var userId = GetString(doc, "user_id");
-        var familyId = GetOptionalString(doc, FamilyIdField) ?? crypto.GenerateUrlSafeToken(16);
+        var familyId = origin.FamilyKey;
         var token = crypto.GenerateSecretToken("ts_rt");
         var request = new TransactionRequest(
         [
@@ -390,12 +496,13 @@ public sealed partial class AuthStore
             new TransactionOperation(
                 TransactionOpKind.Create,
                 RefreshTokensCol,
-                Data: RefreshTokenPayload(token, clientId, userId, grantedScope, familyId, doc.Id)),
+                Data: RefreshTokenPayload(token, clientId, userId, grantedScope, origin, doc.Id)),
+            ledger.Redeem(new Redemption(RedemptionKind.RefreshToken, tokenHash, userId, familyId, null, ParseExpiry(doc))),
         ]);
         var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
         return committed switch
         {
-            TransactionResponse => new RotatedRefreshToken(userId, grantedScope, issuedScope, token),
+            TransactionResponse => await RejectIfReusedAsync(tokenHash, new RotatedRefreshToken(userId, grantedScope, issuedScope, token), cancellationToken),
             DocumentNotFound => new RefreshTokenInvalid("Refresh token is invalid."),
             UniqueConstraintFailure => new RefreshTokenInvalid("Refresh token was already redeemed."),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
@@ -405,16 +512,41 @@ public sealed partial class AuthStore
         };
     }
 
-    private JsonElement RefreshTokenPayload(string token, string clientId, string userId, string scope, string familyId, string? parentTokenId) =>
+    private readonly record struct FamilyOrigin(string FamilyKey, long FamilyHlc, string? CredentialFingerprint);
+
+    private static FamilyOrigin Origin(StoredDocument doc) =>
+        new(
+            GetOptionalString(doc, FamilyIdField) is { Length: > 0 } familyId ? familyId : "legacy_" + doc.Id,
+            AuthLedger.IssuedHlc(doc, FamilyHlcField),
+            GetOptionalString(doc, CredentialFingerprintField));
+
+    private async ValueTask<RefreshTokenRotateOutcome> RejectIfReusedAsync(string tokenHash, RotatedRefreshToken rotated, CancellationToken cancellationToken)
+    {
+        var reuse = await ledger.ResolveReuseAsync(tokenHash, cancellationToken);
+        return reuse switch
+        {
+            SingleRedemption => rotated,
+            ReuseDetected => new RefreshTokenInvalid("Refresh token reuse detected across nodes; every token in its family has been revoked."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private JsonElement RefreshTokenPayload(string token, string clientId, string userId, string scope, FamilyOrigin origin, string? parentTokenId) =>
         Payload(writer =>
         {
+            writer.WriteNumber(FamilyHlcField, origin.FamilyHlc);
+            if (origin.CredentialFingerprint is { } fingerprint)
+            {
+                writer.WriteString(CredentialFingerprintField, fingerprint);
+            }
+
             writer.WriteString("token_hash", crypto.HashToken(token));
             writer.WriteString("client_id", clientId);
             writer.WriteString("user_id", userId);
             writer.WriteString("scope", scope);
             writer.WriteString("expires_at", FormatTimestamp(timeProvider.GetUtcNow().Add(config.Oidc.RefreshTokenLifetime)));
             writer.WriteBoolean("revoked", false);
-            writer.WriteString(FamilyIdField, familyId);
+            writer.WriteString(FamilyIdField, origin.FamilyKey);
             if (parentTokenId is not null)
             {
                 writer.WriteString(ParentTokenIdField, parentTokenId);

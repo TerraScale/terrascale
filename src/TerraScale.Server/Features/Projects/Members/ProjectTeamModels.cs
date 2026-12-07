@@ -40,7 +40,10 @@ public sealed record ProjectMembership(
     string UserId,
     ProjectRole Role,
     string? InvitedBy,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    public string Grant { get; init; } = Id;
+}
 
 public readonly record struct ProjectNonMember(string ProjectId, string UserId);
 

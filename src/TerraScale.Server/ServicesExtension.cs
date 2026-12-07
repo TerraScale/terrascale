@@ -122,6 +122,9 @@ public static class ServicesExtension
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();
+            services.AddServerInitializer<AuthLedger>();
+            services.AddSingleton<AuthReuseMonitor>();
+            services.AddHostedService(static sp => sp.GetRequiredService<AuthReuseMonitor>());
             services.AddServerInitializer<SystemStore>();
             services.AddServerInitializer<FileCatalogStore>();
             services.AddSingleton<FileObjectService>();

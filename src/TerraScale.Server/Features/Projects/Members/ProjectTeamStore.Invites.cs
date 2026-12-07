@@ -190,7 +190,7 @@ public sealed partial class ProjectTeamStore
         {
             StoredDocument doc when SystemDocuments.ReadString(doc, "owner_id") == user.UserId =>
                 new SystemConflict("You already own this project."),
-            StoredDocument doc => await JoinAsync(user, invite, SystemDocuments.ReadRequiredString(doc, "owner_id"), cancellationToken),
+            StoredDocument doc => await JoinAsync(user, invite, SystemDocuments.ReadRequiredString(inviteDoc, "token_hash"), SystemDocuments.ReadRequiredString(doc, "owner_id"), cancellationToken),
             DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
             EngineValidationFailure => new SystemNotFound(InvalidInviteMessage),
             CollectionNotFound nf => Missing(nf),
@@ -198,7 +198,12 @@ public sealed partial class ProjectTeamStore
         };
     }
 
-    private async ValueTask<InviteAcceptOutcome> JoinAsync(AuthenticatedUser user, ProjectInviteInfo invite, string ownerId, CancellationToken cancellationToken)
+    private async ValueTask<InviteAcceptOutcome> JoinAsync(
+        AuthenticatedUser user,
+        ProjectInviteInfo invite,
+        string inviteTokenHash,
+        string ownerId,
+        CancellationToken cancellationToken)
     {
         await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
         if (await CheckSeatAsync(ownerId, invite, cancellationToken) is { } blocked)
@@ -206,7 +211,51 @@ public sealed partial class ProjectTeamStore
             return blocked;
         }
 
+        var previous = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            MembersCollection,
+            new QueryRequest(Where: And(Eq("project_id", invite.ProjectId), Eq("user_id", user.UserId)), Limit: 1, IncludeTotal: false),
+            cancellationToken);
+        return previous switch
+        {
+            QueryResponse r when r.Items.Count == 1 => await JoinOverAsync(user, invite, inviteTokenHash, ToMembership(r.Items[0]), cancellationToken),
+            QueryResponse => await CommitJoinAsync(user, invite, inviteTokenHash, ghostId: null, cancellationToken),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome> JoinOverAsync(
+        AuthenticatedUser user,
+        ProjectInviteInfo invite,
+        string inviteTokenHash,
+        ProjectMembership previous,
+        CancellationToken cancellationToken)
+    {
+        var active = await ActiveOnlyAsync([previous], cancellationToken);
+        return active switch
+        {
+            ProjectMembership[] { Length: 1 } => new SystemConflict("You are already a member of this project."),
+            ProjectMembership[] => await CommitJoinAsync(
+                user,
+                invite,
+                inviteTokenHash,
+                string.Equals(previous.Id, MembershipDocumentId(invite.ProjectId, user.UserId), StringComparison.Ordinal) ? null : previous.Id,
+                cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome> CommitJoinAsync(
+        AuthenticatedUser user,
+        ProjectInviteInfo invite,
+        string inviteTokenHash,
+        string? ghostId,
+        CancellationToken cancellationToken)
+    {
         var now = timeProvider.GetUtcNow();
+        var grant = crypto.GenerateUrlSafeToken(16);
         var member = SystemDocuments.BuildJson(new Dictionary<string, object?>
         {
             ["project_id"] = invite.ProjectId,
@@ -214,25 +263,35 @@ public sealed partial class ProjectTeamStore
             ["role"] = invite.Role,
             ["invited_by"] = invite.InvitedBy,
             ["created_at"] = SystemDocuments.Timestamp(now),
+            [GrantField] = grant,
         });
         var accepted = SystemDocuments.BuildJson(new Dictionary<string, object?> { ["accepted_at"] = SystemDocuments.Timestamp(now) });
-        var tx = await engine.ExecuteTransactionAsync(
-            SystemStore.SystemDb,
-            new TransactionRequest(
-            [
-                new TransactionOperation(TransactionOpKind.Create, MembersCollection, Data: member),
-                new TransactionOperation(TransactionOpKind.Update, InvitesCollection, invite.Id, accepted),
-            ]),
-            cancellationToken);
+        List<TransactionOperation> operations = ghostId is null ? [] : [new TransactionOperation(TransactionOpKind.Delete, MembersCollection, ghostId)];
+        operations.Add(new TransactionOperation(TransactionOpKind.Upsert, MembersCollection, MembershipDocumentId(invite.ProjectId, user.UserId), member));
+        operations.Add(new TransactionOperation(TransactionOpKind.Update, InvitesCollection, invite.Id, accepted));
+        operations.Add(ledger.Redeem(new Redemption(RedemptionKind.ProjectInvite, inviteTokenHash, user.UserId, grant, user.UserId, invite.ExpiresAt)));
+        var tx = await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(operations), cancellationToken);
         return tx switch
         {
-            TransactionResponse => new AcceptedProjectInviteResponse(invite.ProjectId, invite.Role),
+            TransactionResponse => await AcceptedUnlessReusedAsync(invite, inviteTokenHash, cancellationToken),
             UniqueConstraintFailure => new SystemConflict("You are already a member of this project."),
             ForeignKeyFailure => new SystemNotFound(InvalidInviteMessage),
             DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<InviteAcceptOutcome> AcceptedUnlessReusedAsync(ProjectInviteInfo invite, string inviteTokenHash, CancellationToken cancellationToken)
+    {
+        var reuse = await ledger.ResolveReuseAsync(inviteTokenHash, cancellationToken);
+        return reuse switch
+        {
+            ReuseDetected { Revoked: true } => new SystemNotFound(InvalidInviteMessage),
+            ReuseDetected => new AcceptedProjectInviteResponse(invite.ProjectId, invite.Role),
+            SingleRedemption => new AcceptedProjectInviteResponse(invite.ProjectId, invite.Role),
+            SystemStorageError s => s,
         };
     }
 

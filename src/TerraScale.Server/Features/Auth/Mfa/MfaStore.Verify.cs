@@ -64,7 +64,7 @@ public sealed partial class MfaStore
         }), cancellationToken);
         return updated switch
         {
-            StoredDocument saved => new MfaVerified(userId, false, RecoveryHashes(saved).Count),
+            StoredDocument saved => new MfaVerified(userId, false, RecoveryHashes(saved).Count, $"totp:{userId}:{step}"),
             CasLost => new MfaCodeRejected("The authenticator code was already used."),
             SystemStorageError s => s,
         };
@@ -94,7 +94,7 @@ public sealed partial class MfaStore
         }), cancellationToken);
         return updated switch
         {
-            StoredDocument saved => new MfaVerified(userId, true, RecoveryHashes(saved).Count),
+            StoredDocument saved => new MfaVerified(userId, true, RecoveryHashes(saved).Count, $"recovery:{userId}:{hash}"),
             CasLost => new MfaCodeRejected("The recovery code was already used."),
             SystemStorageError s => s,
         };

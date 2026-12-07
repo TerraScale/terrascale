@@ -17,12 +17,12 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<UserSessionIssueOutcome> IssueSessionForUserAsync(string userId, CancellationToken cancellationToken)
+    public async ValueTask<UserSessionIssueOutcome> IssueSessionForUserAsync(string userId, string sessionId, CancellationToken cancellationToken)
     {
         var user = await LoadUserDocAsync(userId, cancellationToken);
         return user switch
         {
-            StoredDocument doc => await IssueSessionAsync(ToUserInfo(doc), cancellationToken) switch
+            StoredDocument doc => await IssueSessionDocAsync(ToUserInfo(doc), GetOptionalString(doc, "password_hash"), sessionId, cancellationToken) switch
             {
                 AuthResponse auth => auth,
                 SystemStorageError s => s,
@@ -42,7 +42,7 @@ public sealed partial class SystemStore
         var verified = await crypto.VerifyPasswordAsync(GetString(doc, "password_hash"), candidate, cancellationToken);
         return verified switch
         {
-            bool matched when matched => new PasswordAccepted(doc.Id),
+            bool matched when matched => await AcceptUnlessRetiredAsync(doc, cancellationToken),
             bool => new WrongPassword("The current password is incorrect."),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };

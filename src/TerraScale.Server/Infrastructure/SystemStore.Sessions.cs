@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
 using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
@@ -10,6 +11,8 @@ public sealed partial class SystemStore
 {
     private const int SessionPageSize = 500;
     private const int MaxSessionPages = 200;
+    private const string IssuedHlcField = "issued_hlc";
+    private const string CredentialFingerprintField = "cred_fp";
 
     private readonly union DocumentPageOutcome(IReadOnlyList<StoredDocument>, SystemStorageError);
 
@@ -40,13 +43,32 @@ public sealed partial class SystemStore
 
         return sessQuery switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => ReadSessionDoc(resp.Items[0]),
+            QueryResponse resp when resp.Items.Count == 1 => await AdmitUnlessDeniedAsync(resp.Items[0], ReadSessionDoc(resp.Items[0]), cancellationToken),
             QueryResponse => new UnknownSession("Invalid or expired session."),
             CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
             EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
             StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
+
+    private async ValueTask<SessionResolution> AdmitUnlessDeniedAsync(StoredDocument sessionDoc, SessionResolution read, CancellationToken cancellationToken)
+    {
+        if (read is not CachedSession session)
+        {
+            return read;
+        }
+
+        var denied = await authLedger.IsSessionDeniedAsync(session.UserId, ToLedgerSession(sessionDoc), cancellationToken);
+        return denied switch
+        {
+            bool revoked when revoked => new UnknownSession("Session revoked."),
+            bool => session,
+            SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
+        };
+    }
+
+    private static LedgerSession ToLedgerSession(StoredDocument sessionDoc) =>
+        new(sessionDoc.Id, AuthLedger.IssuedHlc(sessionDoc, IssuedHlcField), GetOptionalString(sessionDoc, CredentialFingerprintField));
 
     private static SessionResolution ReadSessionDoc(StoredDocument sessionDoc)
     {
@@ -84,11 +106,19 @@ public sealed partial class SystemStore
     public async ValueTask<SessionListOutcome> ListSessionsAsync(string userId, string? currentToken, CancellationToken cancellationToken)
     {
         var listed = await ListUserSessionsAsync(userId, cancellationToken);
+        if (listed is SystemStorageError listFailure)
+        {
+            return listFailure;
+        }
+
+        var all = listed is IReadOnlyList<StoredDocument> found ? found : [];
+        var denied = await authLedger.DeniedSessionsAsync(userId, [.. all.Select(ToLedgerSession)], cancellationToken);
         var currentHash = currentToken is { Length: > 0 } token ? crypto.HashToken(token) : null;
         var now = timeProvider.GetUtcNow();
-        return listed switch
+        return denied switch
         {
-            IReadOnlyList<StoredDocument> docs => (IReadOnlyList<SessionInfo>)docs
+            IReadOnlySet<string> revoked => (IReadOnlyList<SessionInfo>)all
+                .Where(doc => !revoked.Contains(doc.Id))
                 .Select(doc => (Doc: doc, Expires: SessionExpiry(doc)))
                 .Where(entry => entry.Expires is { } expires && expires > now)
                 .Select(entry => new SessionInfo(
@@ -108,7 +138,7 @@ public sealed partial class SystemStore
         return found switch
         {
             StoredDocument doc when string.Equals(GetOptionalString(doc, "user_id"), userId, StringComparison.Ordinal) =>
-                await DeleteSessionDocAsync(doc.Id, cancellationToken),
+                await DenyAndDeleteSessionAsync(doc, cancellationToken),
             StoredDocument => new SystemNotFound($"Session '{sessionId}' not found."),
             DocumentNotFound => new SystemNotFound($"Session '{sessionId}' not found."),
             EngineValidationFailure => new SystemNotFound($"Session '{sessionId}' not found."),
@@ -120,6 +150,18 @@ public sealed partial class SystemStore
     public async ValueTask<SessionsRevokeAllOutcome> RevokeAllSessionsAsync(string userId, string? keepToken, CancellationToken cancellationToken)
     {
         var keepHash = keepToken is { Length: > 0 } token ? crypto.HashToken(token) : null;
+        var keep = await KeptSessionIdAsync(keepHash, cancellationToken);
+        if (keep is SystemStorageError keepFailure)
+        {
+            return keepFailure;
+        }
+
+        var cut = await authLedger.WriteAsync([authLedger.CutUserCredentials(userId, keep is string keptId ? keptId : null, null)], cancellationToken);
+        if (cut is { } cutFailure)
+        {
+            return cutFailure;
+        }
+
         var revoked = 0;
         for (var page = 0; page < MaxSessionPages; page++)
         {
@@ -149,17 +191,100 @@ public sealed partial class SystemStore
         return revoked;
     }
 
-    private async ValueTask<SessionRevokeOutcome> DeleteSessionDocAsync(string sessionId, CancellationToken cancellationToken)
+    private async ValueTask<SessionRevokeOutcome> DenyAndDeleteSessionAsync(StoredDocument sessionDoc, CancellationToken cancellationToken)
     {
-        var deleted = await engine.DeleteDocumentAsync(SystemDb, SessionsCol, sessionId, cancellationToken);
-        return deleted switch
+        var expiresAt = SessionExpiry(sessionDoc) ?? timeProvider.GetUtcNow().Add(SessionLifetime);
+        var userId = GetOptionalString(sessionDoc, "user_id") ?? string.Empty;
+        var written = await authLedger.WriteAsync(
+            [
+                authLedger.DenySession(sessionDoc.Id, userId, expiresAt),
+                new TransactionOperation(TransactionOpKind.Delete, SessionsCol, sessionDoc.Id),
+            ],
+            cancellationToken);
+        return written switch
         {
-            DocumentDeleted => true,
-            DocumentNotFound => new SystemNotFound($"Session '{sessionId}' not found."),
+            null => true,
+            { } failure => failure,
+        };
+    }
+
+    private async ValueTask<KeptSessionOutcome> KeptSessionIdAsync(string? keepHash, CancellationToken cancellationToken)
+    {
+        if (keepHash is null)
+        {
+            return new NoKeptSession();
+        }
+
+        var found = await engine.QueryAsync(
+            SystemDb,
+            SessionsCol,
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(keepHash)), Limit: 1, IncludeTotal: false),
+            cancellationToken);
+        return found switch
+        {
+            QueryResponse resp when resp.Items.Count == 1 => resp.Items[0].Id,
+            QueryResponse => new NoKeptSession(),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private readonly record struct NoKeptSession;
+
+    private readonly union KeptSessionOutcome(string, NoKeptSession, SystemStorageError);
+
+    private async ValueTask<SessionIssueOutcome> IssueSessionDocAsync(UserInfo user, string? passwordHash, string? sessionId, CancellationToken cancellationToken)
+    {
+        var rawToken = crypto.GenerateSecretToken("ts_sess");
+        var fields = new Dictionary<string, object?>
+        {
+            ["user_id"] = user.Id,
+            ["token_hash"] = crypto.HashToken(rawToken),
+            ["expires_at"] = timeProvider.GetUtcNow().Add(SessionLifetime).ToString("O", CultureInfo.InvariantCulture),
+            [IssuedHlcField] = authLedger.NextHlc(),
+        };
+        if (authLedger.CredentialFingerprint(passwordHash) is { } fingerprint)
+        {
+            fields[CredentialFingerprintField] = fingerprint;
+        }
+
+        var inserted = await engine.InsertDocumentAsync(SystemDb, SessionsCol, BuildJson(fields), sessionId, cancellationToken);
+        return inserted switch
+        {
+            StoredDocument => new AuthResponse(rawToken, user),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            DocumentNotFound dnf => new SystemStorageError(dnf.Id),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    private async ValueTask EnsureSessionFieldsAsync(CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemDb, SessionsCol, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal),
+            CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+            StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+        };
+        FieldDefinition[] fields = [new(IssuedHlcField, FieldType.Whole), new(CredentialFingerprintField, FieldType.Text)];
+        foreach (var field in fields.Where(field => !present.Contains(field.Name)))
+        {
+            var added = await engine.AddFieldAsync(SystemDb, SessionsCol, field, cancellationToken);
+            _ = added switch
+            {
+                CollectionDefinition => 0,
+                CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
+                UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
+                ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
+                StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+            };
+        }
     }
 
     private async ValueTask<DocumentPageOutcome> ListUserSessionsAsync(string userId, CancellationToken cancellationToken)

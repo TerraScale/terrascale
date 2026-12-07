@@ -138,53 +138,34 @@ public sealed partial class SystemStore
         var verified = await crypto.VerifyPasswordAsync(GetString(userDoc, "password_hash"), currentPassword, cancellationToken);
         return verified switch
         {
-            bool matched when matched => await StorePasswordAsync(userDoc.Id, newPassword, currentToken, cancellationToken),
+            bool matched when matched => await StorePasswordAsync(userDoc, newPassword, currentToken, cancellationToken),
             bool => new WrongPassword("The current password is incorrect."),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }
 
     private async ValueTask<PasswordChangeOutcome> StorePasswordAsync(
-        string userId,
+        StoredDocument userDoc,
         string newPassword,
         string? currentToken,
         CancellationToken cancellationToken)
     {
+        var current = await AcceptUnlessRetiredAsync(userDoc, cancellationToken);
+        if (current is not PasswordAccepted)
+        {
+            return current switch
+            {
+                WrongPassword wrong => wrong,
+                SystemStorageError s => s,
+                PasswordAccepted or PasswordNotSet or AuthBusy or UserNotFound => new WrongPassword("The current password is incorrect."),
+            };
+        }
+
         var hashed = await crypto.HashPasswordAsync(newPassword, cancellationToken);
         return hashed switch
         {
-            string hash => await PersistPasswordHashAsync(userId, hash, currentToken, cancellationToken),
+            string hash => await ReplacePasswordHashAsync(userDoc.Id, GetString(userDoc, "password_hash"), hash, currentToken, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
-        };
-    }
-
-    private async ValueTask<PasswordChangeOutcome> PersistPasswordHashAsync(
-        string userId,
-        string hash,
-        string? currentToken,
-        CancellationToken cancellationToken)
-    {
-        var updated = await engine.UpdateDocumentAsync(
-            SystemDb,
-            UsersCol,
-            userId,
-            BuildJson(new Dictionary<string, object?>
-            {
-                ["password_hash"] = hash,
-                [FailedLoginAttemptsField] = 0L,
-                [LoginLockedUntilField] = null,
-            }),
-            partial: true,
-            cancellationToken: cancellationToken);
-        return updated switch
-        {
-            StoredDocument => await RevokeOtherSessionsAfterPasswordChangeAsync(userId, currentToken, cancellationToken),
-            DocumentNotFound => new UserNotFound(userId),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 

@@ -13,7 +13,8 @@ public sealed partial class SystemStore(
     CryptoService crypto,
     TimeProvider timeProvider,
     PlatformEventBus events,
-    AuthCache authCache) : IServerInitializer
+    AuthCache authCache,
+    AuthLedger authLedger) : IServerInitializer
 {
     public const string SystemDb = "_system";
 
@@ -60,6 +61,7 @@ public sealed partial class SystemStore(
                 new FieldDefinition("token_hash", FieldType.Text, Required: true, Unique: true),
                 new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
             ]), cancellationToken);
+        await EnsureSessionFieldsAsync(cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             ProjectsCol,
@@ -161,7 +163,7 @@ public sealed partial class SystemStore(
         var inserted = await engine.InsertDocumentAsync(SystemDb, UsersCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => FromSession(await IssueSessionAsync(ToUserInfo(doc), cancellationToken)),
+            StoredDocument doc => FromSession(await IssueSessionDocAsync(ToUserInfo(doc), hash, null, cancellationToken)),
             UniqueConstraintFailure => new SystemConflict("An account with this email already exists."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -232,7 +234,7 @@ public sealed partial class SystemStore(
             cancellationToken);
         return found switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => await DeleteDocQuietlyAsync(SessionsCol, resp.Items[0].Id, cancellationToken),
+            QueryResponse resp when resp.Items.Count == 1 => await DenyAndDeleteSessionAsync(resp.Items[0], cancellationToken) is bool,
             QueryResponse => false,
             CollectionNotFound => false,
             EngineValidationFailure => false,
@@ -368,24 +370,13 @@ public sealed partial class SystemStore(
 
     public async ValueTask<SessionIssueOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
     {
-        var rawToken = crypto.GenerateSecretToken("ts_sess");
-        var expiresAt = timeProvider.GetUtcNow().Add(SessionLifetime).ToString("O", CultureInfo.InvariantCulture);
-        var payload = BuildJson(new Dictionary<string, object?>
+        ArgumentNullException.ThrowIfNull(user);
+        var userDoc = await LoadUserDocAsync(user.Id, cancellationToken);
+        return userDoc switch
         {
-            ["user_id"] = user.Id,
-            ["token_hash"] = crypto.HashToken(rawToken),
-            ["expires_at"] = expiresAt,
-        });
-        var inserted = await engine.InsertDocumentAsync(SystemDb, SessionsCol, payload, cancellationToken: cancellationToken);
-        return inserted switch
-        {
-            StoredDocument => new AuthResponse(rawToken, user),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
-            DocumentNotFound dnf => new SystemStorageError(dnf.Id),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-            StorageFailure s => new SystemStorageError(s.Detail),
+            StoredDocument doc => await IssueSessionDocAsync(user, GetOptionalString(doc, "password_hash"), null, cancellationToken),
+            UserNotFound => new SystemStorageError($"User '{user.Id}' no longer exists."),
+            SystemStorageError s => s,
         };
     }
 
@@ -400,7 +391,7 @@ public sealed partial class SystemStore(
         var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
         return verified switch
         {
-            bool matched when matched => await ClearLoginFailuresAsync(userDoc, cancellationToken),
+            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, hash, cancellationToken),
             bool => await RegisterLoginFailureAsync(userDoc, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };

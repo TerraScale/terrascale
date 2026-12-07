@@ -46,7 +46,7 @@ public sealed partial class AuthCleanupWorker(
             switch (pruned)
             {
                 case AuthCleanupReport report:
-                    LogPruned(logger, report.Sessions, report.AuthCodes, report.SocialStates, report.ConsumedConsents, report.RefreshTokens, report.MailTokens);
+                    LogPruned(logger, report.Sessions, report.AuthCodes, report.SocialStates, report.ConsumedConsents, report.RefreshTokens, report.MailTokens, report.LedgerRows);
                     break;
                 case SystemStorageError failure:
                     LogPruneFailed(logger, failure.Message);
@@ -83,8 +83,8 @@ public sealed partial class AuthCleanupWorker(
 
     [LoggerMessage(
         Level = LogLevel.Information,
-        Message = "Auth cleanup pruned {Sessions} sessions, {AuthCodes} auth codes, {SocialStates} social states, {ConsumedConsents} consents, {RefreshTokens} refresh tokens, {MailTokens} email tokens")]
-    private static partial void LogPruned(ILogger logger, int sessions, int authCodes, int socialStates, int consumedConsents, int refreshTokens, int mailTokens);
+        Message = "Auth cleanup pruned {Sessions} sessions, {AuthCodes} auth codes, {SocialStates} social states, {ConsumedConsents} consents, {RefreshTokens} refresh tokens, {MailTokens} email tokens, {LedgerRows} auth ledger rows")]
+    private static partial void LogPruned(ILogger logger, int sessions, int authCodes, int socialStates, int consumedConsents, int refreshTokens, int mailTokens, int ledgerRows);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Challenges} expired MFA challenges")]
     private static partial void LogChallengesPruned(ILogger logger, int challenges);

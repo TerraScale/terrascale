@@ -11,7 +11,8 @@ public sealed partial class ProjectTeamStore(
     DocumentEngine engine,
     CryptoService crypto,
     TimeProvider timeProvider,
-    BillingStore billingStore) : IServerInitializer
+    BillingStore billingStore,
+    AuthLedger ledger) : IServerInitializer
 {
     public const string MembersCollection = "project_members";
 
@@ -26,6 +27,7 @@ public sealed partial class ProjectTeamStore(
     public const int MaxMembershipsPerUser = 500;
 
     private const string UsersCollection = "users";
+    private const string GrantField = "grant_id";
     private const string ProjectsCollection = "projects";
 
     private readonly union UserLookupOutcome(Dictionary<string, StoredDocument>, SystemStorageError);
@@ -36,6 +38,12 @@ public sealed partial class ProjectTeamStore(
         if (members is { } membersFailure)
         {
             return membersFailure;
+        }
+
+        var grant = await EnsureGrantFieldAsync(cancellationToken);
+        if (grant is { } grantFailure)
+        {
+            return grantFailure;
         }
 
         var invites = await EnsureAsync(InvitesDefinition(), cancellationToken);
@@ -56,7 +64,7 @@ public sealed partial class ProjectTeamStore(
             cancellationToken);
         return res switch
         {
-            QueryResponse r when r.Items.Count == 1 => ToMembership(r.Items[0]),
+            QueryResponse r when r.Items.Count == 1 => await UnlessRevokedAsync(ToMembership(r.Items[0]), cancellationToken),
             QueryResponse => new ProjectNonMember(projectId, userId),
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
@@ -77,7 +85,11 @@ public sealed partial class ProjectTeamStore(
             cancellationToken);
         return res switch
         {
-            QueryResponse r => (UserMembershipsOutcome)r.Items.Select(ToMembership).ToArray(),
+            QueryResponse r => await ActiveOnlyAsync(r.Items.Select(ToMembership).ToArray(), cancellationToken) switch
+            {
+                ProjectMembership[] active => active,
+                SystemStorageError s => s,
+            },
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -98,7 +110,11 @@ public sealed partial class ProjectTeamStore(
             cancellationToken);
         return res switch
         {
-            QueryResponse r => await WithUsersAsync(project, r.Items.Select(ToMembership).ToArray(), cancellationToken),
+            QueryResponse r => await ActiveOnlyAsync(r.Items.Select(ToMembership).ToArray(), cancellationToken) switch
+            {
+                ProjectMembership[] active => await WithUsersAsync(project, active, cancellationToken),
+                SystemStorageError s => s,
+            },
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -125,12 +141,66 @@ public sealed partial class ProjectTeamStore(
     public async ValueTask<DeleteRecordOutcome> RemoveAsync(ProjectMembership membership, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(membership);
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, MembersCollection, membership.Id, cancellationToken);
-        return deleted switch
+        var written = await ledger.WriteAsync(
+            [
+                ledger.DenyMembership(membership.Grant, membership.UserId),
+                new TransactionOperation(TransactionOpKind.Delete, MembersCollection, membership.Id),
+            ],
+            cancellationToken);
+        return written switch
         {
-            DocumentDeleted => true,
-            DocumentNotFound => new SystemNotFound($"User '{membership.UserId}' is not a member of this project."),
+            null => true,
+            { } failure => failure,
+        };
+    }
+
+    public static string MembershipDocumentId(string projectId, string userId) =>
+        "pm_" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(projectId + ":" + userId)))[..48];
+
+    private async ValueTask<MembershipLookupOutcome> UnlessRevokedAsync(ProjectMembership membership, CancellationToken cancellationToken)
+    {
+        var active = await ActiveOnlyAsync([membership], cancellationToken);
+        return active switch
+        {
+            ProjectMembership[] { Length: 1 } => membership,
+            ProjectMembership[] => new ProjectNonMember(membership.ProjectId, membership.UserId),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ActiveMembershipsOutcome> ActiveOnlyAsync(ProjectMembership[] memberships, CancellationToken cancellationToken)
+    {
+        var denied = await ledger.DeniedGrantsAsync([.. memberships.Select(static membership => membership.Grant)], cancellationToken);
+        return denied switch
+        {
+            IReadOnlySet<string> revoked => memberships.Where(membership => !revoked.Contains(membership.Grant)).ToArray(),
+            SystemStorageError s => s,
+        };
+    }
+
+    private readonly union ActiveMembershipsOutcome(ProjectMembership[], SystemStorageError);
+
+    private async ValueTask<SystemStorageError?> EnsureGrantFieldAsync(CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, MembersCollection, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Any(static field => field.Name == GrantField),
+            CollectionNotFound => false,
+            StorageFailure => false,
+        };
+        if (present)
+        {
+            return null;
+        }
+
+        var added = await engine.AddFieldAsync(SystemStore.SystemDb, MembersCollection, new FieldDefinition(GrantField, FieldType.Text), cancellationToken);
+        return added switch
+        {
+            CollectionDefinition => null,
             CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
@@ -208,7 +278,10 @@ public sealed partial class ProjectTeamStore(
             SystemDocuments.ReadRequiredString(doc, "user_id"),
             ProjectRoles.ParseAssignable(SystemDocuments.ReadString(doc, "role")),
             SystemDocuments.ReadString(doc, "invited_by"),
-            SystemDocuments.ReadTimestamp(doc, "created_at") ?? doc.CreatedAt);
+            SystemDocuments.ReadTimestamp(doc, "created_at") ?? doc.CreatedAt)
+        {
+            Grant = SystemDocuments.ReadString(doc, GrantField) is { Length: > 0 } grant ? grant : doc.Id,
+        };
 
     private async ValueTask<SystemStorageError?> EnsureAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
     {
@@ -231,6 +304,7 @@ public sealed partial class ProjectTeamStore(
             new FieldDefinition("role", FieldType.Text, Required: true),
             new FieldDefinition("invited_by", FieldType.Text),
             new FieldDefinition("created_at", FieldType.DateTime, Required: true),
+            new FieldDefinition(GrantField, FieldType.Text),
         ],
         [
             new IndexDefinition("project_member_user", ["project_id", "user_id"], Unique: true),

@@ -21,6 +21,10 @@ public sealed partial class AuthStore
             await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(FamilyIdField, FieldType.Text), cancellationToken),
             await EnsureIndexAsync(OAuthCodesCol, new CreateIndexRequest(CodeFamilyIndex, [FamilyIdField]), cancellationToken),
             await EnsureFieldAsync(OAuthClientsCol, new FieldDefinition(CredentialAttribution.Field, FieldType.Text), cancellationToken),
+            await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(IssuedHlcField, FieldType.Whole), cancellationToken),
+            await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(CredentialFingerprintField, FieldType.Text), cancellationToken),
+            await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(FamilyHlcField, FieldType.Whole), cancellationToken),
+            await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(CredentialFingerprintField, FieldType.Text), cancellationToken),
         ];
         return failures.OfType<string>().FirstOrDefault() is { } failure
             ? new AuthInitializeFailed(nameof(AuthStore), failure)

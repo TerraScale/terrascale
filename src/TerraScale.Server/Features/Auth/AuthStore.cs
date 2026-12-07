@@ -60,7 +60,8 @@ public sealed partial class AuthStore(
     CryptoService crypto,
     ServerConfig config,
     TimeProvider timeProvider,
-    AuthHardeningConfig hardening) : IDisposable, IServerInitializer
+    AuthHardeningConfig hardening,
+    AuthLedger ledger) : IDisposable, IServerInitializer
 {
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch

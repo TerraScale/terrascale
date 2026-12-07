@@ -83,6 +83,7 @@ public sealed partial class AuthStore
                     EmailVerificationTokensCol,
                     doc,
                     Payload(writer => writer.WriteBoolean("email_verified", true)),
+                    newPasswordHash: null,
                     cancellationToken)),
                 MailTokenInvalid invalid => invalid,
                 SystemStorageError s => s,
@@ -231,6 +232,7 @@ public sealed partial class AuthStore
                 writer.WriteNumber(SystemStore.FailedLoginAttemptsField, 0L);
                 writer.WriteNull(SystemStore.LoginLockedUntilField);
             }),
+            hash,
             cancellationToken);
         return committed switch
         {
@@ -250,10 +252,23 @@ public sealed partial class AuthStore
         };
     }
 
+    private async ValueTask<MailTokenCommitOutcome> CommittedUnlessReusedAsync(string tokenHash, bool reset, bool wasUnverified, CancellationToken cancellationToken)
+    {
+        var reuse = await ledger.ResolveReuseAsync(tokenHash, cancellationToken);
+        return reuse switch
+        {
+            ReuseDetected when reset => new MailTokenInvalid("This reset link was already used on another server, so both new passwords were blocked and every session was signed out. Request a new reset link."),
+            ReuseDetected => new MailTokenCommitted(wasUnverified),
+            SingleRedemption => new MailTokenCommitted(wasUnverified),
+            SystemStorageError s => s,
+        };
+    }
+
     private async ValueTask<MailTokenCommitOutcome> CommitMailTokenAsync(
         string collection,
         StoredDocument tokenDoc,
         JsonElement userPatch,
+        string? newPasswordHash,
         CancellationToken cancellationToken)
     {
         var userId = GetString(tokenDoc, "user_id");
@@ -274,7 +289,10 @@ public sealed partial class AuthStore
             return stop;
         }
 
-        var request = new TransactionRequest(
+        var tokenHash = GetString(tokenDoc, "token_hash");
+        var reset = newPasswordHash is not null;
+        var oldHash = user is StoredDocument current ? GetOptionalString(current, "password_hash") : null;
+        List<TransactionOperation> operations =
         [
             new TransactionOperation(
                 TransactionOpKind.Update,
@@ -282,11 +300,23 @@ public sealed partial class AuthStore
                 tokenDoc.Id,
                 Payload(writer => writer.WriteString(UsedAtField, FormatTimestamp(timeProvider.GetUtcNow())))),
             new TransactionOperation(TransactionOpKind.Update, UsersCol, userId, userPatch),
-        ]);
-        var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
+            ledger.Redeem(new Redemption(
+                reset ? RedemptionKind.PasswordReset : RedemptionKind.EmailVerification,
+                tokenHash,
+                userId,
+                userId,
+                ledger.CredentialFingerprint(newPasswordHash),
+                ParseExpiry(tokenDoc))),
+        ];
+        if (reset)
+        {
+            operations.Add(ledger.CutUserCredentials(userId, null, ledger.CredentialFingerprint(oldHash)));
+        }
+
+        var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
         return committed switch
         {
-            TransactionResponse => new MailTokenCommitted(wasUnverified),
+            TransactionResponse => await CommittedUnlessReusedAsync(tokenHash, reset, wasUnverified, cancellationToken),
             DocumentNotFound => InvalidMailToken,
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),

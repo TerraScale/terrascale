@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public readonly record struct AuthCleanupReport(int Sessions, int AuthCodes, int SocialStates, int ConsumedConsents, int RefreshTokens, int MailTokens);
+public readonly record struct AuthCleanupReport(int Sessions, int AuthCodes, int SocialStates, int ConsumedConsents, int RefreshTokens, int MailTokens, int LedgerRows);
 
 public readonly union AuthCleanupOutcome(AuthCleanupReport, SystemStorageError);
 
@@ -33,6 +33,7 @@ public sealed partial class AuthStore
             (RefreshTokensCol, expired),
             (EmailVerificationTokensCol, expiredOrUsed),
             (PasswordResetTokensCol, expiredOrUsed),
+            (AuthLedger.Collection, expired),
         ];
         var counts = new int[targets.Length];
         for (var i = 0; i < targets.Length; i++)
@@ -48,6 +49,6 @@ public sealed partial class AuthStore
             }
         }
 
-        return new AuthCleanupReport(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5] + counts[6]);
+        return new AuthCleanupReport(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5] + counts[6], counts[7]);
     }
 }

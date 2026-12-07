@@ -14,6 +14,7 @@ public sealed partial class AuthCache
     private const string DatabasesCollection = "databases";
     private const string ProjectMembersCollection = "project_members";
     private const string KeyUsageEntryPrefix = "used_";
+    private const string AuthLedgerCollection = AuthLedger.Collection;
 
     private static readonly HashSet<string> UnrelatedCollections = new(StringComparer.Ordinal)
     {
@@ -59,7 +60,9 @@ public sealed partial class AuthCache
 
     private readonly record struct UserProfileWritten(string UserId, string? Email, string? Name);
 
-    private readonly union Invalidation(Unaffected, FlushEverything, UnknownKeysStale, SessionAdded, SessionChanged, UserProfileWritten);
+    private readonly record struct UserSessionsRevoked(string UserId);
+
+    private readonly union Invalidation(Unaffected, FlushEverything, UnknownKeysStale, SessionAdded, SessionChanged, UserProfileWritten, UserSessionsRevoked);
 
     private readonly record struct CacheDrop(bool Everything, bool UnknownKeys, bool UnknownSessions, bool Sessions, IReadOnlyList<string> Credentials)
     {
@@ -92,6 +95,7 @@ public sealed partial class AuthCache
                     SessionAdded added => CacheDrop.Nothing with { UnknownSessions = true, Credentials = SessionCredentials(added.SessionId, added.TokenHash) },
                     SessionChanged changed => new CacheDrop(false, false, changed.MayCreate, true, SessionCredentials(changed.SessionId, null)),
                     UserProfileWritten written => CacheDrop.Nothing with { Sessions = true, Credentials = StaleProfileCredentials(written) },
+                    UserSessionsRevoked revoked => CacheDrop.Nothing with { Sessions = true, Credentials = UserCredentials(revoked.UserId) },
                 });
             }
         }
@@ -168,6 +172,9 @@ public sealed partial class AuthCache
         return credentials;
     }
 
+    private List<string> UserCredentials(string userId) =>
+        _userSessionHashes.TryGetValue(userId, out var hashes) ? [.. hashes] : [];
+
     private List<string> StaleProfileCredentials(UserProfileWritten written)
     {
         if (!_userSessionHashes.TryGetValue(written.UserId, out var hashes))
@@ -222,6 +229,7 @@ public sealed partial class AuthCache
         var delete = entry.Kind == OpLogKinds.DocumentDelete;
         return entry.Collection switch
         {
+            AuthLedgerCollection => ClassifyLedger(entry, docId, delete),
             ApiKeyLedgerCollection when docId.StartsWith(KeyUsageEntryPrefix, StringComparison.Ordinal) => new Unaffected(),
             SessionsCollection when freshInsert => new SessionAdded(docId, ReadDataStrings(entry.Payload, "token_hash", null).First),
             SessionsCollection => new SessionChanged(docId, !delete),
@@ -231,6 +239,26 @@ public sealed partial class AuthCache
             ProjectsCollection or DatabasesCollection or ProjectMembersCollection when freshInsert => new Unaffected(),
             _ => new FlushEverything(),
         };
+    }
+
+    private static Invalidation ClassifyLedger(OpLogEntry entry, string docId, bool delete)
+    {
+        if (delete)
+        {
+            return new Unaffected();
+        }
+
+        if (docId.StartsWith(AuthLedger.SessionPrefix, StringComparison.Ordinal))
+        {
+            return new SessionChanged(docId[AuthLedger.SessionPrefix.Length..], false);
+        }
+
+        if (docId.StartsWith(AuthLedger.UserPrefix, StringComparison.Ordinal))
+        {
+            return ReadDataStrings(entry.Payload, "subject", null).First is { } userId ? new UserSessionsRevoked(userId) : new FlushEverything();
+        }
+
+        return docId.StartsWith(AuthLedger.MembershipPrefix, StringComparison.Ordinal) ? new FlushEverything() : new Unaffected();
     }
 
     private static UserProfileWritten ReadUserProfile(OpLogEntry entry, string userId)

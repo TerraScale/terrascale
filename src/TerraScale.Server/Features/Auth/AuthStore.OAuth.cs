@@ -346,6 +346,11 @@ public sealed partial class AuthStore
 
     private async ValueTask<OAuthClientDeleteOutcome> RemoveOAuthClientAsync(OAuthClientInfo client, CancellationToken cancellationToken)
     {
+        if (await ledger.WriteAsync([ledger.DenyClient(client.ClientId)], cancellationToken) is { } denyFailure)
+        {
+            return denyFailure;
+        }
+
         var removed = await RemoveAsync(OAuthClientsCol, client.Id, cancellationToken);
         return removed switch
         {

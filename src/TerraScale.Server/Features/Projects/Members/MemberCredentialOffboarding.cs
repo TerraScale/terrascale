@@ -49,7 +49,8 @@ public sealed class MemberCredentialOffboarding(
     AuthStore authStore,
     ProjectTeamStore team,
     DocumentEngine engine,
-    AuditStore audit)
+    AuditStore audit,
+    AuthLedger ledger)
 {
     public const string RemovalReason = "member_removed";
 
@@ -340,6 +341,7 @@ public sealed class MemberCredentialOffboarding(
     {
         var operations = new List<TransactionOperation>
         {
+            ledger.DenyMembership(membership.Grant, membership.UserId),
             new(TransactionOpKind.Delete, ProjectTeamStore.MembersCollection, membership.Id),
         };
         foreach (var invite in credentials.PendingInvites)
@@ -374,6 +376,7 @@ public sealed class MemberCredentialOffboarding(
                 return new OffboardingPlan([], true);
             }
 
+            operations.Add(ledger.DenyClient(client.ClientId));
             operations.Add(new TransactionOperation(TransactionOpKind.Delete, AuthStore.OAuthClientsCol, client.Id));
             var grants = await authStore.ListClientGrantsAsync(client.ClientId, cancellationToken);
             if (grants is SystemStorageError grantFailure)
