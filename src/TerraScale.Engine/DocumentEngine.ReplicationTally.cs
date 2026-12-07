@@ -14,9 +14,19 @@ public sealed partial class DocumentEngine
         Stop,
     }
 
+    private static readonly TimeSpan RemoteAnnounceInterval = TimeSpan.FromMilliseconds(50);
+
     private sealed class RemoteBatchTally
     {
         private readonly List<OpLogEntry> _appliedEntries = [];
+
+        private Action<IReadOnlyList<OpLogEntry>>? _announce;
+
+        private TimeProvider? _clock;
+
+        private int _announcedCount;
+
+        private long _pendingSince;
 
         public int AppliedCount { get; private set; }
 
@@ -39,7 +49,39 @@ public sealed partial class DocumentEngine
         public BatchStep Record(OpLogEntry entry, ApplyRemoteOpOutcome outcome)
         {
             LastOutcome = outcome;
-            return Dispatch(entry, outcome);
+            var step = Dispatch(entry, outcome);
+            AnnounceIfDue();
+            return step;
+        }
+
+        public void AnnounceTo(Action<IReadOnlyList<OpLogEntry>> announce, TimeProvider clock)
+        {
+            _announce = announce;
+            _clock = clock;
+        }
+
+        public void AnnounceIfDue()
+        {
+            if (_clock is { } clock && _announcedCount < _appliedEntries.Count && clock.GetElapsedTime(_pendingSince) >= RemoteAnnounceInterval)
+            {
+                Announce(final: false);
+            }
+        }
+
+        public void AnnouncePending() => Announce(final: true);
+
+        private void Announce(bool final)
+        {
+            if (_announce is not { } announce || _announcedCount == _appliedEntries.Count)
+            {
+                return;
+            }
+
+            IReadOnlyList<OpLogEntry> pending = final && _announcedCount == 0
+                ? _appliedEntries
+                : _appliedEntries.GetRange(_announcedCount, _appliedEntries.Count - _announcedCount);
+            _announcedCount = _appliedEntries.Count;
+            announce(pending);
         }
 
         private BatchStep Dispatch(OpLogEntry entry, ApplyRemoteOpOutcome outcome) => outcome switch
@@ -71,14 +113,26 @@ public sealed partial class DocumentEngine
             ParkedCount++;
             ProcessedCount++;
             LastProcessedSourceSeq = entry.Seq;
+            AnnounceIfDue();
         }
 
         public bool RecordRetried(OpLogEntry entry, RemoteOpApplied applied)
         {
             AppliedCount++;
             ParkedCount = Math.Max(0, ParkedCount - 1);
-            _appliedEntries.Add(entry with { Seq = applied.LocalSeq });
+            AddApplied(entry with { Seq = applied.LocalSeq });
+            AnnounceIfDue();
             return true;
+        }
+
+        private void AddApplied(OpLogEntry entry)
+        {
+            if (_announcedCount == _appliedEntries.Count && _clock is { } clock)
+            {
+                _pendingSince = clock.GetTimestamp();
+            }
+
+            _appliedEntries.Add(entry);
         }
 
         private BatchStep Applied(OpLogEntry entry, RemoteOpApplied applied)
@@ -86,7 +140,7 @@ public sealed partial class DocumentEngine
             AppliedCount++;
             ProcessedCount++;
             LastProcessedSourceSeq = entry.Seq;
-            _appliedEntries.Add(entry with { Seq = applied.LocalSeq });
+            AddApplied(entry with { Seq = applied.LocalSeq });
             return BatchStep.Continue;
         }
 

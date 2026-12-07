@@ -13,20 +13,20 @@ public sealed partial class SystemStore
 
     private readonly union DocumentPageOutcome(IReadOnlyList<StoredDocument>, SystemStorageError);
 
-    private async ValueTask<CredentialResolution> ResolveSessionAsync(string token, string tokenHash, CancellationToken cancellationToken)
+    private readonly union SessionResolution(CachedSession, UnknownSession, UnauthorizedCaller);
+
+    private async ValueTask<SessionResolution> ResolveSessionAsync(string token, string tokenHash, CancellationToken cancellationToken)
     {
         var current = await ResolveSessionHashAsync(tokenHash, cancellationToken);
         return current switch
         {
             UnknownSession => await ResolveSessionHashAsync(crypto.LegacyHashToken(token), cancellationToken),
             CachedSession session => session,
-            CachedApiKey key => key,
-            UnknownApiKey unknown => unknown,
             UnauthorizedCaller failure => failure,
         };
     }
 
-    private async ValueTask<CredentialResolution> ResolveSessionHashAsync(string tokenHash, CancellationToken cancellationToken)
+    private async ValueTask<SessionResolution> ResolveSessionHashAsync(string tokenHash, CancellationToken cancellationToken)
     {
         var sessQuery = await engine.QueryAsync(
             SystemDb,
@@ -48,7 +48,7 @@ public sealed partial class SystemStore
         };
     }
 
-    private static CredentialResolution ReadSessionDoc(StoredDocument sessionDoc)
+    private static SessionResolution ReadSessionDoc(StoredDocument sessionDoc)
     {
         if (SessionExpiry(sessionDoc) is not { } expiresAt)
         {

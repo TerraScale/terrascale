@@ -101,20 +101,22 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        ApplyRemoteBatchOutcome outcome = openOutcome switch
+        var tally = new RemoteBatchTally();
+        tally.AnnounceTo(applied => RaiseRemoteApplied(databaseKey, applied), timeProvider);
+        try
         {
-            SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-        RaiseRemoteApplied(databaseKey, outcome switch
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            return openOutcome switch
+            {
+                SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, tally, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+        finally
         {
-            ApplyRemoteBatchResult result => result.AppliedEntries,
-            ApplyRemoteBatchPartial partial => partial.Applied.AppliedEntries,
-            StorageFailure => [],
-        });
-        return outcome;
+            tally.AnnouncePending();
+        }
     }
 
     private static bool AllTombstoned(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc)
@@ -357,10 +359,28 @@ public sealed partial class DocumentEngine
 
         return restored switch
         {
-            SqliteRestoreCompleted => await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
+            SqliteRestoreCompleted => await FinishSwappedImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private async ValueTask<ImportSnapshotOutcome> FinishSwappedImportAsync(string databaseKey, string? sourcePeerNode, CancellationToken cancellationToken)
+    {
+        var announced = false;
+        try
+        {
+            var finished = await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false);
+            announced = finished is SnapshotImported;
+            return finished;
+        }
+        finally
+        {
+            if (!announced)
+            {
+                RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, GetCachedRestoreEpoch(databaseKey), 0));
+            }
+        }
     }
 
     private readonly record struct PendingOp(string Kind, string Collection, string? DocId, string Payload, long Hlc = 0);

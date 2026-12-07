@@ -13,6 +13,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<ApplyRemoteBatchOutcome> RunApplyRemoteBatchAsync(
         SqliteConnection conn,
+        RemoteBatchTally tally,
         IReadOnlyList<OpLogEntry> entries,
         string? sourcePeerNode,
         PeerCursorAdvance cursorAdvance,
@@ -22,7 +23,6 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            var tally = new RemoteBatchTally();
             for (var i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];

@@ -238,13 +238,26 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<RestoreDatabaseOutcome> FinishRestoreAsync(string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
     {
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        var announced = false;
+        try
         {
-            SqliteConnection conn => await StampRestoreAsync(conn, databaseKey, restoreEpoch, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+            var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            RestoreDatabaseOutcome finished = openOutcome switch
+            {
+                SqliteConnection conn => await StampRestoreAsync(conn, databaseKey, restoreEpoch, cancellationToken).ConfigureAwait(false),
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+            announced = finished is DatabaseRestored;
+            return finished;
+        }
+        finally
+        {
+            if (!announced)
+            {
+                RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, restoreEpoch, 0));
+            }
+        }
     }
 
     private async ValueTask<RestoreDatabaseOutcome> StampRestoreAsync(SqliteConnection conn, string databaseKey, long restoreEpoch, CancellationToken cancellationToken)

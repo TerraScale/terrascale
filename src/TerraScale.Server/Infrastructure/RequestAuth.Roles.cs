@@ -79,11 +79,11 @@ public sealed partial class RequestAuth
             return cached;
         }
 
-        var generation = authCache.Generation;
+        var epoch = authCache.Epoch;
         var found = await team.GetMembershipAsync(projectId, userId, cancellationToken);
         return found switch
         {
-            ProjectMembership member => authCache.RememberMembership(member, generation),
+            ProjectMembership member => authCache.RememberMembership(member, epoch),
             ProjectNonMember nonMember => nonMember,
             SystemStorageError failure => failure,
         };

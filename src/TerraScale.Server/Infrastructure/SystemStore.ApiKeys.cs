@@ -305,22 +305,20 @@ public sealed partial class SystemStore
         }
     }
 
-    private readonly union CredentialResolution(CachedApiKey, CachedSession, UnknownApiKey, UnknownSession, UnauthorizedCaller);
+    private readonly union ApiKeyResolution(CachedApiKey, UnknownApiKey, UnauthorizedCaller);
 
-    private async ValueTask<CredentialResolution> ResolveApiKeyAsync(string token, string tokenHash, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyResolution> ResolveApiKeyAsync(string token, string tokenHash, CancellationToken cancellationToken)
     {
         var current = await ResolveApiKeyHashAsync(tokenHash, cancellationToken);
         return current switch
         {
             UnknownApiKey => await ResolveApiKeyHashAsync(crypto.LegacyHashToken(token), cancellationToken),
             CachedApiKey key => key,
-            CachedSession session => session,
-            UnknownSession unknown => unknown,
             UnauthorizedCaller failure => failure,
         };
     }
 
-    private async ValueTask<CredentialResolution> ResolveApiKeyHashAsync(string keyHash, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyResolution> ResolveApiKeyHashAsync(string keyHash, CancellationToken cancellationToken)
     {
         var keyQuery = await engine.QueryAsync(
             SystemDb,
@@ -337,7 +335,7 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<CredentialResolution> ReadApiKeyStateAsync(StoredDocument doc, string keyHash, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyResolution> ReadApiKeyStateAsync(StoredDocument doc, string keyHash, CancellationToken cancellationToken)
     {
         var ledger = await ReadKeyLedgerAsync(doc.Id, keyHash, cancellationToken);
         return ledger switch

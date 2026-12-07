@@ -146,6 +146,21 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
   });
 
+  await step("API key revoked on gru-1 is rejected by fra-1 once replicated, not after the cache age", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const created = expectJson(await h1.post(`${projectBase}/keys`, { name: "repl-key", scopes: ["read"] }, { token }), 201, "create key on gru-1");
+    const keyId = str(obj(created["key"], "created.key")["id"], "key.id");
+    const secret = str(created["secret"], "key secret");
+    await eventually("fra-1 accepts the replicated key", 10_000, async () => {
+      expectJson(await h2.get(`${projectBase}/databases`, { token: secret }), 200, "key reads on fra-1");
+    });
+    expectJson(await h2.get(`${projectBase}/databases`, { token: secret }), 200, "key served again on fra-1");
+    expectJson(await h1.delete(`${projectBase}/keys/${keyId}`, { token }), 200, "revoke key on gru-1");
+    await eventually("fra-1 rejects the revoked key", 5_000, async () => {
+      expectStatus(await h2.get(`${projectBase}/databases`, { token: secret }), 401, "revoked key rejected on fra-1");
+    });
+  });
+
   await step("offline peer catches up via anti-entropy after restart", async () => {
     await n2.stop();
     await write(h1, { id: "o_offline", from: "gru-while-fra-down" });

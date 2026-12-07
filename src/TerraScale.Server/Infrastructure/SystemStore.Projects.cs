@@ -136,11 +136,11 @@ public sealed partial class SystemStore
             return cached;
         }
 
-        var generation = authCache.Generation;
+        var epoch = authCache.Epoch;
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
         return res switch
         {
-            StoredDocument doc => authCache.RememberProject(ToProjectInfo(doc), generation),
+            StoredDocument doc => authCache.RememberProject(ToProjectInfo(doc), epoch),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure => new SystemNotFound($"Project '{projectId}' not found."),
@@ -245,7 +245,7 @@ public sealed partial class SystemStore
             return cached;
         }
 
-        var generation = authCache.Generation;
+        var epoch = authCache.Epoch;
         var filter = new FilterNode(
             FilterOperator.And,
             Children:
@@ -256,7 +256,7 @@ public sealed partial class SystemStore
         var res = await engine.QueryAsync(SystemDb, DatabasesCol, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return res switch
         {
-            QueryResponse r when r.Items.Count == 1 => authCache.RememberDatabase(ToDatabaseInfo(r.Items[0]), generation),
+            QueryResponse r when r.Items.Count == 1 => authCache.RememberDatabase(ToDatabaseInfo(r.Items[0]), epoch),
             QueryResponse => new SystemNotFound($"Database '{name}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),

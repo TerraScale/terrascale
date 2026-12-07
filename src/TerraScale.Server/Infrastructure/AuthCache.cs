@@ -20,6 +20,8 @@ public readonly record struct UnknownSession(string Reason);
 
 public readonly record struct CredentialNotCached;
 
+public readonly record struct AuthCacheEpoch(long All, long Sessions, long UnknownSessions);
+
 public readonly union KnownCredential(CachedApiKey, CachedSession);
 
 public readonly union CredentialProbe(CachedApiKey, CachedSession, UnknownApiKey, UnknownSession, CredentialNotCached);
@@ -37,6 +39,7 @@ public sealed partial class AuthCache : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _sessionHashes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _userSessionHashes = new(StringComparer.Ordinal);
     private readonly BoundedMap<string, KnownCredential> _credentials;
     private readonly BoundedMap<string, UnknownApiKey> _unknownKeys = new(MaxUnknownCredentials, StringComparer.Ordinal);
     private readonly BoundedMap<string, UnknownSession> _unknownSessions = new(MaxUnknownCredentials, StringComparer.Ordinal);
@@ -45,6 +48,8 @@ public sealed partial class AuthCache : IDisposable
     private readonly BoundedMap<(string ProjectId, string UserId), ProjectMembership> _memberships = new(MaxMemberships, EqualityComparer<(string, string)>.Default);
     private readonly IDisposable[] _subscriptions;
     private long _generation;
+    private long _sessionGeneration;
+    private long _unknownSessionGeneration;
 
     public AuthCache(DocumentEngine engine, TimeProvider timeProvider)
     {
@@ -54,120 +59,126 @@ public sealed partial class AuthCache : IDisposable
         _credentials = new(MaxCredentials, StringComparer.Ordinal, ForgetSessionHash);
         _subscriptions =
         [
-            engine.AddLocalCommitListener(OnCommitted),
-            engine.AddRemoteApplyListener(OnCommitted),
+            engine.AddLocalCommitListener(batch => OnCommitted(batch, remote: false)),
+            engine.AddRemoteApplyListener(batch => OnCommitted(batch, remote: true)),
             engine.AddDatabaseRestoredListener(OnRestored),
             engine.AddDatabaseDeletedListener(OnDeleted),
         ];
     }
 
-    public long Generation => Volatile.Read(ref _generation);
+    public AuthCacheEpoch Epoch => new(
+        Volatile.Read(ref _generation),
+        Volatile.Read(ref _sessionGeneration),
+        Volatile.Read(ref _unknownSessionGeneration));
 
     public CredentialProbe FindCredential(string tokenHash)
     {
         var now = _timeProvider.GetTimestamp();
-        lock (_gate)
+        if (_credentials.TryGet(tokenHash, now, _timeProvider, out var known))
         {
-            if (_credentials.TryGet(tokenHash, now, _timeProvider, out var known))
+            return known switch
             {
-                return known switch
-                {
-                    CachedApiKey key => key,
-                    CachedSession session => session,
-                };
-            }
-
-            if (_unknownKeys.TryGet(tokenHash, now, _timeProvider, out var unknownKey))
-            {
-                return unknownKey;
-            }
-
-            return _unknownSessions.TryGet(tokenHash, now, _timeProvider, out var unknownSession)
-                ? unknownSession
-                : new CredentialNotCached();
+                CachedApiKey key => key,
+                CachedSession session => session,
+            };
         }
+
+        if (_unknownKeys.TryGet(tokenHash, now, _timeProvider, out var unknownKey))
+        {
+            return unknownKey;
+        }
+
+        return _unknownSessions.TryGet(tokenHash, now, _timeProvider, out var unknownSession)
+            ? unknownSession
+            : new CredentialNotCached();
     }
 
-    public CachedApiKey RememberCredential(string tokenHash, CachedApiKey key, long generation)
+    public CachedApiKey RememberCredential(string tokenHash, CachedApiKey key, AuthCacheEpoch epoch)
     {
         ArgumentNullException.ThrowIfNull(key);
-        Remember<string, KnownCredential>(_credentials, tokenHash, key, generation);
+        Remember<string, KnownCredential>(_credentials, tokenHash, key, epoch);
         return key;
     }
 
-    public CachedSession RememberCredential(string tokenHash, CachedSession session, long generation)
+    public CachedSession RememberCredential(string tokenHash, CachedSession session, AuthCacheEpoch epoch)
     {
         ArgumentNullException.ThrowIfNull(session);
         var now = _timeProvider.GetTimestamp();
         lock (_gate)
         {
-            if (generation == _generation)
+            if (epoch.All == _generation && epoch.Sessions == _sessionGeneration)
             {
-                _credentials.Set(tokenHash, session, now, _timeProvider);
+                _credentials.Set(tokenHash, session, now);
                 _sessionHashes[session.SessionId] = tokenHash;
+                if (!_userSessionHashes.TryGetValue(session.UserId, out var hashes))
+                {
+                    hashes = new HashSet<string>(StringComparer.Ordinal);
+                    _userSessionHashes[session.UserId] = hashes;
+                }
+
+                hashes.Add(tokenHash);
             }
         }
 
         return session;
     }
 
-    public UnknownApiKey RememberCredential(string tokenHash, UnknownApiKey unknown, long generation)
+    public UnknownApiKey RememberCredential(string tokenHash, UnknownApiKey unknown, AuthCacheEpoch epoch)
     {
-        Remember(_unknownKeys, tokenHash, unknown, generation);
+        Remember(_unknownKeys, tokenHash, unknown, epoch);
         return unknown;
     }
 
-    public UnknownSession RememberCredential(string tokenHash, UnknownSession unknown, long generation)
+    public UnknownSession RememberCredential(string tokenHash, UnknownSession unknown, AuthCacheEpoch epoch)
     {
-        Remember(_unknownSessions, tokenHash, unknown, generation);
+        var now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            if (epoch.All == _generation && epoch.UnknownSessions == _unknownSessionGeneration)
+            {
+                _unknownSessions.Set(tokenHash, unknown, now);
+            }
+        }
+
         return unknown;
     }
 
     public ProjectInfo? FindProject(string projectId)
     {
         var now = _timeProvider.GetTimestamp();
-        lock (_gate)
-        {
-            return _projects.TryGet(projectId, now, _timeProvider, out var project) ? project : null;
-        }
+        return _projects.TryGet(projectId, now, _timeProvider, out var project) ? project : null;
     }
 
-    public ProjectInfo RememberProject(ProjectInfo project, long generation)
+    public ProjectInfo RememberProject(ProjectInfo project, AuthCacheEpoch epoch)
     {
         ArgumentNullException.ThrowIfNull(project);
-        Remember(_projects, project.Id, project, generation);
+        Remember(_projects, project.Id, project, epoch);
         return project;
     }
 
     public DatabaseInfo? FindDatabase(string projectId, string name)
     {
         var now = _timeProvider.GetTimestamp();
-        lock (_gate)
-        {
-            return _databases.TryGet((projectId, name), now, _timeProvider, out var database) ? database : null;
-        }
+        return _databases.TryGet((projectId, name), now, _timeProvider, out var database) ? database : null;
     }
 
-    public DatabaseInfo RememberDatabase(DatabaseInfo database, long generation)
+    public DatabaseInfo RememberDatabase(DatabaseInfo database, AuthCacheEpoch epoch)
     {
         ArgumentNullException.ThrowIfNull(database);
-        Remember(_databases, (database.ProjectId, database.Name), database, generation);
+        Remember(_databases, (database.ProjectId, database.Name), database, epoch);
         return database;
     }
 
     public ProjectMembership? FindMembership(string projectId, string userId)
     {
         var now = _timeProvider.GetTimestamp();
-        lock (_gate)
-        {
-            return _memberships.TryGet((projectId, userId), now, _timeProvider, out var membership) ? membership : null;
-        }
+        return _memberships.TryGet((projectId, userId), now, _timeProvider, out var membership) ? membership : null;
     }
 
-    public ProjectMembership RememberMembership(ProjectMembership membership, long generation)
+    public ProjectMembership RememberMembership(ProjectMembership membership, AuthCacheEpoch epoch)
     {
         ArgumentNullException.ThrowIfNull(membership);
-        Remember(_memberships, (membership.ProjectId, membership.UserId), membership, generation);
+        Remember(_memberships, (membership.ProjectId, membership.UserId), membership, epoch);
         return membership;
     }
 
@@ -179,89 +190,34 @@ public sealed partial class AuthCache : IDisposable
         }
     }
 
-    private void Remember<TKey, TValue>(BoundedMap<TKey, TValue> map, TKey key, TValue value, long generation)
+    private void Remember<TKey, TValue>(BoundedMap<TKey, TValue> map, TKey key, TValue value, AuthCacheEpoch epoch)
         where TKey : notnull
     {
         var now = _timeProvider.GetTimestamp();
         lock (_gate)
         {
-            if (generation == _generation)
+            if (epoch.All == _generation)
             {
-                map.Set(key, value, now, _timeProvider);
+                map.Set(key, value, now);
             }
         }
     }
 
     private void ForgetSessionHash(string tokenHash, KnownCredential credential)
     {
-        if (credential is CachedSession session
-            && _sessionHashes.TryGetValue(session.SessionId, out var indexed)
-            && string.Equals(indexed, tokenHash, StringComparison.Ordinal))
+        if (credential is not CachedSession session)
+        {
+            return;
+        }
+
+        if (_sessionHashes.TryGetValue(session.SessionId, out var indexed) && string.Equals(indexed, tokenHash, StringComparison.Ordinal))
         {
             _sessionHashes.Remove(session.SessionId);
         }
-    }
 
-    private sealed class BoundedMap<TKey, TValue>(int capacity, IEqualityComparer<TKey> comparer, Action<TKey, TValue>? evicted = null)
-        where TKey : notnull
-    {
-        private readonly Dictionary<TKey, (TValue Value, long Stamp)> _items = new(comparer);
-
-        public bool TryGet(TKey key, long now, TimeProvider timeProvider, out TValue value)
+        if (_userSessionHashes.TryGetValue(session.UserId, out var hashes) && hashes.Remove(tokenHash) && hashes.Count == 0)
         {
-            if (_items.TryGetValue(key, out var entry) && timeProvider.GetElapsedTime(entry.Stamp, now) < MaxEntryAge)
-            {
-                value = entry.Value;
-                return true;
-            }
-
-            value = default!;
-            return false;
-        }
-
-        public bool Set(TKey key, TValue value, long now, TimeProvider timeProvider)
-        {
-            if (_items.Count >= capacity && !_items.ContainsKey(key))
-            {
-                foreach (var stale in _items.Where(item => timeProvider.GetElapsedTime(item.Value.Stamp, now) >= MaxEntryAge).Select(static item => item.Key).ToArray())
-                {
-                    Remove(stale);
-                }
-
-                if (_items.Count >= capacity)
-                {
-                    Clear();
-                }
-            }
-
-            if (_items.Remove(key, out var replaced))
-            {
-                evicted?.Invoke(key, replaced.Value);
-            }
-
-            _items[key] = (value, now);
-            return true;
-        }
-
-        public void Remove(TKey key)
-        {
-            if (_items.Remove(key, out var removed))
-            {
-                evicted?.Invoke(key, removed.Value);
-            }
-        }
-
-        public void Clear()
-        {
-            if (evicted is { } notify)
-            {
-                foreach (var item in _items)
-                {
-                    notify(item.Key, item.Value.Value);
-                }
-            }
-
-            _items.Clear();
+            _userSessionHashes.Remove(session.UserId);
         }
     }
 }

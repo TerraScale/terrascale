@@ -1,3 +1,4 @@
+using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 
@@ -5,6 +6,7 @@ namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class AuthCache
 {
+    private const string UsersCollection = "users";
     private const string SessionsCollection = "sessions";
     private const string ApiKeyLedgerCollection = "api_key_ledger";
     private const string KeyUsageEntryPrefix = "used_";
@@ -41,26 +43,43 @@ public sealed partial class AuthCache
         "webhooks",
     };
 
-    private enum Invalidation
-    {
-        None,
-        SessionAdded,
-        SessionChanged,
-        Everything,
-    }
+    private readonly record struct Unaffected;
 
-    private void OnCommitted(CommittedOpBatch batch)
+    private readonly record struct FlushEverything;
+
+    private readonly record struct SessionAdded(string SessionId, string? TokenHash);
+
+    private readonly record struct SessionChanged(string SessionId, bool MayCreate);
+
+    private readonly record struct UserProfileWritten(string UserId, string? Email, string? Name);
+
+    private readonly union Invalidation(Unaffected, FlushEverything, SessionAdded, SessionChanged, UserProfileWritten);
+
+    private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
         if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
         {
             return;
         }
 
+        var invalidations = new Invalidation[batch.Entries.Count];
+        for (var i = 0; i < invalidations.Length; i++)
+        {
+            invalidations[i] = Classify(batch.Entries[i], remote);
+        }
+
         lock (_gate)
         {
-            foreach (var entry in batch.Entries)
+            foreach (var invalidation in invalidations)
             {
-                Apply(entry);
+                _ = invalidation switch
+                {
+                    Unaffected => 0,
+                    FlushEverything => ClearEverything(),
+                    SessionAdded added => ApplySessionAdded(added),
+                    SessionChanged changed => ApplySessionChanged(changed),
+                    UserProfileWritten written => ApplyUserProfileWritten(written),
+                };
             }
         }
     }
@@ -89,67 +108,151 @@ public sealed partial class AuthCache
         }
     }
 
-    private void Apply(OpLogEntry entry)
+    private int ApplySessionAdded(SessionAdded added)
     {
-        switch (Classify(entry))
+        _unknownSessions.Clear();
+        _unknownSessionGeneration++;
+        if (_sessionHashes.TryGetValue(added.SessionId, out var cachedHash))
         {
-            case Invalidation.None:
-                return;
-            case Invalidation.SessionAdded:
-                _unknownSessions.Clear();
-                break;
-            case Invalidation.SessionChanged:
-                _unknownSessions.Clear();
-                if (entry.DocId is { } sessionId && _sessionHashes.TryGetValue(sessionId, out var tokenHash))
-                {
-                    _credentials.Remove(tokenHash);
-                }
-
-                break;
-            case Invalidation.Everything:
-                ClearEverything();
-                return;
+            _credentials.Remove(cachedHash);
         }
 
-        _generation++;
+        if (added.TokenHash is { } tokenHash)
+        {
+            _credentials.Remove(tokenHash);
+        }
+
+        return 0;
     }
 
-    private void ClearEverything()
+    private int ApplySessionChanged(SessionChanged changed)
+    {
+        if (changed.MayCreate)
+        {
+            _unknownSessions.Clear();
+            _unknownSessionGeneration++;
+        }
+
+        if (_sessionHashes.TryGetValue(changed.SessionId, out var tokenHash))
+        {
+            _credentials.Remove(tokenHash);
+        }
+
+        _sessionGeneration++;
+        return 0;
+    }
+
+    private int ApplyUserProfileWritten(UserProfileWritten written)
+    {
+        if (_userSessionHashes.TryGetValue(written.UserId, out var hashes))
+        {
+            var stale = new List<string>(hashes.Count);
+            foreach (var tokenHash in hashes)
+            {
+                if (!_credentials.TryPeek(tokenHash, out var credential)
+                    || credential is not CachedSession session
+                    || written.Email is not { } email
+                    || written.Name is not { } name
+                    || !string.Equals(session.Email, email, StringComparison.Ordinal)
+                    || !string.Equals(session.Name, name, StringComparison.Ordinal))
+                {
+                    stale.Add(tokenHash);
+                }
+            }
+
+            foreach (var tokenHash in stale)
+            {
+                _credentials.Remove(tokenHash);
+            }
+        }
+
+        _sessionGeneration++;
+        return 0;
+    }
+
+    private int ClearEverything()
     {
         _credentials.Clear();
         _sessionHashes.Clear();
+        _userSessionHashes.Clear();
         _unknownKeys.Clear();
         _unknownSessions.Clear();
         _projects.Clear();
         _databases.Clear();
         _memberships.Clear();
         _generation++;
+        return 0;
     }
 
-    private static Invalidation Classify(OpLogEntry entry)
+    private static Invalidation Classify(OpLogEntry entry, bool remote)
     {
         var documentOp = entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete;
-        if (!documentOp || entry.DocId is null)
+        if (!documentOp || entry.DocId is not { } docId)
         {
-            return Invalidation.Everything;
+            return new FlushEverything();
         }
 
         if (UnrelatedCollections.Contains(entry.Collection))
         {
-            return Invalidation.None;
+            return new Unaffected();
         }
 
-        if (string.Equals(entry.Collection, ApiKeyLedgerCollection, StringComparison.Ordinal)
-            && entry.DocId.StartsWith(KeyUsageEntryPrefix, StringComparison.Ordinal))
+        if (string.Equals(entry.Collection, ApiKeyLedgerCollection, StringComparison.Ordinal))
         {
-            return Invalidation.None;
+            return docId.StartsWith(KeyUsageEntryPrefix, StringComparison.Ordinal) ? new Unaffected() : new FlushEverything();
         }
 
         if (string.Equals(entry.Collection, SessionsCollection, StringComparison.Ordinal))
         {
-            return entry.Kind == OpLogKinds.DocumentInsert ? Invalidation.SessionAdded : Invalidation.SessionChanged;
+            return entry.Kind == OpLogKinds.DocumentInsert
+                ? new SessionAdded(docId, ReadDataStrings(entry.Payload, "token_hash", null).First)
+                : new SessionChanged(docId, entry.Kind != OpLogKinds.DocumentDelete);
         }
 
-        return Invalidation.Everything;
+        if (string.Equals(entry.Collection, UsersCollection, StringComparison.Ordinal))
+        {
+            return ClassifyUserWrite(entry, docId, remote);
+        }
+
+        return new FlushEverything();
     }
+
+    private static Invalidation ClassifyUserWrite(OpLogEntry entry, string userId, bool remote)
+    {
+        if (entry.Kind == OpLogKinds.DocumentDelete || (remote && entry.Kind == OpLogKinds.DocumentInsert))
+        {
+            return new FlushEverything();
+        }
+
+        if (entry.Kind == OpLogKinds.DocumentInsert)
+        {
+            return new Unaffected();
+        }
+
+        var (email, name) = ReadDataStrings(entry.Payload, "email", "name");
+        return new UserProfileWritten(userId, email, name);
+    }
+
+    private static (string? First, string? Second) ReadDataStrings(string payload, string first, string? second)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Object)
+            {
+                return (null, null);
+            }
+
+            return (ReadString(data, first), second is null ? null : ReadString(data, second));
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    private static string? ReadString(JsonElement data, string field) =>
+        data.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

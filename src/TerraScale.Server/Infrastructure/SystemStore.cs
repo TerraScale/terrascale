@@ -256,16 +256,23 @@ public sealed partial class SystemStore(
 
     private async ValueTask<CallerIdentity> ResolveCredentialAsync(string token, string tokenHash, CancellationToken cancellationToken)
     {
-        var generation = authCache.Generation;
-        var resolved = token.StartsWith("ts_key_", StringComparison.Ordinal)
-            ? await ResolveApiKeyAsync(token, tokenHash, cancellationToken)
-            : await ResolveSessionAsync(token, tokenHash, cancellationToken);
-        return resolved switch
+        var epoch = authCache.Epoch;
+        if (token.StartsWith("ts_key_", StringComparison.Ordinal))
         {
-            CachedApiKey key => AdmitApiKey(authCache.RememberCredential(tokenHash, key, generation)),
-            CachedSession session => AdmitSession(authCache.RememberCredential(tokenHash, session, generation)),
-            UnknownApiKey unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, generation).Reason),
-            UnknownSession unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, generation).Reason),
+            var key = await ResolveApiKeyAsync(token, tokenHash, cancellationToken);
+            return key switch
+            {
+                CachedApiKey found => AdmitApiKey(authCache.RememberCredential(tokenHash, found, epoch)),
+                UnknownApiKey unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, epoch).Reason),
+                UnauthorizedCaller failure => failure,
+            };
+        }
+
+        var session = await ResolveSessionAsync(token, tokenHash, cancellationToken);
+        return session switch
+        {
+            CachedSession found => AdmitSession(authCache.RememberCredential(tokenHash, found, epoch)),
+            UnknownSession unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, epoch).Reason),
             UnauthorizedCaller failure => failure,
         };
     }

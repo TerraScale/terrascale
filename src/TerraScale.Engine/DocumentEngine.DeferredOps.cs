@@ -132,6 +132,7 @@ public sealed partial class DocumentEngine
             var progressed = false;
             for (var i = 0; i < parked.Count; i++)
             {
+                tally.AnnounceIfDue();
                 var op = parked[i];
                 var outcome = tombstoneHlc > 0 && op.Entry.Hlc <= tombstoneHlc
                     ? new RemoteOpSuperseded(op.Entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
