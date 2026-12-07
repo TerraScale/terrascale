@@ -161,6 +161,24 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     });
   });
 
+  await step("write-then-delete in one transaction stays deleted on every node and after unique release", async () => {
+    const read = (http: HttpClient, id: string): Promise<HttpResponse> =>
+      http.get(`${dbBase}/collections/par/documents/${id}`, { token, headers: { [bookmarkHeader]: bookmark } });
+    const tx = async (operations: JsonObject[], label: string): Promise<void> => {
+      expectJson(remember(await h1.post(`${dbBase}/transactions`, { operations }, { token })), 200, label);
+    };
+    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "par", mode: "Schemaless" }, { token })), 201, "POST par");
+    expectJson(remember(await h1.post(`${dbBase}/collections/par/indexes`, { name: "u_unique", fields: ["u"], unique: true }, { token })), 201, "POST par unique index");
+    await tx([{ op: "Upsert", collection: "par", id: "x_tx", data: { x: 1 } }, { op: "Delete", collection: "par", id: "x_tx" }], "tx upsert+delete x_tx");
+    await tx([{ op: "Upsert", collection: "par", id: "x_u", data: { u: "k" } }, { op: "Delete", collection: "par", id: "x_u" }], "tx upsert+delete x_u");
+    await tx([{ op: "Create", collection: "par", id: "y", data: { u: "k" } }], "tx create y with released u");
+    await tx([{ op: "Upsert", collection: "par", id: "y", data: { u: "k2" } }], "tx move y off u");
+    expectStatus(await read(h1, "x_u"), 404, "x_u stays deleted on gru-1 after its unique value is released");
+    equal(obj(expectJson(await read(h2, "y"), 200, "causal read y on fra-1")["data"], "y.data")["u"], "k2", "y moved on fra-1");
+    expectStatus(await read(h2, "x_tx"), 404, "x_tx deleted on fra-1");
+    expectStatus(await read(h2, "x_u"), 404, "x_u deleted on fra-1");
+  });
+
   await step("offline peer catches up via anti-entropy after restart", async () => {
     await n2.stop();
     await write(h1, { id: "o_offline", from: "gru-while-fra-down" });

@@ -458,13 +458,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return op.Op switch
         {
             TransactionOpKind.Create => op.Data is { } createData
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentInsert, op, await InsertInTransactionAsync(conn, tx, schema, createData, op.Id, cancellationToken).ConfigureAwait(false))
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentInsert, op, await InsertInTransactionAsync(conn, tx, schema, createData, op.Id, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Create) requires data."),
             TransactionOpKind.Update => op is { Id: { } updateId, Data: { } updateData }
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpdate, op, await UpdateInTransactionAsync(conn, tx, schema, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false))
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpdate, op, await UpdateInTransactionAsync(conn, tx, schema, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Update) requires id and data."),
             TransactionOpKind.Upsert => op is { Id: { } upsertId, Data: { } upsertData }
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, schema, upsertId, upsertData, cancellationToken).ConfigureAwait(false))
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, schema, upsertId, upsertData, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Upsert) requires id and data."),
             TransactionOpKind.Delete => op.Id is { } deleteId
                 ? await DeleteTransactionStepAsync(conn, tx, schemas, schema, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
@@ -478,9 +478,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         List<PendingOp> pendingOps,
         string opKind,
         TransactionOperation op,
-        WriteDocumentOutcome outcome) => outcome switch
+        WriteDocumentOutcome outcome,
+        long writeHlc) => outcome switch
         {
-            StoredDocument doc => AppendTxItem(results, pendingOps, DocumentWriteOp(opKind, op.Collection, doc), op.Op, op.Collection, doc.Id, doc),
+            StoredDocument doc => AppendTxItem(results, pendingOps, DocumentWriteOp(opKind, op.Collection, doc) with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, doc),
             CollectionNotFound nf => nf,
             DocumentNotFound dnf => dnf,
             EngineValidationFailure v => v,
