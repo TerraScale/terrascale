@@ -79,13 +79,12 @@ type liveOverlayMemo struct {
 }
 
 type liveStoreOptions struct {
-	Name            string
-	Collection      string
-	Kind            LiveQueryKind
-	Overlay         liveOverlay
-	OnClose         func(*liveStore)
-	OnListenerPanic func(any)
-	Owner           any
+	Name       string
+	Collection string
+	Kind       LiveQueryKind
+	Overlay    liveOverlay
+	OnClose    func(*liveStore)
+	Owner      any
 }
 
 type liveNode struct {
@@ -135,7 +134,6 @@ type liveStore struct {
 	owner      any
 	overlay    liveOverlay
 	onClose    func(*liveStore)
-	onPanic    func(any)
 	memo       map[string]liveOverlayMemo
 
 	snapshot   atomic.Pointer[LiveSnapshot]
@@ -176,7 +174,6 @@ func newLiveStore(opts liveStoreOptions) *liveStore {
 		owner:      opts.Owner,
 		overlay:    opts.Overlay,
 		onClose:    opts.OnClose,
-		onPanic:    opts.OnListenerPanic,
 		memo:       make(map[string]liveOverlayMemo),
 		rows:       make(map[string]*liveNode),
 		status:     LiveStatusConnecting,
@@ -675,35 +672,11 @@ func (s *liveStore) notify() {
 	if current == nil {
 		return
 	}
-	var panics []any
 	for _, l := range *current {
 		if l.ch != nil {
 			l.signal()
 			continue
 		}
-		if v, panicked := callListener(l.fn); panicked {
-			panics = append(panics, v)
-		}
+		l.fn()
 	}
-	if len(panics) == 0 {
-		return
-	}
-	if s.onPanic == nil {
-		panic(panics[0])
-	}
-	for _, v := range panics {
-		s.onPanic(v)
-	}
-}
-
-func callListener(fn func()) (value any, panicked bool) {
-	panicked = true
-	defer func() {
-		if panicked {
-			value = recover()
-		}
-	}()
-	fn()
-	panicked = false
-	return nil, false
 }

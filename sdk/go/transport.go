@@ -206,6 +206,7 @@ type call struct {
 	allow         []int
 	idem          bool
 	long          bool
+	contain       bool
 }
 
 func (c *call) idempotent() bool {
@@ -325,8 +326,11 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		ctl.release()
 		return nil, nil, invalidRequestError("Failed to prepare request: "+err.Error(), err)
 	}
-	if c.body != nil && c.contentLength > 0 {
-		req.ContentLength = c.contentLength
+	if c.body != nil {
+		if c.contentLength > 0 {
+			req.ContentLength = c.contentLength
+		}
+		containRequestBody(req)
 	}
 	if ctl.watch != nil {
 		ctl.watch.wrapRequest(req)
@@ -445,7 +449,7 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	if err != nil {
 		return nil, invalidRequestError("Failed to replay request body: "+err.Error(), err)
 	}
-	resp, err := t.cfg.client.Do(sent)
+	resp, err := t.roundTrip(sent, c.contain)
 	if err != nil {
 		failure := ctl.classify(err)
 		failure.unreached = probe.unreached()

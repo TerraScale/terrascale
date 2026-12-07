@@ -8,6 +8,7 @@ import (
 type LiveQuery struct {
 	store   *liveStore
 	session *LiveSession
+	decoded liveDecodeCache
 }
 
 func (q *LiveQuery) Name() string                   { return q.store.Name() }
@@ -50,7 +51,7 @@ func (q *LiveQuery) Subscribe(listener func()) func() {
 }
 
 func LiveItems[T any](q *LiveQuery) ([]StoredDocument[T], error) {
-	return decodeLiveRows[T](q.store.Get().Items)
+	return decodeCachedRows[T](&q.decoded, q.store.Get().Items)
 }
 
 type liveSub struct {
@@ -109,7 +110,7 @@ func (d *liveDispatcher) startLocked() bool {
 }
 
 func (d *liveDispatcher) run() {
-	var panics []any
+	var panics []livePanic
 	d.mu.Lock()
 	for len(d.queue) > 0 {
 		batch := d.queue
@@ -130,8 +131,8 @@ func (d *liveDispatcher) run() {
 				}
 			}
 			if fn != nil {
-				if v, panicked := callListener(fn); panicked {
-					panics = append(panics, v)
+				if p := callListener(fn); p != nil {
+					panics = append(panics, *p)
 				}
 			}
 			batch[i] = liveTask{}
@@ -143,17 +144,5 @@ func (d *liveDispatcher) run() {
 	}
 	d.running = false
 	d.mu.Unlock()
-	reportLivePanics(d.onPanic, panics)
-}
-
-func reportLivePanics(handler func(any), panics []any) {
-	if len(panics) == 0 {
-		return
-	}
-	if handler == nil {
-		panic(panics[0])
-	}
-	for _, v := range panics {
-		handler(v)
-	}
+	containLivePanics(d.onPanic, panics)
 }

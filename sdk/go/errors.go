@@ -151,6 +151,7 @@ const (
 	CodeSettleTimeout            = "settle_timeout"
 	CodeEmptyToken               = "empty_token"
 	CodeTokenUnavailable         = "token_unavailable"
+	CodeCallbackPanicked         = "callback_panicked"
 )
 
 type SdkError struct {

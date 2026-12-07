@@ -28,20 +28,25 @@ type liveOutcome struct {
 	shutdown bool
 }
 
+type liveRequestBody struct {
+	Queries map[string]json.RawMessage `json:"queries"`
+	Resume  map[string]LiveResumeEntry `json:"resume,omitempty"`
+}
+
 type liveSent struct {
 	body    json.RawMessage
 	resumed map[string]struct{}
 }
 
 func (s *LiveSession) requestLocked() (*liveSent, *SdkError) {
-	queries := make(map[string]LiveQueryInput, len(s.entries))
+	queries := make(map[string]json.RawMessage, len(s.entries))
 	var resume map[string]LiveResumeEntry
 	var resumed map[string]struct{}
 	for name, e := range s.entries {
 		if e.invalid != nil {
 			continue
 		}
-		queries[name] = e.input
+		queries[name] = e.query
 		if !e.resume {
 			continue
 		}
@@ -57,7 +62,7 @@ func (s *LiveSession) requestLocked() (*liveSent, *SdkError) {
 	if len(queries) == 0 {
 		return nil, nil
 	}
-	body, err := marshalJSON(LiveRequest{Queries: queries, Resume: resume})
+	body, err := marshalJSON(liveRequestBody{Queries: queries, Resume: resume})
 	if err != nil {
 		return nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
 	}
@@ -91,7 +96,7 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 			return
 		}
 		attemptCtx, attemptCancel := context.WithCancel(ctx)
-		resp, err := s.t.stream(attemptCtx, &call{method: http.MethodPost, path: path, json: sent.body, accept: liveAcceptEventStream, headers: s.cfg.headers, idem: true})
+		resp, err := s.t.stream(attemptCtx, &call{method: http.MethodPost, path: path, json: sent.body, accept: liveAcceptEventStream, headers: s.cfg.headers, idem: true, contain: true})
 		if ctx.Err() != nil {
 			if err == nil {
 				resp.Body.Close()

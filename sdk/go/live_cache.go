@@ -177,10 +177,14 @@ func (c *LiveQueryCache) AcquireSearch(collection, query string, opts *LiveSearc
 }
 
 func (c *LiveQueryCache) InvalidateCollection(collection string) {
+	reportLivePanics(c.sessOpts.OnListenerPanic, c.invalidate(collection))
+}
+
+func (c *LiveQueryCache) invalidate(collection string) []livePanic {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return
+		return nil
 	}
 	var stale []*LiveSession
 	for _, e := range c.entries {
@@ -200,13 +204,13 @@ func (c *LiveQueryCache) InvalidateCollection(collection string) {
 	for _, session := range stale {
 		session.Resync()
 	}
-	var panics []any
+	var panics []livePanic
 	for _, l := range listeners {
-		if v, panicked := callListener(l.fn); panicked {
-			panics = append(panics, v)
+		if p := callListener(l.fn); p != nil {
+			panics = append(panics, *p)
 		}
 	}
-	reportLivePanics(c.sessOpts.OnListenerPanic, panics)
+	return panics
 }
 
 func containsSession(list []*LiveSession, s *LiveSession) bool {

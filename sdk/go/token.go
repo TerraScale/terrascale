@@ -68,10 +68,10 @@ func (s *tokenSource) start(ctx context.Context, refresh bool) *tokenCall {
 	c := &tokenCall{done: make(chan struct{})}
 	detached := context.WithoutCancel(ctx)
 	go func() {
-		token, err := s.provider(detached, TokenRequest{Refresh: refresh})
+		token, err := s.ask(detached, refresh)
 		s.mu.Lock()
 		if err != nil {
-			c.err = NewSdkError(KindNetwork, CodeTokenUnavailable, "The token provider failed: "+err.Error(), 0, err)
+			c.err = err
 		} else {
 			c.token = token
 			s.last = token
@@ -86,6 +86,23 @@ func (s *tokenSource) start(ctx context.Context, refresh bool) *tokenCall {
 		close(c.done)
 	}()
 	return c
+}
+
+func (s *tokenSource) ask(ctx context.Context, refresh bool) (token string, err *SdkError) {
+	defer func() {
+		if v := recover(); v != nil {
+			token, err = "", tokenUnavailable(callbackPanicked("token provider", v))
+		}
+	}()
+	token, cause := s.provider(ctx, TokenRequest{Refresh: refresh})
+	if cause != nil {
+		return "", tokenUnavailable(cause)
+	}
+	return token, nil
+}
+
+func tokenUnavailable(cause error) *SdkError {
+	return NewSdkError(KindNetwork, CodeTokenUnavailable, "The token provider failed: "+cause.Error(), 0, cause)
 }
 
 func (s *tokenSource) wait(ctx context.Context, c *tokenCall) (string, *SdkError) {

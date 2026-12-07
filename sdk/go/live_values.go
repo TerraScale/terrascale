@@ -3,7 +3,9 @@ package terrascale
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"strconv"
+	"sync"
 )
 
 func shareAggregates(previous, next []LiveAggregateRow) ([]LiveAggregateRow, bool) {
@@ -133,6 +135,42 @@ func decodeLiveRow[T any](row *LiveRow) (StoredDocument[T], error) {
 	if err := unmarshalExact(data, &out.Data); err != nil {
 		return out, parseError("Failed to decode live row "+row.ID+": "+err.Error(), 0, err)
 	}
+	return out, nil
+}
+
+type liveDecodeCache struct {
+	mu   sync.Mutex
+	typ  reflect.Type
+	rows map[*LiveRow]any
+}
+
+func decodeCachedRows[T any](c *liveDecodeCache, rows []*LiveRow) ([]StoredDocument[T], error) {
+	if _, untyped := any((*T)(nil)).(*Document); untyped {
+		return decodeLiveRows[T](rows)
+	}
+	typ := reflect.TypeFor[T]()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	previous := c.rows
+	if c.typ != typ {
+		previous = nil
+	}
+	next := make(map[*LiveRow]any, len(rows))
+	out := make([]StoredDocument[T], len(rows))
+	for i, row := range rows {
+		if cached, ok := previous[row].(*StoredDocument[T]); ok {
+			out[i] = *cached
+			next[row] = cached
+			continue
+		}
+		decoded, err := decodeLiveRow[T](row)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = decoded
+		next[row] = &decoded
+	}
+	c.typ, c.rows = typ, next
 	return out, nil
 }
 

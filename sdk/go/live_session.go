@@ -2,6 +2,7 @@ package terrascale
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"sync"
 	"time"
@@ -10,7 +11,7 @@ import (
 type liveEntry struct {
 	store    *liveStore
 	handle   *LiveQuery
-	input    LiveQueryInput
+	query    json.RawMessage
 	invalid  *SdkError
 	resume   bool
 	touched  bool
@@ -226,6 +227,14 @@ func (s *LiveSession) exit() {
 }
 
 func (s *LiveSession) add(requested string, kind LiveQueryKind, collection string, input LiveQueryInput, invalid *SdkError) (*LiveQuery, error) {
+	var query json.RawMessage
+	if invalid == nil {
+		encoded, err := marshalJSON(input)
+		if err != nil {
+			invalid = invalidRequestError("Failed to encode live query: "+err.Error(), err)
+		}
+		query = encoded
+	}
 	s.mu.Lock()
 	name := requested
 	if name == "" {
@@ -236,13 +245,12 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 		s.releaseLocked(prev.store)
 	}
 	store := newLiveStore(liveStoreOptions{
-		Name:            name,
-		Collection:      collection,
-		Kind:            kind,
-		Overlay:         s.layer,
-		OnClose:         s.release,
-		OnListenerPanic: s.cfg.onPanic,
-		Owner:           s,
+		Name:       name,
+		Collection: collection,
+		Kind:       kind,
+		Overlay:    s.layer,
+		OnClose:    s.release,
+		Owner:      s,
 	})
 	handle := &LiveQuery{store: store, session: s}
 	if s.closed {
@@ -257,10 +265,7 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 		s.unlockAndDispatch()
 		return handle, capErr
 	}
-	entry := &liveEntry{store: store, handle: handle, input: input, invalid: invalid}
-	if invalid != nil {
-		entry.input = LiveQueryInput{Collection: collection}
-	}
+	entry := &liveEntry{store: store, handle: handle, query: query, invalid: invalid}
 	s.entries[name] = entry
 	if invalid != nil {
 		store.SetStatus(LiveStatusError, invalid)

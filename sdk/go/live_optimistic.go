@@ -2,6 +2,7 @@ package terrascale
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 )
@@ -102,6 +103,16 @@ func (s *LiveSession) remove(ctx context.Context, collection, id string, hooks *
 func (s *LiveSession) begin(ctx context.Context, m *LiveMutation, c *call, err error) *LiveMutation {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err == nil && c != nil {
+		c.contain = true
+		if c.json != nil {
+			if encoded, encErr := marshalJSON(c.json); encErr != nil {
+				err = invalidRequestError("Failed to encode request body: "+encErr.Error(), encErr)
+			} else {
+				c.json = json.RawMessage(encoded)
+			}
+		}
 	}
 	s.mu.Lock()
 	switch {
@@ -364,7 +375,7 @@ func (l *liveLayer) Fold(store *liveStore, server []*LiveRow) liveOverlayResult 
 			continue
 		}
 		touched = true
-		pos := livePosition(muts[0].at, items)
+		pos := l.position(muts[0], items)
 		items = append(items, nil)
 		copy(items[pos+1:], items[pos:])
 		items[pos] = next
@@ -380,11 +391,20 @@ func (l *liveLayer) Fold(store *liveStore, server []*LiveRow) liveOverlayResult 
 	return liveOverlayResult{Items: items, Pending: true}
 }
 
-func livePosition(at InsertPosition, items []*LiveRow) int {
-	if at == nil {
+func (l *liveLayer) position(m *LiveMutation, items []*LiveRow) int {
+	if m.at == nil {
 		return 0
 	}
-	return min(max(at(items), 0), len(items))
+	pos := 0
+	at := m.at
+	if p := callListener(func() { pos = at(items) }); p != nil {
+		m.at = nil
+		handler := l.s.cfg.onPanic
+		report := func() { containLivePanics(handler, []livePanic{*p}) }
+		l.s.disp.post([]func(){report})
+		return 0
+	}
+	return min(max(pos, 0), len(items))
 }
 
 func liveSameMutations(memo []any, muts []*LiveMutation) bool {
