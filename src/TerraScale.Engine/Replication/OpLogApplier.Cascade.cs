@@ -134,7 +134,8 @@ internal static partial class OpLogApplier
         string parentId,
         long deleteHlc,
         string deleteOrigin,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        List<string>? removedChildren = null)
     {
         var visited = new HashSet<CascadeRow> { new(parentCollection, parentId) };
         var frontier = new List<CascadeRow> { new(parentCollection, parentId) };
@@ -159,6 +160,7 @@ internal static partial class OpLogApplier
                 }
 
                 var child = next[i];
+                removedChildren?.Add($"{child.Collection}/{child.Id}");
                 var removed = await DocumentEngine.RunWriteStepsAsync(
                     [
                         () => FtsIndex.RemoveAsync(conn, tx, child.Collection, child.Id, cancellationToken),

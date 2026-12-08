@@ -1,10 +1,12 @@
+using System.Text.RegularExpressions;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine.Storage;
 
 internal readonly record struct DefaultIndex(string Name, string TableName, string Sql, string Stat);
 
-internal static class DefaultIndexes
+internal static partial class DefaultIndexes
 {
     public const string NamePrefix = "ts_auto.";
 
@@ -21,10 +23,6 @@ internal static class DefaultIndexes
     public const string ReloadStatsSql = "ANALYZE sqlite_schema;";
 
     public const string ListSchemaObjectsSql = "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type IN ('table', 'index') AND sql IS NOT NULL;";
-
-    public const string ReadIndexSql = "SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = @name;";
-
-    public const string ScratchDatabase = ":memory:";
 
     private const string CreatedAtField = "createdAt";
 
@@ -78,6 +76,20 @@ internal static class DefaultIndexes
             $"SELECT id, hlc, origin, DENSE_RANK() OVER (ORDER BY {aliases}) AS grp FROM dup ORDER BY grp, id;";
     }
 
+    [GeneratedRegex(@"json_extract\(\s*_extra\s*,\s*'\$\.([A-Za-z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant)]
+    private static partial Regex ExtraPathRegex();
+
+    private static HashSet<string> ExtraRoots(string sql)
+    {
+        var roots = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in ExtraPathRegex().Matches(sql))
+        {
+            roots.Add(match.Groups[1].Value);
+        }
+
+        return roots;
+    }
+
     private static string CanonicalIndexText(string sql)
     {
         var text = sql.Trim().TrimEnd(';').TrimEnd();
@@ -91,6 +103,53 @@ internal static class DefaultIndexes
 
         return text;
     }
+
+    public static bool ReadsPromotedFieldFromExtra(CollectionDefinition schema, string stored, string compiled)
+    {
+        if (schema.Mode != CollectionMode.Hybrid)
+        {
+            return false;
+        }
+
+        var compiledRoots = ExtraRoots(compiled);
+        foreach (var root in ExtraRoots(stored))
+        {
+            if (!compiledRoots.Contains(root) && schema.Fields.Any(field => string.Equals(field.Name, root, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static string OrphanWritesSql(CollectionDefinition schema, IReadOnlyList<string> fields)
+    {
+        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        var notBeaten = OpLogApplier.BuildNotBeatenByLiveSql(schema, table);
+        var values = string.Concat(fields.Select(static field => $", json_extract(o.payload, '{(field is "createdAt" or "updatedAt" ? "$." : "$.data.")}{field}')"));
+        return $"SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at{values} FROM _ts_oplog o " +
+            "WHERE o.collection = @collection AND o.kind IN (@insert, @update, @upsert) AND o.doc_id IS NOT NULL " +
+            $"AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id) " +
+            "AND json_valid(o.payload) " +
+            "AND o.hlc > COALESCE((SELECT MAX(d.hlc) FROM _ts_oplog d WHERE d.collection = @collection AND d.kind = @drop), 0) " +
+            "AND NOT EXISTS (SELECT 1 FROM _ts_oplog n WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))) " +
+            $"AND NOT EXISTS (SELECT 1 FROM _ts_doc_versions v WHERE v.collection = o.collection AND v.doc_id = o.doc_id AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node))){notBeaten};";
+    }
+
+    public static IReadOnlyList<(string Name, object? Value)> OrphanWritesParameters(string collection) =>
+    [
+        ("@collection", collection),
+        ("@insert", OpLogKinds.DocumentInsert),
+        ("@update", OpLogKinds.DocumentUpdate),
+        ("@upsert", OpLogKinds.DocumentUpsert),
+        ("@drop", OpLogKinds.CollectionDrop),
+    ];
+
+    public static string RestrictingChildSql(string childCollection, string field) =>
+        $"SELECT id FROM {Identifiers.Quote(Identifiers.CollectionTable(childCollection))} WHERE {Identifiers.Quote(Identifiers.FieldColumn(field))} = @id ORDER BY id LIMIT 1;";
+
+    public static string RowPresentSql(string tableName) => $"SELECT EXISTS (SELECT 1 FROM {Identifiers.Quote(tableName)} WHERE id = @id);";
 
     public static string CountRowsSql(string tableName) => $"SELECT COUNT(*) FROM {Identifiers.Quote(tableName)};";
 

@@ -145,6 +145,17 @@ internal static partial class OpLogApplier
         };
     }
 
+    internal static ValueTask<ReinstateOutcome> ReplayReleasedCandidatesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        IReadOnlyList<OpLogEntry> candidates,
+        ReplayTally tally,
+        string now,
+        CancellationToken cancellationToken) =>
+        ReplayCandidatesAsync(conn, tx, schemas, schema, candidates, 1, now, cancellationToken, tally);
+
     private static async ValueTask<DisplacedReadOutcome> ReleasedGroupsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
@@ -220,15 +231,20 @@ internal static partial class OpLogApplier
         if (previous is { Groups.Count: > 0 } before)
         {
             var released = await ReleasedGroupsAsync(conn, tx, schema, before, cancellationToken).ConfigureAwait(false);
-            switch (released)
+            var (extra, failure) = released switch
             {
-                case StorageFailure f:
-                    return f;
-                case DisplacedRow { Groups.Count: > 0 } row:
-                    (displaced ??= []).Add(row);
-                    break;
-                case DisplacedRow:
-                    break;
+                DisplacedRow { Groups.Count: > 0 } row => ((DisplacedRow?)row, (StorageFailure?)null),
+                DisplacedRow => (null, null),
+                StorageFailure f => (null, f),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
+            }
+
+            if (extra is { } added)
+            {
+                (displaced ??= []).Add(added);
             }
         }
 

@@ -15,11 +15,71 @@ internal readonly record struct RowsReinstated(int Count);
 
 internal readonly union ReinstateOutcome(RowsReinstated, StorageFailure);
 
+internal sealed class ReplayTally
+{
+    public List<string> Reinstated { get; } = [];
+
+    public bool ChangedOtherRows { get; set; }
+}
+
 internal static partial class OpLogApplier
 {
     private const int MaxReinstateDepth = 4;
 
-    private const int MaxReinstateCandidates = 16;
+    private const int MaxReinstatePasses = 16;
+
+    internal const int MaxReinstateCandidates = 16;
+
+    private readonly record struct DisplacedCandidates(List<OpLogEntry> Entries, bool Saturated);
+
+    private readonly union DisplacedCandidatesOutcome(DisplacedCandidates, StorageFailure);
+
+    internal static List<IReadOnlyList<string>> GetUniqueFieldGroups(CollectionDefinition schema) => UniqueFieldGroups(schema);
+
+    internal static string BuildNotBeatenByLiveSql(CollectionDefinition schema, string table)
+    {
+        var groups = UniqueFieldGroups(schema);
+        if (groups.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var clauses = new List<string>(groups.Count);
+        for (var g = 0; g < groups.Count; g++)
+        {
+            var fields = groups[g];
+            var parts = new List<string>(fields.Count);
+            var ok = true;
+            for (var f = 0; f < fields.Count; f++)
+            {
+                var expr = SchemaCompiler.ResolveFieldExpression(schema, fields[f], "lt") switch
+                {
+                    FieldExpression expression => expression.Sql,
+                    FieldPathError => null,
+                };
+                if (expr is null)
+                {
+                    ok = false;
+                    break;
+                }
+
+                var path = fields[f] is "createdAt" or "updatedAt" ? $"$.{fields[f]}" : $"$.data.{fields[f]}";
+                parts.Add($"{expr} = json_extract(o.payload, '{path}')");
+            }
+
+            if (!ok || parts.Count == 0)
+            {
+                continue;
+            }
+
+            clauses.Add(
+                $"AND NOT EXISTS (SELECT 1 FROM {table} lt LEFT JOIN _ts_doc_versions ltv ON ltv.collection = @collection AND ltv.doc_id = lt.id " +
+                $"WHERE {string.Join(" AND ", parts)} " +
+                "AND (COALESCE(ltv.hlc, 0) > o.hlc OR (COALESCE(ltv.hlc, 0) = o.hlc AND (COALESCE(ltv.origin_node, '') > o.origin_node OR (COALESCE(ltv.origin_node, '') = o.origin_node AND lt.id > o.doc_id)))))");
+        }
+
+        return clauses.Count == 0 ? string.Empty : string.Concat(clauses.Select(static c => "\n  " + c));
+    }
 
     private static readonly SearchValues<char> JsonPathChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.");
@@ -85,14 +145,18 @@ internal static partial class OpLogApplier
         var reinstated = 0;
         if (displaced is { Count: > 0 } rows && replayDepth < MaxReinstateDepth)
         {
-            switch (await ReinstateDisplacedAsync(conn, tx, schemas, schema, incomingId, rows, replayDepth + 1, now, cancellationToken).ConfigureAwait(false))
+            var outcome = await ReinstateDisplacedAsync(conn, tx, schemas, schema, incomingId, rows, replayDepth + 1, now, cancellationToken).ConfigureAwait(false);
+            var (count, failure) = outcome switch
             {
-                case StorageFailure failure:
-                    return failure;
-                case RowsReinstated replayed:
-                    reinstated = replayed.Count;
-                    break;
+                RowsReinstated replayed => (replayed.Count, (StorageFailure?)null),
+                StorageFailure f => (0, f),
+            };
+            if (failure is { } failed)
+            {
+                return failed;
             }
+
+            reinstated = count;
         }
 
         var changedOtherRows = evicted || reinstated > 0;
@@ -124,20 +188,41 @@ internal static partial class OpLogApplier
                 continue;
             }
 
-            var candidates = await FindDisplacedCandidatesAsync(conn, tx, schema, incomingId, row, cancellationToken).ConfigureAwait(false);
-            var replayed = candidates switch
+            for (var pass = 0; pass < MaxReinstatePasses; pass++)
             {
-                IReadOnlyList<OpLogEntry> found => await ReplayCandidatesAsync(conn, tx, schemas, schema, found, replayDepth, now, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-            switch (replayed)
-            {
-                case StorageFailure failed:
-                    return failed;
-                case RowsReinstated rows:
-                    reinstated += rows.Count;
+                var candidatesOutcome = await FindDisplacedCandidatesAsync(conn, tx, schema, incomingId, row, cancellationToken).ConfigureAwait(false);
+                if (candidatesOutcome is StorageFailure readFailed)
+                {
+                    return readFailed;
+                }
+
+                var foundCandidates = candidatesOutcome switch
+                {
+                    DisplacedCandidates found => found,
+                    StorageFailure => new DisplacedCandidates([], false),
+                };
+                if (foundCandidates.Entries.Count == 0)
+                {
                     break;
+                }
+
+                var replayed = await ReplayCandidatesAsync(conn, tx, schemas, schema, foundCandidates.Entries, replayDepth, now, cancellationToken).ConfigureAwait(false);
+                if (replayed is StorageFailure failed)
+                {
+                    return failed;
+                }
+
+                var added = replayed switch
+                {
+                    RowsReinstated rows => rows.Count,
+                    StorageFailure => 0,
+                };
+
+                reinstated += added;
+                if (!foundCandidates.Saturated || added == 0)
+                {
+                    break;
+                }
             }
         }
 
@@ -152,7 +237,8 @@ internal static partial class OpLogApplier
         IReadOnlyList<OpLogEntry> candidates,
         int replayDepth,
         string now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ReplayTally? tally = null)
     {
         var reinstated = 0;
         for (var i = 0; i < candidates.Count; i++)
@@ -166,7 +252,7 @@ internal static partial class OpLogApplier
                     Invalid(candidate, "Snapshot id does not match op document id."),
                 DocumentSnapshotPayload snapshot => await WriteSnapshotAsync(conn, tx, schemas, schema, candidate, snapshot, now, replayDepth, cancellationToken).ConfigureAwait(false),
             };
-            if (outcome is RemoteOpApplied)
+            if (outcome is RemoteOpApplied applied)
             {
                 var restored = await SqliteAdapter.ExecuteAsync(
                     conn,
@@ -180,6 +266,11 @@ internal static partial class OpLogApplier
                 }
 
                 reinstated++;
+                if (tally is not null && candidate.DocId is { } replayedId)
+                {
+                    tally.Reinstated.Add(replayedId);
+                    tally.ChangedOtherRows |= applied.ChangedOtherRows;
+                }
             }
 
             var failure = outcome switch
@@ -200,7 +291,7 @@ internal static partial class OpLogApplier
         return new RowsReinstated(reinstated);
     }
 
-    private static async ValueTask<SqliteQueryOutcome<OpLogEntry>> FindDisplacedCandidatesAsync(
+    private static async ValueTask<DisplacedCandidatesOutcome> FindDisplacedCandidatesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
@@ -209,73 +300,111 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var parameters = new List<(string Name, object? Value)>
-        {
-            ("@collection", schema.Name),
-            ("@displaced", row.Id),
-            ("@incoming", incomingId),
-            ("@insert", OpLogKinds.DocumentInsert),
-            ("@update", OpLogKinds.DocumentUpdate),
-            ("@upsert", OpLogKinds.DocumentUpsert),
-            ("@drop", OpLogKinds.CollectionDrop),
-            ("@limit", MaxReinstateCandidates),
-        };
-        var predicates = new List<string>(row.Groups.Count);
+        var notBeaten = BuildNotBeatenByLiveSql(schema, table);
+        var seen = new HashSet<long>();
+        var merged = new List<OpLogEntry>();
+        var saturated = false;
         for (var g = 0; g < row.Groups.Count; g++)
         {
             var group = row.Groups[g];
+            var parameters = new List<(string Name, object? Value)>(8 + group.Fields.Count)
+            {
+                ("@collection", schema.Name),
+                ("@displaced", row.Id),
+                ("@incoming", incomingId),
+                ("@insert", OpLogKinds.DocumentInsert),
+                ("@update", OpLogKinds.DocumentUpdate),
+                ("@upsert", OpLogKinds.DocumentUpsert),
+                ("@drop", OpLogKinds.CollectionDrop),
+                ("@limit", MaxReinstateCandidates),
+            };
             var parts = new List<string>(group.Fields.Count);
             for (var f = 0; f < group.Fields.Count; f++)
             {
-                var name = $"@g{g}_{f}";
+                var name = $"@g{f}";
                 var path = group.Fields[f] is "createdAt" or "updatedAt" ? $"$.{group.Fields[f]}" : $"$.data.{group.Fields[f]}";
                 parts.Add($"json_extract(o.payload, '{path}') = {name}");
                 parameters.Add((name, group.Values[f]));
             }
 
-            predicates.Add($"({string.Join(" AND ", parts)})");
+            var sql = $"""
+                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at
+                FROM _ts_oplog o
+                WHERE o.collection = @collection
+                  AND o.kind IN (@insert, @update, @upsert)
+                  AND o.doc_id IS NOT NULL
+                  AND o.doc_id <> @displaced
+                  AND o.doc_id <> @incoming
+                  AND json_valid(o.payload)
+                  AND ({string.Join(" AND ", parts)})
+                  AND o.hlc > COALESCE((SELECT MAX(d.hlc) FROM _ts_oplog d WHERE d.collection = o.collection AND d.kind = @drop), 0)
+                  AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM _ts_oplog n
+                      WHERE n.collection = o.collection AND n.doc_id = o.doc_id
+                        AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node)))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM _ts_doc_versions v
+                      WHERE v.collection = o.collection AND v.doc_id = o.doc_id
+                        AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node))){notBeaten}
+                ORDER BY o.hlc DESC, o.origin_node DESC, o.doc_id DESC
+                LIMIT @limit;
+                """;
+            var listed = await SqliteAdapter.QueryAsync(
+                conn,
+                tx,
+                sql,
+                parameters,
+                static reader => new OpLogEntry(
+                    reader.GetInt64(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetInt64(3),
+                    reader.GetString(4),
+                    reader.GetString(5),
+                    reader.GetString(6),
+                    reader.GetString(7),
+                    reader.GetString(8)),
+                cancellationToken).ConfigureAwait(false);
+            if (listed is not IReadOnlyList<OpLogEntry> rows)
+            {
+                return MapQueryFailure(listed);
+            }
+
+            {
+                if (rows.Count >= MaxReinstateCandidates)
+                {
+                    saturated = true;
+                }
+
+                for (var r = 0; r < rows.Count; r++)
+                {
+                    if (seen.Add(rows[r].Seq))
+                    {
+                        merged.Add(rows[r]);
+                    }
+                }
+            }
         }
 
-        var sql = $"""
-            SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at
-            FROM _ts_oplog o
-            WHERE o.collection = @collection
-              AND o.kind IN (@insert, @update, @upsert)
-              AND o.doc_id IS NOT NULL
-              AND o.doc_id <> @displaced
-              AND o.doc_id <> @incoming
-              AND json_valid(o.payload)
-              AND ({string.Join(" OR ", predicates)})
-              AND o.hlc > COALESCE((SELECT MAX(d.hlc) FROM _ts_oplog d WHERE d.collection = o.collection AND d.kind = @drop), 0)
-              AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id)
-              AND NOT EXISTS (
-                  SELECT 1 FROM _ts_oplog n
-                  WHERE n.collection = o.collection AND n.doc_id = o.doc_id
-                    AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node)))
-              AND NOT EXISTS (
-                  SELECT 1 FROM _ts_doc_versions v
-                  WHERE v.collection = o.collection AND v.doc_id = o.doc_id
-                    AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node)))
-            ORDER BY o.hlc DESC, o.origin_node DESC
-            LIMIT @limit;
-            """;
-        return await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            sql,
-            parameters,
-            static reader => new OpLogEntry(
-                reader.GetInt64(0),
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetInt64(3),
-                reader.GetString(4),
-                reader.GetString(5),
-                reader.GetString(6),
-                reader.GetString(7),
-                reader.GetString(8)),
-            cancellationToken).ConfigureAwait(false);
+        if (merged.Count > 1)
+        {
+            merged.Sort(static (left, right) => left.Hlc != right.Hlc
+                ? right.Hlc.CompareTo(left.Hlc)
+                : !string.Equals(left.OriginNode, right.OriginNode, StringComparison.Ordinal)
+                    ? string.CompareOrdinal(right.OriginNode, left.OriginNode)
+                    : string.CompareOrdinal(right.DocId, left.DocId));
+        }
+
+        return new DisplacedCandidates(merged, saturated);
     }
+
+    private static StorageFailure MapQueryFailure(SqliteQueryOutcome<OpLogEntry> outcome) => outcome switch
+    {
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+        IReadOnlyList<OpLogEntry> => new StorageFailure("Unexpected query outcome."),
+    };
 
     private static List<IReadOnlyList<string>> UniqueFieldGroups(CollectionDefinition schema)
     {

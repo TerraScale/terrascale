@@ -24,6 +24,8 @@ public sealed partial class DefaultIndexWorker(
 
     private const int EvictedIdsPerLine = 50;
 
+    private static readonly IReadOnlySet<DeclaredIndexKey> NothingBlocked = new HashSet<DeclaredIndexKey>();
+
     private static readonly TimeSpan StepPause = TimeSpan.FromMilliseconds(250);
 
     private static readonly TimeSpan BusyPause = TimeSpan.FromMilliseconds(100);
@@ -36,6 +38,7 @@ public sealed partial class DefaultIndexWorker(
     private readonly Dictionary<string, int> _failedAttempts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _deferralLogged = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unrepairableLogged = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<DeclaredIndexKey, HashSet<string>>> _blocked = new(StringComparer.Ordinal);
     private double _holdMsPerMillionRows;
     private IDisposable[] _subscriptions = [];
 
@@ -66,6 +69,7 @@ public sealed partial class DefaultIndexWorker(
         _subscriptions =
         [
             engine.AddDatabaseOpenedListener(opened => Enqueue(opened.DatabaseKey)),
+            engine.AddDatabaseDeletedListener(deleted => ForgetDatabase(deleted.DatabaseKey)),
             engine.AddLocalCommitListener(OnCommitted),
             engine.AddRemoteApplyListener(OnCommitted),
         ];
@@ -133,10 +137,11 @@ public sealed partial class DefaultIndexWorker(
 
     private async ValueTask<ReconcileEnd> ReconcileAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        var step = await engine.StepDefaultIndexesAsync(databaseKey, maxRows, cancellationToken);
+        var step = await engine.StepDefaultIndexesAsync(databaseKey, maxRows, BlockedFor(databaseKey), cancellationToken);
         var verdict = step switch
         {
             DeclaredIndexRepaired repaired => Repaired(repaired),
+            DeclaredIndexBlocked blocked => Blocked(blocked),
             DefaultIndexBuilt built => Built(built),
             DefaultIndexDropped dropped => Dropped(dropped),
             DefaultIndexesInPlace done => InPlace(done),
@@ -162,20 +167,57 @@ public sealed partial class DefaultIndexWorker(
     private StepVerdict Repaired(DeclaredIndexRepaired repaired)
     {
         var heldMs = repaired.GateHeld.TotalMilliseconds;
-        if (repaired.EvictedIds.Count == 0)
+        if (repaired.Evicted.Count == 0)
         {
-            NoteHoldRate(repaired.Rows, heldMs);
+            NoteHoldRate(repaired.RowsScanned, heldMs);
         }
 
-        LogDeclaredRepaired(logger, repaired.IndexName, repaired.Collection, repaired.DatabaseKey, repaired.Rows, (long)heldMs, repaired.EvictedIds.Count);
-        var parts = (repaired.EvictedIds.Count + EvictedIdsPerLine - 1) / EvictedIdsPerLine;
+        var items = new List<string>();
+        foreach (var evicted in repaired.Evicted)
+        {
+            items.Add(evicted.Id);
+            foreach (var child in evicted.CascadedChildren)
+            {
+                items.Add(string.Create(CultureInfo.InvariantCulture, $"{child} (cascaded from {evicted.Id})"));
+            }
+        }
+
+        var parts = (items.Count + EvictedIdsPerLine - 1) / EvictedIdsPerLine;
         var part = 0;
-        foreach (var ids in repaired.EvictedIds.Chunk(EvictedIdsPerLine))
+        foreach (var ids in items.Chunk(EvictedIdsPerLine))
         {
             LogDeclaredEvicted(logger, repaired.IndexName, repaired.Collection, repaired.DatabaseKey, ++part, parts, string.Join(", ", ids));
         }
 
+        LogDeclaredRepaired(logger, repaired.IndexName, repaired.Collection, repaired.DatabaseKey, repaired.RowsScanned, (long)heldMs, repaired.Evicted.Count, repaired.Reinstated, repaired.RowsAfter);
         return new NextStep();
+    }
+
+    private StepVerdict Blocked(DeclaredIndexBlocked blocked)
+    {
+        lock (_stateLock)
+        {
+            if (!_blocked.TryGetValue(blocked.DatabaseKey, out var entries))
+            {
+                entries = [];
+                _blocked[blocked.DatabaseKey] = entries;
+            }
+
+            entries[new DeclaredIndexKey(blocked.Collection, blocked.IndexName)] = new HashSet<string>(blocked.RetryOnCollections, StringComparer.Ordinal);
+        }
+
+        LogDeclaredBlocked(logger, blocked.IndexName, blocked.Collection, blocked.DatabaseKey, string.Join(", ", blocked.RetryOnCollections), blocked.Reason);
+        return new NextStep();
+    }
+
+    private IReadOnlySet<DeclaredIndexKey> BlockedFor(string databaseKey)
+    {
+        lock (_stateLock)
+        {
+            return _blocked.TryGetValue(databaseKey, out var entries) && entries.Count > 0
+                ? new HashSet<DeclaredIndexKey>(entries.Keys)
+                : NothingBlocked;
+        }
     }
 
     private StepVerdict Built(DefaultIndexBuilt built)
@@ -305,6 +347,12 @@ public sealed partial class DefaultIndexWorker(
 
     private void OnCommitted(CommittedOpBatch batch)
     {
+        if (Unblock(batch))
+        {
+            Enqueue(batch.DatabaseKey);
+            return;
+        }
+
         for (var i = 0; i < batch.Entries.Count; i++)
         {
             if (batch.Entries[i].Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionAddField or OpLogKinds.IndexCreate or OpLogKinds.IndexDrop)
@@ -312,6 +360,65 @@ public sealed partial class DefaultIndexWorker(
                 Enqueue(batch.DatabaseKey);
                 return;
             }
+        }
+    }
+
+    private bool Unblock(CommittedOpBatch batch)
+    {
+        lock (_stateLock)
+        {
+            if (!_blocked.TryGetValue(batch.DatabaseKey, out var entries))
+            {
+                return false;
+            }
+
+            var released = false;
+            List<DeclaredIndexKey>? cleared = null;
+            foreach (var entry in batch.Entries)
+            {
+                if (entry.Kind == OpLogKinds.DocumentInsert)
+                {
+                    continue;
+                }
+
+                foreach (var (key, watched) in entries)
+                {
+                    if (watched.Contains(entry.Collection))
+                    {
+                        (cleared ??= []).Add(key);
+                    }
+                }
+
+                if (cleared is { Count: > 0 })
+                {
+                    foreach (var key in cleared)
+                    {
+                        entries.Remove(key);
+                    }
+
+                    cleared.Clear();
+                    released = true;
+                }
+            }
+
+            if (entries.Count == 0)
+            {
+                _blocked.Remove(batch.DatabaseKey);
+            }
+
+            return released;
+        }
+    }
+
+    private void ForgetDatabase(string databaseKey)
+    {
+        var prefix = databaseKey + '\n';
+        lock (_stateLock)
+        {
+            _blocked.Remove(databaseKey);
+            _failedAttempts.Remove(databaseKey);
+            _deferralLogged.Remove(databaseKey);
+            _unrepairableLogged.RemoveWhere(entry => entry.StartsWith(prefix, StringComparison.Ordinal));
         }
     }
 
@@ -355,12 +462,15 @@ public sealed partial class DefaultIndexWorker(
     [LoggerMessage(EventId = 8205, Level = LogLevel.Error, Message = "Default index step crashed on database {DatabaseKey}")]
     private static partial void LogStepCrashed(ILogger logger, string databaseKey, Exception exception);
 
-    [LoggerMessage(EventId = 8206, Level = LogLevel.Warning, Message = "Repaired declared index {IndexName} on collection {Collection} of database {DatabaseKey}: its stored definition did not match the schema, so it was rebuilt over {Rows} rows; write gate held {HeldMs} ms; {Evicted} rows evicted as unique-conflict losers by the replication winner rule (ids follow in event 8207)")]
-    private static partial void LogDeclaredRepaired(ILogger logger, string indexName, string collection, string databaseKey, long rows, long heldMs, int evicted);
+    [LoggerMessage(EventId = 8206, Level = LogLevel.Warning, Message = "Repaired declared index {IndexName} on collection {Collection} of database {DatabaseKey}: it read a promoted field from _extra, so it was rebuilt over {Rows} rows; write gate held {HeldMs} ms; {Evicted} rows evicted as unique-conflict losers by the replication winner rule (ids logged before this line in event 8207), {Reinstated} displaced rows reinstated, {RowsAfter} rows now. Durable record: their doc versions are tombstoned at their own hlc and their ops stay in the op log.")]
+    private static partial void LogDeclaredRepaired(ILogger logger, string indexName, string collection, string databaseKey, long rows, long heldMs, int evicted, int reinstated, long rowsAfter);
 
     [LoggerMessage(EventId = 8207, Level = LogLevel.Warning, Message = "Declared index {IndexName} on collection {Collection} of database {DatabaseKey} evicted ids, part {Part} of {Parts}: {Ids}")]
     private static partial void LogDeclaredEvicted(ILogger logger, string indexName, string collection, string databaseKey, int part, int parts, string ids);
 
     [LoggerMessage(EventId = 8208, Level = LogLevel.Warning, Message = "Declared index {IndexName} on collection {Collection} of database {DatabaseKey} cannot be checked or repaired: {Reason}. Logged once per index until the node restarts.")]
     private static partial void LogDeclaredUnrepairable(ILogger logger, string indexName, string collection, string databaseKey, string reason);
+
+    [LoggerMessage(EventId = 8209, Level = LogLevel.Warning, Message = "Declared index {IndexName} on collection {Collection} of database {DatabaseKey} was not repaired; the attempt was rolled back and the index is skipped until a change to {RetryOn} or a restart: {Reason}")]
+    private static partial void LogDeclaredBlocked(ILogger logger, string indexName, string collection, string databaseKey, string retryOn, string reason);
 }
