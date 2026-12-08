@@ -4,11 +4,13 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public readonly record struct DefaultIndexBuilt(string DatabaseKey, string IndexName, TimeSpan GateHeld);
+public readonly record struct DefaultIndexBuilt(string DatabaseKey, string IndexName, long Rows, TimeSpan GateHeld);
 
 public readonly record struct DefaultIndexDropped(string DatabaseKey, string IndexName, TimeSpan GateHeld);
 
-public readonly record struct DefaultIndexesInPlace(string DatabaseKey, IReadOnlyList<string> DeferredOversized);
+public readonly record struct DeferredDefaultIndex(string IndexName, long Rows);
+
+public readonly record struct DefaultIndexesInPlace(string DatabaseKey, IReadOnlyList<DeferredDefaultIndex> Deferred);
 
 public readonly record struct DefaultIndexGateBusy(string DatabaseKey);
 
@@ -24,19 +26,65 @@ public readonly union DefaultIndexStepOutcome(
 
 public sealed partial class DocumentEngine
 {
-    private readonly record struct DefaultIndexChange(string Name, string Sql, bool Create);
+    private readonly record struct DefaultIndexCreate(DefaultIndex Index, long Rows);
 
-    private readonly union DefaultIndexPlanOutcome(DefaultIndexChange, DefaultIndexesInPlace, StorageFailure);
+    private readonly record struct DefaultIndexDrop(string Name);
 
-    private readonly union RowEstimateOutcome(long, StorageFailure);
+    private readonly record struct DefaultIndexCatalog(
+        Dictionary<string, CollectionDefinition> Schemas,
+        HashSet<string> Present,
+        HashSet<string> WithStats);
+
+    private readonly union DefaultIndexPlanOutcome(DefaultIndexCreate, DefaultIndexDrop, DefaultIndexesInPlace, StorageFailure);
+
+    private readonly union DefaultIndexCatalogOutcome(DefaultIndexCatalog, StorageFailure);
+
+    private readonly union DefaultIndexNamesOutcome(HashSet<string>, StorageFailure);
+
+    private readonly union RowCountOutcome(long, StorageFailure);
 
     public async ValueTask<DefaultIndexStepOutcome> StepDefaultIndexesAsync(string databaseKey, long maxRows, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey) || !_hot.IsHot(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey) || _hot.TryEnterReader(databaseKey) is not { } slot)
         {
             return new DefaultIndexDatabaseCold(databaseKey);
         }
 
+        var rowCounts = new Dictionary<string, long>(StringComparer.Ordinal);
+        var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        var surveyed = opened switch
+        {
+            SqliteConnection conn => await SurveyDefaultIndexesAsync(conn, databaseKey, maxRows, rowCounts, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+        return surveyed switch
+        {
+            DefaultIndexCreate or DefaultIndexDrop => await StepDefaultIndexesLockedAsync(databaseKey, maxRows, rowCounts, cancellationToken).ConfigureAwait(false),
+            DefaultIndexesInPlace done => done,
+            StorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<DefaultIndexPlanOutcome> SurveyDefaultIndexesAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        long maxRows,
+        Dictionary<string, long> rowCounts,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            return await PlanDefaultIndexChangeAsync(conn, databaseKey, maxRows, rowCounts, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<DefaultIndexStepOutcome> StepDefaultIndexesLockedAsync(
+        string databaseKey,
+        long maxRows,
+        Dictionary<string, long> rowCounts,
+        CancellationToken cancellationToken)
+    {
         if (!_gates.TryAcquire(databaseKey, out var lease))
         {
             return new DefaultIndexGateBusy(databaseKey);
@@ -53,118 +101,92 @@ public sealed partial class DocumentEngine
             var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return opened switch
             {
-                SqliteConnection conn => await StepDefaultIndexesOnAsync(conn, databaseKey, maxRows, started, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await ApplyDefaultIndexStepAsync(conn, databaseKey, maxRows, rowCounts, started, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
     }
 
-    private async ValueTask<DefaultIndexStepOutcome> StepDefaultIndexesOnAsync(
+    private async ValueTask<DefaultIndexStepOutcome> ApplyDefaultIndexStepAsync(
         SqliteConnection conn,
         string databaseKey,
         long maxRows,
+        Dictionary<string, long> rowCounts,
         long started,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            var planned = loaded switch
-            {
-                StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas => await PlanDefaultIndexChangeAsync(conn, databaseKey, schemas, maxRows, cancellationToken).ConfigureAwait(false),
-            };
+            var planned = await PlanDefaultIndexChangeAsync(conn, databaseKey, maxRows, rowCounts, cancellationToken).ConfigureAwait(false);
             return planned switch
             {
-                DefaultIndexChange change => await ApplyDefaultIndexChangeAsync(conn, databaseKey, change, started, cancellationToken).ConfigureAwait(false),
+                DefaultIndexCreate create => ToStepOutcome(
+                    await ApplyDefaultIndexCreateAsync(conn, create.Index, cancellationToken).ConfigureAwait(false),
+                    new DefaultIndexBuilt(databaseKey, create.Index.Name, create.Rows, timeProvider.GetElapsedTime(started))),
+                DefaultIndexDrop drop => ToStepOutcome(
+                    await ApplyDefaultIndexDropAsync(conn, drop.Name, cancellationToken).ConfigureAwait(false),
+                    new DefaultIndexDropped(databaseKey, drop.Name, timeProvider.GetElapsedTime(started))),
                 DefaultIndexesInPlace done => done,
                 StorageFailure f => f,
             };
         }
     }
 
+    private static DefaultIndexStepOutcome ToStepOutcome(SqliteWriteOutcome written, DefaultIndexStepOutcome applied) => written switch
+    {
+        int => applied,
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
+
     private static async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
         SqliteConnection conn,
         string databaseKey,
-        Dictionary<string, CollectionDefinition> schemas,
         long maxRows,
+        Dictionary<string, long> rowCounts,
         CancellationToken cancellationToken)
     {
-        var listed = await SqliteAdapter.QueryAsync(conn, transaction: null, DefaultIndexes.ListSql, [], static reader => reader.GetString(0), cancellationToken).ConfigureAwait(false);
-        var presentNames = listed switch
+        var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+        return loaded switch
         {
-            IReadOnlyList<string> names => names,
-            SqliteBusy => null,
-            SqliteStorageFailure => null,
+            Dictionary<string, CollectionDefinition> schemas => await LoadPresentDefaultIndexesAsync(conn, schemas, cancellationToken).ConfigureAwait(false) switch
+            {
+                DefaultIndexCatalog catalog => await PlanDefaultIndexChangeAsync(conn, databaseKey, catalog, maxRows, rowCounts, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
+            },
+            StorageFailure f => f,
         };
-        if (presentNames is null)
-        {
-            return listed switch
-            {
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-                IReadOnlyList<string> => new StorageFailure("Default index listing failed."),
-            };
-        }
-
-        var present = new HashSet<string>(presentNames, StringComparer.Ordinal);
-        var desired = new HashSet<string>(StringComparer.Ordinal);
-        var oversized = new List<string>();
-        var estimates = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var collection in schemas.Keys.Order(StringComparer.Ordinal))
-        {
-            foreach (var index in DefaultIndexes.For(schemas[collection]))
-            {
-                desired.Add(index.Name);
-                if (present.Contains(index.Name))
-                {
-                    continue;
-                }
-
-                var estimate = await EstimateRowsAsync(conn, index.Table, estimates, cancellationToken).ConfigureAwait(false);
-                if (estimate is StorageFailure estimateFailure)
-                {
-                    return estimateFailure;
-                }
-
-                if (estimate is long rows && rows > maxRows)
-                {
-                    oversized.Add(index.Name);
-                    continue;
-                }
-
-                return new DefaultIndexChange(index.Name, index.Sql, Create: true);
-            }
-        }
-
-        foreach (var name in presentNames)
-        {
-            if (!desired.Contains(name))
-            {
-                return new DefaultIndexChange(name, DefaultIndexes.DropSql(name), Create: false);
-            }
-        }
-
-        return new DefaultIndexesInPlace(databaseKey, oversized);
     }
 
-    private static async ValueTask<RowEstimateOutcome> EstimateRowsAsync(
+    private static async ValueTask<DefaultIndexCatalogOutcome> LoadPresentDefaultIndexesAsync(
         SqliteConnection conn,
-        string table,
-        Dictionary<string, long> estimates,
+        Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
-        if (estimates.TryGetValue(table, out var known))
+        var present = await ListNamesAsync(conn, DefaultIndexes.ListSql, cancellationToken).ConfigureAwait(false);
+        return present switch
         {
-            return known;
-        }
+            HashSet<string> { Count: 0 } none => new DefaultIndexCatalog(schemas, none, none),
+            HashSet<string> names => await LoadDefaultIndexStatsAsync(conn, cancellationToken).ConfigureAwait(false) switch
+            {
+                HashSet<string> withStats => new DefaultIndexCatalog(schemas, names, withStats),
+                StorageFailure f => f,
+            },
+            StorageFailure f => f,
+        };
+    }
 
-        var scalar = await SqliteAdapter.ScalarAsync(conn, transaction: null, DefaultIndexes.RowEstimateSql(table), [], cancellationToken).ConfigureAwait(false);
-        return scalar switch
+    private static async ValueTask<DefaultIndexNamesOutcome> LoadDefaultIndexStatsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var statTable = await SqliteAdapter.ScalarAsync(conn, transaction: null, DefaultIndexes.StatTablePresentSql, [], cancellationToken).ConfigureAwait(false);
+        return statTable switch
         {
-            SqliteScalarValue { Value: long rows } => estimates[table] = rows,
-            SqliteScalarValue => estimates[table] = 0,
+            SqliteScalarValue { Value: > 0L } => await ListNamesAsync(conn, DefaultIndexes.ListStatsSql, cancellationToken).ConfigureAwait(false),
+            SqliteScalarValue => new HashSet<string>(StringComparer.Ordinal),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
@@ -173,16 +195,104 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<DefaultIndexStepOutcome> ApplyDefaultIndexChangeAsync(
+    private static async ValueTask<DefaultIndexNamesOutcome> ListNamesAsync(SqliteConnection conn, string sql, CancellationToken cancellationToken)
+    {
+        var listed = await SqliteAdapter.QueryAsync(conn, transaction: null, sql, [], static reader => reader.GetString(0), cancellationToken).ConfigureAwait(false);
+        return listed switch
+        {
+            IReadOnlyList<string> names => new HashSet<string>(names, StringComparer.Ordinal),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
         SqliteConnection conn,
         string databaseKey,
-        DefaultIndexChange change,
-        long started,
+        DefaultIndexCatalog catalog,
+        long maxRows,
+        Dictionary<string, long> rowCounts,
         CancellationToken cancellationToken)
     {
+        var desired = new HashSet<string>(StringComparer.Ordinal);
+        var deferred = new List<DeferredDefaultIndex>();
+        var wanted = maxRows > 0 && !string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
+        foreach (var collection in wanted ? catalog.Schemas.Keys.Order(StringComparer.Ordinal).ToArray() : [])
+        {
+            foreach (var index in DefaultIndexes.For(catalog.Schemas[collection]))
+            {
+                desired.Add(index.Name);
+                if (catalog.WithStats.Contains(index.Name) && catalog.Present.Contains(index.Name))
+                {
+                    continue;
+                }
+
+                var counted = await CountRowsAsync(conn, index.TableName, rowCounts, cancellationToken).ConfigureAwait(false);
+                if (counted is StorageFailure failure)
+                {
+                    return failure;
+                }
+
+                if (counted is long rows && rows <= maxRows)
+                {
+                    return new DefaultIndexCreate(index, rows);
+                }
+
+                if (counted is long oversized)
+                {
+                    deferred.Add(new DeferredDefaultIndex(index.Name, oversized));
+                }
+            }
+        }
+
+        foreach (var name in catalog.Present.Order(StringComparer.Ordinal))
+        {
+            if (!desired.Contains(name))
+            {
+                return new DefaultIndexDrop(name);
+            }
+        }
+
+        return new DefaultIndexesInPlace(databaseKey, deferred);
+    }
+
+    private static async ValueTask<RowCountOutcome> CountRowsAsync(
+        SqliteConnection conn,
+        string tableName,
+        Dictionary<string, long> rowCounts,
+        CancellationToken cancellationToken)
+    {
+        if (rowCounts.TryGetValue(tableName, out var known))
+        {
+            return known;
+        }
+
+        var scalar = await SqliteAdapter.ScalarAsync(conn, transaction: null, DefaultIndexes.CountRowsSql(tableName), [], cancellationToken).ConfigureAwait(false);
+        return scalar switch
+        {
+            SqliteScalarValue { Value: long rows } => rowCounts[tableName] = rows,
+            SqliteScalarValue => rowCounts[tableName] = 0,
+            SqliteUniqueViolation u => new StorageFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+            SqliteConstraintViolation c => new StorageFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<SqliteWriteOutcome> ApplyDefaultIndexCreateAsync(SqliteConnection conn, DefaultIndex index, CancellationToken cancellationToken)
+    {
         await using var tx = conn.BeginTransaction();
-        var written = await SqliteAdapter.ExecuteAsync(conn, tx, change.Sql, [], cancellationToken).ConfigureAwait(false);
-        var committed = written switch
+        var written = await RunWriteStepsAsync(
+            [
+                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.EnsureStatTableSql, [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(index.Name), [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, index.Sql, [], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.WriteStatSql, [("@tbl", index.TableName), ("@idx", index.Name), ("@stat", index.Stat)], cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.ReloadStatsSql, [], cancellationToken),
+            ],
+            0).ConfigureAwait(false);
+        return written switch
         {
             int => await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => u,
@@ -191,16 +301,20 @@ public sealed partial class DocumentEngine
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
-        var held = timeProvider.GetElapsedTime(started);
-        return committed switch
+    }
+
+    private static async ValueTask<SqliteWriteOutcome> ApplyDefaultIndexDropAsync(SqliteConnection conn, string name, CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction();
+        var written = await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(name), [], cancellationToken).ConfigureAwait(false);
+        return written switch
         {
-            int when change.Create => new DefaultIndexBuilt(databaseKey, change.Name, held),
-            int => new DefaultIndexDropped(databaseKey, change.Name, held),
-            SqliteUniqueViolation u => new StorageFailure(u.Detail),
-            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
-            SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
+            int => await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
         };
     }
 }

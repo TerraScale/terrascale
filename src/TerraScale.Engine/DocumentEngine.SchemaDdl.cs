@@ -20,7 +20,7 @@ public sealed partial class DocumentEngine
 
     internal static CollectionDdlOutcome BuildCollectionDdl(CollectionDefinition schema)
     {
-        var statements = new List<string>(schema.Indexes.Count + schema.Fields.Count + 3);
+        var statements = new List<string>(schema.Indexes.Count + 2);
         var tableError = SchemaCompiler.BuildCreateTableSql(schema) switch
         {
             DdlSql ddl => AddStatement(statements, ddl.Sql),
@@ -35,11 +35,6 @@ public sealed partial class DocumentEngine
         if (AddIndexStatements(statements, schema, schema.Indexes) is { } failedIndex)
         {
             return failedIndex;
-        }
-
-        foreach (var index in DefaultIndexes.For(schema))
-        {
-            statements.Add(index.Sql);
         }
 
         return statements;

@@ -20,14 +20,33 @@ public sealed partial class DefaultIndexWorker(
 
     public const long DefaultMaxRows = 1_000_000;
 
+    private const long MinRowsForHoldRate = 100_000;
+
     private static readonly TimeSpan StepPause = TimeSpan.FromMilliseconds(250);
 
     private static readonly TimeSpan BusyPause = TimeSpan.FromMilliseconds(100);
 
+    private static readonly TimeSpan[] RetrySchedule = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30)];
+
     private readonly Channel<string> _queue = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
-    private readonly Lock _pendingLock = new();
+    private readonly Lock _stateLock = new();
     private readonly HashSet<string> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _failedAttempts = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _deferralLogged = new(StringComparer.Ordinal);
+    private double _holdMsPerMillionRows;
     private IDisposable[] _subscriptions = [];
+
+    private readonly record struct NextStep;
+
+    private readonly record struct Reconciled;
+
+    private readonly record struct GateTaken;
+
+    private readonly record struct StepFailed(string Detail);
+
+    private readonly union StepVerdict(NextStep, Reconciled, GateTaken, StepFailed);
+
+    private readonly union ReconcileEnd(Reconciled, GateTaken, StepFailed);
 
     public static TimeSpan ReadStartDelay() =>
         int.TryParse(Environment.GetEnvironmentVariable(StartDelayVariable), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) && seconds >= 0
@@ -76,16 +95,19 @@ public sealed partial class DefaultIndexWorker(
             {
                 while (_queue.Reader.TryRead(out var databaseKey))
                 {
-                    lock (_pendingLock)
+                    lock (_stateLock)
                     {
                         _pending.Remove(databaseKey);
                     }
 
-                    if (!await ReconcileAsync(databaseKey, stoppingToken))
+                    var end = await ReconcileAsync(databaseKey, stoppingToken);
+                    var pause = end switch
                     {
-                        Enqueue(databaseKey);
-                        await Task.Delay(BusyPause, timeProvider, stoppingToken);
-                    }
+                        Reconciled => Succeeded(databaseKey),
+                        GateTaken => Requeue(databaseKey),
+                        StepFailed failed => ScheduleRetry(databaseKey, failed, stoppingToken),
+                    };
+                    await Task.Delay(pause, timeProvider, stoppingToken);
                 }
             }
         }
@@ -94,72 +116,153 @@ public sealed partial class DefaultIndexWorker(
         }
     }
 
-    private async ValueTask<bool> ReconcileAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<ReconcileEnd> ReconcileAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        while (true)
+        DefaultIndexStepOutcome step;
+        try
         {
-            DefaultIndexStepOutcome step;
-            try
-            {
-                step = await engine.StepDefaultIndexesAsync(databaseKey, maxRows, cancellationToken);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
-            {
-                LogStepCrashed(logger, databaseKey, exception);
-                return true;
-            }
-
-            var next = step switch
-            {
-                DefaultIndexBuilt built => Built(built),
-                DefaultIndexDropped dropped => Dropped(dropped),
-                DefaultIndexesInPlace done => InPlace(done),
-                DefaultIndexDatabaseCold => Finished.Done,
-                DefaultIndexGateBusy => Finished.Busy,
-                StorageFailure failure => Failed(databaseKey, failure),
-            };
-            if (next != Finished.Continue)
-            {
-                return next == Finished.Done;
-            }
-
-            await Task.Delay(StepPause, timeProvider, cancellationToken);
+            step = await engine.StepDefaultIndexesAsync(databaseKey, maxRows, cancellationToken);
         }
+        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+        {
+            LogStepCrashed(logger, databaseKey, exception);
+            return new StepFailed(exception.Message);
+        }
+
+        var verdict = step switch
+        {
+            DefaultIndexBuilt built => Built(built),
+            DefaultIndexDropped dropped => Dropped(dropped),
+            DefaultIndexesInPlace done => InPlace(done),
+            DefaultIndexDatabaseCold => new Reconciled(),
+            DefaultIndexGateBusy => new GateTaken(),
+            StorageFailure failure => new StepFailed(failure.Detail),
+        };
+        return verdict switch
+        {
+            NextStep => await PauseThenReconcileAsync(databaseKey, cancellationToken),
+            Reconciled reconciled => reconciled,
+            GateTaken busy => busy,
+            StepFailed failed => failed,
+        };
     }
 
-    private Finished Built(DefaultIndexBuilt built)
+    private async ValueTask<ReconcileEnd> PauseThenReconcileAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        LogBuilt(logger, built.IndexName, built.DatabaseKey, (long)built.GateHeld.TotalMilliseconds);
-        return Finished.Continue;
+        await Task.Delay(StepPause, timeProvider, cancellationToken);
+        return await ReconcileAsync(databaseKey, cancellationToken);
     }
 
-    private Finished Dropped(DefaultIndexDropped dropped)
+    private StepVerdict Built(DefaultIndexBuilt built)
+    {
+        var heldMs = built.GateHeld.TotalMilliseconds;
+        if (built.Rows >= MinRowsForHoldRate)
+        {
+            var rate = heldMs * 1_000_000d / built.Rows;
+            lock (_stateLock)
+            {
+                _holdMsPerMillionRows = Math.Max(_holdMsPerMillionRows, rate);
+            }
+        }
+
+        LogBuilt(logger, built.IndexName, built.DatabaseKey, built.Rows, (long)heldMs);
+        return new NextStep();
+    }
+
+    private StepVerdict Dropped(DefaultIndexDropped dropped)
     {
         LogDropped(logger, dropped.IndexName, dropped.DatabaseKey, (long)dropped.GateHeld.TotalMilliseconds);
-        return Finished.Continue;
+        return new NextStep();
     }
 
-    private Finished InPlace(DefaultIndexesInPlace done)
+    private StepVerdict InPlace(DefaultIndexesInPlace done)
     {
-        if (done.DeferredOversized.Count > 0)
+        if (done.Deferred.Count == 0)
         {
-            LogDeferred(logger, done.DatabaseKey, string.Join(", ", done.DeferredOversized), maxRows);
+            return new Reconciled();
         }
 
-        return Finished.Done;
+        double rate;
+        lock (_stateLock)
+        {
+            if (!_deferralLogged.Add(done.DatabaseKey))
+            {
+                return new Reconciled();
+            }
+
+            rate = _holdMsPerMillionRows;
+        }
+
+        var largest = done.Deferred.Max(static d => d.Rows);
+        var indexes = string.Join(", ", done.Deferred.Select(static d => string.Create(CultureInfo.InvariantCulture, $"{d.IndexName} ({d.Rows} rows)")));
+        var expected = rate > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"about {(long)(rate * largest / 1_000_000d)} ms per index at the {(long)rate} ms per million rows measured on this node")
+            : "not measured yet on this node";
+        LogDeferred(logger, done.DatabaseKey, indexes, maxRows, expected, largest);
+        return new Reconciled();
     }
 
-    private Finished Failed(string databaseKey, StorageFailure failure)
+    private TimeSpan Succeeded(string databaseKey)
     {
-        LogStepFailed(logger, databaseKey, failure.Detail);
-        return Finished.Done;
+        lock (_stateLock)
+        {
+            _failedAttempts.Remove(databaseKey);
+        }
+
+        return TimeSpan.Zero;
+    }
+
+    private TimeSpan Requeue(string databaseKey)
+    {
+        Enqueue(databaseKey);
+        return BusyPause;
+    }
+
+    private TimeSpan ScheduleRetry(string databaseKey, StepFailed failed, CancellationToken stoppingToken)
+    {
+        int attempt;
+        lock (_stateLock)
+        {
+            attempt = _failedAttempts.GetValueOrDefault(databaseKey) + 1;
+            if (attempt > RetrySchedule.Length)
+            {
+                _failedAttempts.Remove(databaseKey);
+            }
+            else
+            {
+                _failedAttempts[databaseKey] = attempt;
+            }
+        }
+
+        if (attempt > RetrySchedule.Length)
+        {
+            LogRetriesExhausted(logger, databaseKey, RetrySchedule.Length, failed.Detail);
+            return TimeSpan.Zero;
+        }
+
+        var delay = RetrySchedule[attempt - 1];
+        LogStepFailed(logger, databaseKey, attempt, RetrySchedule.Length, (long)delay.TotalMinutes, failed.Detail);
+        _ = RetryLaterAsync(databaseKey, delay, stoppingToken);
+        return TimeSpan.Zero;
+    }
+
+    private async Task RetryLaterAsync(string databaseKey, TimeSpan delay, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await Task.Delay(delay, timeProvider, stoppingToken);
+            Enqueue(databaseKey);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
     }
 
     private void OnCommitted(CommittedOpBatch batch)
     {
         for (var i = 0; i < batch.Entries.Count; i++)
         {
-            if (batch.Entries[i].Kind is OpLogKinds.CollectionAddField or OpLogKinds.IndexCreate or OpLogKinds.IndexDrop)
+            if (batch.Entries[i].Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionAddField or OpLogKinds.IndexCreate or OpLogKinds.IndexDrop)
             {
                 Enqueue(batch.DatabaseKey);
                 return;
@@ -169,7 +272,7 @@ public sealed partial class DefaultIndexWorker(
 
     private void Enqueue(string databaseKey)
     {
-        lock (_pendingLock)
+        lock (_stateLock)
         {
             if (!_pending.Add(databaseKey))
             {
@@ -189,24 +292,20 @@ public sealed partial class DefaultIndexWorker(
         }
     }
 
-    private enum Finished
-    {
-        Continue,
-        Done,
-        Busy,
-    }
+    [LoggerMessage(Level = LogLevel.Information, Message = "Built default index {IndexName} on database {DatabaseKey} over {Rows} rows; write gate held {HeldMs} ms")]
+    private static partial void LogBuilt(ILogger logger, string indexName, string databaseKey, long rows, long heldMs);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Built default index {IndexName} on database {DatabaseKey}; write gate held {HeldMs} ms")]
-    private static partial void LogBuilt(ILogger logger, string indexName, string databaseKey, long heldMs);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "Dropped redundant default index {IndexName} on database {DatabaseKey}; write gate held {HeldMs} ms")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Dropped default index {IndexName} on database {DatabaseKey}; write gate held {HeldMs} ms")]
     private static partial void LogDropped(ILogger logger, string indexName, string databaseKey, long heldMs);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Default indexes {IndexNames} on database {DatabaseKey} are not built in the background because their collections exceed " + MaxRowsVariable + "={MaxRows} rows")]
-    private static partial void LogDeferred(ILogger logger, string databaseKey, string indexNames, long maxRows);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Default indexes {Indexes} on database {DatabaseKey} are not built because their collections exceed " + MaxRowsVariable + "={MaxRows} rows. Building one holds this database's write gate for its whole build, expected {ExpectedHold}. To build them, set " + MaxRowsVariable + " to at least {NeededRows} and restart the node in a maintenance window; the variable applies to every database on the node. Logged once per database until the node restarts.")]
+    private static partial void LogDeferred(ILogger logger, string databaseKey, string indexes, long maxRows, string expectedHold, long neededRows);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Default index step failed on database {DatabaseKey}: {Detail}")]
-    private static partial void LogStepFailed(ILogger logger, string databaseKey, string detail);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Default index step failed on database {DatabaseKey} (attempt {Attempt} of {Attempts}); retrying in {RetryMinutes} min: {Detail}")]
+    private static partial void LogStepFailed(ILogger logger, string databaseKey, int attempt, int attempts, long retryMinutes, string detail);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Default index step failed on database {DatabaseKey} after {Attempts} retries; it resumes when the database is next opened or its schema changes: {Detail}")]
+    private static partial void LogRetriesExhausted(ILogger logger, string databaseKey, int attempts, string detail);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Default index step crashed on database {DatabaseKey}")]
     private static partial void LogStepCrashed(ILogger logger, string databaseKey, Exception exception);
