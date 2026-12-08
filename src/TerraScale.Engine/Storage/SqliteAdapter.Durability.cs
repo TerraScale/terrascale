@@ -6,19 +6,27 @@ namespace TerraScale.Engine.Storage;
 internal sealed class CommandDeadline : IDisposable
 {
     private readonly CancellationTokenSource _timer;
+    private readonly CancellationTokenSource _linked;
     private readonly CancellationTokenRegistration _registration;
 
-    public CommandDeadline(SqliteConnection connection, TimeSpan timeout, TimeProvider timeProvider)
+    public CommandDeadline(SqliteConnection connection, TimeSpan timeout, TimeProvider timeProvider, CancellationToken cancellationToken = default)
     {
+        Budget = timeout;
         _timer = new CancellationTokenSource(timeout, timeProvider);
-        _registration = _timer.Token.Register(static state => Interrupt(state as SqliteConnection), connection);
+        _linked = CancellationTokenSource.CreateLinkedTokenSource(_timer.Token, cancellationToken);
+        _registration = _linked.Token.Register(static state => Interrupt(state as SqliteConnection), connection);
     }
+
+    public TimeSpan Budget { get; }
+
+    public CancellationToken Token => _linked.Token;
 
     public bool Expired => _timer.IsCancellationRequested;
 
     public void Dispose()
     {
         _registration.Dispose();
+        _linked.Dispose();
         _timer.Dispose();
     }
 
@@ -39,8 +47,8 @@ internal static partial class SqliteAdapter
 
     private static readonly TimeSpan BackupBusyDelay = TimeSpan.FromMilliseconds(10);
 
-    public static CommandDeadline StartDeadline(SqliteConnection connection, TimeProvider timeProvider) =>
-        new(connection, ReadCommandTimeout, timeProvider);
+    public static CommandDeadline StartDeadline(SqliteConnection connection, TimeProvider timeProvider, CancellationToken cancellationToken) =>
+        new(connection, ReadCommandTimeout, timeProvider, cancellationToken);
 
     public static void FlushToDisk(string path)
     {

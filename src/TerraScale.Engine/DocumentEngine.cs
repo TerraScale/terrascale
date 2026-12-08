@@ -57,7 +57,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return openOutcome switch
         {
             SqliteConnection conn => await RunInsertAsync(conn, databaseKey, collectionName, payload, explicitId, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -80,7 +80,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return openOutcome switch
         {
             SqliteConnection conn => await RunUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -102,7 +102,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return openOutcome switch
         {
             SqliteConnection conn => await RunUpsertAsync(conn, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -118,7 +118,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return openOutcome switch
         {
             SqliteConnection conn => await RunDeleteAsync(conn, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -142,7 +142,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return openOutcome switch
         {
             SqliteConnection conn => await RunTransactionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -197,7 +197,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string? explicitId,
         CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
+        var begun = SqliteAdapter.BeginImmediate(conn);
+        if (begun is not SqliteTransaction opened)
+        {
+            return StorageFailure.BeginFailed(begun);
+        }
+
+        await using var tx = opened;
         var writeOutcome = await InsertInTransactionAsync(conn, tx, schema, payload, explicitId, cancellationToken).ConfigureAwait(false);
         return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentInsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
@@ -233,7 +239,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         bool partial,
         CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
+        var begun = SqliteAdapter.BeginImmediate(conn);
+        if (begun is not SqliteTransaction opened)
+        {
+            return StorageFailure.BeginFailed(begun);
+        }
+
+        await using var tx = opened;
         var writeOutcome = await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial, cancellationToken).ConfigureAwait(false);
         return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpdate, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
@@ -267,7 +279,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         JsonElement payload,
         CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
+        var begun = SqliteAdapter.BeginImmediate(conn);
+        if (begun is not SqliteTransaction opened)
+        {
+            return StorageFailure.BeginFailed(begun);
+        }
+
+        await using var tx = opened;
         var writeOutcome = await UpsertInTransactionAsync(conn, tx, schema, id, payload, cancellationToken).ConfigureAwait(false);
         return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
@@ -329,7 +347,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -368,7 +386,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string id,
         CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
+        var begun = SqliteAdapter.BeginImmediate(conn);
+        if (begun is not SqliteTransaction opened)
+        {
+            return StorageFailure.BeginFailed(begun);
+        }
+
+        await using var tx = opened;
         var deleteHlc = Clock.Next();
         var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
         if (deleteOutcome is DocumentDeleted deleted)
@@ -380,7 +404,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 SqliteUniqueViolation u => new StorageFailure(u.Detail),
                 SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
                 SqliteConstraintViolation c => new StorageFailure(c.Detail),
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
@@ -412,7 +436,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
+        var begun = SqliteAdapter.BeginImmediate(conn);
+        if (begun is not SqliteTransaction opened)
+        {
+            return StorageFailure.BeginFailed(begun);
+        }
+
+        await using var tx = opened;
         var results = new List<TransactionResultItem>(request.Operations.Count);
         var pendingOps = new List<PendingOp>(request.Operations.Count);
 
@@ -443,7 +473,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

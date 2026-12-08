@@ -167,7 +167,7 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -302,7 +302,7 @@ public sealed partial class DocumentEngine
                 SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
                 SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
                 SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
@@ -366,7 +366,7 @@ public sealed partial class DocumentEngine
         {
             IReadOnlyList<ExistingRow> rows when rows.Count > 0 => rows[0],
             IReadOnlyList<ExistingRow> => new DocumentNotFound(schema.Name, id),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -419,7 +419,7 @@ public sealed partial class DocumentEngine
         {
             return rowidLookup switch
             {
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
                 IReadOnlyList<long> => new DocumentNotFound(schema.Name, id),
             };
@@ -476,7 +476,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new StorageFailure(u.Detail),
         SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
         SqliteConstraintViolation c => new StorageFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
@@ -486,7 +486,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
         SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
         SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 }

@@ -182,7 +182,7 @@ public sealed partial class DocumentEngine
             IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows when rows.Count > QueryLimits.MaxAggregateRows =>
                 new EngineValidationFailure($"Aggregate produces more than {QueryLimits.MaxAggregateRows} rows; narrow the filter or group by fewer fields."),
             IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows => new AggregateResponse(rows),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

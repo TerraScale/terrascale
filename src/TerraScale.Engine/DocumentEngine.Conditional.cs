@@ -78,7 +78,7 @@ public sealed partial class DocumentEngine
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunConditionalUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, expected, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -107,7 +107,7 @@ public sealed partial class DocumentEngine
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunConditionalDeleteAsync(conn, databaseKey, collectionName, id, expected, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -131,7 +131,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await ReadDatabaseStorageInfoAsync(conn, databaseKey, hot, bytes, tombstoneHlc, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -161,7 +161,7 @@ public sealed partial class DocumentEngine
                     s.MaxHlc,
                     restoreEpoch,
                     tombstoneHlc),
-                (SqliteBusy b, _, _) => new StorageFailure(b.Detail),
+                (SqliteBusy b, _, _) => StorageFailure.Busy(b.Detail),
                 (SqliteStorageFailure f, _, _) => new StorageFailure(f.Detail),
                 (_, StorageFailure f, _) => f,
                 (_, _, StorageFailure f) => f,
@@ -211,7 +211,13 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
-            await using var tx = conn.BeginTransaction();
+            var begun = SqliteAdapter.BeginImmediate(conn);
+            if (begun is not SqliteTransaction opened)
+            {
+                return StorageFailure.BeginFailed(begun);
+            }
+
+            await using var tx = opened;
             var check = await CheckPreconditionAsync(conn, tx, schema, id, expected, cancellationToken).ConfigureAwait(false);
             if (check is not ExistingRow existing)
             {
@@ -261,7 +267,13 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
-            await using var tx = conn.BeginTransaction();
+            var begun = SqliteAdapter.BeginImmediate(conn);
+            if (begun is not SqliteTransaction opened)
+            {
+                return StorageFailure.BeginFailed(begun);
+            }
+
+            await using var tx = opened;
             var check = await CheckDeletePreconditionAsync(conn, tx, schema, id, expected, cancellationToken).ConfigureAwait(false);
             if (check is not RowVersion current)
             {
@@ -297,7 +309,7 @@ public sealed partial class DocumentEngine
                 SqliteUniqueViolation u => new StorageFailure(u.Detail),
                 SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
                 SqliteConstraintViolation c => new StorageFailure(c.Detail),
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
@@ -343,7 +355,7 @@ public sealed partial class DocumentEngine
             IReadOnlyList<RowVersion> rows when rows.Count > 0 && expected is DateTimeOffset want && !MatchesUpdatedAt(rows[0].UpdatedAt, want) => new PreconditionFailed(schema.Name, id, rows[0].UpdatedAt),
             IReadOnlyList<RowVersion> rows when rows.Count > 0 => rows[0],
             IReadOnlyList<RowVersion> => new DocumentNotFound(schema.Name, id),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

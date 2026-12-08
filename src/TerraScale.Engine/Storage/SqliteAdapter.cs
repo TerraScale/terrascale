@@ -51,6 +51,11 @@ public readonly union SqliteOpenOutcome(
     SqliteBusy,
     SqliteStorageFailure);
 
+public readonly union SqliteBeginOutcome(
+    SqliteTransaction,
+    SqliteBusy,
+    SqliteStorageFailure);
+
 public readonly record struct SqliteBackupCompleted(string FilePath, long SizeBytes);
 
 public readonly union SqliteBackupOutcome(
@@ -182,7 +187,24 @@ internal static partial class SqliteAdapter
             DataSource = path,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Default,
+            DefaultTimeout = CommandTimeoutSeconds,
         }.ToString();
+
+    public static SqliteBeginOutcome BeginImmediate(SqliteConnection connection)
+    {
+        try
+        {
+            return connection.BeginTransaction();
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            return new SqliteBusy(ex.Message);
+        }
+        catch (SqliteException ex)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+    }
 
     public static async ValueTask<SqliteWriteOutcome> ExecuteAsync(
         SqliteConnection connection,
@@ -191,6 +213,7 @@ internal static partial class SqliteAdapter
         IReadOnlyList<(string Name, object? Value)> parameters,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
@@ -210,6 +233,7 @@ internal static partial class SqliteAdapter
         IReadOnlyList<(string Name, object? Value)> parameters,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
@@ -230,6 +254,7 @@ internal static partial class SqliteAdapter
         Func<SqliteDataReader, T> map,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
@@ -263,6 +288,7 @@ internal static partial class SqliteAdapter
         Func<SqliteDataReader, T> map,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);

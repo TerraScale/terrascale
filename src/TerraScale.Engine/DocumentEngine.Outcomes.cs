@@ -15,7 +15,33 @@ public readonly record struct UniqueConstraintFailure(string Detail);
 
 public readonly record struct ForeignKeyFailure(string Detail);
 
-public readonly record struct StorageFailure(string Detail);
+public readonly record struct StorageFault;
+
+public readonly record struct StorageTimedOut(TimeSpan Budget);
+
+public readonly record struct StorageContended;
+
+public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended);
+
+public readonly record struct StorageFailure(string Detail, StorageFailureKind Kind)
+{
+    public StorageFailure(string detail)
+        : this(detail, new StorageFault())
+    {
+    }
+
+    public static StorageFailure Busy(string detail) => new(detail, new StorageContended());
+
+    internal static StorageFailure BeginFailed(Storage.SqliteBeginOutcome begun) => begun switch
+    {
+        Storage.SqliteBusy b => Busy(b.Detail),
+        Storage.SqliteStorageFailure f => new(f.Detail),
+        Microsoft.Data.Sqlite.SqliteTransaction => new("The write transaction opened while reporting a begin failure."),
+    };
+
+    public static StorageFailure TimedOut(TimeSpan budget) =>
+        new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped.", new StorageTimedOut(budget));
+}
 
 public readonly record struct DatabaseDeleted(string DatabaseKey);
 

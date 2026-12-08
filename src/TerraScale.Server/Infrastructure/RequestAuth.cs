@@ -177,7 +177,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         ErrorResult(StatusCodes.Status409Conflict, "foreign_key_violation", fk.Detail);
 
     public static IResult MapEngineError(StorageFailure s) =>
-        StorageErrorResult(s.Detail);
+        new StorageFailureResult(s);
 
     private sealed record CachedCaller(CallerIdentity Identity);
 

@@ -45,11 +45,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<GetDocumentOutcome>(
                 conn,
-                scope => LoadAndGetDocumentAsync(scope, collectionName, id, include, select, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => LoadAndGetDocumentAsync(scope, collectionName, id, include, select, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new DocumentNotFound(collectionName, id),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -70,11 +70,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<QueryDocumentsOutcome>(
                 conn,
-                scope => LoadAndQueryAsync(scope, collectionName, request, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => LoadAndQueryAsync(scope, collectionName, request, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -95,11 +95,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<AggregateDocumentsOutcome>(
                 conn,
-                scope => LoadAndAggregateAsync(scope, collectionName, request, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => LoadAndAggregateAsync(scope, collectionName, request, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new AggregateResponse([]),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -130,11 +130,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<QueryDocumentsOutcome>(
                 conn,
-                scope => LoadAndSearchAsync(scope, collectionName, request, ftsQuery.Expression, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => LoadAndSearchAsync(scope, collectionName, request, ftsQuery.Expression, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -275,7 +275,7 @@ public sealed partial class DocumentEngine
         {
             return doc;
         }
-        var expanded = await HydrateIncludesAsync(scope, schema, [doc], include, schemas, depth: 0, cancellationToken).ConfigureAwait(false);
+        var expanded = await HydrateIncludesAsync(scope, schema, [doc], include, schemas, cancellationToken).ConfigureAwait(false);
         return expanded switch
         {
             IReadOnlyList<StoredDocument> list => list[0],
@@ -370,7 +370,7 @@ public sealed partial class DocumentEngine
         return countOutcome switch
         {
             SqliteScalarValue sv => await FetchQueryRowsAsync(scope, plan, request, ToInt64(sv.Value), schemas, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
@@ -416,7 +416,7 @@ public sealed partial class DocumentEngine
         return rowsOutcome switch
         {
             IReadOnlyList<KeyedRow> rows => await FinalizeQueryRowsAsync(scope, plan, rows, request, total, schemas, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -452,7 +452,7 @@ public sealed partial class DocumentEngine
 
         if (request.Include is { Count: > 0 } includes && rows.Length > 0)
         {
-            var hydrated = await HydrateIncludesAsync(scope, plan.Schema, rows, includes, schemas, depth: 0, cancellationToken).ConfigureAwait(false);
+            var hydrated = await HydrateIncludesAsync(scope, plan.Schema, rows, includes, schemas, cancellationToken).ConfigureAwait(false);
             return hydrated switch
             {
                 IReadOnlyList<StoredDocument> expanded => new QueryResponse(ProjectSelect(expanded, request.Select, includes), total, request.Limit, request.Offset, nextCursor),

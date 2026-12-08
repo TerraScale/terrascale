@@ -163,7 +163,7 @@ public sealed partial class LiveDatabase
             {
                 LiveBatchResult result => Apply(current, result),
                 DatabaseAbsent => ApplyAbsent(current),
-                StorageFailure storage => ApplyFailure(current, storage.Detail),
+                StorageFailure storage => ApplyFailure(current, DocumentEngine.LiveStorageFailure(storage), storage.Detail),
             };
             if (failure is { } detail)
             {
@@ -175,7 +175,7 @@ public sealed partial class LiveDatabase
             LogBatchCrash(_logger, DatabaseKey, exception);
             if (tick is not null)
             {
-                ApplyFailure(tick, "Live evaluation failed; retrying.");
+                ApplyFailure(tick, new LiveQueryError(LiveErrorCodes.StorageFailure, "Live evaluation failed; retrying.", Retryable: true), exception.Message);
             }
         }
         finally
@@ -692,7 +692,7 @@ public sealed partial class LiveDatabase
         return null;
     }
 
-    private string? ApplyFailure(LiveTick tick, string detail)
+    private string? ApplyFailure(LiveTick tick, LiveQueryError error, string detail)
     {
         HashSet<LiveStreamSession>? notify = null;
         lock (_lock)
@@ -712,7 +712,7 @@ public sealed partial class LiveDatabase
                 query.DirtyOrder = ++_dirtyOrder;
                 query.Failing = true;
                 query.RetryAt = retryAt;
-                if (query.Latest is null && Store(query, new LiveQueryError(LiveErrorCodes.StorageFailure, detail, Retryable: true)))
+                if (query.Latest is null && Store(query, error))
                 {
                     notify = SubscribersOf(query, notify);
                 }

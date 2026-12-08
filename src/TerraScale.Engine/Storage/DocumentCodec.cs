@@ -267,6 +267,11 @@ internal static class DocumentCodec
             return doc;
         }
         var allowed = new HashSet<string>(select, StringComparer.Ordinal);
+        if (doc.Data is IncludedDataDictionary included)
+        {
+            return doc with { Data = included.Select(allowed) };
+        }
+
         var filtered = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var kvp in doc.Data)
         {

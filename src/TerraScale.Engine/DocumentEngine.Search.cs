@@ -98,7 +98,7 @@ public sealed partial class DocumentEngine
         return countOutcome switch
         {
             SqliteScalarValue sv => await FetchSearchRowsAsync(scope, plan, request, ToInt64(sv.Value), schemas, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
@@ -138,7 +138,7 @@ public sealed partial class DocumentEngine
         return rowsOutcome switch
         {
             IReadOnlyList<StoredDocument> rows => await FinalizeSearchRowsAsync(scope, schema, rows, request, total, schemas, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -154,7 +154,7 @@ public sealed partial class DocumentEngine
     {
         if (request.Include is { Count: > 0 } includes && rows.Count > 0)
         {
-            var hydrated = await HydrateIncludesAsync(scope, schema, rows, includes, schemas, depth: 0, cancellationToken).ConfigureAwait(false);
+            var hydrated = await HydrateIncludesAsync(scope, schema, rows, includes, schemas, cancellationToken).ConfigureAwait(false);
             return hydrated switch
             {
                 IReadOnlyList<StoredDocument> expanded => new QueryResponse(ProjectSelect(expanded, request.Select, includes), total, request.Limit, request.Offset),

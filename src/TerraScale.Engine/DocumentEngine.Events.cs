@@ -86,7 +86,7 @@ public sealed partial class DocumentEngine
                     ("@limit", limit),
                 ],
                 cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -103,7 +103,7 @@ public sealed partial class DocumentEngine
             return rows switch
             {
                 IReadOnlyList<OpLogEntry> entries => (ReadOpLogOutcome)entries,
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
@@ -213,7 +213,7 @@ public sealed partial class DocumentEngine
             IReadOnlyList<string> found when found.Count > 0 && long.TryParse(found[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
             IReadOnlyList<string> found when found.Count > 0 => new StorageFailure($"Meta value '{key}' is not an integer."),
             IReadOnlyList<string> => 0L,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

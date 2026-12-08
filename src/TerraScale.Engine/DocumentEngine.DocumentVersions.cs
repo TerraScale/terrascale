@@ -43,11 +43,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<VersionedDocumentsOutcome>(
                 conn,
-                scope => LoadAndReadVersionedAsync(scope, collectionName, documentIds, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => LoadAndReadVersionedAsync(scope, collectionName, documentIds, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => Array.Empty<VersionedDocument>(),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

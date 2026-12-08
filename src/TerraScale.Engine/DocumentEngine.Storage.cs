@@ -418,7 +418,7 @@ public sealed partial class DocumentEngine
         {
             IReadOnlyList<string> found when found.Count == 1 && SchemaCatalogCache.TryGet(conn.DataSource, found[0]) is { } cached => cached,
             IReadOnlyList<string> => await LoadCatalogSnapshotAsync(conn, transaction, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -439,7 +439,7 @@ public sealed partial class DocumentEngine
         return query switch
         {
             IReadOnlyList<CatalogRow> rows => ParseCatalogRows(conn.DataSource, rows),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -505,7 +505,7 @@ public sealed partial class DocumentEngine
         {
             IReadOnlyList<StoredDocument> rows when rows.Count > 0 => rows[0],
             IReadOnlyList<StoredDocument> => new DocumentNotFound(schema.Name, id),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

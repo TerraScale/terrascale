@@ -7,12 +7,10 @@ public readonly record struct DatabaseAbsent(string DatabaseKey);
 
 internal readonly union OpenExistingOutcome(SqliteConnection, DatabaseAbsent, SqliteBusy, SqliteStorageFailure);
 
-internal readonly record struct ReadScope(SqliteConnection Conn, SqliteTransaction Tx);
+internal readonly record struct ReadScope(SqliteConnection Conn, SqliteTransaction Tx, CancellationToken Token);
 
 public sealed partial class DocumentEngine
 {
-    private const string QueryTimedOutMessage = "Query timed out after 5 seconds.";
-
     private async ValueTask<OpenExistingOutcome> OpenExistingAsync(string databaseKey, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -92,7 +90,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<T> RunReadAsync<T>(
         SqliteConnection conn,
         Func<ReadScope, ValueTask<T>> body,
-        Func<string, T> fail,
+        Func<StorageFailure, T> fail,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -104,15 +102,25 @@ public sealed partial class DocumentEngine
             }
             catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
             {
-                return fail(ex.Message);
+                return fail(new StorageFailure(ex.Message));
             }
 
             await using (tx)
             {
-                using var deadline = SqliteAdapter.StartDeadline(conn, timeProvider);
-                var result = await body(new ReadScope(conn, tx)).ConfigureAwait(false);
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return deadline.Expired ? fail(QueryTimedOutMessage) : result;
+                using var deadline = SqliteAdapter.StartDeadline(conn, timeProvider, cancellationToken);
+                try
+                {
+                    var result = await body(new ReadScope(conn, tx, deadline.Token)).ConfigureAwait(false);
+                    return deadline.Expired ? fail(StorageFailure.TimedOut(deadline.Budget)) : result;
+                }
+                catch (OperationCanceledException) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
+                {
+                    return fail(StorageFailure.TimedOut(deadline.Budget));
+                }
+                finally
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                }
             }
         }
     }

@@ -17,6 +17,8 @@ public static class QueryLimits
     public const int MaxIncludes = 16;
     public const int MaxRelationDepth = 4;
     public const int MaxIncludeLimit = 1000;
+    public const int DefaultIncludeLimit = 50;
+    public const int MaxIncludedDocuments = 10_000;
     public const int MaxGroupBy = 16;
     public const int MaxMetrics = 16;
     public const int MaxAggregateRows = 10_000;

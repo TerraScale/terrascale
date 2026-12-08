@@ -17,7 +17,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunListCollectionsAsync(conn, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => Array.Empty<CollectionDefinition>(),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -32,7 +32,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunGetCollectionAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -47,7 +47,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunCreateCollectionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -63,7 +63,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunAddFieldAsync(conn, databaseKey, collectionName, field, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -79,7 +79,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunAddRelationAsync(conn, databaseKey, collectionName, relation, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -95,7 +95,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunCreateIndexAsync(conn, databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -116,7 +116,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunDropIndexAsync(conn, databaseKey, collectionName, indexName, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -131,7 +131,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunDropCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -245,7 +245,7 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation => new CollectionAlreadyExists(schema.Name),
             SqliteForeignKeyViolation fk => new EngineValidationFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -361,7 +361,7 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -573,7 +573,7 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -644,7 +644,7 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -656,7 +656,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new EngineValidationFailure(u.Detail),
         SqliteForeignKeyViolation fk => new EngineValidationFailure(fk.Detail),
         SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
@@ -675,7 +675,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
         SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
         SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
@@ -685,7 +685,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new StorageFailure(u.Detail),
         SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
         SqliteConstraintViolation c => new StorageFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
@@ -695,7 +695,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new StorageFailure(u.Detail),
         SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
         SqliteConstraintViolation c => new StorageFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 }

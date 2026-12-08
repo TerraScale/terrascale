@@ -118,7 +118,7 @@ public sealed record StoredDocument(
     string Id,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyDictionary<string, JsonElement> Data);
+    [property: JsonConverter(typeof(DocumentDataJsonConverter))] IReadOnlyDictionary<string, JsonElement> Data);
 
 public sealed record QueryResponse(
     IReadOnlyList<StoredDocument> Items,

@@ -25,7 +25,7 @@ public sealed partial class DocumentEngine
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName, (schemas, schema) => PlanDropField(schemas, schema, fieldName), cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -47,7 +47,7 @@ public sealed partial class DocumentEngine
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunSchemaChangeAsync(conn, databaseKey, collectionName, (_, schema) => PlanDropRelation(schema, relationName), cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -67,7 +67,7 @@ public sealed partial class DocumentEngine
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunListIndexesAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

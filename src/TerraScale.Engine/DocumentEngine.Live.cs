@@ -30,11 +30,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<LiveBatchOutcome>(
                 conn,
-                scope => EvaluateLiveBatchAsync(scope, specs, limits ?? DefaultLiveLimits, onWatermark, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => EvaluateLiveBatchAsync(scope, specs, limits ?? DefaultLiveLimits, onWatermark, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent absent => absent,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -49,11 +49,11 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<LiveDependenciesOutcome>(
                 conn,
-                scope => LoadLiveDependenciesAsync(scope, specs, cancellationToken),
-                static detail => new StorageFailure(detail),
+                scope => LoadLiveDependenciesAsync(scope, specs, scope.Token),
+                static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent absent => absent,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -166,7 +166,7 @@ public sealed partial class DocumentEngine
         return rows switch
         {
             IReadOnlyList<(string Peer, long Seq)> peers => (PeerCursorsOutcome)peers,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -207,12 +207,20 @@ public sealed partial class DocumentEngine
         TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        using var deadline = new CommandDeadline(scope.Conn, budget, timeProvider);
-        var outcome = await EvaluateLiveSpecAsync(scope, spec, limits, schemas, cancellationToken).ConfigureAwait(false);
-        return deadline.Expired
-            ? new LiveQueryError(LiveErrorCodes.LimitExceeded, $"Live query evaluation exceeded its {(long)budget.TotalMilliseconds} ms budget; it is retried with backoff. Narrow the filter, lower the limit or index the sorted and filtered fields.", Retryable: true)
-            : outcome;
+        using var deadline = new CommandDeadline(scope.Conn, budget, timeProvider, cancellationToken);
+        try
+        {
+            var outcome = await EvaluateLiveSpecAsync(scope with { Token = deadline.Token }, spec, limits, schemas, deadline.Token).ConfigureAwait(false);
+            return deadline.Expired ? LiveBudgetExceeded(budget) : outcome;
+        }
+        catch (OperationCanceledException) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
+        {
+            return LiveBudgetExceeded(budget);
+        }
     }
+
+    private static LiveQueryError LiveBudgetExceeded(TimeSpan budget) =>
+        new(LiveErrorCodes.LimitExceeded, $"Live query evaluation exceeded its {(long)budget.TotalMilliseconds} ms budget; it is retried with backoff. Narrow the filter, lower the limit or index the sorted and filtered fields.", Retryable: true);
 
     private static async ValueTask<LiveQueryItemOutcome> EvaluateLiveSpecAsync(
         ReadScope scope,
@@ -447,8 +455,12 @@ public sealed partial class DocumentEngine
     private static LiveQueryError LiveCollectionMissing(CollectionNotFound missing) =>
         LiveError(LiveErrorCodes.CollectionNotFound, $"Collection '{missing.Name}' does not exist.");
 
-    private static LiveQueryError LiveStorageFailure(StorageFailure failure) =>
-        new(LiveErrorCodes.StorageFailure, failure.Detail, Retryable: true);
+    public static LiveQueryError LiveStorageFailure(StorageFailure failure) => failure.Kind switch
+    {
+        StorageFault => new(LiveErrorCodes.StorageFailure, "A storage error stopped this live query; it is retried with backoff.", Retryable: true),
+        StorageTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
+        StorageContended => new(LiveErrorCodes.StorageFailure, "The database is busy; this live query is retried with backoff.", Retryable: true),
+    };
 
     private static LiveQueryError LiveError(string code, string message) =>
         new(code, message, Retryable: false);
