@@ -55,15 +55,16 @@ public static class WebhookEventTypes
         DatabaseDeleted,
         CollectionCreated,
         CollectionDeleted,
-        ProjectDeleted,
         BillingUpdated,
     ];
+
+    public static IReadOnlyList<string> Accepted { get; } = [.. Subscribable, ProjectDeleted];
 
     public static IReadOnlyList<string> Collection { get; } = [CollectionCreated, CollectionDeleted];
 
     public static IReadOnlyList<string> Document { get; } = [DocumentCreated, DocumentUpdated, DocumentDeleted];
 
-    public static bool IsSubscribable(string eventType) => Subscribable.Contains(eventType, StringComparer.Ordinal);
+    public static bool IsSubscribable(string eventType) => Accepted.Contains(eventType, StringComparer.Ordinal);
 }
 
 public static class WebhookDeliveryStatus
@@ -350,6 +351,28 @@ public static class WebhookPayloads
     public static string NewEventId(DateTimeOffset now) => $"evt_{Ulid.NewUlid(now)}";
 
     public static string NewDeliveryId(DateTimeOffset now) => Ulid.NewUlid(now).ToString();
+
+    public static string DeliveryIdFloor(DateTimeOffset at) => DeliveryIdBound(at, 0x00);
+
+    public static string DeliveryIdCeiling(DateTimeOffset at) => DeliveryIdBound(at, 0xFF);
+
+    public static bool IsDeterministic(string deliveryId, string webhookId, string eventId) =>
+        Ulid.TryParse(deliveryId, out var parsed)
+        && string.Equals(deliveryId, DeliveryIdFor(webhookId, eventId, parsed.Time), StringComparison.Ordinal);
+
+    private static string DeliveryIdBound(DateTimeOffset at, byte fill)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        bytes.Fill(fill);
+        var milliseconds = Math.Max(0, at.ToUnixTimeMilliseconds());
+        for (var i = 5; i >= 0; i--)
+        {
+            bytes[i] = (byte)(milliseconds & 0xFF);
+            milliseconds >>= 8;
+        }
+
+        return new Ulid(bytes).ToString();
+    }
 
     public static string DeliveryIdFor(string webhookId, string eventId, DateTimeOffset occurredAt)
     {

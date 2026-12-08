@@ -465,6 +465,7 @@ public static class ServicesExtension
         services.TryAddSingleton<WebhookSsrfGuard>();
         services.TryAddSingleton<WebhookSigner>();
         services.AddServerInitializer<WebhookStore>();
+        services.TryAddSingleton<WebhookTakeover>();
         services.TryAddSingleton<WebhookDispatcher>();
         services.TryAddSingleton<WebhookEventBridge>();
         services.TryAddSingleton<WebhookService>();

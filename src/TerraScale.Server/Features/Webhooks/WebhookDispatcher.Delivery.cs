@@ -87,9 +87,10 @@ public sealed partial class WebhookDispatcher
     private async ValueTask<WebhookDeliveryOutcome> DispatchAsync(WebhookDueDelivery candidate, CancellationToken cancellationToken)
     {
         var current = await _store.GetDeliveryAsync(candidate.Id, cancellationToken);
+        var now = _time.GetUtcNow();
         return current switch
         {
-            WebhookDeliveryRecord delivery when IsDueHere(delivery, _time.GetUtcNow()) => await AttemptAsync(delivery, cancellationToken),
+            WebhookDeliveryRecord delivery when IsDueHere(delivery, now) && !HeldForSettle(delivery.NextAttemptAt, now) => await AttemptAsync(delivery, cancellationToken),
             WebhookDeliveryRecord delivery => delivery,
             WebhookLeaseLost lost => lost,
             WebhookNotFound missing => missing,

@@ -32,7 +32,11 @@ public sealed record WebhookConfig(
 
     public const int MinDeliveryRetentionDays = 1;
 
+    public const string AllowLoopbackVariable = "TS_WEBHOOKS_ALLOW_LOOPBACK";
+
     public TimeSpan DeliveryRetention => TimeSpan.FromDays(DeliveryRetentionDays);
+
+    public static bool ReadAllowLoopback() => ReadBool(AllowLoopbackVariable);
 
     public static WebhookConfig Default { get; } = new(
         false,
@@ -45,7 +49,7 @@ public sealed record WebhookConfig(
         DefaultDeliveryRetentionDays);
 
     public static WebhookConfig FromEnvironment() => new(
-        ReadBool("TS_WEBHOOKS_ALLOW_LOOPBACK"),
+        ReadAllowLoopback(),
         Math.Max(1, ReadInt("TS_WEBHOOKS_MAX_CONCURRENCY", DefaultMaxConcurrency)),
         TimeSpan.FromSeconds(Math.Max(1, ReadInt("TS_WEBHOOKS_TIMEOUT_SECONDS", DefaultTimeoutSeconds))),
         Math.Max(1, ReadInt("TS_WEBHOOKS_MAX_ATTEMPTS", DefaultMaxAttempts)),

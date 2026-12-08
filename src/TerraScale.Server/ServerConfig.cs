@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server;
@@ -560,6 +561,11 @@ public static class ProductionConfigValidator
         if (!string.Equals(config.Stripe.ApiBase, StripeConfig.DefaultApiBase, StringComparison.Ordinal))
         {
             problems.Add($"TS_STRIPE_API_BASE must be unset or exactly {StripeConfig.DefaultApiBase} in production; another Stripe API base is only for local development with {ServerConfig.LocalDevVariable}=true.");
+        }
+
+        if (WebhookConfig.ReadAllowLoopback())
+        {
+            problems.Add($"{WebhookConfig.AllowLoopbackVariable} is not allowed in production; webhooks must not reach loopback addresses outside local development.");
         }
 
         return problems.Count == 0 ? new ProductionConfigValid(warnings) : new ProductionConfigInvalid(problems);

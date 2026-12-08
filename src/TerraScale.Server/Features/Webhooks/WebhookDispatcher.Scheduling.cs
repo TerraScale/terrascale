@@ -2,12 +2,6 @@ namespace TerraScale.Server.Features.Webhooks;
 
 public sealed partial class WebhookDispatcher
 {
-    public const int MaxAdoptBatchesPerPass = 20;
-
-    public static readonly TimeSpan AdoptionInterval = TimeSpan.FromMinutes(5);
-
-    public static readonly TimeSpan AdoptionGrace = TimeSpan.FromMinutes(10);
-
     public static readonly TimeSpan ReconcileInterval = TimeSpan.FromMinutes(5);
 
     public const int ReconcilePageSize = 200;
@@ -16,11 +10,13 @@ public sealed partial class WebhookDispatcher
 
     private long _scheduleVersion;
 
-    private bool _ownerLeasesStamped;
+    private const long FreshEvents = 0;
 
-    private bool _ownerLeasesMoved;
+    private const long FoundOpen = 1;
 
-    private readonly record struct ScheduledHook(string ProjectId, DateTimeOffset DueAt, long Version);
+    private long _servedSequence = FoundOpen;
+
+    private readonly record struct ScheduledHook(string ProjectId, DateTimeOffset DueAt, long Version, long Served);
 
     private readonly record struct DueHook(WebhookHookRef Hook, long Version);
 
@@ -31,7 +27,7 @@ public sealed partial class WebhookDispatcher
         {
             foreach (var delivery in deliveries)
             {
-                ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt);
+                ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt, FreshEvents);
             }
         }
 
@@ -42,18 +38,18 @@ public sealed partial class WebhookDispatcher
     {
         lock (_inFlightGate)
         {
-            ScheduleLocked(webhookId, projectId, dueAt);
+            ScheduleLocked(webhookId, projectId, dueAt, _servedSequence);
         }
 
         _wakeup.Writer.TryWrite(true);
     }
 
-    private void ScheduleLocked(string webhookId, string projectId, DateTimeOffset dueAt)
+    private void ScheduleLocked(string webhookId, string projectId, DateTimeOffset dueAt, long served)
     {
         var version = ++_scheduleVersion;
-        _schedule[webhookId] = _schedule.TryGetValue(webhookId, out var current) && current.DueAt < dueAt
-            ? current with { Version = version }
-            : new ScheduledHook(projectId, dueAt, version);
+        _schedule[webhookId] = _schedule.TryGetValue(webhookId, out var current)
+            ? current with { DueAt = current.DueAt < dueAt ? current.DueAt : dueAt, Version = version, Served = served == FreshEvents ? FreshEvents : current.Served }
+            : new ScheduledHook(projectId, dueAt, version, served);
     }
 
     private void Reconcile() => _reconcileWakeup.Writer.TryWrite(true);
@@ -88,7 +84,7 @@ public sealed partial class WebhookDispatcher
             };
             if (open is null)
             {
-                Settle(due, now + _config.PollInterval);
+                Settle(due, now + _config.PollInterval, false);
                 continue;
             }
 
@@ -102,6 +98,12 @@ public sealed partial class WebhookDispatcher
                     break;
                 }
 
+                if (HeldForSettle(delivery.NextAttemptAt, _time.GetUtcNow()))
+                {
+                    blocked = true;
+                    continue;
+                }
+
                 if (TryBeginFlight(delivery, now))
                 {
                     var token = _deliveryCancellation.Token;
@@ -113,7 +115,7 @@ public sealed partial class WebhookDispatcher
                 }
             }
 
-            Settle(due, blocked || (later is null && open.Count >= limit) ? now : later);
+            Settle(due, blocked || (later is null && open.Count >= limit) ? now : later, true);
         }
     }
 
@@ -123,16 +125,28 @@ public sealed partial class WebhookDispatcher
         {
             return [.. _schedule
                 .Where(pair => pair.Value.DueAt <= now)
-                .OrderBy(static pair => pair.Value.DueAt)
+                .OrderBy(static pair => pair.Value.Served)
+                .ThenBy(static pair => pair.Value.DueAt)
                 .Select(static pair => new DueHook(new WebhookHookRef(pair.Key, pair.Value.ProjectId), pair.Value.Version))];
         }
     }
 
-    private void Settle(DueHook due, DateTimeOffset? nextDue)
+    private void Settle(DueHook due, DateTimeOffset? nextDue, bool served)
     {
         lock (_inFlightGate)
         {
-            if (!_schedule.TryGetValue(due.Hook.WebhookId, out var current) || current.Version != due.Version)
+            if (!_schedule.TryGetValue(due.Hook.WebhookId, out var current))
+            {
+                return;
+            }
+
+            if (served)
+            {
+                current = current with { Served = ++_servedSequence };
+                _schedule[due.Hook.WebhookId] = current;
+            }
+
+            if (current.Version != due.Version)
             {
                 return;
             }
@@ -281,7 +295,7 @@ public sealed partial class WebhookDispatcher
         {
             foreach (var delivery in open)
             {
-                ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt ?? now);
+                ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt ?? now, FoundOpen);
             }
         }
 
@@ -370,110 +384,6 @@ public sealed partial class WebhookDispatcher
     {
         LogStorageFailed(_logger, failure.Message);
         return null;
-    }
-
-    private async Task<bool> StampOwnerLeasesOnceAsync(CancellationToken cancellationToken)
-    {
-        while (!_ownerLeasesStamped)
-        {
-            var stamped = await _store.StampOwnerLeasesAsync(NodeId, cancellationToken);
-            var (count, failed) = stamped switch
-            {
-                int moved => (moved, false),
-                WebhookStorageFailure failure => (LogAdoptFailure(failure), true),
-            };
-            if (failed)
-            {
-                return false;
-            }
-
-            _ownerLeasesMoved |= count > 0;
-            _ownerLeasesStamped = count < WebhookStore.MaxDeliveriesPerTransaction;
-        }
-
-        if (_ownerLeasesMoved)
-        {
-            _ownerLeasesMoved = false;
-            Reconcile();
-        }
-
-        return true;
-    }
-
-    private async Task AdoptIfDueAsync(CancellationToken cancellationToken)
-    {
-        var now = _time.GetUtcNow();
-        if (now < _nextAdoptAt)
-        {
-            return;
-        }
-
-        _nextAdoptAt = now + AdoptionInterval;
-        if (!IsAdoptionSuccessor())
-        {
-            return;
-        }
-
-        var cutoff = now - AdoptionGrace;
-        var listed = await _store.ListOpenOriginsAsync(cutoff, cancellationToken);
-        var origins = listed switch
-        {
-            IReadOnlyList<string> found => found,
-            WebhookStorageFailure failure => LogOriginsFailure(failure),
-        };
-        foreach (var origin in origins)
-        {
-            if (string.Equals(origin, NodeId, StringComparison.Ordinal) || _discovery?.Find(origin) is not null)
-            {
-                continue;
-            }
-
-            await AdoptFromAsync(origin, cutoff, cancellationToken);
-        }
-    }
-
-    private async Task AdoptFromAsync(string origin, DateTimeOffset cutoff, CancellationToken cancellationToken)
-    {
-        var total = 0;
-        for (var batch = 0; batch < MaxAdoptBatchesPerPass; batch++)
-        {
-            var adopted = await _store.AdoptDeliveriesAsync(origin, NodeId, cutoff, cancellationToken);
-            var count = adopted switch
-            {
-                int moved => moved,
-                WebhookStorageFailure failure => LogAdoptFailure(failure),
-            };
-            total += count;
-            if (count < WebhookStore.MaxDeliveriesPerTransaction)
-            {
-                break;
-            }
-        }
-
-        if (total > 0)
-        {
-            LogAdopted(_logger, total, origin);
-            Reconcile();
-        }
-    }
-
-    private bool IsAdoptionSuccessor()
-    {
-        foreach (var peer in _discovery?.GetPeers() ?? [])
-        {
-            if (string.CompareOrdinal(peer.Node, NodeId) < 0)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private string[] LogOriginsFailure(WebhookStorageFailure failure)
-    {
-        LogStorageFailed(_logger, failure.Message);
-        return [];
     }
 
     private int LogAdoptFailure(WebhookStorageFailure failure)

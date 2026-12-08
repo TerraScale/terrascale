@@ -7,23 +7,13 @@ using DatabaseDeletedEvent = TerraScale.Server.Infrastructure.DatabaseDeletedEve
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public readonly record struct PlatformSource(PlatformEvent Event);
-
-public readonly record struct LifecycleSource(
-    string ProjectId,
-    string EventType,
-    LifecycleEventData Data,
-    DateTimeOffset OccurredAt,
-    IReadOnlyList<WebhookRecord> Hooks);
-
-public readonly union WebhookSource(PlatformSource, LifecycleSource);
-
 public sealed partial class WebhookEventBridge(
     DocumentEngine engine,
     PlatformEventBus bus,
     SystemStore systemStore,
     WebhookStore store,
     WebhookDispatcher dispatcher,
+    WebhookTakeover takeover,
     WebhookConfig config,
     LiveDatabasePin pins,
     TimeProvider time,
@@ -34,7 +24,7 @@ public sealed partial class WebhookEventBridge(
     public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _outboxStop = new();
-    private readonly Channel<WebhookSource> _queue = Channel.CreateBounded<WebhookSource>(new BoundedChannelOptions(QueueCapacity)
+    private readonly Channel<PlatformEvent> _queue = Channel.CreateBounded<PlatformEvent>(new BoundedChannelOptions(QueueCapacity)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
         SingleReader = true,
@@ -100,11 +90,11 @@ public sealed partial class WebhookEventBridge(
     {
         try
         {
-            await foreach (var source in _queue.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var platformEvent in _queue.Reader.ReadAllAsync(stoppingToken))
             {
                 try
                 {
-                    await ProcessAsync(source, stoppingToken);
+                    await ProcessPlatformAsync(platformEvent, stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -171,11 +161,11 @@ public sealed partial class WebhookEventBridge(
             BackupDeletedEvent removed => MayDeliver(removed.ProjectId, WebhookEventTypes.BackupDeleted),
             BillingUpdatedEvent => true,
             DatabaseDeletedEvent deleted => MayDeliver(deleted.ProjectId, WebhookEventTypes.DatabaseDeleted),
-            ProjectDeletedEvent project => ForgetAfterNotify(project),
+            ProjectDeletedEvent project => Forget(project.ProjectId),
         };
         if (route)
         {
-            Enqueue(new PlatformSource(platformEvent));
+            Enqueue(platformEvent);
         }
     }
 
@@ -201,42 +191,19 @@ public sealed partial class WebhookEventBridge(
     private bool MayDeliver(string projectId, string eventType) =>
         !store.TryGetCached(projectId, out var hooks) || AnySubscribes(hooks, [eventType]);
 
-    private bool ForgetAfterNotify(ProjectDeletedEvent project)
+    private bool Forget(string projectId)
     {
-        if (store.TryGetCached(project.ProjectId, out var hooks) && AnySubscribes(hooks, [WebhookEventTypes.ProjectDeleted]))
-        {
-            Enqueue(new LifecycleSource(project.ProjectId, WebhookEventTypes.ProjectDeleted, new LifecycleEventData(), project.OccurredAt, hooks));
-        }
-
-        store.Invalidate(project.ProjectId);
+        store.Invalidate(projectId);
         return false;
     }
 
-    private void Enqueue(WebhookSource source)
+    private void Enqueue(PlatformEvent platformEvent)
     {
-        if (!_queue.Writer.TryWrite(source))
+        if (!_queue.Writer.TryWrite(platformEvent))
         {
             var dropped = Interlocked.Increment(ref _dropped);
             LogQueueFull(logger, QueueCapacity, dropped);
         }
-    }
-
-    private async ValueTask<int> ProcessAsync(WebhookSource source, CancellationToken cancellationToken) => source switch
-    {
-        PlatformSource platform => await ProcessPlatformAsync(platform.Event, cancellationToken),
-        LifecycleSource lifecycle => await ProcessLifecycleAsync(lifecycle, cancellationToken),
-    };
-
-    private async ValueTask<int> ProcessLifecycleAsync(LifecycleSource source, CancellationToken cancellationToken)
-    {
-        if (!AnySubscribes(source.Hooks, [source.EventType]))
-        {
-            return 0;
-        }
-
-        var eventId = WebhookPayloads.NewEventId(source.OccurredAt);
-        var payload = WebhookPayloads.Serialize(eventId, source.EventType, source.ProjectId, source.OccurredAt, source.Data);
-        return await QueueAsync(source.Hooks, source.ProjectId, eventId, source.EventType, payload, source.OccurredAt, cancellationToken);
     }
 
     private async ValueTask<int> ProcessPlatformAsync(PlatformEvent platformEvent, CancellationToken cancellationToken) => platformEvent switch

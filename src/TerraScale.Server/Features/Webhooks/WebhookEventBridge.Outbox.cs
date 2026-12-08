@@ -158,7 +158,7 @@ public sealed partial class WebhookEventBridge
 
     private DateTimeOffset? NextOutboxTimer()
     {
-        DateTimeOffset? next = Volatile.Read(ref _hooksChanged) == 1 ? _hooksRetryAt : null;
+        DateTimeOffset? next = Volatile.Read(ref _hooksChanged) == 1 && _hooksRetryAt < _nextCoverAt ? _hooksRetryAt : _nextCoverAt;
         foreach (var due in _retryAt.Values)
         {
             if (next is not { } current || due < current)
@@ -172,6 +172,7 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask AdvanceDirtyAsync(CancellationToken cancellationToken)
     {
+        await CoverSilentOriginsSafelyAsync(cancellationToken);
         var now = time.GetUtcNow();
         if (Volatile.Read(ref _hooksChanged) == 1 && now >= _hooksRetryAt)
         {
@@ -298,7 +299,8 @@ public sealed partial class WebhookEventBridge
             return new OutboxMore();
         }
 
-        var floor = ReplayFloor(time.GetUtcNow());
+        var now = time.GetUtcNow();
+        var floor = ReplayFloor(now);
         var deliveries = new List<NewWebhookDelivery>();
         var scanned = 0;
         while (scanned < batch.Entries.Count && deliveries.Count < MaxDeliveriesPerPage)
@@ -311,6 +313,16 @@ public sealed partial class WebhookEventBridge
         }
 
         IReadOnlyList<OpLogEntry> entries = scanned == batch.Entries.Count ? batch.Entries : [.. batch.Entries.Take(scanned)];
+        if (WaitsForSettle(deliveries))
+        {
+            return new OutboxRetry();
+        }
+
+        if (await DropRecordedAsync(deliveries, _bridgeStartedAt, cancellationToken) is { } dropFailure)
+        {
+            return RetryLater(dropFailure.Message);
+        }
+
         var enqueued = await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
         {
             WebhookDeliveriesInserted => deliveries.Count == 0 ? null : store.SyncDeliveriesToDisk(),
@@ -350,7 +362,9 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
     {
-        var floor = ReplayFloor(time.GetUtcNow());
+        var now = time.GetUtcNow();
+        var replayed = ReplayFloor(now);
+        var floor = replayed > _databaseCreatedFloor ? replayed : _databaseCreatedFloor;
         var deliveries = new List<NewWebhookDelivery>();
         foreach (var entry in entries)
         {
@@ -361,6 +375,16 @@ public sealed partial class WebhookEventBridge
             {
                 AddOpLogDeliveries(deliveries, project.DatabaseCreatedHooks, created.ProjectId, entry, created.Event, occurredAt);
             }
+        }
+
+        if (WaitsForSettle(deliveries))
+        {
+            return new OutboxRetry();
+        }
+
+        if (await DropRecordedAsync(deliveries, _bridgeStartedAt, cancellationToken) is { } dropFailure)
+        {
+            return RetryLater(dropFailure.Message);
         }
 
         return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
@@ -453,16 +477,7 @@ public sealed partial class WebhookEventBridge
         return (since > floor ? since : floor) - SeekSlack;
     }
 
-    private DateTimeOffset? Admit(OpLogEntry entry, DateTimeOffset floor)
-    {
-        if (!string.Equals(entry.OriginNode, engine.NodeId, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var occurredAt = ParseCommittedAt(entry.CreatedAt) ?? time.GetUtcNow();
-        return occurredAt >= floor ? occurredAt : null;
-    }
+    private DateTimeOffset? Admit(OpLogEntry entry, DateTimeOffset floor) => AdmitFrom(entry, engine.NodeId, floor);
 
     private static List<string> Drain(ConcurrentDictionary<string, byte> pending)
     {

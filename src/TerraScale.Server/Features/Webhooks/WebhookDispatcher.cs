@@ -1,6 +1,5 @@
 using System.Threading.Channels;
 using TerraScale.Engine;
-using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Features.Webhooks;
 
@@ -47,7 +46,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly WebhookSsrfGuard _guard;
     private readonly WebhookConfig _config;
     private readonly DocumentEngine _engine;
-    private readonly PeerDiscovery? _discovery;
+    private readonly WebhookTakeover _takeover;
     private readonly TimeProvider _time;
     private readonly ILogger<WebhookDispatcher> _logger;
     private readonly HttpClient _client;
@@ -72,7 +71,8 @@ public sealed partial class WebhookDispatcher : BackgroundService
     });
     private int _deliveryFlights;
     private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
-    private DateTimeOffset _nextAdoptAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextTakeoverAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextOriginScanAt = DateTimeOffset.MinValue;
 
     public WebhookDispatcher(
         WebhookStore store,
@@ -80,9 +80,9 @@ public sealed partial class WebhookDispatcher : BackgroundService
         WebhookSsrfGuard guard,
         WebhookConfig config,
         DocumentEngine engine,
+        WebhookTakeover takeover,
         TimeProvider time,
-        ILogger<WebhookDispatcher> logger,
-        PeerDiscovery? discovery = null)
+        ILogger<WebhookDispatcher> logger)
     {
         ArgumentNullException.ThrowIfNull(guard);
         ArgumentNullException.ThrowIfNull(config);
@@ -91,7 +91,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
         _guard = guard;
         _config = config;
         _engine = engine;
-        _discovery = discovery;
+        _takeover = takeover;
         _time = time;
         _logger = logger;
         _client = new HttpClient(guard.CreateHandler(), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
@@ -236,8 +236,10 @@ public sealed partial class WebhookDispatcher : BackgroundService
     {
         LogStarted(_logger, _engine.NodeId, _config.MaxConcurrency, _config.AllowLoopback);
         var reconcile = Task.Run(() => ReconcileLoopAsync(stoppingToken), CancellationToken.None);
+        var stamp = Task.Run(() => StampLoopAsync(stoppingToken), CancellationToken.None);
+        var settle = Task.Run(() => SettleLoopAsync(stoppingToken), CancellationToken.None);
         await PumpLoopAsync(stoppingToken);
-        await reconcile;
+        await Task.WhenAll(reconcile, stamp, settle);
     }
 
     private async Task PumpLoopAsync(CancellationToken stoppingToken)
@@ -247,13 +249,10 @@ public sealed partial class WebhookDispatcher : BackgroundService
         {
             try
             {
-                if (await StampOwnerLeasesOnceAsync(stoppingToken))
-                {
-                    await PumpAsync(stoppingToken);
-                }
-
+                _takeover.Beat();
+                await PumpAsync(stoppingToken);
                 await PruneIfDueAsync(stoppingToken);
-                await AdoptIfDueAsync(stoppingToken);
+                await TakeOverIfDueAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -407,6 +406,9 @@ public sealed partial class WebhookDispatcher : BackgroundService
     [LoggerMessage(EventId = 7709, Level = LogLevel.Information, Message = "Webhook reconcile scheduled {Hooks} hooks with open deliveries in {ElapsedMs} ms")]
     private static partial void LogReconciled(ILogger logger, int hooks, long elapsedMs);
 
-    [LoggerMessage(EventId = 7708, Level = LogLevel.Warning, Message = "Adopted {Count} open webhook deliveries from departed node {Origin}")]
-    private static partial void LogAdopted(ILogger logger, int count, string origin);
+    [LoggerMessage(EventId = 7708, Level = LogLevel.Warning, Message = "Took over {Count} open webhook deliveries from node {Origin}, which has recorded no delivery since {SilentSince}")]
+    private static partial void LogAdopted(ILogger logger, int count, string origin, DateTimeOffset silentSince);
+
+    [LoggerMessage(EventId = 7710, Level = LogLevel.Information, Message = "Stamped {Count} webhook deliveries queued by an older build with this node's lease in {ElapsedMs} ms")]
+    private static partial void LogStamped(ILogger logger, int count, long elapsedMs);
 }

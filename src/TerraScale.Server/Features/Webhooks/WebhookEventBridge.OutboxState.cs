@@ -15,6 +15,7 @@ public sealed partial class WebhookEventBridge
     private WebhookRecord[] _databaseCreatedHooks = [];
     private string? _systemState;
     private DateTimeOffset _bridgeStartedAt = DateTimeOffset.MaxValue;
+    private DateTimeOffset _databaseCreatedFloor = DateTimeOffset.MinValue;
 
     private async ValueTask<bool> StartOutboxSafelyAsync(CancellationToken cancellationToken)
     {
@@ -48,7 +49,8 @@ public sealed partial class WebhookEventBridge
             return true;
         }
 
-        _outboxStartedAt = _bridgeStartedAt;
+        _outboxStartedAt = _bridgeStartedAt - UpgradeOverlap;
+        _databaseCreatedFloor = _bridgeStartedAt;
         var found = await engine.FindOriginOpLogStartAsync(SystemStore.SystemDb, engine.NodeId, SeekFrom(DateTimeOffset.MinValue), cancellationToken);
         return found switch
         {

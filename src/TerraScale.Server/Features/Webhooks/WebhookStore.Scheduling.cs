@@ -214,14 +214,14 @@ public sealed partial class WebhookStore
         return listed switch
         {
             QueryResponse { Items.Count: 0 } => 0,
-            QueryResponse response => await ReassignAsync(response.Items, toOrigin, cancellationToken),
+            QueryResponse response => await ReassignAsync([.. response.Items.Select(static item => item.Id)], toOrigin, cancellationToken),
             CollectionNotFound => 0,
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
             StorageFailure s => new WebhookStorageFailure(s.Detail),
         };
     }
 
-    public async ValueTask<WebhookBatchOutcome> StampOwnerLeasesAsync(string originNode, CancellationToken cancellationToken)
+    public async ValueTask<WebhookDueDeliveriesOutcome> ListUnstampedAsync(string originNode, int limit, CancellationToken cancellationToken)
     {
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
@@ -239,22 +239,29 @@ public sealed partial class WebhookStore
                         new FilterNode(FilterOperator.Lt, "lease_until", SystemDocuments.ToElement(FormatTimestamp(OwnerLeaseUntil))),
                     ]),
                 ]),
-                Select: ["id"],
-                Limit: MaxDeliveriesPerTransaction,
+                Select: ["id", "webhook_id", "project_id", "next_attempt_at"],
+                Limit: Math.Clamp(limit, 1, MaxDeliveriesPerTransaction),
                 IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
-            QueryResponse { Items.Count: 0 } => 0,
-            QueryResponse response => await ReassignAsync(response.Items, originNode, cancellationToken),
-            CollectionNotFound => 0,
+            QueryResponse response => response.Items.Select(ToOpenHook).ToArray(),
+            CollectionNotFound => Array.Empty<WebhookDueDelivery>(),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
             StorageFailure s => new WebhookStorageFailure(s.Detail),
         };
     }
 
-    private async ValueTask<WebhookBatchOutcome> ReassignAsync(IReadOnlyList<StoredDocument> documents, string toOrigin, CancellationToken cancellationToken)
+    public ValueTask<WebhookBatchOutcome> StampAsync(IReadOnlyList<string> deliveryIds, string owner, CancellationToken cancellationToken) =>
+        ReassignAsync(deliveryIds, owner, cancellationToken);
+
+    private async ValueTask<WebhookBatchOutcome> ReassignAsync(IReadOnlyList<string> deliveryIds, string toOrigin, CancellationToken cancellationToken)
     {
+        if (deliveryIds.Count == 0)
+        {
+            return 0;
+        }
+
         var change = SystemDocuments.BuildJson(new Dictionary<string, object?>
         {
             ["origin_node"] = toOrigin,
@@ -263,7 +270,7 @@ public sealed partial class WebhookStore
         });
         var committed = await engine.ExecuteTransactionAsync(
             SystemStore.SystemDb,
-            new TransactionRequest([.. documents.Select(document => new TransactionOperation(TransactionOpKind.Update, DeliveriesCollection, document.Id, change))]),
+            new TransactionRequest([.. deliveryIds.Select(id => new TransactionOperation(TransactionOpKind.Update, DeliveriesCollection, id, change))]),
             cancellationToken);
         return committed switch
         {
