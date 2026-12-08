@@ -36,12 +36,18 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
     {
         AuthHttp.NoStore(HttpContext);
         var author = await authors.OfUserAsync(projectId, createdBy, createdBy, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", authorFailure.Message);
-        }
+            CredentialAuthor resolved => await CreateClientAsync(projectId, request, resolved, cancellationToken),
+            NoCredentialAuthor => await CreateClientAsync(projectId, request, null, cancellationToken),
+            CredentialAuthorDenied denied => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, MemberCredentialOffboarding.RemovalReason, denied.Message),
+            SystemStorageError failure => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Message),
+        };
+    }
 
-        var created = await authStore.CreateOAuthClientAsync(projectId, request, CredentialAuthors.Of(author), cancellationToken);
+    private async ValueTask<IResult> CreateClientAsync(string projectId, CreateOAuthClientRequest request, CredentialAuthor? createdBy, CancellationToken cancellationToken)
+    {
+        var created = await authStore.CreateOAuthClientAsync(projectId, request, createdBy, cancellationToken);
         return created switch
         {
             CreatedOAuthClientResponse response => await audit.RecordedAsync(

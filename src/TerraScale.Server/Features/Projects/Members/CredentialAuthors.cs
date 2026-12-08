@@ -7,10 +7,19 @@ namespace TerraScale.Server.Features.Projects.Members;
 
 public readonly record struct NoCredentialAuthor;
 
-public readonly union CredentialAuthorOutcome(CredentialAuthor, NoCredentialAuthor, SystemStorageError);
+public readonly record struct CredentialAuthorDenied(string Message);
 
-public sealed class CredentialAuthors(DocumentEngine engine, ProjectTeamStore team, RequestAuth auth)
+public readonly union CredentialAuthorOutcome(CredentialAuthor, NoCredentialAuthor, CredentialAuthorDenied, SystemStorageError);
+
+public sealed class CredentialAuthors(
+    DocumentEngine engine,
+    ProjectTeamStore team,
+    SystemStore systemStore,
+    AuthLedger ledger,
+    RequestAuth auth)
 {
+    private const string KeptKeyDeniedMessage = "This API key belonged to a removed project member and cannot create or modify credentials.";
+
     public async ValueTask<CredentialAuthorOutcome> OfCallerAsync(HttpContext context, string projectId, CancellationToken cancellationToken) =>
         await CredentialAttribution.ResolveAsync(auth, context, cancellationToken) is { Length: > 0 } actor
             ? await OfActorAsync(projectId, actor, cancellationToken)
@@ -43,23 +52,43 @@ public sealed class CredentialAuthors(DocumentEngine engine, ProjectTeamStore te
             SystemStorageError failure => failure,
         };
 
-    public static CredentialAuthor? Of(CredentialAuthorOutcome outcome) => outcome switch
-    {
-        CredentialAuthor author => author,
-        NoCredentialAuthor => null,
-        SystemStorageError => null,
-    };
-
     private async ValueTask<CredentialAuthorOutcome> OfKeyAsync(string projectId, string actor, StoredDocument key, CancellationToken cancellationToken)
     {
         if (CredentialAuthor.Read(key, CredentialAttribution.Field) is { } keyAuthor)
         {
-            return new CredentialAuthor(actor, keyAuthor.User, keyAuthor.GrantId);
+            if (keyAuthor.GrantId is not { } grant)
+            {
+                return new CredentialAuthor(actor, keyAuthor.User, null);
+            }
+
+            return await ledger.DeniedGrantsAsync([grant], cancellationToken) switch
+            {
+                IReadOnlySet<string> denied when denied.Contains(grant) => new CredentialAuthorDenied(KeptKeyDeniedMessage),
+                IReadOnlySet<string> => new CredentialAuthor(actor, keyAuthor.User, grant),
+                SystemStorageError failure => failure,
+            };
         }
 
         return SystemDocuments.ReadString(key, CredentialAttribution.Field) is { Length: > 0 } creator
             && !creator.StartsWith(CredentialAttribution.ApiKeyPrefix, StringComparison.Ordinal)
-                ? await OfUserAsync(projectId, creator, actor, cancellationToken)
+                ? await OfLegacyKeyCreatorAsync(projectId, creator, actor, cancellationToken)
                 : new NoCredentialAuthor();
     }
+
+    private async ValueTask<CredentialAuthorOutcome> OfLegacyKeyCreatorAsync(string projectId, string creator, string actor, CancellationToken cancellationToken) =>
+        await team.GetMembershipAsync(projectId, creator, cancellationToken) switch
+        {
+            ProjectMembership membership => new CredentialAuthor(actor, creator, membership.Grant),
+            ProjectNonMember => await OfNonMemberKeyCreatorAsync(projectId, creator, actor, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+
+    private async ValueTask<CredentialAuthorOutcome> OfNonMemberKeyCreatorAsync(string projectId, string creator, string actor, CancellationToken cancellationToken) =>
+        await systemStore.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo project when string.Equals(project.OwnerId, creator, StringComparison.Ordinal) => new CredentialAuthor(actor, creator, null),
+            ProjectInfo => new CredentialAuthorDenied(KeptKeyDeniedMessage),
+            SystemNotFound => new NoCredentialAuthor(),
+            SystemStorageError failure => failure,
+        };
 }

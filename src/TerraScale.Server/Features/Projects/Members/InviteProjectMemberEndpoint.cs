@@ -116,12 +116,18 @@ public sealed class InviteProjectMemberEndpoint(
     private async ValueTask<IResult> CreateAsync(ProjectRoleGranted granted, InviteProjectMemberRequest request, ProjectRole role, CancellationToken cancellationToken)
     {
         var author = await authors.OfUserAsync(granted.Project.Id, granted.User.UserId, granted.User.Email, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return RequestAuth.StorageErrorResult(authorFailure.Message);
-        }
+            CredentialAuthor resolved => await CreateInviteAsync(granted, request, role, resolved, cancellationToken),
+            NoCredentialAuthor => await CreateInviteAsync(granted, request, role, null, cancellationToken),
+            CredentialAuthorDenied denied => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, MemberCredentialOffboarding.RemovalReason, denied.Message),
+            SystemStorageError failure => RequestAuth.StorageErrorResult(failure.Message),
+        };
+    }
 
-        var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.Role, granted.User.Email, CredentialAuthors.Of(author), cancellationToken);
+    private async ValueTask<IResult> CreateInviteAsync(ProjectRoleGranted granted, InviteProjectMemberRequest request, ProjectRole role, CredentialAuthor? invitedBy, CancellationToken cancellationToken)
+    {
+        var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.Role, granted.User.Email, invitedBy, cancellationToken);
         return created switch
         {
             CreatedProjectInvite invite => await CompleteAsync(granted, invite, cancellationToken),

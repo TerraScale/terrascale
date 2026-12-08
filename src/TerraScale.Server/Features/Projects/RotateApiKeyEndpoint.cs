@@ -35,12 +35,18 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     private async ValueTask<IResult> RotateAsync(string projectId, string keyId, string rotatedBy, CancellationToken cancellationToken)
     {
         var author = await authors.OfUserAsync(projectId, rotatedBy, rotatedBy, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return RequestAuth.StorageErrorResult(authorFailure.Message);
-        }
+            CredentialAuthor resolved => await RotateKeyAsync(projectId, keyId, resolved, cancellationToken),
+            NoCredentialAuthor => await RotateKeyAsync(projectId, keyId, null, cancellationToken),
+            CredentialAuthorDenied denied => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, MemberCredentialOffboarding.RemovalReason, denied.Message),
+            SystemStorageError failure => RequestAuth.StorageErrorResult(failure.Message),
+        };
+    }
 
-        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, CredentialAuthors.Of(author), cancellationToken);
+    private async ValueTask<IResult> RotateKeyAsync(string projectId, string keyId, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
+    {
+        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, rotatedBy, cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse rotated => await audit.RecordedAsync(

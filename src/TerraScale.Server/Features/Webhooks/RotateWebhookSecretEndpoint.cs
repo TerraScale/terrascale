@@ -52,12 +52,22 @@ public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore aud
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
         var author = await authors.OfCallerAsync(HttpContext, projectId, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return WebhookEndpointSupport.StorageError(new WebhookStorageFailure(authorFailure.Message));
-        }
+            CredentialAuthor rotatedBy => await RotateSecretAsync(webhooks, projectId, webhookId, rotatedBy, cancellationToken),
+            NoCredentialAuthor => await RotateSecretAsync(webhooks, projectId, webhookId, null, cancellationToken),
+            CredentialAuthorDenied denied => new ApiForbidden(denied.Message, MemberCredentialOffboarding.RemovalReason),
+            SystemStorageError failure => WebhookEndpointSupport.StorageError(new WebhookStorageFailure(failure.Message)),
+        };
+    }
 
-        var rotatedBy = CredentialAuthors.Of(author);
+    private async ValueTask<RotateWebhookSecretResult> RotateSecretAsync(
+        WebhookService webhooks,
+        string projectId,
+        string webhookId,
+        CredentialAuthor? rotatedBy,
+        CancellationToken cancellationToken)
+    {
         var rotated = await webhooks.RotateSecretAsync(projectId, webhookId, rotatedBy, cancellationToken);
         return rotated switch
         {

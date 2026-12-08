@@ -34,12 +34,18 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     private async ValueTask<IResult> CreateAsync(string projectId, CreateApiKeyRequest request, string createdBy, CancellationToken cancellationToken)
     {
         var author = await authors.OfUserAsync(projectId, createdBy, createdBy, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return RequestAuth.StorageErrorResult(authorFailure.Message);
-        }
+            CredentialAuthor resolved => await CreateKeyAsync(projectId, request, resolved, cancellationToken),
+            NoCredentialAuthor => await CreateKeyAsync(projectId, request, null, cancellationToken),
+            CredentialAuthorDenied denied => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, MemberCredentialOffboarding.RemovalReason, denied.Message),
+            SystemStorageError failure => RequestAuth.StorageErrorResult(failure.Message),
+        };
+    }
 
-        var res = await systemStore.CreateApiKeyAsync(projectId, request, CredentialAuthors.Of(author), cancellationToken);
+    private async ValueTask<IResult> CreateKeyAsync(string projectId, CreateApiKeyRequest request, CredentialAuthor? createdBy, CancellationToken cancellationToken)
+    {
+        var res = await systemStore.CreateApiKeyAsync(projectId, request, createdBy, cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse created => await audit.RecordedAsync(

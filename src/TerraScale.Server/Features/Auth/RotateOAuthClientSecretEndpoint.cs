@@ -38,12 +38,18 @@ public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore 
     private async ValueTask<IResult> RotateAsync(string projectId, string clientId, string rotatedBy, CancellationToken cancellationToken)
     {
         var author = await authors.OfUserAsync(projectId, rotatedBy, rotatedBy, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", authorFailure.Message);
-        }
+            CredentialAuthor resolved => await RotateClientSecretAsync(projectId, clientId, resolved, cancellationToken),
+            NoCredentialAuthor => await RotateClientSecretAsync(projectId, clientId, null, cancellationToken),
+            CredentialAuthorDenied denied => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, MemberCredentialOffboarding.RemovalReason, denied.Message),
+            SystemStorageError failure => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Message),
+        };
+    }
 
-        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, CredentialAuthors.Of(author), cancellationToken);
+    private async ValueTask<IResult> RotateClientSecretAsync(string projectId, string clientId, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
+    {
+        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, rotatedBy, cancellationToken);
         return rotated switch
         {
             CreatedOAuthClientResponse response => await audit.RecordedAsync(

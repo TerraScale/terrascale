@@ -57,12 +57,22 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, AuditStore audit, Cr
         CancellationToken cancellationToken)
     {
         var author = await authors.OfCallerAsync(HttpContext, projectId, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return WebhookEndpointSupport.StorageError(new WebhookStorageFailure(authorFailure.Message));
-        }
+            CredentialAuthor createdBy => await CreateWebhookAsync(webhooks, projectId, request, createdBy, cancellationToken),
+            NoCredentialAuthor => await CreateWebhookAsync(webhooks, projectId, request, null, cancellationToken),
+            CredentialAuthorDenied denied => new ApiForbidden(denied.Message, MemberCredentialOffboarding.RemovalReason),
+            SystemStorageError failure => WebhookEndpointSupport.StorageError(new WebhookStorageFailure(failure.Message)),
+        };
+    }
 
-        var createdBy = CredentialAuthors.Of(author);
+    private async ValueTask<CreateWebhookResult> CreateWebhookAsync(
+        WebhookService webhooks,
+        string projectId,
+        CreateWebhookRequest request,
+        CredentialAuthor? createdBy,
+        CancellationToken cancellationToken)
+    {
         var created = await webhooks.CreateAsync(projectId, request, createdBy, cancellationToken);
         return created switch
         {

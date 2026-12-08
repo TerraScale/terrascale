@@ -30,15 +30,22 @@ public sealed partial class SystemStore
         .. CredentialAuthor.Fields.Select(static name => new FieldDefinition(name, FieldType.Text)),
     ];
 
+    private static CreateIndexRequest[] ApiKeyIndexes =>
+    [
+        new("api_keys_project_created_by", ["project_id", CredentialAttribution.Field]),
+        new("api_keys_project_grant_user", ["project_id", CredentialAuthor.UserField]),
+    ];
+
     private async ValueTask EnsureApiKeyLifecycleFieldsAsync(CancellationToken cancellationToken)
     {
         var existing = await engine.GetCollectionAsync(SystemDb, ApiKeysCol, cancellationToken);
-        var present = existing switch
+        var definition = existing switch
         {
-            CollectionDefinition definition => definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal),
+            CollectionDefinition found => found,
             CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
             StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
         };
+        var present = definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal);
 
         foreach (var field in ApiKeyLifecycleFields)
         {
@@ -49,6 +56,26 @@ public sealed partial class SystemStore
 
             var added = await engine.AddFieldAsync(SystemDb, ApiKeysCol, field, cancellationToken);
             _ = added switch
+            {
+                CollectionDefinition => 0,
+                CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
+                UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
+                ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
+                StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+            };
+        }
+
+        var existingIndexes = definition.Indexes.Select(static index => index.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var index in ApiKeyIndexes)
+        {
+            if (existingIndexes.Contains(index.Name))
+            {
+                continue;
+            }
+
+            var created = await engine.CreateIndexAsync(SystemDb, ApiKeysCol, index, cancellationToken);
+            _ = created switch
             {
                 CollectionDefinition => 0,
                 CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
@@ -275,15 +302,21 @@ public sealed partial class SystemStore
     public async ValueTask<ApiKeyListOutcome> ListApiKeysCreatedByAsync(string projectId, string createdBy, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(
-            FilterOperator.And,
+            FilterOperator.Or,
             Children:
             [
-                new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
                 new FilterNode(
-                    FilterOperator.Or,
+                    FilterOperator.And,
                     Children:
                     [
+                        new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
                         new FilterNode(FilterOperator.Eq, CredentialAttribution.Field, ToElement(createdBy)),
+                    ]),
+                new FilterNode(
+                    FilterOperator.And,
+                    Children:
+                    [
+                        new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
                         new FilterNode(FilterOperator.Eq, CredentialAuthor.UserField, ToElement(createdBy)),
                     ]),
             ]);
@@ -295,25 +328,28 @@ public sealed partial class SystemStore
                 ApiKeysCol,
                 new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: CursorPagination.MaxLimit, Offset: keys.Count, IncludeTotal: false),
                 cancellationToken);
-            var page = res switch
+            var outcome = res switch
             {
-                QueryResponse r => (ApiKeyListOutcome)r.Items.Select(static doc => ToScopedApiKeyInfo(doc, null)).ToArray(),
+                QueryResponse r => AppendKeys(keys, r),
                 CollectionNotFound nf => new SystemStorageError(nf.Name),
                 EngineValidationFailure v => new SystemStorageError(v.Message),
                 StorageFailure s => new SystemStorageError(s.Detail),
             };
-            if (page is SystemStorageError failure)
+            if (outcome is { } done)
             {
-                return failure;
-            }
-
-            var items = page is IReadOnlyList<ApiKeyInfo> found ? found : [];
-            keys.AddRange(items);
-            if (items.Count < CursorPagination.MaxLimit)
-            {
-                return keys.ToArray();
+                return done;
             }
         }
+    }
+
+    private static ApiKeyListOutcome? AppendKeys(List<ApiKeyInfo> keys, QueryResponse response)
+    {
+        foreach (var doc in response.Items)
+        {
+            keys.Add(ToScopedApiKeyInfo(doc, null));
+        }
+
+        return response.Items.Count < CursorPagination.MaxLimit ? (ApiKeyListOutcome)keys.ToArray() : null;
     }
 
     private readonly union ApiKeyResolution(CachedApiKey, UnknownApiKey, UnauthorizedCaller);

@@ -15,14 +15,16 @@ public readonly record struct CredentialWritten(string Collection, string DocId)
 
 public readonly record struct RemovalsRescan;
 
-public readonly union MemberRemovalSignal(RemovalRecordWritten, CredentialWritten, RemovalsRescan);
+public readonly record struct ScheduledRetry;
+
+public readonly union MemberRemovalSignal(RemovalRecordWritten, CredentialWritten, RemovalsRescan, ScheduledRetry);
 
 public readonly record struct RemovedMember(string ProjectId, string UserId);
 
 public sealed partial class MemberRemovalSweeper : BackgroundService, IServerInitializer
 {
     private const int MaxBatch = 256;
-    private const int MaxRetryShift = 8;
+    private const int MaxRetryShift = 9;
     private const string InvitedByField = "invited_by";
 
     private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(1);
@@ -37,7 +39,9 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
     private readonly ILogger<MemberRemovalSweeper> _logger;
     private readonly Channel<MemberRemovalSignal> _signals = Channel.CreateUnbounded<MemberRemovalSignal>(new UnboundedChannelOptions { SingleReader = true });
     private readonly IDisposable[] _subscriptions;
-    private bool _failed;
+    private readonly HashSet<RemovedMember> _failedMembers = [];
+    private bool _rescanNeeded;
+    private bool _memberFailed;
     private bool _retryScheduled;
     private int _retries;
 
@@ -97,12 +101,11 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
                     batch.Add(signal);
                 }
 
-                if (batch.Any(static signal => signal is RemovalsRescan))
+                if (batch.Any(static signal => signal is ScheduledRetry))
                 {
                     _retryScheduled = false;
                 }
 
-                _failed = false;
                 await SweepAsync(batch, stoppingToken);
                 ScheduleRetry(stoppingToken);
             }
@@ -115,6 +118,40 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
     private async Task SweepAsync(IReadOnlyList<MemberRemovalSignal> batch, CancellationToken cancellationToken)
     {
         var members = new HashSet<RemovedMember>();
+        var fullRescan = batch.Any(static signal => signal is RemovalsRescan);
+        if (fullRescan)
+        {
+            _rescanNeeded = false;
+            _failedMembers.Clear();
+        }
+        else if (batch.Any(static signal => signal is ScheduledRetry))
+        {
+            if (_rescanNeeded)
+            {
+                fullRescan = true;
+                _rescanNeeded = false;
+                _failedMembers.Clear();
+            }
+            else
+            {
+                members.UnionWith(_failedMembers);
+                _failedMembers.Clear();
+            }
+        }
+
+        if (fullRescan)
+        {
+            try
+            {
+                members.UnionWith(await RescanAsync(cancellationToken));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            {
+                _rescanNeeded = true;
+                LogFaulted(_logger, ex);
+            }
+        }
+
         foreach (var signal in batch)
         {
             try
@@ -123,21 +160,31 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
-                _failed = true;
+                _rescanNeeded = true;
                 LogFaulted(_logger, ex);
             }
         }
 
         foreach (var member in members)
         {
+            _memberFailed = false;
             try
             {
                 await ReconcileAsync(member, cancellationToken);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
-                _failed = true;
+                _memberFailed = true;
                 LogFaulted(_logger, ex);
+            }
+
+            if (_memberFailed)
+            {
+                _failedMembers.Add(member);
+            }
+            else
+            {
+                _failedMembers.Remove(member);
             }
         }
     }
@@ -146,20 +193,21 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
     {
         RemovalRecordWritten written => await RecordedAsync(written.DocId, cancellationToken) is { } member ? [member] : [],
         CredentialWritten credential => await CreatorAsync(credential, cancellationToken) is { } member ? [member] : [],
-        RemovalsRescan => await RescanAsync(cancellationToken),
+        RemovalsRescan => [],
+        ScheduledRetry => [],
     };
 
-    private async ValueTask<IReadOnlyList<RemovedMember>> RescanAsync(CancellationToken cancellationToken)
-    {
-        var ids = await _ledger.RemovalIdsAsync(cancellationToken);
-        if (ids is SystemStorageError failure)
+    private async ValueTask<IReadOnlyList<RemovedMember>> RescanAsync(CancellationToken cancellationToken) =>
+        await _ledger.RemovalIdsAsync(cancellationToken) switch
         {
-            Unreadable<string>("rescan", failure.Message);
-            return [];
-        }
+            IReadOnlySet<string> found => await ResolveRemovalIdsAsync(found, cancellationToken),
+            SystemStorageError failure => FailRescanList("rescan", failure.Message),
+        };
 
-        var members = new List<RemovedMember>();
-        foreach (var id in ids is IReadOnlySet<string> found ? found : new HashSet<string>())
+    private async ValueTask<IReadOnlyList<RemovedMember>> ResolveRemovalIdsAsync(IReadOnlySet<string> ids, CancellationToken cancellationToken)
+    {
+        var members = new List<RemovedMember>(ids.Count);
+        foreach (var id in ids)
         {
             if (await RecordedAsync(id, cancellationToken) is { } member)
             {
@@ -175,7 +223,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         {
             MemberRemovalRecord record => new RemovedMember(record.ProjectId, record.UserId),
             MemberRemovalAbsent => null,
-            SystemStorageError failure => Failed<RemovedMember>(docId, failure.Message),
+            SystemStorageError failure => FailRescanValue<RemovedMember>(docId, failure.Message),
         };
 
     private async ValueTask<RemovedMember?> CreatorAsync(CredentialWritten credential, CancellationToken cancellationToken)
@@ -218,7 +266,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         {
             UserInfo user => user.Id,
             UserNotFound => null,
-            SystemStorageError failure => Unreadable<string>("invite", failure.Message),
+            SystemStorageError failure => FailRescan<string>("invite", failure.Message),
         };
     }
 
@@ -230,8 +278,8 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
             StoredDocument document => document,
             DocumentNotFound => null,
             CollectionNotFound => null,
-            EngineValidationFailure v => Unreadable<StoredDocument>(docId, v.Message),
-            StorageFailure s => Unreadable<StoredDocument>(docId, s.Detail),
+            EngineValidationFailure v => FailRescan<StoredDocument>(docId, v.Message),
+            StorageFailure s => FailRescan<StoredDocument>(docId, s.Detail),
         };
     }
 
@@ -241,22 +289,19 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         {
             MemberRemovalRecord record => record,
             MemberRemovalAbsent => null,
-            SystemStorageError failure => Unreadable<MemberRemovalRecord>(member.ProjectId, failure.Message),
+            SystemStorageError failure => FailMember<MemberRemovalRecord>(member.ProjectId, failure.Message),
         };
         if (recorded is not { } removal || await IsMemberAsync(member, cancellationToken) is not { } stillMember)
         {
             return;
         }
 
-        var found = await _offboarding.FindAsync(member.ProjectId, member.UserId, cancellationToken);
-        if (found is SystemStorageError findFailure)
+        var credentials = await _offboarding.FindAsync(member.ProjectId, member.UserId, cancellationToken) switch
         {
-            Unreadable<MemberCredentials>(member.ProjectId, findFailure.Message);
-            return;
-        }
-
-        var credentials = found is MemberCredentials located ? located : MemberCredentials.None;
-        if (credentials.IsEmpty || await DeniedGrantsAsync(member, credentials, cancellationToken) is not { } denied)
+            MemberCredentials located => located,
+            SystemStorageError findFailure => FailMember<MemberCredentials>(member.ProjectId, findFailure.Message),
+        };
+        if (credentials is null || credentials.IsEmpty || await DeniedGrantsAsync(member, credentials, cancellationToken) is not { } denied)
         {
             return;
         }
@@ -273,7 +318,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         var revoked = await _offboarding.RevokeAsync(new DefaultHttpContext(), member.ProjectId, member.UserId, revoke, cancellationToken) switch
         {
             MemberOffboardingApplied applied => applied.Revoked.Count,
-            SystemStorageError failure => Failed<int>(member.ProjectId, failure.Message),
+            SystemStorageError failure => FailMemberValue<int>(member.ProjectId, failure.Message),
         };
         if (revoked is > 0 and var count)
         {
@@ -287,7 +332,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         {
             ProjectInfo project => project.OwnerId,
             SystemNotFound => null,
-            SystemStorageError failure => Unreadable<string>(member.ProjectId, failure.Message),
+            SystemStorageError failure => FailMember<string>(member.ProjectId, failure.Message),
         };
         if (owner is null || string.Equals(owner, member.UserId, StringComparison.Ordinal))
         {
@@ -298,7 +343,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         {
             ProjectMembership => true,
             ProjectNonMember => false,
-            SystemStorageError failure => Failed<bool>(member.ProjectId, failure.Message),
+            SystemStorageError failure => FailMemberValue<bool>(member.ProjectId, failure.Message),
         };
     }
 
@@ -313,13 +358,13 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         return await _ledger.DeniedGrantsAsync(grants, cancellationToken) switch
         {
             IReadOnlySet<string> denied => denied,
-            SystemStorageError failure => Unreadable<IReadOnlySet<string>>(member.ProjectId, failure.Message),
+            SystemStorageError failure => FailMember<IReadOnlySet<string>>(member.ProjectId, failure.Message),
         };
     }
 
     private void ScheduleRetry(CancellationToken stoppingToken)
     {
-        if (!_failed)
+        if (!_rescanNeeded && _failedMembers.Count == 0)
         {
             _retries = 0;
             return;
@@ -334,33 +379,56 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         _retries++;
         _retryScheduled = true;
         LogRetrying(_logger, delay.TotalSeconds);
-        _ = RescanAfterAsync(delay, stoppingToken);
+        _ = RetryAfterAsync(delay, stoppingToken);
     }
 
-    private async Task RescanAfterAsync(TimeSpan delay, CancellationToken stoppingToken)
+    private async Task RetryAfterAsync(TimeSpan delay, CancellationToken stoppingToken)
     {
         try
         {
             await Task.Delay(delay, _time, stoppingToken);
-            _signals.Writer.TryWrite(new RemovalsRescan());
+            _signals.Writer.TryWrite(new ScheduledRetry());
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
     }
 
-    private T? Unreadable<T>(string subject, string reason)
+    private IReadOnlyList<RemovedMember> FailRescanList(string subject, string reason)
+    {
+        _rescanNeeded = true;
+        LogFailed(_logger, subject, reason);
+        return [];
+    }
+
+    private T? FailRescan<T>(string subject, string reason)
         where T : class
     {
-        _failed = true;
+        _rescanNeeded = true;
         LogFailed(_logger, subject, reason);
         return null;
     }
 
-    private T? Failed<T>(string subject, string reason)
+    private T? FailRescanValue<T>(string subject, string reason)
         where T : struct
     {
-        _failed = true;
+        _rescanNeeded = true;
+        LogFailed(_logger, subject, reason);
+        return null;
+    }
+
+    private T? FailMember<T>(string subject, string reason)
+        where T : class
+    {
+        _memberFailed = true;
+        LogFailed(_logger, subject, reason);
+        return null;
+    }
+
+    private T? FailMemberValue<T>(string subject, string reason)
+        where T : struct
+    {
+        _memberFailed = true;
         LogFailed(_logger, subject, reason);
         return null;
     }
@@ -402,6 +470,6 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
     [LoggerMessage(EventId = 7323, Level = LogLevel.Error, Message = "Revoking credentials of a removed member failed unexpectedly")]
     private static partial void LogFaulted(ILogger logger, Exception exception);
 
-    [LoggerMessage(EventId = 7324, Level = LogLevel.Warning, Message = "Checking removed members for credentials failed; every removed member is checked again in {Seconds} s")]
+    [LoggerMessage(EventId = 7324, Level = LogLevel.Warning, Message = "Checking removed members for credentials failed; retrying in {Seconds} s")]
     private static partial void LogRetrying(ILogger logger, double seconds);
 }

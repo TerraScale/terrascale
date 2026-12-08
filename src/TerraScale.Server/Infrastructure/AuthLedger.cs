@@ -125,7 +125,7 @@ public sealed partial class AuthLedger(
         Row(DeletedPrefix + userId, DeletedKind, userId, userId, NeverExpires, []);
 
     public TransactionOperation DenyMembership(string grant, string userId) =>
-        Row(MembershipPrefix + grant, MembershipKind, grant, userId, Now().Add(ReplayWindow), []);
+        Row(MembershipPrefix + grant, MembershipKind, grant, userId, NeverExpires, []);
 
     public TransactionOperation DenyWebhook(string webhookId) =>
         Row(WebhookPrefix + webhookId, WebhookKind, webhookId, null, NeverExpires, []);

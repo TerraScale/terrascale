@@ -57,12 +57,23 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, Cr
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
         var author = await authors.OfCallerAsync(HttpContext, projectId, cancellationToken);
-        if (author is SystemStorageError authorFailure)
+        return author switch
         {
-            return WebhookEndpointSupport.StorageError(new WebhookStorageFailure(authorFailure.Message));
-        }
+            CredentialAuthor updatedBy => await ApplyUpdateAsync(webhooks, projectId, webhookId, request, updatedBy, cancellationToken),
+            NoCredentialAuthor => await ApplyUpdateAsync(webhooks, projectId, webhookId, request, null, cancellationToken),
+            CredentialAuthorDenied denied => new ApiForbidden(denied.Message, MemberCredentialOffboarding.RemovalReason),
+            SystemStorageError failure => WebhookEndpointSupport.StorageError(new WebhookStorageFailure(failure.Message)),
+        };
+    }
 
-        var updatedBy = CredentialAuthors.Of(author);
+    private async ValueTask<UpdateWebhookResult> ApplyUpdateAsync(
+        WebhookService webhooks,
+        string projectId,
+        string webhookId,
+        UpdateWebhookRequest request,
+        CredentialAuthor? updatedBy,
+        CancellationToken cancellationToken)
+    {
         var updated = await webhooks.UpdateAsync(projectId, webhookId, request, cancellationToken, updatedBy);
         return updated switch
         {
