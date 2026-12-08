@@ -97,21 +97,22 @@
     </section>
 
     <section class="card stack" id="account-export">
-        <SectionHeader Title="Your data" Kicker="Privacy" Subtitle="Download a JSON copy of your account, sessions, projects, keys, databases, buckets, webhooks, OAuth clients, subscription and usage (GDPR / LGPD). Passwords, secrets and hashes are never included.">
-            <Actions>
-                <a class="btn btn-secondary btn-sm" href="@AccountRoutes.ExportUrl" id="account-export-download">Export account data (JSON)</a>
-            </Actions>
-        </SectionHeader>
+        <SectionHeader Title="Your data" Kicker="Privacy" Subtitle="Download a JSON copy of your account, sessions, projects, keys, databases, buckets, webhooks, OAuth clients, subscription and usage (GDPR / LGPD). Passwords, secrets and hashes are never included. The export asks for your password, a two-factor code when two-factor is on, or a recent sign-in for accounts without a password." />
+        <form action="@Model.ExportUrl" method="post" class="stack-sm" id="@AccountRoutes.ExportFormId" data-indicator="@Model.Busy("export")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ExportUrl)">
+            <StepUpFields Model="@Model.ExportStepUp" />
+            <div><SubmitButton Busy="@Model.Busy("export")" Class="btn btn-secondary btn-sm" Disabled="@Model.ExportBlocked">Export account data (JSON)</SubmitButton></div>
+        </form>
     </section>
 
     <section class="card stack danger-zone" id="account-delete" data-signals__ifmissing="@($"{{{AccountRoutes.DeleteConfirmSignal}: ''}}")">
         <SectionHeader Title="Delete account" Kicker="Danger zone" Subtitle="Permanently deletes your account, every project you own and all of their databases, files, keys and webhooks. This cannot be undone." />
-        <form action="@Model.DeleteUrl" method="post" class="stack-sm" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@($"!({Model.DeleteGuard}) && {ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "Your account, every project you own and all of their databases, files, keys and webhooks are permanently deleted. This cannot be undone.", "Delete your account?", "Delete my account")}")">
+        <form action="@Model.DeleteUrl" method="post" class="stack-sm" id="@AccountRoutes.DeleteFormId" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@($"!({Model.DeleteGuard}) && {ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "Your account, every project you own and all of their databases, files, keys and webhooks are permanently deleted. This cannot be undone.", "Delete your account?", "Delete my account")}")">
             <label class="field">
                 <span class="field-label">Type <span class="mono">@Model.User.Email</span> to confirm</span>
                 <input class="input mono" name="confirm" autocomplete="off" spellcheck="false" required data-bind="@AccountRoutes.DeleteConfirmSignal" />
             </label>
-            <div><SubmitButton Busy="@Model.Busy("delete")" Class="btn btn-danger btn-sm" DisabledWhen="@Model.DeleteGuard">Delete my account</SubmitButton></div>
+            <StepUpFields Model="@Model.DeleteStepUp" />
+            <div><SubmitButton Busy="@Model.Busy("delete")" Class="btn btn-danger btn-sm" Disabled="@Model.DeleteBlocked" DisabledWhen="@Model.DeleteGuard">Delete my account</SubmitButton></div>
         </form>
     </section>
 </div>

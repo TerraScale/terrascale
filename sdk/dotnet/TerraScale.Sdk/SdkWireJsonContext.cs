@@ -35,6 +35,8 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(AccountSession))]
 [JsonSerializable(typeof(SessionsRevokedResponse))]
 [JsonSerializable(typeof(AccountDeletedResponse))]
+[JsonSerializable(typeof(AccountStepUp))]
+[JsonSerializable(typeof(AccountStepUpRequirements))]
 [JsonSerializable(typeof(VerifyEmailRequest))]
 [JsonSerializable(typeof(EmailVerifiedResponse))]
 [JsonSerializable(typeof(ResendVerificationResponse))]

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using TerraScale.Dashboard.Pages.Account.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -9,13 +8,15 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
     public async ValueTask<AccountTabModel> LoadAsync(
         DashboardTabScope scope,
         DashboardError? actionError,
+        AccountStepUpRefused? stepUpRefused,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
         var listedTask = scope.Client.Auth.ListSessionsAsync(cancellationToken);
         var mfaTask = scope.Client.Auth.GetMfaStatusAsync(cancellationToken);
         var socialTask = scope.Client.Auth.ListSocialIdentitiesAsync(cancellationToken);
-        await Task.WhenAll(listedTask, mfaTask, socialTask);
+        var stepUpTask = scope.Client.Auth.GetStepUpRequirementsAsync(cancellationToken);
+        await Task.WhenAll(listedTask, mfaTask, socialTask, stepUpTask);
         var (sessions, error) = UnwrapSessions(await listedTask, actionError);
         var mfa = await mfaTask switch
         {
@@ -34,6 +35,8 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             new EmailVerificationBannerModel(scope.User, scope.ProjectId),
             new MfaPanelModel(scope.User.Id, scope.ProjectId, mfa),
             new ConnectedAccountsPanelModel(scope.User.Id, scope.ProjectId, social),
+            AccountStepUpViewModel.Model(AccountRoutes.DeleteSection, await stepUpTask, social, scope.ProjectId, stepUpRefused),
+            AccountStepUpViewModel.Model(AccountRoutes.ExportSection, await stepUpTask, social, scope.ProjectId, stepUpRefused),
             error,
             timeProvider.GetUtcNow());
     }
@@ -155,43 +158,6 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             SessionsRevokedResponse => new AccountRedirected(DashboardUrls.Login, SignOut: true),
             ApiFailure failure => new AccountApiFailed(failure),
         };
-    }
-
-    public static async ValueTask<AccountCommandOutcome> DeleteAccountAsync(
-        TerraScaleClient sdk,
-        DeleteAccountInput input,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(input);
-        if (!string.Equals(input.Confirmation.Trim(), input.AccountEmail.Trim(), StringComparison.OrdinalIgnoreCase))
-        {
-            return new AccountValidationFailed("Type your account email exactly to confirm deletion.");
-        }
-
-        return await sdk.Auth.DeleteMeAsync(cancellationToken) switch
-        {
-            AccountDeletedResponse => new AccountRedirected("/", SignOut: true),
-            ApiFailure failure => new AccountApiFailed(failure),
-        };
-    }
-
-    public static async ValueTask<AccountExportOutcome> ExportAsync(
-        TerraScaleClient sdk,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        return await sdk.Auth.ExportAccountDataAsync(cancellationToken) switch
-        {
-            AccountDataExport document => new AccountExportReady(document, AccountRoutes.ExportFileName),
-            ApiFailure failure => new AccountExportFailed(failure),
-        };
-    }
-
-    public static byte[] SerializeExport(AccountDataExport document)
-    {
-        ArgumentNullException.ThrowIfNull(document);
-        return JsonSerializer.SerializeToUtf8Bytes(document, WorkspaceJson.Pretty);
     }
 
     private static async ValueTask<AccountCommandOutcome> RevokeOthersAsync(

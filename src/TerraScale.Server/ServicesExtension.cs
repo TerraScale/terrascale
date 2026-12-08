@@ -180,6 +180,9 @@ public static class ServicesExtension
             services.AddServerInitializer<AuthStore>();
             services.AddServerInitializer<MfaStore>();
             services.AddSingleton<AccountExportBuilder>();
+            services.AddSingleton<AccountStepUp>();
+            services.AddServerInitializer<DeletedAccounts>();
+            services.AddHostedService<DeletedAccountSweeper>();
             services.AddSingleton<AccountTakeoverRecovery>();
             services.AddSingleton<MemberCredentialOffboarding>();
             services.AddSingleton<MemberRemovalPlanner>();

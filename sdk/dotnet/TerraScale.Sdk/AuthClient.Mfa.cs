@@ -55,6 +55,16 @@ public sealed partial class AuthClient
             static body => body,
             cancellationToken);
 
+    public Task<ExportAccountDataOutcome> ExportAccountDataAsync(AccountStepUp stepUp, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<AccountStepUp, AccountDataExport, ExportAccountDataOutcome>(
+            HttpMethod.Post,
+            "auth/me/export",
+            stepUp,
+            SdkWireJsonContext.Default.AccountStepUp,
+            SdkWireJsonContext.Default.AccountDataExport,
+            static body => body,
+            cancellationToken);
+
     private LoginOutcome MapLogin(LoginWireResponse body, bool persistToken)
     {
         if (body.MfaRequired && body.ChallengeToken is { Length: > 0 } challengeToken)

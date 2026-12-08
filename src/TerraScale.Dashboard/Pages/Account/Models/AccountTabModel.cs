@@ -68,6 +68,30 @@ public sealed record ConnectedAccountsPanelModel(string UserId, string? ProjectI
         : provider;
 }
 
+public sealed record AccountStepUpModel(
+    string Section,
+    AccountStepUpRequirements? Requirements,
+    IReadOnlyList<string> SignInProviders,
+    string ReturnUrl,
+    DashboardError? Error)
+{
+    public bool AskPassword => Requirements is not { PasswordRequired: false };
+
+    public bool PasswordRequired => Requirements is { PasswordRequired: true };
+
+    public bool AskCode => Requirements is not { CodeRequired: false };
+
+    public bool CodeRequired => Requirements is { CodeRequired: true };
+
+    public bool SignInRequired => Requirements is { SignInRequired: true };
+
+    public DateTimeOffset? RecentUntil => Requirements is { PasswordRequired: false, SignInRequired: false, RecentSignInUntil: { } until } ? until : null;
+
+    public string FieldId(string name) => $"account-{Section}-{name}";
+
+    public string SignInUrl(string provider) => DashboardUrls.SocialStart(provider, ReturnUrl);
+}
+
 public sealed record AccountTabModel(
     DashboardUser User,
     string? ProjectId,
@@ -75,9 +99,17 @@ public sealed record AccountTabModel(
     EmailVerificationBannerModel Verification,
     MfaPanelModel Mfa,
     ConnectedAccountsPanelModel Social,
+    AccountStepUpModel DeleteStepUp,
+    AccountStepUpModel ExportStepUp,
     DashboardError? Error,
     DateTimeOffset RenderedAt)
 {
+    public string ExportUrl => AccountRoutes.ActionUrl(AccountRoutes.ExportAction, ProjectId);
+
+    public bool DeleteBlocked => DeleteStepUp.SignInRequired;
+
+    public bool ExportBlocked => ExportStepUp.SignInRequired;
+
     public string ProfileUrl => AccountRoutes.ActionUrl(AccountRoutes.ProfileAction, ProjectId);
 
     public string PasswordUrl => AccountRoutes.ActionUrl(AccountRoutes.PasswordAction, ProjectId);

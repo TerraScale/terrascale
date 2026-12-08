@@ -90,6 +90,23 @@ public sealed partial class AuthClient
     public Task<DeleteMeOutcome> DeleteMeAsync(CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<AccountDeletedResponse, DeleteMeOutcome>("auth/me", SdkWireJsonContext.Default.AccountDeletedResponse, static body => body, cancellationToken);
 
+    public Task<DeleteMeOutcome> DeleteMeAsync(AccountStepUp stepUp, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<AccountStepUp, AccountDeletedResponse, DeleteMeOutcome>(
+            HttpMethod.Delete,
+            "auth/me",
+            stepUp,
+            SdkWireJsonContext.Default.AccountStepUp,
+            SdkWireJsonContext.Default.AccountDeletedResponse,
+            static body => body,
+            cancellationToken);
+
+    public Task<GetStepUpRequirementsOutcome> GetStepUpRequirementsAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<AccountStepUpRequirements, GetStepUpRequirementsOutcome>(
+            "auth/me/step-up",
+            SdkWireJsonContext.Default.AccountStepUpRequirements,
+            static body => body,
+            cancellationToken);
+
     public SocialStartUrlOutcome SocialStartUrl(string provider, string? next = null)
     {
         var path = $"auth/social/{SdkPath.Segment(provider)}/start";

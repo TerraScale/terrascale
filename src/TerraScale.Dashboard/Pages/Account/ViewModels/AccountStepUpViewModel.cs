@@ -1,0 +1,86 @@
+using System.Text.Json;
+using TerraScale.Dashboard.Pages.Account.Models;
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Account.ViewModels;
+
+public static class AccountStepUpViewModel
+{
+    public static AccountStepUpModel Model(
+        string section,
+        GetStepUpRequirementsOutcome requirements,
+        SocialIdentityList? social,
+        string? projectId,
+        AccountStepUpRefused? refused) =>
+        new(
+            section,
+            requirements switch
+            {
+                AccountStepUpRequirements known => known,
+                ApiFailure => null,
+            },
+            social is null ? [] : [.. social.Items.Select(static item => item.Provider).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            AccountRoutes.PageUrl(projectId),
+            refused is { } failed && failed.Section == section ? failed.Error : null);
+
+    public static async ValueTask<AccountCommandOutcome> DeleteAccountAsync(
+        TerraScaleClient sdk,
+        DeleteAccountInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (!string.Equals(input.Confirmation.Trim(), input.AccountEmail.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return Invalid(AccountRoutes.DeleteSection, "Type your account email exactly to confirm deletion.");
+        }
+
+        return await sdk.Auth.GetStepUpRequirementsAsync(cancellationToken) switch
+        {
+            AccountStepUpRequirements required when Missing(required, input.StepUp) is { } message => Invalid(AccountRoutes.DeleteSection, message),
+            AccountStepUpRequirements => await sdk.Auth.DeleteMeAsync(StepUp(input.StepUp), cancellationToken) switch
+            {
+                AccountDeletedResponse => new AccountRedirected("/", SignOut: true),
+                ApiFailure failure => Refused(AccountRoutes.DeleteSection, failure),
+            },
+            ApiFailure failure => new AccountApiFailed(failure),
+        };
+    }
+
+    public static async ValueTask<AccountCommandOutcome> ExportAsync(
+        TerraScaleClient sdk,
+        StepUpInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        return await sdk.Auth.GetStepUpRequirementsAsync(cancellationToken) switch
+        {
+            AccountStepUpRequirements required when Missing(required, input) is { } message => Invalid(AccountRoutes.ExportSection, message),
+            AccountStepUpRequirements => await sdk.Auth.ExportAccountDataAsync(StepUp(input), cancellationToken) switch
+            {
+                AccountDataExport document => new AccountDownloadReady(JsonSerializer.Serialize(document, WorkspaceJson.Pretty), AccountRoutes.ExportFileName),
+                ApiFailure failure => Refused(AccountRoutes.ExportSection, failure),
+            },
+            ApiFailure failure => new AccountApiFailed(failure),
+        };
+    }
+
+    public static string DownloadScript(AccountDownloadReady download) =>
+        $"(() => {{ const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([{DashboardJson.JsString(download.Json)}], {{ type: 'application/json' }})); link.download = {DashboardJson.JsString(download.FileName)}; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000); }})();";
+
+    private static string? Missing(AccountStepUpRequirements required, StepUpInput input) =>
+        required.SignInRequired ? "Sign in again with your provider first. This needs a sign-in from the last 10 minutes."
+        : required.PasswordRequired && input.Password.Length == 0 ? "Enter your current password."
+        : required.CodeRequired && input.Code.Trim().Length == 0 ? "Enter an authenticator code or a recovery code."
+        : null;
+
+    private static AccountStepUp StepUp(StepUpInput input) =>
+        new(input.Password.Length == 0 ? null : input.Password, input.Code.Trim() is { Length: > 0 } code ? code : null);
+
+    private static AccountStepUpRefused Invalid(string section, string message) =>
+        new(section, new DashboardError("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, "validation_error", null));
+
+    private static AccountStepUpRefused Refused(string section, ApiFailure failure) =>
+        new(section, DashboardErrorMapper.Map(failure));
+}

@@ -4,7 +4,9 @@ public sealed record UpdateProfileInput(string Name);
 
 public sealed record ChangePasswordInput(string CurrentPassword, string NewPassword, string ConfirmPassword);
 
-public sealed record DeleteAccountInput(string Confirmation, string AccountEmail);
+public sealed record DeleteAccountInput(string Confirmation, string AccountEmail, StepUpInput StepUp);
+
+public sealed record StepUpInput(string Password, string Code);
 
 public sealed record DisableMfaInput(string Password, string Code);
 
@@ -20,16 +22,16 @@ public readonly record struct AccountApiFailed(ApiFailure Failure, bool RefreshT
 
 public readonly record struct AccountRevokePartlyFailed(ApiFailure Failure, int Revoked, int Total);
 
+public readonly record struct AccountStepUpRefused(string Section, DashboardError Error);
+
+public readonly record struct AccountDownloadReady(string Json, string FileName);
+
 public readonly union AccountCommandOutcome(
     AccountMutated,
     AccountRedirected,
     AccountMfaSetupOpened,
     AccountValidationFailed,
     AccountApiFailed,
-    AccountRevokePartlyFailed);
-
-public readonly record struct AccountExportReady(AccountDataExport Document, string FileName);
-
-public readonly record struct AccountExportFailed(ApiFailure Failure);
-
-public readonly union AccountExportOutcome(AccountExportReady, AccountExportFailed);
+    AccountRevokePartlyFailed,
+    AccountStepUpRefused,
+    AccountDownloadReady);

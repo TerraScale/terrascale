@@ -135,8 +135,11 @@ export async function authSecurityPhase(ctx: Context, step: Step): Promise<void>
   await step("GDPR account export is an attachment without secrets", async () => {
     const project = expectJson(await http.post("/projects", { name: "gdpr_export" }, { token }), 201, "export project");
     const key = expectJson(await http.post(`/projects/${str(project["id"], "project.id")}/keys`, { name: "export-key" }, { token }), 201, "export key");
-    const res = await http.get("/auth/me/export", { token });
-    const body = expectJson(res, 200, "GET /auth/me/export");
+    equal(expectJson(await http.get("/auth/me/export", { token }), 403, "export without step-up")["code"], "password_required", "export needs the password");
+    const stepUp = { password: account.password, code: recovery[4] ?? "" };
+    const res = await http.post("/auth/me/export", stepUp, { token });
+    const body = expectJson(res, 200, "POST /auth/me/export");
+    equal(expectJson(await http.post("/auth/me/export", stepUp, { token }), 403, "export with a used recovery code")["code"], "invalid_mfa_code", "step-up recovery code is used up");
     ok((res.headers.get("content-disposition") ?? "").includes('attachment; filename="terrascale-account-export.json"'), "export attachment");
     equal(res.headers.get("cache-control"), "no-store", "export no-store");
     equal(obj(body["account"], "export.account")["email"], account.email, "export.account.email");
@@ -154,10 +157,9 @@ export async function authSecurityPhase(ctx: Context, step: Step): Promise<void>
     const tab = await http.get("/app/_/tabs/account", { headers: { ...cookie, "datastar-request": "true" } });
     expectStatus(tab, 200, "GET account tab");
     ok(tab.text.includes("account-mfa") && tab.text.includes("Export account data (JSON)"), "account tab renders MFA panel and export");
-    const download = await http.get("/app/_/account/export", { headers: cookie });
+    const download = await http.form("/app/_/account/export", { password: account.password, code: recovery[5] ?? "" }, { headers: { ...origin, ...cookie, "datastar-request": "true" } });
     expectStatus(download, 200, "dashboard export download");
-    ok((download.headers.get("content-disposition") ?? "").includes("terrascale-account-export.json"), "dashboard export attachment");
-    ok(download.text.includes(account.email), "dashboard export contains email");
+    ok(download.text.includes("terrascale-account-export.json") && download.text.includes(account.email), "dashboard export streams the file with the email");
   });
 
   await step("disable MFA requires password and code, then plain login works", async () => {

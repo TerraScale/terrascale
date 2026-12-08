@@ -1,0 +1,54 @@
+@if (Model.SignInRequired)
+{
+    <div class="alert alert-@DashboardTones.Warn" role="status" id="@Model.FieldId("sign-in")">
+        <div class="stack-sm">
+            <strong>Sign in again first</strong>
+            <span>Your account has no password, so this needs a sign-in from the last 10 minutes.</span>
+            @if (Model.SignInProviders.Count > 0)
+            {
+                <span class="row">
+                    @foreach (var provider in Model.SignInProviders)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@Model.SignInUrl(provider)">Sign in again with @ConnectedAccountsPanelModel.Label(provider)</a>
+                    }
+                </span>
+            }
+            else
+            {
+                <span>Sign out, sign in again, then come back to this page.</span>
+            }
+        </div>
+    </div>
+}
+else
+{
+    @if (Model.AskPassword || Model.AskCode)
+    {
+        <div class="grid-2">
+            @if (Model.AskPassword)
+            {
+                <label class="field">
+                    <span class="field-label">Current password</span>
+                    <input class="input" type="password" name="password" id="@Model.FieldId("password")" autocomplete="current-password" required="@Model.PasswordRequired" />
+                </label>
+            }
+            @if (Model.AskCode)
+            {
+                <label class="field">
+                    <span class="field-label">Authenticator or recovery code</span>
+                    <input class="input mono" name="code" id="@Model.FieldId("code")" autocomplete="one-time-code" spellcheck="false" maxlength="32" placeholder="123456 or ABCD-EFGH" required="@Model.CodeRequired" />
+                </label>
+            }
+        </div>
+    }
+    @if (Model.RecentUntil is { } until)
+    {
+        <span class="muted" id="@Model.FieldId("recent")">You signed in recently, so this works without a password until @DashboardFormat.Time(until).</span>
+    }
+}
+<ErrorBanner Error="@Model.Error" Id="@Model.FieldId("error")" />
+
+@code {
+    [Parameter, EditorRequired]
+    public AccountStepUpModel Model { get; set; } = default!;
+}

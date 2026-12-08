@@ -30,6 +30,11 @@ public readonly union DeleteMeOutcome(AccountDeletedResponse, ApiFailure) : ISdk
     static DeleteMeOutcome ISdkOutcome<DeleteMeOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union GetStepUpRequirementsOutcome(AccountStepUpRequirements, ApiFailure) : ISdkOutcome<GetStepUpRequirementsOutcome>
+{
+    static GetStepUpRequirementsOutcome ISdkOutcome<GetStepUpRequirementsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union SocialStartUrlOutcome(Uri, ApiFailure) : ISdkOutcome<SocialStartUrlOutcome>
 {
     static SocialStartUrlOutcome ISdkOutcome<SocialStartUrlOutcome>.FromFailure(ApiFailure failure) => failure;

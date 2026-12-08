@@ -139,8 +139,8 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     const adminSecret = str(adminKey["secret"], "admin key secret");
     expectJson(await http.get(`${base}/databases`, { token: adminSecret }), 200, "admin key works before removal");
 
-    const exportRes = await http.get("/auth/me/export", { token: viewer.token });
-    const exported = expectJson(exportRes, 200, "member GET /auth/me/export");
+    const exportRes = await http.post("/auth/me/export", { password: "correct-horse-battery-staple" }, { token: viewer.token });
+    const exported = expectJson(exportRes, 200, "member POST /auth/me/export");
     const memberships = arr(exported["memberships"], "export.memberships").map((m, i) => obj(m, `memberships[${i}]`));
     const membership = memberships.find((m) => m["projectId"] === owner?.projectId);
     equal(membership?.["projectName"], "team_owner", "membership project name");

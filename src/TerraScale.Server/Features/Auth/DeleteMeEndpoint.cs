@@ -6,11 +6,13 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class DeleteMeEndpoint(
     RequestAuth auth,
+    AccountStepUp stepUp,
+    TimeProvider timeProvider,
     SystemStore systemStore,
     BillingStore billingStore,
     StripeAdapter stripe,
     ILogger<DeleteMeEndpoint> logger)
-    : EndpointWithoutRequest<IResult>
+    : Endpoint<AccountStepUpRequest, IResult>
 {
     private readonly record struct SweepPlanned(IReadOnlyList<LiveSubscription> Cancel);
 
@@ -34,17 +36,19 @@ public sealed partial class DeleteMeEndpoint(
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Delete account");
-        Description("Permanently deletes the signed-in user's account and clears the session cookie. Requires a user session.");
+        Description("Permanently deletes the signed-in user's account and clears the session cookie. The optional JSON body is {\"password\": string?, \"code\": string?}. " + AccountStepUpHttp.Summary);
         Produces<AccountDeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
         Produces<ApiError>(StatusCodes.Status502BadGateway);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        AccountAccess.WithUserAsync(auth, HttpContext, user => SettleBillingAsync(user, cancellationToken), cancellationToken);
+    public override ValueTask<IResult> HandleAsync(AccountStepUpRequest request, CancellationToken cancellationToken) =>
+        AccountStepUpHttp.WithStepUpAsync(auth, stepUp, timeProvider, HttpContext, request, user => SettleBillingAsync(user, cancellationToken), cancellationToken);
 
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {

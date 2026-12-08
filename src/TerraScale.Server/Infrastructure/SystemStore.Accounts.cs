@@ -135,12 +135,17 @@ public sealed partial class SystemStore
         string? currentToken,
         CancellationToken cancellationToken)
     {
-        var verified = await crypto.VerifyPasswordAsync(GetString(userDoc, "password_hash"), currentPassword, cancellationToken);
+        var verified = await VerifyCountedPasswordAsync(userDoc, currentPassword, cancellationToken);
         return verified switch
         {
-            bool matched when matched => await StorePasswordAsync(userDoc, newPassword, currentToken, cancellationToken),
-            bool => new WrongPassword("The current password is incorrect."),
-            PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
+            PasswordAccepted => await StorePasswordAsync(userDoc, newPassword, currentToken, cancellationToken),
+            PasswordNotSet => new SystemValidation("Password sign-in is not enabled for this account."),
+            WrongPassword wrong => wrong,
+            AccountLocked locked => locked,
+            AuthThrottled throttled => throttled,
+            AuthBusy busy => busy,
+            UserNotFound missing => missing,
+            SystemStorageError s => s,
         };
     }
 
@@ -150,17 +155,6 @@ public sealed partial class SystemStore
         string? currentToken,
         CancellationToken cancellationToken)
     {
-        var current = await AcceptUnlessRetiredAsync(userDoc, cancellationToken);
-        if (current is not PasswordAccepted)
-        {
-            return current switch
-            {
-                WrongPassword wrong => wrong,
-                SystemStorageError s => s,
-                PasswordAccepted or PasswordNotSet or AuthBusy or UserNotFound => new WrongPassword("The current password is incorrect."),
-            };
-        }
-
         var hashed = await crypto.HashPasswordAsync(newPassword, cancellationToken);
         return hashed switch
         {

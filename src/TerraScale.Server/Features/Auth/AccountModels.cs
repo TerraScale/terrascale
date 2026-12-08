@@ -19,7 +19,7 @@ public readonly record struct PasswordAccepted(string UserId);
 
 public readonly record struct PasswordNotSet(string UserId);
 
-public readonly union PasswordCheckOutcome(PasswordAccepted, PasswordNotSet, WrongPassword, AuthBusy, UserNotFound, SystemStorageError);
+public readonly union PasswordCheckOutcome(PasswordAccepted, PasswordNotSet, WrongPassword, AccountLocked, AuthThrottled, AuthBusy, UserNotFound, SystemStorageError);
 
 public readonly union UserSessionIssueOutcome(AuthResponse, UserNotFound, SystemStorageError);
 
@@ -39,7 +39,7 @@ public sealed record AccountDeletedResponse(string Id, int DeletedProjects, bool
 
 public readonly record struct WrongPassword(string Message);
 
-public readonly union PasswordChangeOutcome(PasswordChangedResponse, SystemValidation, WrongPassword, AuthBusy, UserNotFound, SystemStorageError);
+public readonly union PasswordChangeOutcome(PasswordChangedResponse, SystemValidation, WrongPassword, AccountLocked, AuthThrottled, AuthBusy, UserNotFound, SystemStorageError);
 
 public readonly union SessionListOutcome(IReadOnlyList<SessionInfo>, SystemStorageError);
 

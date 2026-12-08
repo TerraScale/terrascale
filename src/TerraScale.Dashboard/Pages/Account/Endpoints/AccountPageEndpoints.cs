@@ -13,14 +13,18 @@ internal static class AccountRenderer
         DatastarWriter writer,
         DashboardTabScope scope,
         DashboardError? actionError,
+        AccountStepUpRefused? stepUpRefused,
         CancellationToken cancellationToken)
     {
-        var model = await viewModel.LoadAsync(scope, actionError, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, actionError, stepUpRefused, cancellationToken);
         await DashboardResponses.PatchTabAsync<AccountTab>(writer, DashboardResponses.Parameters((nameof(AccountTab.Model), model)), cancellationToken);
     }
 
     public static WorkspaceRender For(AccountViewModel viewModel, DashboardTabScope scope) =>
-        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, error, cancellationToken);
+        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, error, null, cancellationToken);
+
+    public static WorkspaceRender ForStepUp(AccountViewModel viewModel, DashboardTabScope scope, AccountStepUpRefused refused) =>
+        (writer, _, cancellationToken) => RenderAsync(viewModel, writer, scope, null, refused, cancellationToken);
 
     public static ValueTask PatchMfaSetupAsync(DatastarWriter writer, MfaSetupModalModel model, CancellationToken cancellationToken)
     {
@@ -48,5 +52,5 @@ public sealed class AccountTabEndpoint(DashboardTabScopes scopes, DashboardLiveF
     protected override string TabKey => AccountRoutes.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AccountRenderer.RenderAsync(viewModel, writer, scope, null, cancellationToken);
+        AccountRenderer.RenderAsync(viewModel, writer, scope, null, null, cancellationToken);
 }

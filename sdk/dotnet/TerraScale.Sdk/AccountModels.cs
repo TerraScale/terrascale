@@ -19,6 +19,14 @@ public sealed record SessionsRevokedResponse(int Revoked);
 
 public sealed record AccountDeletedResponse(string Id, int DeletedProjects, bool Deleted = true);
 
+public sealed record AccountStepUp(string? Password = null, string? Code = null)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Password), SdkRedaction.Secret(Password)), (nameof(Code), SdkRedaction.Secret(Code)));
+}
+
+public sealed record AccountStepUpRequirements(bool PasswordRequired, bool CodeRequired, bool SignInRequired, DateTimeOffset? RecentSignInUntil);
+
 public static class SocialProviders
 {
     public const string Google = "google";

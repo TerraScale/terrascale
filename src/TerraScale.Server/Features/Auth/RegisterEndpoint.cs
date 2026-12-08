@@ -5,6 +5,7 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class RegisterEndpoint(
     SystemStore systemStore,
+    DeletedAccounts deletedAccounts,
     AuthEmailService emails,
     PlatformBootstrap platformBootstrap,
     ILogger<RegisterEndpoint> logger)
@@ -26,6 +27,30 @@ public sealed partial class RegisterEndpoint(
     public override async ValueTask<IResult> HandleAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        var outcome = await systemStore.RegisterAsync(request, cancellationToken);
+        return outcome switch
+        {
+            AuthResponse auth => await SignedInAsync(auth, cancellationToken),
+            SystemConflict c => await ReclaimDeletedEmailAsync(request, c, cancellationToken),
+            SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
+            AuthBusy busy => AuthHttp.Busy(HttpContext, busy.RetryAfter),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> ReclaimDeletedEmailAsync(RegisterRequest request, SystemConflict conflict, CancellationToken cancellationToken)
+    {
+        var reclaimed = await deletedAccounts.ReclaimEmailAsync(AccountRules.NormalizeEmail(request.Email), cancellationToken);
+        return reclaimed switch
+        {
+            bool erased when erased => await RegisterAgainAsync(request, cancellationToken),
+            bool => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> RegisterAgainAsync(RegisterRequest request, CancellationToken cancellationToken)
+    {
         var outcome = await systemStore.RegisterAsync(request, cancellationToken);
         return outcome switch
         {

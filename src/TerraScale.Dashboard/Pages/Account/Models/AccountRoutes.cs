@@ -18,14 +18,16 @@ public static class AccountRoutes
     public const string MfaDisableAction = "mfa/disable";
     public const string SocialUnlinkAction = "social/unlink";
     public const string DeleteConfirmSignal = "_deleteConfirm";
+    public const string DeleteSection = "delete";
+    public const string ExportSection = "export";
+    public const string DeleteFormId = "account-delete-form";
+    public const string ExportFormId = "account-export-form";
     public const string PasswordFormId = "account-password-form";
     public const string MfaSetupModalId = "ts-mfa-setup";
     public const string MfaConfirmFormId = "account-mfa-confirm-form";
     public const string MfaDisableFormId = "account-mfa-disable-form";
     public const string ExportFileName = "terrascale-account-export.json";
     public const int MaxNameLength = 100;
-
-    public static string ExportUrl { get; } = DashboardTabs.ActionUrl(Key, ExportAction, null);
 
     public static string PageUrl(string? projectId) => DashboardTabs.PageUrl(Key, projectId);
 

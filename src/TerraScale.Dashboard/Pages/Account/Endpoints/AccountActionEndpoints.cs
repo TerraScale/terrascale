@@ -27,6 +27,8 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
                 ? WorkspaceResponses.Failure(failed.Failure, AccountRenderer.For(viewModel, scope))
                 : DashboardErrorMapper.Toast(failed.Failure),
             AccountRevokePartlyFailed partly => PartlyRevoked(scope, partly),
+            AccountStepUpRefused refused => WorkspaceResponses.Failure(refused.Error, AccountRenderer.ForStepUp(viewModel, scope, refused)),
+            AccountDownloadReady download => DatastarResults.Stream((writer, ct) => writer.ExecuteScriptAsync(AccountStepUpViewModel.DownloadScript(download), autoRemove: true, ct)),
         };
     }
 
@@ -62,7 +64,7 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         DashboardError? error,
         CancellationToken cancellationToken)
     {
-        await AccountRenderer.RenderAsync(viewModel, writer, scope, error, cancellationToken);
+        await AccountRenderer.RenderAsync(viewModel, writer, scope, error, null, cancellationToken);
         await AccountRenderer.CloseMfaSetupAsync(writer, cancellationToken);
     }
 
@@ -158,36 +160,18 @@ public sealed class AccountDeleteEndpoint(DashboardTabScopes scopes, AccountView
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        AccountViewModel.DeleteAccountAsync(scope.Client, new DeleteAccountInput(form["confirm"], scope.User.Email), cancellationToken);
+        AccountStepUpViewModel.DeleteAccountAsync(scope.Client, new DeleteAccountInput(form["confirm"], scope.User.Email, StepUp(form)), cancellationToken);
+
+    internal static StepUpInput StepUp(DashboardForm form) => new(form.Raw("password"), form.Raw("code"));
 }
 
-public sealed class AccountExportEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
+public sealed class AccountExportEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
 {
-    public override void Configure()
-    {
-        Get($"/app/_/{AccountRoutes.Key}/{AccountRoutes.ExportAction}");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
-    }
+    protected override string ActionPath => AccountRoutes.ExportAction;
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
-    {
-        HttpContext.Response.Headers.CacheControl = "no-store";
-        return await session.ResolveAsync(HttpContext, cancellationToken) switch
-        {
-            DashboardUser user => await DownloadAsync(user, cancellationToken),
-            DashboardAnonymous anonymous => Results.Redirect(DashboardUrls.LoginFor(AccountRoutes.PageUrl(null), anonymous.SessionEnded)),
-            DashboardUnavailable unavailable => Results.Problem(DashboardErrorMapper.Map(unavailable.Failure).Message, statusCode: StatusCodes.Status503ServiceUnavailable),
-        };
-    }
-
-    private async ValueTask<IResult> DownloadAsync(DashboardUser user, CancellationToken cancellationToken)
-    {
-        return await AccountViewModel.ExportAsync(sdk.ForToken(HttpContext, user.Token), cancellationToken) switch
-        {
-            AccountExportReady ready => Results.File(AccountViewModel.SerializeExport(ready.Document), "application/json", ready.FileName),
-            AccountExportFailed failed => Results.Problem(DashboardErrorMapper.Map(failed.Failure).Message, statusCode: DashboardErrorMapper.Map(failed.Failure).StatusCode),
-        };
-    }
+    protected override ValueTask<AccountCommandOutcome> ExecuteCommandAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        AccountStepUpViewModel.ExportAsync(scope.Client, AccountDeleteEndpoint.StepUp(form), cancellationToken);
 }
