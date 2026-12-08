@@ -4,7 +4,9 @@ namespace TerraScale.Server.Features.Analytics;
 
 public readonly record struct RollupCell(string Database, string EndpointGroup, MetricTotals Totals);
 
-public sealed record ClosedRollup(string ProjectId, long Step, long BucketEpoch, long Version, IReadOnlyList<RollupCell> Cells);
+public sealed record RollupHour(long BucketEpoch, IReadOnlyList<RollupCell> Cells);
+
+public sealed record ClosedRollup(string ProjectId, long Step, long BucketEpoch, long Version, IReadOnlyList<RollupHour> Hours);
 
 public readonly record struct PublishBacklog(IReadOnlyList<ClosedRollup> Rollups);
 
@@ -22,6 +24,20 @@ public sealed partial class AnalyticsStore
 
     private const string DirtyTable = "rollup_dirty";
 
+    private long _flushSequence;
+
+    private const string DirtyTableSql =
+        """
+        CREATE TABLE IF NOT EXISTS rollup_dirty (
+            project_id TEXT NOT NULL,
+            step INTEGER NOT NULL,
+            bucket_epoch INTEGER NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (project_id, step, bucket_epoch)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS ix_rollup_dirty_bucket ON rollup_dirty (bucket_epoch);
+        """;
+
     private const string ClosedFilter = "(step = 3600 AND bucket_epoch < @closed) OR (step = 86400 AND bucket_epoch < @closedDay)";
 
     public async ValueTask<PublishBacklogOutcome> ReadPublishBacklogAsync(long closedBefore, int limit, CancellationToken cancellationToken)
@@ -35,7 +51,7 @@ public sealed partial class AnalyticsStore
                     var dirty = new List<(string Project, long Step, long Bucket, long Version)>();
                     await using (var list = conn.CreateCommand())
                     {
-                        list.CommandText = $"SELECT project_id, step, bucket_epoch, version FROM {DirtyTable} WHERE {ClosedFilter} ORDER BY bucket_epoch, step DESC, project_id LIMIT @limit;";
+                        list.CommandText = $"SELECT project_id, step, bucket_epoch, version FROM {DirtyTable} WHERE {ClosedFilter} ORDER BY bucket_epoch + step, step, project_id LIMIT @limit;";
                         list.Parameters.AddWithValue("@closed", closedBefore);
                         list.Parameters.AddWithValue("@closedDay", AnalyticsWindow.Floor(closedBefore, DayStep));
                         list.Parameters.AddWithValue("@limit", Math.Max(1, limit));
@@ -49,7 +65,7 @@ public sealed partial class AnalyticsStore
                     var rollups = new List<ClosedRollup>(dirty.Count);
                     foreach (var (project, step, bucket, version) in dirty)
                     {
-                        rollups.Add(new ClosedRollup(project, step, bucket, version, await ReadCellsAsync(conn, project, bucket, step, ct)));
+                        rollups.Add(new ClosedRollup(project, step, bucket, version, await ReadHoursAsync(conn, project, bucket, step, ct)));
                     }
 
                     return new PublishBacklog(rollups);
@@ -136,12 +152,56 @@ public sealed partial class AnalyticsStore
         }
     }
 
+    public async ValueTask<AnalyticsFlushOutcome> MarkUnpublishedAsync(long hoursFrom, long daysFrom, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await ExecuteAsync<AnalyticsFlushOutcome>(
+                async (conn, ct) =>
+                {
+                    await using var command = conn.CreateCommand();
+                    command.CommandText =
+                        $"""
+                        INSERT OR IGNORE INTO {DirtyTable} (project_id, step, bucket_epoch, version)
+                            SELECT DISTINCT project_id, 3600, bucket_epoch, 1 FROM {AnalyticsWindow.HourTable} WHERE bucket_epoch >= @hours;
+                        INSERT OR IGNORE INTO {DirtyTable} (project_id, step, bucket_epoch, version)
+                            SELECT DISTINCT project_id, 86400, bucket_epoch - (bucket_epoch % 86400), 1 FROM {AnalyticsWindow.HourTable} WHERE bucket_epoch >= @days;
+                        """;
+                    command.Parameters.AddWithValue("@hours", hoursFrom);
+                    command.Parameters.AddWithValue("@days", daysFrom);
+                    var marked = await command.ExecuteNonQueryAsync(ct);
+                    return new AnalyticsFlushed(marked, 0, new Dictionary<string, long>(StringComparer.Ordinal));
+                },
+                static failure => failure,
+                cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async ValueTask<MetricsRollupOutcome> LocalRollupAsync(
         string projectId,
         AnalyticsWindow window,
         string? database,
         CancellationToken cancellationToken)
     {
+        var sequence = Volatile.Read(ref _flushSequence);
+        if ((sequence & 1) == 0)
+        {
+            var persisted = await ReadAsync<MetricsRollupOutcome>(
+                async (conn, ct) => await ReadRollupAsync(conn, projectId, window, database, ct),
+                static failure => failure,
+                cancellationToken);
+            var live = aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch);
+            if (Volatile.Read(ref _flushSequence) == sequence)
+            {
+                return WithLive(persisted, live);
+            }
+        }
+
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -149,17 +209,20 @@ public sealed partial class AnalyticsStore
                 async (conn, ct) => await ReadRollupAsync(conn, projectId, window, database, ct),
                 static failure => failure,
                 cancellationToken);
-            return persisted switch
-            {
-                MetricsRollup rollup => MergeLive(rollup, aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch)),
-                AnalyticsStorageFailure failure => failure,
-            };
+            return WithLive(persisted, aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch));
         }
         finally
         {
             _gate.Release();
         }
     }
+
+    private static MetricsRollupOutcome WithLive(MetricsRollupOutcome persisted, IReadOnlyList<MetricDelta> live) =>
+        persisted switch
+        {
+            MetricsRollup rollup => MergeLive(rollup, live),
+            AnalyticsStorageFailure failure => failure,
+        };
 
     private static async Task MarkDirtyAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<MetricDelta> deltas, CancellationToken cancellationToken)
     {
@@ -194,72 +257,48 @@ public sealed partial class AnalyticsStore
         }
     }
 
-    private static async Task<IReadOnlyList<RollupCell>> ReadCellsAsync(SqliteConnection conn, string projectId, long bucket, long step, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<RollupHour>> ReadHoursAsync(SqliteConnection conn, string projectId, long bucket, long step, CancellationToken cancellationToken)
     {
         await using var command = conn.CreateCommand();
         command.CommandText =
             $"""
-            SELECT database_key, endpoint_group, SUM(requests), SUM(status_2xx), SUM(status_4xx), SUM(status_5xx),
+            SELECT bucket_epoch, database_key, endpoint_group, SUM(requests), SUM(status_2xx), SUM(status_4xx), SUM(status_5xx),
                 SUM(bytes_in), SUM(bytes_out), SUM(latency_sum_us), MAX(max_latency_us), {HistogramSums}
             FROM {AnalyticsWindow.HourTable}
             WHERE project_id = @project AND bucket_epoch >= @bucket AND bucket_epoch < @end
-            GROUP BY database_key, endpoint_group
-            ORDER BY database_key, endpoint_group;
+            GROUP BY bucket_epoch, database_key, endpoint_group
+            ORDER BY bucket_epoch, database_key, endpoint_group;
             """;
         command.Parameters.AddWithValue("@project", projectId);
         command.Parameters.AddWithValue("@bucket", bucket);
         command.Parameters.AddWithValue("@end", bucket + step);
-        var cells = new List<RollupCell>();
+        var hours = new List<RollupHour>();
+        List<RollupCell>? cells = null;
+        var current = long.MinValue;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            var hour = reader.GetInt64(0);
+            if (cells is null || hour != current)
+            {
+                cells = [];
+                current = hour;
+                hours.Add(new RollupHour(hour, cells));
+            }
+
             var values = new long[RollupValues.Length];
             for (var i = 0; i < values.Length; i++)
             {
-                values[i] = reader.GetInt64(2 + i);
+                values[i] = reader.GetInt64(3 + i);
             }
 
             if (RollupValues.ToTotals(values) is { IsEmpty: false } totals)
             {
-                cells.Add(new RollupCell(reader.GetString(0), reader.GetString(1), totals));
+                cells.Add(new RollupCell(reader.GetString(1), reader.GetString(2), totals));
             }
         }
 
-        return cells;
-    }
-
-    private static async Task EnsureDirtyTableAsync(SqliteConnection conn, long hoursFrom, long daysFrom, CancellationToken cancellationToken)
-    {
-        await using var probe = conn.CreateCommand();
-        probe.CommandText = $"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '{DirtyTable}';";
-        var exists = Convert.ToInt64(await probe.ExecuteScalarAsync(cancellationToken) ?? 0L, System.Globalization.CultureInfo.InvariantCulture) > 0;
-        if (exists)
-        {
-            return;
-        }
-
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken);
-        await using var command = conn.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText =
-            $"""
-            CREATE TABLE {DirtyTable} (
-                project_id TEXT NOT NULL,
-                step INTEGER NOT NULL,
-                bucket_epoch INTEGER NOT NULL,
-                version INTEGER NOT NULL DEFAULT 1,
-                PRIMARY KEY (project_id, step, bucket_epoch)
-            ) WITHOUT ROWID;
-            CREATE INDEX ix_{DirtyTable}_bucket ON {DirtyTable} (bucket_epoch);
-            INSERT INTO {DirtyTable} (project_id, step, bucket_epoch, version)
-                SELECT DISTINCT project_id, 3600, bucket_epoch, 1 FROM {AnalyticsWindow.HourTable} WHERE bucket_epoch >= @hours;
-            INSERT INTO {DirtyTable} (project_id, step, bucket_epoch, version)
-                SELECT DISTINCT project_id, 86400, bucket_epoch - (bucket_epoch % 86400), 1 FROM {AnalyticsWindow.HourTable} WHERE bucket_epoch >= @days;
-            """;
-        command.Parameters.AddWithValue("@hours", hoursFrom);
-        command.Parameters.AddWithValue("@days", daysFrom);
-        await command.ExecuteNonQueryAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        return hours;
     }
 
     private async ValueTask<int> PruneDirtyAsync(long cutoff, CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -19,13 +20,26 @@ public sealed record AnalyticsPartialResponse(
 
 public readonly union AnalyticsPartialOutcome(AnalyticsPartialResponse, PeerUnreachable, PeerRejected);
 
+public readonly record struct AnalyticsPeerReady(string PeerNode);
+
+public readonly union AnalyticsProbeOutcome(AnalyticsPeerReady, PeerUnreachable, PeerRejected);
+
 public sealed class AnalyticsPeerClient : IDisposable
 {
     public const string PartialPath = "internal/analytics/partial";
 
+    public const string ProbeQuery = "probe";
+
+    public const int MaxCallsPerPeer = 4;
+
+    public static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(10);
+
+    private const string OlderBuild = "the peer does not serve cluster analytics (older build)";
+
     private readonly HttpClient _http;
     private readonly ReplicationConfig _replication;
     private readonly TimeProvider _timeProvider;
+    private readonly ConcurrentDictionary<string, PeerGate> _gates = new(StringComparer.Ordinal);
 
     public AnalyticsPeerClient(ReplicationConfig replication, TimeProvider timeProvider)
     {
@@ -38,6 +52,7 @@ public sealed class AnalyticsPeerClient : IDisposable
                 AutomaticDecompression = DecompressionMethods.None,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
                 ConnectTimeout = AnalyticsConfig.PeerTimeout,
+                MaxConnectionsPerServer = MaxCallsPerPeer,
             },
             disposeHandler: true)
         {
@@ -53,11 +68,22 @@ public sealed class AnalyticsPeerClient : IDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(peer);
+        var gate = _gates.GetOrAdd(peer.Node, static _ => new PeerGate());
+        if (gate.Closed)
+        {
+            if (gate.TryStartProbe(_timeProvider.GetTimestamp()))
+            {
+                _ = ReopenAsync(peer, gate);
+            }
+
+            return new PeerUnreachable(peer.Node, $"the node failed to answer recently; it is asked again at most every {RetryAfter.TotalSeconds:0} s");
+        }
+
         using var timeout = new CancellationTokenSource(AnalyticsConfig.PeerTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var query = string.Create(
             CultureInfo.InvariantCulture,
-            $"project={Uri.EscapeDataString(projectId)}&table={(window.Table == AnalyticsWindow.MinuteTable ? "m" : "h")}&from={window.StartEpoch}&to={window.EndEpoch}&step={window.StepSeconds}");
+            $"project={Uri.EscapeDataString(projectId)}&table={(window.Table == AnalyticsWindow.MinuteTable ? "m" : "h")}&from={window.StartEpoch}&step={window.StepSeconds}");
         if (database is not null)
         {
             query += "&database=" + Uri.EscapeDataString(database);
@@ -65,24 +91,108 @@ public sealed class AnalyticsPeerClient : IDisposable
 
         try
         {
-            using var message = new HttpRequestMessage(HttpMethod.Get, new Uri($"{peer.Url}/{PartialPath}?{query}", UriKind.Absolute));
-            message.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, _replication.PeerSecretValue);
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseContentRead, linked.Token);
-            if (!response.IsSuccessStatusCode)
+            await gate.Slots.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new PeerUnreachable(peer.Node, $"more than {MaxCallsPerPeer} analytics reads to the node were waiting");
+        }
+
+        try
+        {
+            var outcome = await SendAsync(peer, $"{PartialPath}?{query}", cancellationToken, linked.Token);
+            var failed = outcome switch
             {
-                return new PeerRejected(peer.Node, (int)response.StatusCode, response.StatusCode == HttpStatusCode.NotFound
-                    ? "the peer does not serve cluster analytics (older build)"
-                    : $"the peer answered {(int)response.StatusCode}");
+                AnalyticsPartialResponse => false,
+                PeerUnreachable => true,
+                PeerRejected => false,
+            };
+            if (failed)
+            {
+                gate.Close(RetryAt());
             }
 
-            var body = await response.Content.ReadFromJsonAsync<AnalyticsPartialResponse>(ServerJson.Options, linked.Token);
-            return body is null ? new PeerRejected(peer.Node, (int)response.StatusCode, "the peer sent an empty body") : body;
+            return outcome;
+        }
+        finally
+        {
+            gate.Slots.Release();
+        }
+    }
+
+    public async ValueTask<AnalyticsProbeOutcome> ProbeAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        using var timeout = new CancellationTokenSource(AnalyticsConfig.PeerTimeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        try
+        {
+            using var message = Request(peer, $"{PartialPath}?{ProbeQuery}=1");
+            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, linked.Token);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.NoContent => new AnalyticsPeerReady(peer.Node),
+                HttpStatusCode.NotFound => new PeerRejected(peer.Node, (int)response.StatusCode, OlderBuild),
+                var other => new PeerRejected(peer.Node, (int)other, $"the peer answered {(int)other} to the analytics probe"),
+            };
         }
         catch (HttpRequestException ex)
         {
             return new PeerUnreachable(peer.Node, ex.Message);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new PeerUnreachable(peer.Node, "the peer did not answer in time");
+        }
+        catch (IOException ex)
+        {
+            return new PeerUnreachable(peer.Node, ex.Message);
+        }
+    }
+
+    public void Dispose()
+    {
+        _http.Dispose();
+        foreach (var gate in _gates.Values)
+        {
+            gate.Slots.Dispose();
+        }
+    }
+
+    private async Task ReopenAsync(PeerDescriptor peer, PeerGate gate)
+    {
+        var probed = await ProbeAsync(peer, CancellationToken.None);
+        gate.FinishProbe(probed switch
+        {
+            AnalyticsPeerReady => null,
+            PeerUnreachable => RetryAt(),
+            PeerRejected => null,
+        });
+    }
+
+    private long RetryAt() => _timeProvider.GetTimestamp() + (long)(RetryAfter.TotalSeconds * _timeProvider.TimestampFrequency);
+
+    private async ValueTask<AnalyticsPartialOutcome> SendAsync(PeerDescriptor peer, string path, CancellationToken caller, CancellationToken deadline)
+    {
+        try
+        {
+            using var message = Request(peer, path);
+            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseContentRead, deadline);
+            if (!response.IsSuccessStatusCode)
+            {
+                return new PeerRejected(peer.Node, (int)response.StatusCode, response.StatusCode == HttpStatusCode.NotFound
+                    ? OlderBuild
+                    : $"the peer answered {(int)response.StatusCode}");
+            }
+
+            var body = await response.Content.ReadFromJsonAsync<AnalyticsPartialResponse>(ServerJson.Options, deadline);
+            return body is null ? new PeerRejected(peer.Node, (int)response.StatusCode, "the peer sent an empty body") : body;
+        }
+        catch (HttpRequestException ex)
+        {
+            return new PeerUnreachable(peer.Node, ex.Message);
+        }
+        catch (OperationCanceledException) when (!caller.IsCancellationRequested)
         {
             return new PeerUnreachable(peer.Node, "the peer did not answer in time");
         }
@@ -96,5 +206,61 @@ public sealed class AnalyticsPeerClient : IDisposable
         }
     }
 
-    public void Dispose() => _http.Dispose();
+    private HttpRequestMessage Request(PeerDescriptor peer, string path)
+    {
+        var message = new HttpRequestMessage(HttpMethod.Get, new Uri($"{peer.Url}/{path}", UriKind.Absolute));
+        message.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, _replication.PeerSecretValue);
+        return message;
+    }
+
+    private sealed class PeerGate
+    {
+        private readonly Lock _lock = new();
+        private long? _closedUntil;
+        private bool _probing;
+
+        public SemaphoreSlim Slots { get; } = new(MaxCallsPerPeer, MaxCallsPerPeer);
+
+        public bool Closed
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _closedUntil is not null;
+                }
+            }
+        }
+
+        public bool TryStartProbe(long now)
+        {
+            lock (_lock)
+            {
+                if (_probing || _closedUntil is not { } until || now < until)
+                {
+                    return false;
+                }
+
+                _probing = true;
+                return true;
+            }
+        }
+
+        public void FinishProbe(long? closedUntil)
+        {
+            lock (_lock)
+            {
+                _probing = false;
+                _closedUntil = closedUntil;
+            }
+        }
+
+        public void Close(long until)
+        {
+            lock (_lock)
+            {
+                _closedUntil = until;
+            }
+        }
+    }
 }

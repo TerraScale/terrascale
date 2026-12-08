@@ -21,7 +21,7 @@ public static class AnalyticsRoutes
     public static bool Relevant(DashboardLiveEvent live)
     {
         ArgumentNullException.ThrowIfNull(live);
-        return Kinds.Contains(live.Kind);
+        return Kinds.Contains(live.Kind) || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases");
     }
 
     public static string PageUrl(string projectId, string range, string? database) =>

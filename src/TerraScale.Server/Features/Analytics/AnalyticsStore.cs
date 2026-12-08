@@ -36,6 +36,7 @@ public sealed partial class AnalyticsStore(
     public async ValueTask<AnalyticsFlushOutcome> FlushAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
+        Interlocked.Increment(ref _flushSequence);
         try
         {
             var deltas = aggregator.DrainDeltas();
@@ -68,6 +69,7 @@ public sealed partial class AnalyticsStore(
         }
         finally
         {
+            Interlocked.Increment(ref _flushSequence);
             _gate.Release();
         }
     }
@@ -366,12 +368,6 @@ public sealed partial class AnalyticsStore(
             command.CommandText = SchemaSql();
             await command.ExecuteNonQueryAsync(cancellationToken);
             await MigrateColumnsAsync(conn, cancellationToken);
-            var startedAt = timeProvider.GetUtcNow();
-            await EnsureDirtyTableAsync(
-                conn,
-                AnalyticsWindow.Floor((startedAt - AnalyticsConfig.ClusterHourRetention).ToUnixTimeSeconds(), HourStep),
-                AnalyticsWindow.Floor((startedAt - AnalyticsConfig.ClusterDayRetention).ToUnixTimeSeconds(), DayStep),
-                cancellationToken);
         }
         catch
         {
@@ -414,6 +410,7 @@ public sealed partial class AnalyticsStore(
                 attempts INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (project_id, period)
             ) WITHOUT ROWID;
+            {DirtyTableSql}
             """;
     }
 

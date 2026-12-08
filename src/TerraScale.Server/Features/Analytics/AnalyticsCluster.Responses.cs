@@ -39,7 +39,8 @@ public sealed partial class AnalyticsCluster
         var rollup = cluster.Rollup;
         var totals = rollup.Totals;
         var series = new List<AnalyticsSeriesPoint>();
-        for (var bucket = rollup.Window.StartEpoch; bucket < rollup.Window.EndEpoch; bucket += rollup.Window.StepSeconds)
+        var end = rollup.Series.Count == 0 ? rollup.Window.EndEpoch : Math.Max(rollup.Window.EndEpoch, rollup.Series.Keys.Max() + rollup.Window.StepSeconds);
+        for (var bucket = rollup.Window.StartEpoch; bucket < end; bucket += rollup.Window.StepSeconds)
         {
             var point = rollup.Series.TryGetValue(bucket, out var found) ? found : new MetricTotals();
             series.Add(new AnalyticsSeriesPoint(

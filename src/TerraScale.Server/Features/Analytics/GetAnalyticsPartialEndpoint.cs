@@ -13,8 +13,6 @@ public sealed class GetAnalyticsPartialEndpoint(
     AnalyticsConfig config,
     AnalyticsStore store) : EndpointWithoutRequest<IResult>
 {
-    private const int MaxBuckets = 1000;
-
     public override void Configure()
     {
         Get("/" + AnalyticsPeerClient.PartialPath);
@@ -22,6 +20,7 @@ public sealed class GetAnalyticsPartialEndpoint(
         Tags("Analytics");
         Metadata(new ExcludeFromDescriptionAttribute());
         Produces<AnalyticsPartialResponse>(StatusCodes.Status200OK);
+        Produces(StatusCodes.Status204NoContent);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
     }
 
@@ -38,6 +37,11 @@ public sealed class GetAnalyticsPartialEndpoint(
     private async ValueTask<IResult> ServeAsync(CancellationToken cancellationToken)
     {
         var query = HttpContext.Request.Query;
+        if (query.ContainsKey(AnalyticsPeerClient.ProbeQuery))
+        {
+            return Results.NoContent();
+        }
+
         var project = query["project"].ToString();
         var database = query["database"].ToString() is { Length: > 0 } named ? named : null;
         var table = query["table"].ToString() switch
@@ -50,16 +54,13 @@ public sealed class GetAnalyticsPartialEndpoint(
             || (database is not null && !Identifiers.IsValidName(database))
             || table is null
             || !TryLong(query["from"].ToString(), out var from)
-            || !TryLong(query["to"].ToString(), out var to)
             || !TryLong(query["step"].ToString(), out var step)
-            || step is not (60 or 3600 or 86400)
-            || from >= to
-            || (to - from) / step > MaxBuckets)
+            || step is not (60 or 3600 or 86400))
         {
-            return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "project, table (m|h), from < to and step (60|3600|86400) are required.");
+            return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "project, table (m|h), from and step (60|3600|86400) are required.");
         }
 
-        var window = new AnalyticsWindow(string.Empty, table, from, to, step);
+        var window = new AnalyticsWindow(string.Empty, table, from, long.MaxValue, step);
         var local = await store.LocalRollupAsync(project, window, database, cancellationToken);
         return local switch
         {

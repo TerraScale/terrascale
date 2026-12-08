@@ -153,12 +153,13 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       equal(coverage["complete"], true, `${name} covers every node`);
       return { totals: body["totals"], series: body["series"], endpoints: body["endpoints"], nodes: coverage["nodes"] };
     };
-    let pair = [await read(h1, "gru-1"), await read(h2, "fra-1")];
-    if (JSON.stringify(pair[0]?.["series"]) !== JSON.stringify(pair[1]?.["series"])) {
-      pair = [await read(h1, "gru-1"), await read(h2, "fra-1")];
-    }
-    const [onGru, onFra] = pair as [JsonObject, JsonObject];
-    equal(onFra, onGru, "fra-1 and gru-1 answer identical analytics");
+    let onGru: JsonObject = {};
+    let onFra: JsonObject = {};
+    await eventually("gru-1 and fra-1 answer identical analytics", 5_000, async () => {
+      onGru = await read(h1, "gru-1");
+      onFra = await read(h2, "fra-1");
+      equal(onFra, onGru, "fra-1 and gru-1 answer identical analytics");
+    });
     equal(arr(onGru["nodes"], "coverage.nodes").map((node) => str(obj(node, "node")["node"], "node.node")), ["fra-1", "gru-1"], "both nodes contribute");
     const documents = arr(onGru["endpoints"], "endpoints").map((entry, i) => obj(entry, `endpoints[${i}]`)).find((entry) => entry["endpointGroup"] === "documents");
     equal(documents === undefined ? 0 : num(documents["requests"], "documents.requests"), 4, "document calls served by both nodes are all counted");

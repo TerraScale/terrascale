@@ -23,7 +23,7 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
         var range = AnalyticsRoutes.RangeOf(view);
         var database = AnalyticsRoutes.DatabaseOf(view);
         var analyticsRange = new AnalyticsRange(range);
-        var reuse = known?.Databases is { } cached && trigger is { Kind: not DashboardLiveKinds.DatabaseDeleted } ? cached : null;
+        var reuse = known?.Databases is { } cached && trigger is { Kind: DashboardLiveKinds.MetricsFlushed } ? cached : null;
         var databasesTask = reuse is null ? PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) : null;
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken);
         var summaryTask = database is null ? sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken) : null;

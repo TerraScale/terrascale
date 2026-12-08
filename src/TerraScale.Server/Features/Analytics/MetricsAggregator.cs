@@ -8,6 +8,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     private readonly ConcurrentDictionary<MetricBucketKey, MetricAccumulator> _buckets = new();
     private readonly ConcurrentDictionary<BillableKey, BillableCounter> _billable = new();
+    private readonly ConcurrentDictionary<string, byte> _remoteRollups = new(StringComparer.Ordinal);
     private readonly Lock _listenerLock = new();
     private Action<string>[] _listeners = [];
     private long _bucketCount;
@@ -191,6 +192,29 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
 
         return new ListenerSubscription(this, onFlush);
+    }
+
+    public void NoteRemoteRollups(IEnumerable<string> projectIds)
+    {
+        ArgumentNullException.ThrowIfNull(projectIds);
+        foreach (var projectId in projectIds)
+        {
+            _remoteRollups.TryAdd(projectId, 0);
+        }
+    }
+
+    public IReadOnlyCollection<string> TakeRemoteRollups()
+    {
+        var taken = new List<string>();
+        foreach (var projectId in _remoteRollups.Keys)
+        {
+            if (_remoteRollups.TryRemove(projectId, out _))
+            {
+                taken.Add(projectId);
+            }
+        }
+
+        return taken;
     }
 
     public void NotifyFlushed(IEnumerable<string> projectIds)

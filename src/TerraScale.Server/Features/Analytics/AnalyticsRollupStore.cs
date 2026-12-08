@@ -38,17 +38,23 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
 
     int IServerInitializer.Order => 30;
 
-    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    {
+        _remoteListener ??= engine.AddRemoteApplyListener(OnRemoteApplied);
+        return ValueTask.FromResult<StartupOutcome>(new StartupReady());
+    }
+
+    public async ValueTask<AnalyticsStorageFailure?> EnsureCollectionsAsync(CancellationToken cancellationToken)
     {
         foreach (var request in (CreateCollectionRequest[])[RollupsDefinition(), NodesDefinition()])
         {
             var created = await engine.CreateCollectionAsync(Db, request, cancellationToken);
-            StartupOutcome? failed = created switch
+            AnalyticsStorageFailure? failed = created switch
             {
                 CollectionDefinition => null,
                 CollectionAlreadyExists => null,
-                EngineValidationFailure v => new StartupFailed("Analytics", $"Invalid {request.Name} schema: {v.Message}"),
-                StorageFailure s => new StartupFailed("Analytics", s.Detail),
+                EngineValidationFailure v => new AnalyticsStorageFailure($"Invalid {request.Name} schema: {v.Message}"),
+                StorageFailure s => new AnalyticsStorageFailure(s.Detail),
             };
             if (failed is { } failure)
             {
@@ -56,8 +62,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             }
         }
 
-        _remoteListener ??= engine.AddRemoteApplyListener(OnRemoteApplied);
-        return new StartupReady();
+        return null;
     }
 
     public void Dispose() => _remoteListener?.Dispose();
@@ -72,32 +77,36 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{projectId}_d{bucketEpoch}_{DocumentNode(node)}")
             : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{projectId}_{bucketEpoch}_{DocumentNode(node)}");
 
-    public async ValueTask<RollupPublishOutcome> PublishAsync(IReadOnlyList<ClosedRollup> hours, CancellationToken cancellationToken)
+    public async ValueTask<RollupPublishOutcome> PublishAsync(IReadOnlyList<ClosedRollup> rollups, CancellationToken cancellationToken)
     {
-        var settled = new List<ClosedRollup>(hours.Count);
+        var settled = new List<ClosedRollup>(rollups.Count);
         var gone = 0;
-        for (var offset = 0; offset < hours.Count; offset += TransactionSize)
+        for (var offset = 0; offset < rollups.Count; offset += TransactionSize)
         {
-            var batch = hours.Skip(offset).Take(TransactionSize).ToArray();
-            var operations = batch
-                .Select(hour => new TransactionOperation(TransactionOpKind.Upsert, RollupsCollection, RollupId(hour.ProjectId, hour.Step, hour.BucketEpoch, config.Node), Payload(hour)))
-                .ToArray();
-            var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
-            (int Gone, string? Failure) outcome = committed switch
+            var batch = rollups.Skip(offset).Take(TransactionSize).ToArray();
+            var writes = new List<RollupWrite>(batch.Length);
+            foreach (var rollup in batch)
             {
-                TransactionResponse => (0, null),
-                ForeignKeyFailure => await PublishEachAsync(batch, cancellationToken),
-                CollectionNotFound nf => (0, $"Collection '{nf.Name}' is missing."),
-                DocumentNotFound dnf => (0, $"Rollup '{dnf.Id}' vanished during publish."),
-                EngineValidationFailure v => (0, v.Message),
-                UniqueConstraintFailure u => (0, u.Detail),
-                StorageFailure s => (0, s.Detail),
-            };
+                (RollupWrite Write, string? Failure) prepared = await PrepareAsync(rollup, cancellationToken) switch
+                {
+                    RollupWrite ready => (ready, null),
+                    AnalyticsStorageFailure failed => (default, failed.Message),
+                };
+                if (prepared.Failure is { } prepareFailure)
+                {
+                    return Stopped(settled, gone, prepareFailure);
+                }
+
+                if (prepared.Write.Payload is not null)
+                {
+                    writes.Add(prepared.Write);
+                }
+            }
+
+            var outcome = writes.Count == 0 ? (0, null) : await CommitAsync(writes, cancellationToken);
             if (outcome.Failure is { } failure)
             {
-                return settled.Count == 0
-                    ? new AnalyticsStorageFailure(failure)
-                    : new RollupsPublished(settled, gone);
+                return Stopped(settled, gone, failure);
             }
 
             settled.AddRange(batch);
@@ -107,35 +116,58 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
         return new RollupsPublished(settled, gone);
     }
 
-    private async ValueTask<(int Gone, string? Failure)> PublishEachAsync(ClosedRollup[] batch, CancellationToken cancellationToken)
+    private static RollupPublishOutcome Stopped(List<ClosedRollup> settled, int gone, string failure) =>
+        settled.Count == 0 ? new AnalyticsStorageFailure(failure) : new RollupsPublished(settled, gone);
+
+    private async ValueTask<(int Gone, string? Failure)> CommitAsync(List<RollupWrite> writes, CancellationToken cancellationToken)
+    {
+        var operations = writes
+            .Select(static write => new TransactionOperation(TransactionOpKind.Upsert, RollupsCollection, write.Id, write.Payload))
+            .ToArray();
+        var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
+        return committed switch
+        {
+            TransactionResponse => (0, null),
+            ForeignKeyFailure => await PublishEachAsync(writes, cancellationToken),
+            CollectionNotFound nf => (0, $"Collection '{nf.Name}' is missing."),
+            DocumentNotFound dnf => (0, $"Rollup '{dnf.Id}' vanished during publish."),
+            EngineValidationFailure v => (0, v.Message),
+            UniqueConstraintFailure u => (0, u.Detail),
+            StorageFailure s => (0, s.Detail),
+        };
+    }
+
+    private async ValueTask<(int Gone, string? Failure)> PublishEachAsync(List<RollupWrite> writes, CancellationToken cancellationToken)
     {
         var gone = 0;
-        foreach (var hour in batch)
+        foreach (var write in writes)
         {
-            var upserted = await engine.UpsertDocumentAsync(Db, RollupsCollection, RollupId(hour.ProjectId, hour.Step, hour.BucketEpoch, config.Node), Payload(hour), cancellationToken);
-            var failure = upserted switch
+            var upserted = await engine.UpsertDocumentAsync(Db, RollupsCollection, write.Id, write.Payload!.Value, cancellationToken);
+            (bool Vanished, string? Failure) result = upserted switch
             {
-                StoredDocument => null,
-                ForeignKeyFailure => await ProjectGoneAsync(hour.ProjectId, cancellationToken) ? null : $"Project '{hour.ProjectId}' rejected rollup {hour.BucketEpoch}.",
-                CollectionNotFound nf => $"Collection '{nf.Name}' is missing.",
-                DocumentNotFound dnf => $"Rollup '{dnf.Id}' vanished during publish.",
-                EngineValidationFailure v => v.Message,
-                UniqueConstraintFailure u => u.Detail,
-                StorageFailure s => s.Detail,
+                StoredDocument => (false, null),
+                ForeignKeyFailure => await RejectedAsync(write.Rollup, cancellationToken),
+                CollectionNotFound nf => (false, $"Collection '{nf.Name}' is missing."),
+                DocumentNotFound dnf => (false, $"Rollup '{dnf.Id}' vanished during publish."),
+                EngineValidationFailure v => (false, v.Message),
+                UniqueConstraintFailure u => (false, u.Detail),
+                StorageFailure s => (false, s.Detail),
             };
-            if (failure is not null)
+            if (result.Failure is { } failure)
             {
                 return (gone, failure);
             }
 
-            if (upserted is not StoredDocument)
-            {
-                gone++;
-            }
+            gone += result.Vanished ? 1 : 0;
         }
 
         return (gone, null);
     }
+
+    private async ValueTask<(bool Vanished, string? Failure)> RejectedAsync(ClosedRollup rollup, CancellationToken cancellationToken) =>
+        await ProjectGoneAsync(rollup.ProjectId, cancellationToken)
+            ? (true, null)
+            : (false, $"Project '{rollup.ProjectId}' rejected rollup {rollup.BucketEpoch}.");
 
     private async ValueTask<bool> ProjectGoneAsync(string projectId, CancellationToken cancellationToken) =>
         await engine.GetDocumentAsync(Db, "projects", projectId, cancellationToken: cancellationToken) switch
@@ -265,7 +297,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
 
         if (projects is not null)
         {
-            aggregator.NotifyFlushed(projects);
+            aggregator.NoteRemoteRollups(projects);
         }
     }
 
@@ -323,22 +355,21 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
         return RollupValues.ToTotals(values) is { } totals ? new RollupCell(database, group, totals) : null;
     }
 
-    private JsonElement Payload(ClosedRollup hour) =>
+    private JsonElement Payload(string projectId, long step, long bucket, CellMap cells) =>
         Build(writer =>
         {
             writer.WriteStartObject();
-            writer.WriteString("project_id", hour.ProjectId);
+            writer.WriteString("project_id", projectId);
             writer.WriteString("node_id", config.Node);
             writer.WriteString("region", config.Region);
-            writer.WriteNumber("step", hour.Step);
-            writer.WriteNumber("bucket", hour.BucketEpoch);
+            writer.WriteNumber("step", step);
+            writer.WriteNumber("bucket", bucket);
             writer.WriteStartArray("cells");
-            foreach (var cell in hour.Cells)
+            foreach (var ((database, group), values) in cells.OrderBy(static pair => pair.Key.Database, StringComparer.Ordinal).ThenBy(static pair => pair.Key.Group, StringComparer.Ordinal))
             {
                 writer.WriteStartArray();
-                writer.WriteStringValue(cell.Database);
-                writer.WriteStringValue(cell.EndpointGroup);
-                var values = RollupValues.FromTotals(cell.Totals);
+                writer.WriteStringValue(database);
+                writer.WriteStringValue(group);
                 var length = values.Length;
                 while (length > RollupValues.Required && values[length - 1] == 0)
                 {

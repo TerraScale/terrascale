@@ -61,9 +61,11 @@ public sealed partial class MetricsFlushWorker(
         await MeterBillingAsync(cancellationToken);
         await publisher.PublishAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
-        if (flushed.ProjectRequests.Count > 0)
+        var changed = new HashSet<string>(flushed.ProjectRequests.Keys, StringComparer.Ordinal);
+        changed.UnionWith(aggregator.TakeRemoteRollups());
+        if (changed.Count > 0)
         {
-            aggregator.NotifyFlushed(flushed.ProjectRequests.Keys);
+            aggregator.NotifyFlushed(changed);
         }
     }
 
@@ -114,7 +116,7 @@ public sealed partial class MetricsFlushWorker(
                 {
                     await FlushNowAsync(stoppingToken);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
                 {
                     LogFlushCrashed(logger, ex);
                 }
@@ -128,22 +130,24 @@ public sealed partial class MetricsFlushWorker(
 
     private async ValueTask MeterBillingAsync(CancellationToken cancellationToken)
     {
-        if (billing is null)
+        if (billing is not { } meter)
         {
             return;
         }
 
         var claimed = await store.ClaimPendingBillingAsync(BillingBatch, cancellationToken);
-        if (claimed is AnalyticsStorageFailure claimFailure)
+        await (claimed switch
         {
-            LogFlushFailed(logger, claimFailure.Message);
-            return;
-        }
+            IReadOnlyList<PendingBillingDelta> pending => SettleBillingAsync(meter, pending, cancellationToken),
+            AnalyticsStorageFailure failure => Failed(failure),
+        });
+    }
 
-        var pending = claimed is IReadOnlyList<PendingBillingDelta> items ? items : [];
+    private async ValueTask SettleBillingAsync(BillingStore meter, IReadOnlyList<PendingBillingDelta> pending, CancellationToken cancellationToken)
+    {
         foreach (var delta in pending)
         {
-            var applied = await billing.ApplyRequestBatchAsync(delta.ProjectId, delta.Period, delta.Batch, delta.Requests, cancellationToken);
+            var applied = await meter.ApplyRequestBatchAsync(delta.ProjectId, delta.Period, delta.Batch, delta.Requests, cancellationToken);
             var settled = applied switch
             {
                 MonthlyRequestsRecorded => await CompleteAsync(delta, cancellationToken),
@@ -151,11 +155,18 @@ public sealed partial class MetricsFlushWorker(
                 RequestsRejected rejected => await DeadLetterAsync(delta, rejected.Reason, cancellationToken),
                 BillingStorageError error => await DeferAsync(delta, error.Message, cancellationToken),
             };
-            if (settled is AnalyticsStorageFailure settleFailure)
+            await (settled switch
             {
-                LogFlushFailed(logger, settleFailure.Message);
-            }
+                AnalyticsFlushed => ValueTask.CompletedTask,
+                AnalyticsStorageFailure failure => Failed(failure),
+            });
         }
+    }
+
+    private ValueTask Failed(AnalyticsStorageFailure failure)
+    {
+        LogFlushFailed(logger, failure.Message);
+        return ValueTask.CompletedTask;
     }
 
     private async ValueTask<AnalyticsFlushOutcome> CompleteAsync(PendingBillingDelta delta, CancellationToken cancellationToken)
