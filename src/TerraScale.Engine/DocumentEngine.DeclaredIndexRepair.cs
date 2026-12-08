@@ -55,6 +55,11 @@ public sealed partial class DocumentEngine
 
     private DeclaredIndexRepaired CompleteCommittedRepair(string databaseKey, DeclaredIndexRebuild rebuild, DeclaredIndexRebuilt result, long started)
     {
+        if (result.Evicted.Count > 0)
+        {
+            _hot.Peek(databaseKey)?.SetDisplacedUniquesState(2);
+        }
+
         if (result.Evicted.Count > 0 || result.Reinstated > 0)
         {
             RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, GetCachedRestoreEpoch(databaseKey), result.LastSeq));
@@ -144,6 +149,12 @@ public sealed partial class DocumentEngine
         if (plan.Evicted.Count == 0)
         {
             return new DeclaredIndexRebuilt(rows, rows, 0, [], 0);
+        }
+
+        var marked = await OpLogApplier.MarkDisplacedUniquesAsync(conn, tx, slot: null, cancellationToken).ConfigureAwait(false);
+        if (marked is not int)
+        {
+            return Refused(marked);
         }
 
         return await ReinstateDisplacedLosersAsync(conn, tx, rebuild.Schema, plan.Displaced, now, cancellationToken).ConfigureAwait(false) switch

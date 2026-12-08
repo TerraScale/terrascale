@@ -163,8 +163,8 @@ public sealed partial class ReplicationCoordinator
             var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
             var status = view switch
             {
-                RestoreEpochView found when found.LocalApplied > 0 || found.Authoritative > 0 =>
-                    new RestoreEpochStatus(found.DatabaseKey, found.LocalApplied, found.Authoritative, found.Authoritative > found.LocalApplied),
+                RestoreEpochView found when found.LocalApplied > 0 || found.Authoritative > 0 || found.PendingTieBreak =>
+                    new RestoreEpochStatus(found.DatabaseKey, found.LocalApplied, found.Authoritative, found.AwaitingAdoption),
                 RestoreEpochView => null,
                 StorageFailure => null,
             };
@@ -179,7 +179,7 @@ public sealed partial class ReplicationCoordinator
 
     private void TrackAdoption(RestoreEpochView current, string? peerNode, long remoteEpoch)
     {
-        if (current.Authoritative <= current.LocalApplied || current.LocallyCold)
+        if (!current.AwaitingAdoption || current.LocallyCold)
         {
             lock (_awaitingGate)
             {

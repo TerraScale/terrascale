@@ -307,7 +307,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
         }
 
         var revoke = credentials
-            .Only(id => credentials.Authors.TryGetValue(id, out var author) ? author.GrantId is { } grant && denied.Contains(grant) : !stillMember)
+            .Only(id => credentials.Authors.TryGetValue(id, out var author) ? (author.GrantId is { } grant ? denied.Contains(grant) : !stillMember) : !stillMember)
             .Split(removal.Keep)
             .Revoke;
         if (revoke.IsEmpty)

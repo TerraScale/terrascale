@@ -210,14 +210,7 @@ internal static class ReplicationSchema
               AND COALESCE(n.epoch_hlc, -1) = COALESCE(o.epoch_hlc, -1)
               AND COALESCE(n.epoch_origin, '') = COALESCE(o.epoch_origin, '')
               AND n.kind IN (@insert, @update, @upsert)
-              AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))
-              AND NOT EXISTS (
-                  SELECT 1 FROM _ts_oplog del
-                  WHERE del.collection = o.collection AND del.doc_id = o.doc_id AND del.kind = @delete
-                    AND (del.hlc > o.hlc OR (del.hlc = o.hlc AND del.origin_node > o.origin_node)))
-              AND NOT EXISTS (
-                  SELECT 1 FROM _ts_oplog d
-                  WHERE d.collection = o.collection AND d.kind = @drop AND d.seq > n.seq))
+              AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node)))
         """;
 
     public const string CollectionVersionColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_collections') WHERE name = 'hlc';";

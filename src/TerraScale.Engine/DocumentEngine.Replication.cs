@@ -407,7 +407,16 @@ public sealed partial class DocumentEngine
         try
         {
             var targetPath = DatabasePath(databaseKey);
-            var currentEpoch = await ReadReplacedEpochAsync(targetPath, exclusive, cancellationToken).ConfigureAwait(false);
+            var replaced = await ReadReplacedEpochAsync(targetPath, exclusive, cancellationToken).ConfigureAwait(false);
+            if (replaced is not long currentEpoch)
+            {
+                return replaced switch
+                {
+                    StorageFailure failure => failure,
+                    long => new StorageFailure("The epoch of the database being replaced could not be read."),
+                };
+            }
+
             var incomingEpoch = await ReadSnapshotEpochAsync(sourceSnapshotPath, cancellationToken).ConfigureAwait(false);
             if (incomingEpoch < currentEpoch)
             {

@@ -277,7 +277,7 @@ public sealed partial class WebhookEventBridge
 
         return pulled switch
         {
-            OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, ahead is not null, cancellationToken),
+            OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, ahead is not null, rewind is not null, cancellationToken),
             DatabaseNotLocal => new OutboxDone(),
             TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
         };
@@ -306,6 +306,7 @@ public sealed partial class WebhookEventBridge
         string database,
         OutboxProject project,
         bool ahead,
+        bool rewinding,
         CancellationToken cancellationToken)
     {
         if (batch.RestoreEpoch != position.RestoreEpoch)
@@ -331,7 +332,7 @@ public sealed partial class WebhookEventBridge
         }
 
         IReadOnlyList<OpLogEntry> entries = scanned == batch.Entries.Count ? batch.Entries : [.. batch.Entries.Take(scanned)];
-        return await QueueScannedAsync(position, entries, deliveries, entryOf, project.State, batch.HasMore || scanned < batch.Entries.Count, ahead, cancellationToken);
+        return await QueueScannedAsync(position, entries, deliveries, entryOf, project.State, batch.HasMore || scanned < batch.Entries.Count, ahead, rewinding, cancellationToken);
     }
 
     private async ValueTask<OutboxStep> AdvanceSystemAsync(CancellationToken cancellationToken)
@@ -365,12 +366,17 @@ public sealed partial class WebhookEventBridge
 
         return read switch
         {
-            ChangeFeedPage page => await ApplyDatabaseEntriesAsync(position, page, ahead is not null, cancellationToken),
+            ChangeFeedPage page => await ApplyDatabaseEntriesAsync(position, page, ahead is not null, rewind is not null, cancellationToken),
             TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
         };
     }
 
-    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, ChangeFeedPage page, bool ahead, CancellationToken cancellationToken)
+    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(
+        LocalConsumerPosition position,
+        ChangeFeedPage page,
+        bool ahead,
+        bool rewinding,
+        CancellationToken cancellationToken)
     {
         var entries = page.Entries;
         var now = time.GetUtcNow();
@@ -392,7 +398,7 @@ public sealed partial class WebhookEventBridge
             }
         }
 
-        return await QueueScannedAsync(position, entries, deliveries, entryOf, _systemState ?? string.Empty, entries.Count >= OpLogPageSize, ahead, cancellationToken, page.LastSeq);
+        return await QueueScannedAsync(position, entries, deliveries, entryOf, _systemState ?? string.Empty, entries.Count >= OpLogPageSize, ahead, rewinding, cancellationToken, page.LastSeq);
     }
 
     private async ValueTask<OutboxStep> AdvanceCursorAsync(

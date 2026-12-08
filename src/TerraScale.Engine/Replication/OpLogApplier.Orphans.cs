@@ -217,10 +217,10 @@ internal static partial class OpLogApplier
         string docId,
         CancellationToken cancellationToken)
     {
-        var bounds = await ReadIncarnationBoundsAsync(conn, tx, collection, cancellationToken).ConfigureAwait(false);
-        return bounds switch
+        var history = await ReadHistoryAsync(conn, tx, collection, null, cancellationToken).ConfigureAwait(false);
+        return history switch
         {
-            IncarnationBounds read => await SqliteAdapter.QueryAsync(
+            CollectionHistory read => await SqliteAdapter.QueryAsync(
                 conn,
                 tx,
                 $"""

@@ -38,11 +38,18 @@ public sealed record SnapshotExportMeta(
 
 public readonly record struct DatabaseRestored(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc, long DiscardedWrites);
 
-public readonly record struct RestoreAdmission(bool ReplacesSameEpoch, bool CountsDiscardedWrites)
+public enum RestoreKind
 {
-    public static RestoreAdmission Operator => new(ReplacesSameEpoch: true, CountsDiscardedWrites: false);
+    OperatorRestore,
+    Adoption,
+    TieWinnerAdoption,
+}
 
-    public static RestoreAdmission Adoption(bool tieWinner) => new(ReplacesSameEpoch: tieWinner, CountsDiscardedWrites: true);
+public readonly record struct RestoreAdmission(RestoreKind Kind, bool ReplacesSameEpoch, bool CountsDiscardedWrites)
+{
+    public static RestoreAdmission Operator => new(RestoreKind.OperatorRestore, ReplacesSameEpoch: true, CountsDiscardedWrites: false);
+
+    public static RestoreAdmission Adoption(bool tieWinner) => new(tieWinner ? RestoreKind.TieWinnerAdoption : RestoreKind.Adoption, ReplacesSameEpoch: tieWinner, CountsDiscardedWrites: true);
 }
 
 public readonly record struct RestoreBusy(string DatabaseKey, int ActiveReaders);
@@ -54,6 +61,14 @@ public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, Rest
 public sealed partial class DocumentEngine
 {
     private const string RestoredHlcMetaKey = "restored_hlc";
+
+    private const string RestoredByNodeMetaKey = "restored_by_node";
+
+    private const string RestoredHlcStampSql = "INSERT INTO _ts_meta (key, value) VALUES (@restoredKey, @restored) ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+
+    private const string RestoredByNodeStampSql = "INSERT INTO _ts_meta (key, value) VALUES (@originKey, @origin) ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+
+    private const string RestoredByNodeForgetSql = "DELETE FROM _ts_meta WHERE key = @originKey;";
 
     private Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>>? _coldHydrator;
     private Func<DbHydrated, CancellationToken, ValueTask>? _hydrationInstalled;
@@ -219,7 +234,16 @@ public sealed partial class DocumentEngine
         try
         {
             var targetPath = DatabasePath(databaseKey);
-            var currentEpoch = await ReadReplacedEpochAsync(targetPath, exclusive, cancellationToken).ConfigureAwait(false);
+            var replaced = await ReadReplacedEpochAsync(targetPath, exclusive, cancellationToken).ConfigureAwait(false);
+            if (replaced is not long currentEpoch)
+            {
+                return replaced switch
+                {
+                    StorageFailure failure => failure,
+                    long => new StorageFailure("The epoch of the database being replaced could not be read."),
+                };
+            }
+
             if (restoreEpoch < currentEpoch || (restoreEpoch == currentEpoch && !admission.ReplacesSameEpoch))
             {
                 return new RestoreSuperseded(databaseKey, restoreEpoch, currentEpoch);
@@ -240,7 +264,7 @@ public sealed partial class DocumentEngine
                 sourcePath,
                 targetPath,
                 cancellationToken,
-                (conn, ct) => PrepareRestoredTargetAsync(conn, restoreEpoch, ct)).ConfigureAwait(false);
+                (conn, ct) => PrepareRestoredTargetAsync(conn, restoreEpoch, admission, ct)).ConfigureAwait(false);
             if (restored is SqliteRestoreCompleted)
             {
                 ForgetReplicationBacklog(databaseKey);
@@ -261,7 +285,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<long> ReadReplacedEpochAsync(string targetPath, ExclusiveSlot exclusive, CancellationToken cancellationToken)
+    private static async ValueTask<PeerCursorOutcome> ReadReplacedEpochAsync(string targetPath, ExclusiveSlot exclusive, CancellationToken cancellationToken)
     {
         var slotEpoch = exclusive.Slot?.RestoreEpoch ?? -1L;
         if (!File.Exists(targetPath))
@@ -269,17 +293,21 @@ public sealed partial class DocumentEngine
             return slotEpoch;
         }
 
+        return await ReadFileEpochAsync(targetPath, cancellationToken).ConfigureAwait(false) switch
+        {
+            long fileEpoch => Math.Max(fileEpoch, slotEpoch),
+            StorageFailure failure => failure,
+        };
+    }
+
+    private static async ValueTask<PeerCursorOutcome> ReadFileEpochAsync(string targetPath, CancellationToken cancellationToken)
+    {
         var opened = await SqliteAdapter.OpenDirectAsync(targetPath, cancellationToken).ConfigureAwait(false);
-        PeerCursorOutcome read = opened switch
+        return opened switch
         {
             SqliteConnection conn => await ReadEpochAndCloseAsync(conn, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-        return read switch
-        {
-            long fileEpoch => Math.Max(fileEpoch, slotEpoch),
-            StorageFailure => slotEpoch,
         };
     }
 
@@ -369,7 +397,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<SqliteStorageFailure?> PrepareRestoredTargetAsync(SqliteConnection conn, long restoreEpoch, CancellationToken cancellationToken)
+    private async ValueTask<SqliteStorageFailure?> PrepareRestoredTargetAsync(SqliteConnection conn, long restoreEpoch, RestoreAdmission admission, CancellationToken cancellationToken)
     {
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
         if (MapReplicationWriteFailure(boot) is { } bootFailure)
@@ -377,7 +405,7 @@ public sealed partial class DocumentEngine
             return new SqliteStorageFailure(bootFailure.Detail);
         }
 
-        return await StampRestoreAsync(conn, restoreEpoch, cancellationToken).ConfigureAwait(false) is { } stampFailure
+        return await StampRestoreAsync(conn, restoreEpoch, admission, cancellationToken).ConfigureAwait(false) is { } stampFailure
             ? new SqliteStorageFailure(stampFailure.Detail)
             : null;
     }
@@ -390,7 +418,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             RestoreDatabaseOutcome finished = openOutcome switch
             {
-                SqliteConnection conn => await CompleteRestoreAsync(conn, databaseKey, restoreEpoch, discarded, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await CompleteRestoreAsync(conn, databaseKey, discarded, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -406,20 +434,30 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<RestoreDatabaseOutcome> CompleteRestoreAsync(SqliteConnection conn, string databaseKey, long restoreEpoch, long discarded, CancellationToken cancellationToken)
+    private async ValueTask<RestoreDatabaseOutcome> CompleteRestoreAsync(SqliteConnection conn, string databaseKey, long discarded, CancellationToken cancellationToken)
     {
         await using (conn)
         {
+            var epoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            if (epoch is not long effectiveEpoch)
+            {
+                return epoch switch
+                {
+                    StorageFailure failure => failure,
+                    long => new StorageFailure("The restored database epoch could not be read."),
+                };
+            }
+
             var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
-                OpLogStats opLog => CompleteRestore(databaseKey, restoreEpoch, opLog, discarded),
+                OpLogStats opLog => CompleteRestore(databaseKey, effectiveEpoch, opLog, discarded),
                 StorageFailure failure => failure,
             };
         }
     }
 
-    private async ValueTask<StorageFailure?> StampRestoreAsync(SqliteConnection conn, long restoreEpoch, CancellationToken cancellationToken)
+    private async ValueTask<StorageFailure?> StampRestoreAsync(SqliteConnection conn, long restoreEpoch, RestoreAdmission admission, CancellationToken cancellationToken)
     {
         var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
         if (stats is not OpLogStats opLog)
@@ -441,16 +479,24 @@ public sealed partial class DocumentEngine
             };
         }
 
+        var raisesEpoch = carriedEpoch < restoreEpoch;
+        var operatorRestore = admission.Kind == RestoreKind.OperatorRestore;
         Clock.SeedFrom(opLog.MaxHlc);
         var stamps = new List<(string Name, object? Value)>
         {
             ("@epochKey", RestoreEpochMetaKey),
-            ("@epoch", restoreEpoch.ToString(CultureInfo.InvariantCulture)),
+            ("@epoch", Math.Max(carriedEpoch, restoreEpoch).ToString(CultureInfo.InvariantCulture)),
+            ("@originKey", RestoredByNodeMetaKey),
         };
-        if (carriedEpoch < restoreEpoch)
+        if (raisesEpoch)
         {
             stamps.Add(("@restoredKey", RestoredHlcMetaKey));
             stamps.Add(("@restored", Clock.Next().ToString(CultureInfo.InvariantCulture)));
+        }
+
+        if (operatorRestore)
+        {
+            stamps.Add(("@origin", NodeId));
         }
 
         await using var tx = conn.BeginTransaction();
@@ -459,7 +505,8 @@ public sealed partial class DocumentEngine
             tx,
             $"""
             INSERT INTO _ts_meta (key, value) VALUES (@epochKey, @epoch) ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-            {(stamps.Count > 2 ? "INSERT INTO _ts_meta (key, value) VALUES (@restoredKey, @restored) ON CONFLICT(key) DO UPDATE SET value = excluded.value;" : string.Empty)}
+            {(raisesEpoch ? RestoredHlcStampSql : string.Empty)}
+            {(operatorRestore ? RestoredByNodeStampSql : RestoredByNodeForgetSql)}
             DELETE FROM _ts_peer_cursors;
             DELETE FROM _ts_deferred_ops;
             DELETE FROM _ts_dead_letters;

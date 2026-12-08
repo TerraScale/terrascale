@@ -16,6 +16,7 @@ public sealed partial class WebhookEventBridge
     public const int MaxCoverPagesPerPass = 16;
 
     private readonly Dictionary<(string Database, string Origin), OpLogStart> _covered = [];
+    private readonly HashSet<(string Database, string Origin)> _compactedWarned = [];
     private DateTimeOffset _nextCoverAt = DateTimeOffset.MinValue;
     private DateTimeOffset _olderLoggedAt = DateTimeOffset.MinValue;
     private long _olderRecorded;
@@ -58,6 +59,11 @@ public sealed partial class WebhookEventBridge
             _covered.Remove(key);
         }
 
+        foreach (var key in _compactedWarned.Where(key => !silent.Contains(key.Origin)).ToArray())
+        {
+            _compactedWarned.Remove(key);
+        }
+
         DateTimeOffset? earliest = null;
         var more = false;
         foreach (var origin in silent.Order(StringComparer.Ordinal))
@@ -82,7 +88,7 @@ public sealed partial class WebhookEventBridge
 
         if (earliest is { } from)
         {
-            await RequestColdAsync(from, cancellationToken);
+            await RequestColdAsync(from, silent, cancellationToken);
         }
 
         if (more)
@@ -142,6 +148,11 @@ public sealed partial class WebhookEventBridge
                 return true;
             }
 
+            if (batch.CompactedThrough > start.AfterSeq)
+            {
+                WarnCompacted(databaseKey, origin, start.AfterSeq, batch.CompactedThrough);
+            }
+
             var now = time.GetUtcNow();
             var entries = Settled(batch.Entries, origin, now);
             var floor = ReplayFloor(now);
@@ -159,9 +170,9 @@ public sealed partial class WebhookEventBridge
                 return false;
             }
 
-            if (entries.Count > 0)
+            if (entries.Count == batch.Entries.Count)
             {
-                _covered[(databaseKey, origin)] = start with { AfterSeq = entries[^1].Seq };
+                _covered[(databaseKey, origin)] = start with { AfterSeq = batch.HasMore ? entries[^1].Seq : batch.LastSeq };
             }
 
             if (!batch.HasMore || entries.Count < batch.Entries.Count)
@@ -183,6 +194,11 @@ public sealed partial class WebhookEventBridge
             }
 
             var read = await engine.ReadChangeFeedSinceAsync(SystemStore.SystemDb, DatabasesCollection, start.AfterSeq, OpLogPageSize, cancellationToken);
+            if (read is ChangeFeedPage compacted && compacted.CompactedThrough > start.AfterSeq)
+            {
+                WarnCompacted(SystemStore.SystemDb, origin, start.AfterSeq, compacted.CompactedThrough);
+            }
+
             var entries = read switch
             {
                 ChangeFeedPage found => found.Entries,
@@ -225,6 +241,14 @@ public sealed partial class WebhookEventBridge
         }
 
         return true;
+    }
+
+    private void WarnCompacted(string databaseKey, string origin, long afterSeq, long compactedThrough)
+    {
+        if (_compactedWarned.Add((databaseKey, origin)))
+        {
+            LogRewindCompacted(logger, databaseKey, afterSeq, compactedThrough);
+        }
     }
 
     private async ValueTask<OpLogStart?> CoverStartAsync(string databaseKey, string origin, DateTimeOffset window, CancellationToken cancellationToken)

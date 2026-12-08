@@ -6,10 +6,6 @@ namespace TerraScale.Engine.Replication;
 
 internal readonly union CollectionEpochOutcome(CollectionEpoch, StorageFailure);
 
-internal readonly record struct IncarnationBounds(CollectionHistory History, long Floor);
-
-internal readonly union IncarnationBoundsOutcome(IncarnationBounds, StorageFailure);
-
 internal static partial class OpLogApplier
 {
     internal const string EpochFloorMetaKey = "epoch_floor";
@@ -31,7 +27,7 @@ internal static partial class OpLogApplier
 
     internal static string InCurrentIncarnationSql(string alias) => $"""
         (CASE WHEN {alias}.epoch_hlc IS NULL THEN {alias}.hlc > @incAnyDrop
-            ELSE NOT IFNULL((@incEpochHlc > @incFloor AND (@incEpochHlc, @incEpochOrigin) > ({alias}.epoch_hlc, {alias}.epoch_origin))
+            ELSE NOT IFNULL(((@incEpochHlc, @incEpochOrigin) > ({alias}.epoch_hlc, {alias}.epoch_origin))
                 OR (@incLessHlc >= {alias}.hlc AND (@incLessHlc, @incLessOrigin) > ({alias}.epoch_hlc, {alias}.epoch_origin)), 0) END)
         """;
 
@@ -119,33 +115,13 @@ internal static partial class OpLogApplier
         return read;
     }
 
-    internal static async ValueTask<IncarnationBoundsOutcome> ReadIncarnationBoundsAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string collection,
-        CancellationToken cancellationToken)
+    internal static (string Name, object? Value)[] IncarnationParameters(CollectionHistory history)
     {
-        var history = await ReadHistoryAsync(conn, tx, collection, null, cancellationToken).ConfigureAwait(false);
-        var floor = await ReadEpochFloorAsync(conn, tx, cancellationToken).ConfigureAwait(false);
-        return history switch
-        {
-            CollectionHistory read => floor switch
-            {
-                long value => (IncarnationBoundsOutcome)new IncarnationBounds(read, value),
-                StorageFailure f => f,
-            },
-            StorageFailure f => f,
-        };
-    }
-
-    internal static (string Name, object? Value)[] IncarnationParameters(IncarnationBounds bounds)
-    {
-        var epoch = bounds.History.EpochDrop;
-        var epochless = bounds.History.EpochlessDrop;
+        var epoch = history.EpochDrop;
+        var epochless = history.EpochlessDrop;
         return
         [
-            ("@incAnyDrop", bounds.History.AnyDrop.Hlc),
-            ("@incFloor", bounds.Floor),
+            ("@incAnyDrop", history.AnyDrop.Hlc),
             ("@incEpochHlc", epoch.Hlc),
             ("@incEpochOrigin", epoch.OriginNode),
             ("@incLessHlc", epochless == CollectionEpoch.None ? -1L : epochless.Hlc),
@@ -207,8 +183,6 @@ internal static partial class OpLogApplier
         };
     }
 
-    private static CollectionEpoch AboveFloor(CollectionEpoch epoch, long floor) => epoch.Hlc > floor ? epoch : CollectionEpoch.None;
-
     private static async ValueTask<ApplyRemoteOpOutcome?> IncarnationGateAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
@@ -267,13 +241,15 @@ internal static partial class OpLogApplier
             return null;
         }
 
+        if (written.CompareTo(latest) < 0)
+        {
+            return await RecordSupersededAsync(conn, tx, entry, latest.Hlc, latest.OriginNode, now, cancellationToken).ConfigureAwait(false);
+        }
+
         var floor = await ReadEpochFloorAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         return floor switch
         {
-            long value when AboveFloor(written, value).CompareTo(AboveFloor(latest, value)) < 0 =>
-                await RecordSupersededAsync(conn, tx, entry, latest.Hlc, latest.OriginNode, now, cancellationToken).ConfigureAwait(false),
-            long value when AboveFloor(written, value).CompareTo(AboveFloor(latest, value)) > 0 =>
-                await NamedDropAsync(conn, tx, entry, written, AboveFloor(latest, value), cancellationToken).ConfigureAwait(false),
+            long value when written.Hlc > value => await NamedDropAsync(conn, tx, entry, written, latest, cancellationToken).ConfigureAwait(false),
             long => null,
             StorageFailure f => f,
         };

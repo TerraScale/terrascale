@@ -93,7 +93,7 @@ public sealed partial class PushReplicationOpsEndpoint(
             coordinator.RequestCatchUp(request.DatabaseKey);
         }
 
-        var code = request.RestoreEpoch < epochs.LocalApplied ? "stale_restore_epoch" : "restore_epoch_mismatch";
+        var code = request.RestoreEpoch < epochs.LocalApplied ? "stale_restore_epoch" : RestoreEpochGuard.MismatchCode;
         return PeerAuth.ErrorResult(
             StatusCodes.Status409Conflict,
             code,

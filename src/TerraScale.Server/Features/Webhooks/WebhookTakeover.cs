@@ -105,7 +105,6 @@ public sealed partial class WebhookTakeover : IDisposable
 
     public bool IsSettled()
     {
-        Beat();
         lock (_gate)
         {
             return _settled;

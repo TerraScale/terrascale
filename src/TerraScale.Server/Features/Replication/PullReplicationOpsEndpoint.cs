@@ -74,6 +74,11 @@ public sealed class PullReplicationOpsEndpoint(
                 break;
         }
 
+        if (await RestoreEpochGuard.RefuseUnadoptedExportAsync(coordinator, databaseKey, cancellationToken) is { } unadopted)
+        {
+            return unadopted;
+        }
+
         var pulled = await engine.PullOpLogBatchAsync(databaseKey, since, limit, ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes), cancellationToken);
         if (pulled is OpLogBatch served)
         {

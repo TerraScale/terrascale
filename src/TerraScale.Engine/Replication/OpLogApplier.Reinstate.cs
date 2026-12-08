@@ -299,10 +299,10 @@ internal static partial class OpLogApplier
         DisplacedRow row,
         CancellationToken cancellationToken)
     {
-        var bounds = await ReadIncarnationBoundsAsync(conn, tx, schema.Name, cancellationToken).ConfigureAwait(false);
-        return bounds switch
+        var history = await ReadHistoryAsync(conn, tx, schema.Name, null, cancellationToken).ConfigureAwait(false);
+        return history switch
         {
-            IncarnationBounds read => await FindDisplacedCandidatesWithinAsync(conn, tx, schema, incomingId, row, read, cancellationToken).ConfigureAwait(false),
+            CollectionHistory read => await FindDisplacedCandidatesWithinAsync(conn, tx, schema, incomingId, row, read, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
@@ -313,7 +313,7 @@ internal static partial class OpLogApplier
         CollectionDefinition schema,
         string incomingId,
         DisplacedRow row,
-        IncarnationBounds bounds,
+        CollectionHistory history,
         CancellationToken cancellationToken)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
@@ -321,7 +321,7 @@ internal static partial class OpLogApplier
         var seen = new HashSet<long>();
         var merged = new List<OpLogEntry>();
         var saturated = false;
-        var incParams = IncarnationParameters(bounds);
+        var incParams = IncarnationParameters(history);
         for (var g = 0; g < row.Groups.Count; g++)
         {
             var group = row.Groups[g];

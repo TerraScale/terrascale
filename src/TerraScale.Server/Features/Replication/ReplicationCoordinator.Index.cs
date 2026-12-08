@@ -39,7 +39,7 @@ public sealed partial class ReplicationCoordinator
 
         if (_index.Ready && _index.Get(databaseKey) is { } indexed)
         {
-            return KeyAnswer(indexed);
+            return HasPendingTie(databaseKey, indexed.RestoreEpoch) ? PendingTie(databaseKey) : KeyAnswer(indexed);
         }
 
         if (_engine.DatabaseExists(databaseKey))
@@ -47,6 +47,7 @@ public sealed partial class ReplicationCoordinator
             var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
             return local switch
             {
+                DatabaseReplicationSummary found when HasPendingTie(databaseKey, found.RestoreEpoch) => PendingTie(databaseKey),
                 DatabaseReplicationSummary found => KeyAnswer(ToRow(found)),
                 StorageFailure failure => new ChangeIndexKeyUnknown(failure.Detail),
             };
@@ -60,11 +61,15 @@ public sealed partial class ReplicationCoordinator
         var cold = await checker(databaseKey, cancellationToken);
         return cold switch
         {
+            LocalColdDatabase found when HasPendingTie(databaseKey, found.RestoreEpoch) => PendingTie(databaseKey),
             LocalColdDatabase found => KeyAnswer(new ChangeIndexRow(found.DatabaseKey, 0, found.LastSeq, found.MaxHlc, found.RestoreEpoch, Cold: true)),
             LocalNotCold => KeyAnswer(null),
             StorageFailure failure => new ChangeIndexKeyUnknown(failure.Detail),
         };
     }
+
+    private static ChangeIndexKeyUnknown PendingTie(string databaseKey) =>
+        new($"Database '{databaseKey}' has a pending restore tie adoption.");
 
     private ChangeIndexPage KeyAnswer(ChangeIndexRow? row) =>
         new(_config.NodeId, _index.Incarnation, _index.DurableGeneration, row is null ? [] : [row], false) { Certain = true };

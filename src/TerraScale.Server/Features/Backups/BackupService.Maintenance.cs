@@ -107,12 +107,7 @@ public sealed partial class BackupService
                     reconciled++;
                     break;
                 case RestoreEpochInfo info when local > info.Epoch:
-                    var raised = await _store.RaiseEpochAsync(databaseKey, local, _engine.NodeId, _engine.Clock.Current(), _timeProvider, cancellationToken);
-                    if (raised is BackupStorageFailure raiseFailure)
-                    {
-                        LogReconcileFailed(_logger, databaseKey, raiseFailure.Message);
-                    }
-                    else
+                    if (await RaiseOwnEpochAsync(databaseKey, local, cancellationToken))
                     {
                         reconciled++;
                     }
@@ -132,6 +127,34 @@ public sealed partial class BackupService
         }
 
         return reconciled;
+    }
+
+    private async ValueTask<bool> RaiseOwnEpochAsync(string databaseKey, long local, CancellationToken cancellationToken)
+    {
+        var origin = await _engine.GetRestoreOriginNodeAsync(databaseKey, cancellationToken);
+        var own = origin switch
+        {
+            RestoreOriginNode { NodeId: var node } => string.Equals(node, _engine.NodeId, StringComparison.Ordinal),
+            RestoreOriginUnknown => false,
+            StorageFailure failure => ReconcileFailed(databaseKey, failure.Detail),
+        };
+        if (!own)
+        {
+            return false;
+        }
+
+        var raised = await _store.RaiseEpochAsync(databaseKey, local, _engine.NodeId, _engine.Clock.Current(), _timeProvider, cancellationToken);
+        return raised switch
+        {
+            RestoreEpochInfo => true,
+            BackupStorageFailure raiseFailure => ReconcileFailed(databaseKey, raiseFailure.Message),
+        };
+    }
+
+    private bool ReconcileFailed(string databaseKey, string reason)
+    {
+        LogReconcileFailed(_logger, databaseKey, reason);
+        return false;
     }
 
     private async ValueTask<BackupCreateOutcome?> CheckPerDatabaseCapAsync(string projectId, string databaseName, CancellationToken cancellationToken)

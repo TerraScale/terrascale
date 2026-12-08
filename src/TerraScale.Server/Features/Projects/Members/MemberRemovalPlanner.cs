@@ -81,7 +81,7 @@ public sealed class MemberRemovalPlanner(
             ProjectMembership member when !leaving && member.Role == ProjectRole.Admin && granted.Role != ProjectRole.Owner =>
                 new RemovalRefused(ProjectTeamHttp.InsufficientRole("Only the project owner can remove admins.")),
             ProjectMembership member => await ActiveAsync(member, leaving, keep, cancellationToken),
-            ProjectNonMember => await ResumedAsync(granted.Project.Id, userId, keep, cancellationToken),
+            ProjectNonMember => await ResumedAsync(granted.Project.Id, userId, keep, granted.Role == ProjectRole.Owner, cancellationToken),
             SystemStorageError s => new RemovalRefused(RequestAuth.StorageErrorResult(s.Message)),
         };
     }
@@ -101,7 +101,7 @@ public sealed class MemberRemovalPlanner(
             : new ActiveRemovalPlan(member, leaving, credentials, split, keep);
     }
 
-    private async ValueTask<MemberRemovalPlanOutcome> ResumedAsync(string projectId, string userId, HashSet<string> requested, CancellationToken cancellationToken)
+    private async ValueTask<MemberRemovalPlanOutcome> ResumedAsync(string projectId, string userId, HashSet<string> requested, bool allowNewRecord, CancellationToken cancellationToken)
     {
         var found = await offboarding.FindAsync(projectId, userId, cancellationToken);
         if (found is SystemStorageError findFailure)
@@ -113,6 +113,11 @@ public sealed class MemberRemovalPlanner(
         if (recorded is SystemStorageError recordFailure)
         {
             return new RemovalRefused(RequestAuth.StorageErrorResult(recordFailure.Message));
+        }
+
+        if (!allowNewRecord && recorded is not MemberRemovalRecord)
+        {
+            return new RemovalRefused(ProjectTeamHttp.MemberNotFound(userId));
         }
 
         var credentials = found is MemberCredentials remaining ? remaining : MemberCredentials.None;

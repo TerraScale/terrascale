@@ -46,6 +46,7 @@ public sealed partial class WebhookEventBridge
         string state,
         bool hasMore,
         bool ahead,
+        bool rewinding,
         CancellationToken cancellationToken,
         long tailSeq = 0)
     {
@@ -105,7 +106,12 @@ public sealed partial class WebhookEventBridge
             _ahead[position.DatabaseKey] = (position.RestoreEpoch, reached);
         }
 
-        return hasMore ? new OutboxMore() : new OutboxRetry();
+        if (hasMore && !(rewinding && held == 0))
+        {
+            return new OutboxMore();
+        }
+
+        return new OutboxRetry();
     }
 
     private async ValueTask<WebhookStorageFailure?> EnqueueScannedAsync(List<NewWebhookDelivery> deliveries, CancellationToken cancellationToken)

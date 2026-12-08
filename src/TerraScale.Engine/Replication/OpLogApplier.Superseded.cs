@@ -23,11 +23,29 @@ internal static partial class OpLogApplier
     {
         return await IncomingDominatedAsync(conn, tx, entry, cancellationToken).ConfigureAwait(false) switch
         {
-            true => new RemoteOpSuperseded(entry.OpId, 0, existingHlc, existingOrigin),
+            true => await RecordDominatedAsync(conn, tx, entry, existingHlc, existingOrigin, now, cancellationToken).ConfigureAwait(false),
             false => await AppendSupersededAsync(conn, tx, entry, existingHlc, existingOrigin, now, cancellationToken).ConfigureAwait(false),
             StorageFailure failure => failure,
         };
     }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> RecordDominatedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        long existingHlc,
+        string existingOrigin,
+        string now,
+        CancellationToken cancellationToken) =>
+        await OpLogWriter.RecordOriginHlcAsync(conn, tx, entry.OriginNode, entry.Hlc, now, cancellationToken).ConfigureAwait(false) switch
+        {
+            int => new RemoteOpSuperseded(entry.OpId, 0, existingHlc, existingOrigin),
+            SqliteUniqueViolation u => new StorageFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+            SqliteConstraintViolation c => new StorageFailure(c.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
 
     private static async ValueTask<ApplyRemoteOpOutcome> AppendSupersededAsync(
         SqliteConnection conn,
@@ -93,8 +111,6 @@ internal static partial class OpLogApplier
                 ("@insert", OpLogKinds.DocumentInsert),
                 ("@update", OpLogKinds.DocumentUpdate),
                 ("@upsert", OpLogKinds.DocumentUpsert),
-                ("@delete", OpLogKinds.DocumentDelete),
-                ("@drop", OpLogKinds.CollectionDrop),
             ],
             cancellationToken).ConfigureAwait(false);
         return found switch

@@ -21,7 +21,7 @@ public sealed partial class WebhookEventBridge
 
     private const string ColdCatalog = "cold database catalog";
 
-    private async ValueTask RequestColdAsync(DateTimeOffset window, CancellationToken cancellationToken)
+    private async ValueTask RequestColdAsync(DateTimeOffset window, IReadOnlySet<string> silent, CancellationToken cancellationToken)
     {
         var evictedBy = window - SeekSlack;
         string? after = null;
@@ -45,7 +45,8 @@ public sealed partial class WebhookEventBridge
                     && TryParseDatabaseKey(state.DatabaseKey, out var projectId, out _)
                     && _projects.TryGetValue(projectId, out var project)
                     && project.OpLogHooks.Length > 0
-                    && !engine.DatabaseExists(state.DatabaseKey))
+                    && !engine.DatabaseExists(state.DatabaseKey)
+                    && !ColdCovered(state, silent))
                 {
                     requested |= _hydrations.TryAdd(state.DatabaseKey, 0);
                 }
@@ -63,6 +64,21 @@ public sealed partial class WebhookEventBridge
         {
             _hydrationWake.Writer.TryWrite(true);
         }
+    }
+
+    private bool ColdCovered(DatabaseStorageState state, IReadOnlySet<string> silent)
+    {
+        foreach (var origin in silent)
+        {
+            if (!_covered.TryGetValue((state.DatabaseKey, origin), out var start)
+                || start.RestoreEpoch != state.RestoreEpoch
+                || start.AfterSeq < state.LastSeq)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task RunHydrationsAsync(CancellationToken stoppingToken)

@@ -588,7 +588,7 @@ public sealed partial class DocumentEngine
             slot.UpsertTombstone(payload.DatabaseKey, entry.Hlc, entry.OriginNode);
         }
 
-        if (localSeq > 0)
+        if (localSeq > 0 || entry.Hlc > 0)
         {
             slot.UpdateOriginWatermark(entry.OriginNode, localSeq, entry.Hlc);
         }

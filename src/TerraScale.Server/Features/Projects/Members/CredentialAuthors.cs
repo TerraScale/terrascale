@@ -20,6 +20,8 @@ public sealed class CredentialAuthors(
 {
     private const string KeptKeyDeniedMessage = "This API key belonged to a removed project member and cannot create or modify credentials.";
 
+    private const string RemovedMemberDeniedMessage = "This member was removed from the project and cannot create or modify credentials.";
+
     public async ValueTask<CredentialAuthorOutcome> OfCallerAsync(HttpContext context, string projectId, CancellationToken cancellationToken) =>
         await CredentialAttribution.ResolveAsync(auth, context, cancellationToken) is { Length: > 0 } actor
             ? await OfActorAsync(projectId, actor, cancellationToken)
@@ -48,7 +50,7 @@ public sealed class CredentialAuthors(
         await team.GetMembershipAsync(projectId, userId, cancellationToken) switch
         {
             ProjectMembership membership => new CredentialAuthor(actor, userId, membership.Grant),
-            ProjectNonMember => new CredentialAuthor(actor, userId, null),
+            ProjectNonMember => await OfNonMemberCreatorAsync(projectId, userId, actor, RemovedMemberDeniedMessage, cancellationToken),
             SystemStorageError failure => failure,
         };
 
@@ -79,15 +81,15 @@ public sealed class CredentialAuthors(
         await team.GetMembershipAsync(projectId, creator, cancellationToken) switch
         {
             ProjectMembership membership => new CredentialAuthor(actor, creator, membership.Grant),
-            ProjectNonMember => await OfNonMemberKeyCreatorAsync(projectId, creator, actor, cancellationToken),
+            ProjectNonMember => await OfNonMemberCreatorAsync(projectId, creator, actor, KeptKeyDeniedMessage, cancellationToken),
             SystemStorageError failure => failure,
         };
 
-    private async ValueTask<CredentialAuthorOutcome> OfNonMemberKeyCreatorAsync(string projectId, string creator, string actor, CancellationToken cancellationToken) =>
+    private async ValueTask<CredentialAuthorOutcome> OfNonMemberCreatorAsync(string projectId, string userId, string actor, string deniedMessage, CancellationToken cancellationToken) =>
         await systemStore.GetProjectAsync(projectId, cancellationToken) switch
         {
-            ProjectInfo project when string.Equals(project.OwnerId, creator, StringComparison.Ordinal) => new CredentialAuthor(actor, creator, null),
-            ProjectInfo => new CredentialAuthorDenied(KeptKeyDeniedMessage),
+            ProjectInfo project when string.Equals(project.OwnerId, userId, StringComparison.Ordinal) => new CredentialAuthor(actor, userId, null),
+            ProjectInfo => new CredentialAuthorDenied(deniedMessage),
             SystemNotFound => new NoCredentialAuthor(),
             SystemStorageError failure => failure,
         };

@@ -221,9 +221,9 @@ public sealed partial class DocumentEngine
         List<string> fields,
         List<(string Name, int[] Columns)> groups,
         CancellationToken cancellationToken) =>
-        await OpLogApplier.ReadIncarnationBoundsAsync(conn, tx, schema.Name, cancellationToken).ConfigureAwait(false) switch
+        await OpLogApplier.ReadHistoryAsync(conn, tx, schema.Name, null, cancellationToken).ConfigureAwait(false) switch
         {
-            IncarnationBounds bounds => await QueryOrphanPoolAsync(conn, tx, schema, fields, groups, bounds, cancellationToken).ConfigureAwait(false),
+            CollectionHistory history => await QueryOrphanPoolAsync(conn, tx, schema, fields, groups, history, cancellationToken).ConfigureAwait(false),
             StorageFailure f => new RepairRefused(f.Detail),
         };
 
@@ -233,7 +233,7 @@ public sealed partial class DocumentEngine
         CollectionDefinition schema,
         List<string> fields,
         List<(string Name, int[] Columns)> groups,
-        IncarnationBounds bounds,
+        CollectionHistory history,
         CancellationToken cancellationToken)
     {
         var width = fields.Count;
@@ -241,7 +241,7 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             DefaultIndexes.OrphanWritesSql(schema, fields),
-            DefaultIndexes.OrphanWritesParameters(schema.Name, bounds),
+            DefaultIndexes.OrphanWritesParameters(schema.Name, history),
             reader => ReadOrphanWrite(reader, width),
             cancellationToken).ConfigureAwait(false);
         return listed switch

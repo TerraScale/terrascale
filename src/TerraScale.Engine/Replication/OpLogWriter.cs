@@ -317,6 +317,20 @@ internal static class OpLogWriter
             [("@collection", collection)],
             cancellationToken);
 
+    public static ValueTask<SqliteWriteOutcome> RecordOriginHlcAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string originNode,
+        long hlc,
+        string now,
+        CancellationToken cancellationToken) =>
+        SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            UpsertWatermarkSql,
+            [("@origin", originNode), ("@seq", 0L), ("@hlc", hlc), ("@now", now)],
+            cancellationToken);
+
     public static ValueTask<SqliteWriteOutcome> UpsertPeerCursorAsync(
         SqliteConnection conn,
         string peerNode,

@@ -62,6 +62,11 @@ public sealed class GetReplicationSnapshotEndpoint(
                 break;
         }
 
+        if (await RestoreEpochGuard.RefuseUnadoptedExportAsync(coordinator, databaseKey, cancellationToken) is { } unadopted)
+        {
+            return unadopted;
+        }
+
         var destination = Path.Combine(config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.export");
         try
         {

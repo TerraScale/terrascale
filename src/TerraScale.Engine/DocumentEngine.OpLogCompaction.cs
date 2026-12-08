@@ -198,8 +198,6 @@ public sealed partial class DocumentEngine
             ("@insert", OpLogKinds.DocumentInsert),
             ("@update", OpLogKinds.DocumentUpdate),
             ("@upsert", OpLogKinds.DocumentUpsert),
-            ("@delete", OpLogKinds.DocumentDelete),
-            ("@drop", OpLogKinds.CollectionDrop),
         ];
         parameters.AddRange(extra);
         return parameters;

@@ -117,7 +117,7 @@ public sealed partial class FileCatalogStore
         cmd.Transaction = tx;
         cmd.CommandText =
             $"""
-            SELECT o.object_key, o.blob_id, b.project_id, b.name FROM objects o
+            SELECT o.object_key, o.blob_id, b.project_id, b.name, o.hlc, o.origin_node FROM objects o
             JOIN buckets b ON b.id = o.bucket_id
             WHERE o.bucket_id = @bucketId
               AND (@hasLow = 0 OR o.object_key > @low)
@@ -141,7 +141,7 @@ public sealed partial class FileCatalogStore
             low.Value = atFrom ? page.From.AfterKey : string.Empty;
             hasHigh.Value = atTo ? 1 : 0;
             high.Value = atTo ? page.Next.AfterKey : string.Empty;
-            var stale = new List<(string Key, string BlobId)>();
+            var stale = new List<(string Key, string BlobId, string ProjectId, long Hlc, string Origin)>();
             var projectId = string.Empty;
             var bucketName = string.Empty;
             await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
@@ -150,7 +150,7 @@ public sealed partial class FileCatalogStore
                 {
                     if (!listed.Contains((peerBucket, reader.GetString(0))))
                     {
-                        stale.Add((reader.GetString(0), reader.GetString(1)));
+                        stale.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(4), reader.GetString(5)));
                         projectId = reader.GetString(2);
                         bucketName = reader.GetString(3);
                     }
@@ -165,6 +165,7 @@ public sealed partial class FileCatalogStore
 
             for (var i = 0; i < stale.Count; i++)
             {
+                await UpsertObjectTombstoneLockedAsync(conn, tx, localBucket, stale[i].ProjectId, stale[i].Key, stale[i].Hlc, stale[i].Origin, nowMs, cancellationToken);
                 await DeleteObjectRowLockedAsync(conn, tx, localBucket, stale[i].Key, cancellationToken);
                 _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, stale[i].BlobId, 1, nowMs, cancellationToken);
             }

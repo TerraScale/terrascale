@@ -137,9 +137,9 @@ internal static partial class DefaultIndexes
             $"AND NOT EXISTS (SELECT 1 FROM _ts_doc_versions v WHERE v.collection = o.collection AND v.doc_id = o.doc_id AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node))){notBeaten};";
     }
 
-    public static IReadOnlyList<(string Name, object? Value)> OrphanWritesParameters(string collection, IncarnationBounds bounds) =>
+    public static IReadOnlyList<(string Name, object? Value)> OrphanWritesParameters(string collection, CollectionHistory history) =>
     [
-        .. OpLogApplier.IncarnationParameters(bounds),
+        .. OpLogApplier.IncarnationParameters(history),
         ("@collection", collection),
         ("@insert", OpLogKinds.DocumentInsert),
         ("@update", OpLogKinds.DocumentUpdate),
