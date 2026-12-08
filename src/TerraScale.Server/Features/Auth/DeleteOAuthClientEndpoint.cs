@@ -25,7 +25,7 @@ public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
     {
         var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
         var clientId = AuthHttp.RouteValue(HttpContext, "clientId");
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),

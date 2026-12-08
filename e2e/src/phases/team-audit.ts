@@ -70,6 +70,22 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     equal(errorCode(expectJson(await http.post(`${base}/databases`, { name: "viewer_db" }, { token: viewer.token }), 403, "viewer write")), "insufficient_role", "viewer write code");
     expectJson(await http.delete(base, { token: viewer.token }), 403, "viewer delete project");
     expectJson(await http.post(`${base}/keys`, { name: "viewer-key" }, { token: viewer.token }), 403, "viewer create key");
+    expectJson(await http.post(`${base}/databases/teamdb/collections`, { name: "probe", mode: "Schemaless" }, { token: owner.key }), 201, "owner creates probe collection");
+    expectJson(await http.post(`${base}/databases/teamdb/collections/probe/documents`, { id: "p1" }, { token: owner.key }), 201, "owner inserts probe row");
+    const [hook, backup, readKey] = await Promise.all([
+      http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["document.created"], enabled: false }, { token: owner.key }),
+      http.post(`${base}/databases/teamdb/backups`, { label: "team" }, { token: owner.key }),
+      createKey(http, owner, "team-read", ["read"]),
+    ]);
+    const hookId = str(expectJson(hook, 201, "owner creates webhook")["id"], "webhook id");
+    const backupId = str(expectJson(backup, 201, "owner creates backup")["id"], "backup id");
+    const adminReads = [`${base}/databases/teamdb/backups/${backupId}/download`, `${base}/databases/teamdb/backups`, `${base}/webhooks/${hookId}`, `${base}/webhooks`, `${base}/webhooks/${hookId}/deliveries`];
+    const lowered = [...adminReads.map((path) => ({ path, token: viewer?.token ?? "", code: "insufficient_role" })), ...adminReads.map((path) => ({ path, token: readKey.secret, code: "insufficient_scope" }))];
+    const refusals = await Promise.all(lowered.map(({ path, token }) => http.get(path, { token })));
+    lowered.forEach(({ path, code }, i) => {
+      const res = refusals[i];
+      ok(res?.status === 403 && isObject(res.body) && errorCode(res.body) === code, `${code === "insufficient_role" ? "viewer" : "read key"} reads admin-only ${path}: ${res?.status} ${res?.text.slice(0, 160)}`);
+    });
     const members = expectJson(await http.get(`${base}/members`, { token: viewer.token }), 200, "viewer lists members");
     const roles = arr(members["members"], "members").map((m, i) => obj(m, `members[${i}]`)["role"]);
     equal(roles, ["owner", "viewer"], "member roles");
@@ -115,7 +131,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     ok(tab.text.includes("team-members-table") && tab.text.includes("api_key.created"), "team tab renders members and audit log");
   });
 
-  await step("member export lists memberships; removal with revokeCreated revokes their keys; governance audit", async () => {
+  await step("member export lists memberships; removal revokes their keys by default and lists them; governance audit", async () => {
     if (owner === undefined || viewer === undefined) {
       throw new Error("team setup missing");
     }
@@ -145,14 +161,17 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     );
 
     const removed = expectJson(
-      await http.delete(`${base}/members/${viewer.userId}?revokeCreated=true`, { token: owner.userToken }),
+      await http.delete(`${base}/members/${viewer.userId}`, { token: owner.userToken }),
       200,
-      "owner removes admin with revokeCreated",
+      "owner removes admin",
     );
     equal(removed["removed"], true, "removed flag");
     equal(removed["userId"], viewer.userId, "removed userId");
     ok(num(field(removed, "createdCredentials.apiKeys", "removed"), "created apiKeys") >= 1, "created api keys counted");
     ok(num(field(removed, "revokedCredentials.apiKeys", "removed"), "revoked apiKeys") >= 1, "created api keys revoked");
+    const adminKeyId = str(field(adminKey, "key.id", "admin key"), "admin key id");
+    ok(arr(removed["revoked"], "removed.revoked").some((entry) => isObject(entry) && entry["kind"] === "api_key" && entry["id"] === adminKeyId), "revoked list names the admin's key");
+    equal(removed["kept"], [], "nothing kept unless listed");
     expectJson(await http.get(`${base}/databases`, { token: viewer.token }), 403, "removed member denied");
     expectStatus(await http.get(`${base}/databases`, { token: adminSecret }), 401, "removed admin's key revoked");
 

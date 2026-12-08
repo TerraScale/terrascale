@@ -6,7 +6,7 @@ public sealed record InviteMemberInput(string Email, string Role);
 
 public sealed record UpdateMemberRoleInput(string UserId, string Role);
 
-public sealed record RemoveMemberInput(string UserId, bool RevokeCreated);
+public sealed record RemoveMemberInput(string UserId);
 
 public readonly record struct TeamInviteRevealed(SecretReveal Reveal, string ResetFormId, string Tone, string Message, string Title);
 

@@ -23,7 +23,7 @@ public sealed class RevokeApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
         var keyId = HttpContext.Request.RouteValues["keyId"]?.ToString() ?? string.Empty;
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),

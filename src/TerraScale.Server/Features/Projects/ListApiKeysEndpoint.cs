@@ -22,7 +22,7 @@ public sealed class ListApiKeysEndpoint(RequestAuth auth, SystemStore systemStor
     public override async ValueTask<IResult> HandleAsync(PageQuery request, CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),

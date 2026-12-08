@@ -58,7 +58,6 @@ public static class AuditActions
     public const string WebhookDeleted = "webhook.deleted";
     public const string WebhookSecretRotated = "webhook.secret_rotated";
     public const string WebhookUpdated = "webhook.updated";
-    public const string WebhookDisabledOnMemberRemoval = "webhook.disabled_on_member_removal";
     public const string WebhookDisabledOnVerification = "webhook.disabled_on_verification";
     public const string OAuthClientCreated = "oauth_client.created";
     public const string OAuthClientUpdated = "oauth_client.updated";

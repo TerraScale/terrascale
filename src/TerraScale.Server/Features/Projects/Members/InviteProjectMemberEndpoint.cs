@@ -42,7 +42,7 @@ public sealed class InviteProjectMemberEndpoint(
     public override async ValueTask<IResult> HandleAsync(InviteProjectMemberRequest request, CancellationToken cancellationToken)
     {
         var projectId = ProjectTeamHttp.RouteValue(HttpContext, "projectId");
-        var access = await auth.AuthorizeUserRoleAsync(HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await auth.AuthorizeUserRoleAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => ProjectTeamHttp.Denied(denied),

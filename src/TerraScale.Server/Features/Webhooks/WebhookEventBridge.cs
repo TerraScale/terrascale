@@ -183,7 +183,8 @@ public sealed partial class WebhookEventBridge(
     {
         foreach (var entry in batch.Entries)
         {
-            if (entry.Collection is WebhookStore.WebhooksCollection)
+            if (entry.Collection is WebhookStore.WebhooksCollection
+                || (entry.Collection is AuthLedger.Collection && entry.DocId?.StartsWith(AuthLedger.WebhookPrefix, StringComparison.Ordinal) == true))
             {
                 store.InvalidateAll();
                 MarkHooksChanged();

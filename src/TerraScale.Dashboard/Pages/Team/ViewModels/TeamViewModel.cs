@@ -101,7 +101,7 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             return new TeamValidationFailed("Member required", "Choose the member to remove.");
         }
 
-        return await sdk.Projects.RemoveMemberAsync(projectId, input.UserId, input.RevokeCreated, cancellationToken) switch
+        return await sdk.Projects.RemoveMemberAsync(projectId, input.UserId, cancellationToken: cancellationToken) switch
         {
             RemovedMemberResponse when string.Equals(input.UserId, currentUserId, StringComparison.Ordinal) =>
                 new TeamRedirected(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)),
@@ -157,15 +157,8 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     private static string RemovedMessage(RemovedMemberResponse removed)
     {
         var revoked = removed.RevokedCredentials;
-        var created = removed.CreatedCredentials;
-        if (revoked.ApiKeys > 0 || revoked.Webhooks > 0 || revoked.OAuthClients > 0)
-        {
-            return $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s), disabled {DashboardFormat.Count(revoked.Webhooks)} webhook(s) and deleted {DashboardFormat.Count(revoked.OAuthClients)} OAuth client(s) they created.";
-        }
-
-        var remaining = created.ApiKeys + created.Webhooks + created.OAuthClients;
-        return remaining > 0
-            ? $"The member no longer has access to this project. They created {DashboardFormat.Count(created.ApiKeys)} API key(s), {DashboardFormat.Count(created.Webhooks)} webhook(s) and {DashboardFormat.Count(created.OAuthClients)} OAuth client(s) that are still active."
+        return revoked.ApiKeys > 0 || revoked.Webhooks > 0 || revoked.OAuthClients > 0
+            ? $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s), deleted {DashboardFormat.Count(revoked.Webhooks)} webhook(s) and deleted {DashboardFormat.Count(revoked.OAuthClients)} OAuth client(s) they created."
             : "The member no longer has access to this project.";
     }
 

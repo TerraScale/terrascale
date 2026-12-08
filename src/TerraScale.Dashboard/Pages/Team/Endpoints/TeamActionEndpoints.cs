@@ -88,13 +88,11 @@ public sealed class RemoveMemberActionEndpoint(DashboardTabScopes scopes, TeamVi
         DashboardForm form,
         CancellationToken cancellationToken)
     {
-        var revokeCreated = string.Equals(form["revokeCreated"], "true", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(form["revokeCreated"], "on", StringComparison.OrdinalIgnoreCase);
         return TeamViewModel.RemoveMemberAsync(
             scope.Client,
             projectId,
             scope.User.Id,
-            new RemoveMemberInput(form["userId"], revokeCreated),
+            new RemoveMemberInput(form["userId"]),
             cancellationToken);
     }
 }

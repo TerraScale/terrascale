@@ -40,39 +40,6 @@ public static class ProjectRoles
         return role is ProjectRole.Admin or ProjectRole.Member or ProjectRole.Viewer ? role : ProjectRole.None;
     }
 
-    public static ProjectRole RequiredFor(HttpRequest request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var segments = ApiKeyScopePolicy.ResourceSegments(request.Path.Value);
-        var section = segments.Length > 0 ? segments[0].ToLowerInvariant() : string.Empty;
-        if (section is "keys" or "oauth")
-        {
-            return ProjectRole.Admin;
-        }
-
-        if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
-        {
-            return ProjectRole.Viewer;
-        }
-
-        if (section is "webhooks")
-        {
-            return ProjectRole.Admin;
-        }
-
-        if (section is "databases" && segments.Length == 2 && HttpMethods.IsDelete(request.Method))
-        {
-            return ProjectRole.Admin;
-        }
-
-        if (section is "databases" && segments.Length >= 3 && string.Equals(segments[2], "backups", StringComparison.OrdinalIgnoreCase))
-        {
-            return ProjectRole.Admin;
-        }
-
-        return ApiKeyScopePolicy.Required(request) == ApiKeyScopes.Read ? ProjectRole.Viewer : ProjectRole.Member;
-    }
-
     public static string InsufficientMessage(ProjectRole actual, ProjectRole required) =>
         $"Your project role '{Name(actual)}' cannot perform this operation; it requires '{Name(required)}' or higher.";
 }

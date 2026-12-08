@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server;
+using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 var config = ServerConfig.FromEnvironment();
@@ -40,6 +41,7 @@ var app = builder.Build();
 app.UseTerraScalePipeline(config);
 app.MapStaticAssets();
 app.MapTerraScaleEndpoints();
+app.RequireProjectAccessRows();
 app.MapTerraScaleOpenApi();
 
 await app.RunAsync();

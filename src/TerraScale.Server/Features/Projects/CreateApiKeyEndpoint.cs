@@ -23,7 +23,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
     public override async ValueTask<IResult> HandleAsync(CreateApiKeyRequest request, CancellationToken cancellationToken)
     {
         var projectId = HttpContext.Request.RouteValues["projectId"]?.ToString() ?? string.Empty;
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),

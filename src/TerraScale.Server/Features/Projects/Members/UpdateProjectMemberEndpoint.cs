@@ -24,7 +24,7 @@ public sealed class UpdateProjectMemberEndpoint(RequestAuth auth, ProjectTeamSto
     public override async ValueTask<IResult> HandleAsync(UpdateProjectMemberRequest request, CancellationToken cancellationToken)
     {
         var projectId = ProjectTeamHttp.RouteValue(HttpContext, "projectId");
-        var access = await auth.AuthorizeUserRoleAsync(HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await auth.AuthorizeUserRoleAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => ProjectTeamHttp.Denied(denied),

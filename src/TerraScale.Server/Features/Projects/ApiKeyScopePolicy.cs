@@ -14,10 +14,6 @@ public static class ApiKeyScopePolicy
 
     private const int MaxRequestedScopes = 16;
 
-    private static readonly string[] ReadOnlyCollectionActions = ["query", "search", "aggregate", "events", "live"];
-
-    private static readonly string[] BulkWriteActions = ["insert", "update", "delete"];
-
     private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit"];
 
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
@@ -88,31 +84,6 @@ public static class ApiKeyScopePolicy
 
     public static string Describe(ApiKeyScopes scope) => string.Join(" + ", ToNames(scope));
 
-    public static ApiKeyScopes Required(HttpRequest request)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var method = request.Method;
-        var segments = ResourceSegments(request.Path.Value);
-        var section = segments.Length > 0 ? segments[0].ToLowerInvariant() : string.Empty;
-
-        if (section is "webhooks" or "keys" or "oauth" || IsBackupRoute(segments))
-        {
-            return ApiKeyScopes.Admin;
-        }
-
-        if (HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method))
-        {
-            return ApiKeyScopes.Read;
-        }
-
-        return section switch
-        {
-            "databases" => DatabaseWriteScope(segments),
-            "buckets" => BucketWriteScope(segments),
-            _ => ApiKeyScopes.Admin,
-        };
-    }
-
     public static string[] ResourceSegments(string? path)
     {
         var segments = (path ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -123,49 +94,6 @@ public static class ApiKeyScopePolicy
 
         return segments.Length > 0 && IsProjectInferredRoot(segments[0]) ? segments : [];
     }
-
-    private static ApiKeyScopes DatabaseWriteScope(string[] segments)
-    {
-        if (segments.Length == 3 && Is(segments[2], "transactions"))
-        {
-            return ApiKeyScopes.Write;
-        }
-
-        if (segments.Length == 3 && Is(segments[2], "live"))
-        {
-            return ApiKeyScopes.Read;
-        }
-
-        if (segments.Length < 5 || !Is(segments[2], "collections"))
-        {
-            return ApiKeyScopes.Admin;
-        }
-
-        var action = segments[4];
-        if (segments.Length == 5 && ReadOnlyCollectionActions.Contains(action, StringComparer.OrdinalIgnoreCase))
-        {
-            return ApiKeyScopes.Read;
-        }
-
-        if (segments.Length == 6 && Is(action, "bulk") && BulkWriteActions.Contains(segments[5], StringComparer.OrdinalIgnoreCase))
-        {
-            return ApiKeyScopes.Write;
-        }
-
-        return Is(action, "documents") && segments.Length <= 6
-            ? ApiKeyScopes.Write
-            : ApiKeyScopes.Admin;
-    }
-
-    private static ApiKeyScopes BucketWriteScope(string[] segments) =>
-        segments.Length >= 4 && Is(segments[2], "objects")
-            ? ApiKeyScopes.Write
-            : ApiKeyScopes.Admin;
-
-    private static bool IsBackupRoute(string[] segments) =>
-        segments.Length >= 3
-        && Is(segments[0], "databases")
-        && Is(segments[2], "backups");
 
     public static bool IsProjectInferredRoot(ReadOnlySpan<char> segment)
     {

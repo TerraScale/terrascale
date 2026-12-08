@@ -32,11 +32,10 @@ public static class OwnerSessionAccess
         RequestAuth auth,
         HttpContext context,
         string projectId,
-        ProjectRole minimumRole,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(auth);
-        var outcome = await auth.AuthorizeUserRoleAsync(context, projectId, minimumRole, cancellationToken);
+        var outcome = await auth.AuthorizeUserRoleAsync(context, projectId, cancellationToken);
         return outcome switch
         {
             ProjectRoleGranted granted => new OwnerSessionGranted(granted.User, granted.Project),

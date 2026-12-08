@@ -90,19 +90,28 @@ public sealed partial class AuthLedger
         };
     }
 
-    public async ValueTask<LedgerIdsOutcome> DeniedGrantsAsync(IReadOnlyCollection<string> grants, CancellationToken cancellationToken)
+    public ValueTask<LedgerIdsOutcome> DeniedGrantsAsync(IReadOnlyCollection<string> grants, CancellationToken cancellationToken) =>
+        DeniedSubjectsAsync(MembershipPrefix, grants, cancellationToken);
+
+    public ValueTask<LedgerIdsOutcome> DeniedWebhooksAsync(IReadOnlyCollection<string> webhookIds, CancellationToken cancellationToken) =>
+        DeniedSubjectsAsync(WebhookPrefix, webhookIds, cancellationToken);
+
+    public ValueTask<LedgerIdsOutcome> DeniedClientsAsync(IReadOnlyCollection<string> clientIds, CancellationToken cancellationToken) =>
+        DeniedSubjectsAsync(FamilyPrefix + ClientFamilyKeyPrefix, clientIds, cancellationToken);
+
+    private async ValueTask<LedgerIdsOutcome> DeniedSubjectsAsync(string prefix, IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(grants);
-        if (grants.Count == 0)
+        ArgumentNullException.ThrowIfNull(subjects);
+        if (subjects.Count == 0)
         {
             return new HashSet<string>(StringComparer.Ordinal);
         }
 
-        var rows = await QueryAsync(IdIn(grants.Distinct(StringComparer.Ordinal).Select(static grant => MembershipPrefix + grant)), grants.Count, cancellationToken);
+        var rows = await QueryAsync(IdIn(subjects.Distinct(StringComparer.Ordinal).Select(subject => prefix + subject)), subjects.Count, cancellationToken);
         return rows switch
         {
             IReadOnlyList<StoredDocument> found => found
-                .Select(static row => row.Id[MembershipPrefix.Length..])
+                .Select(row => row.Id[prefix.Length..])
                 .ToHashSet(StringComparer.Ordinal),
             SystemStorageError failure => failure,
         };

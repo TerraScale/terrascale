@@ -1,11 +1,14 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
 
 public sealed partial class RealtimeAdmission : IDisposable
 {
     public static readonly TimeSpan CapacityRetryAfter = TimeSpan.FromSeconds(5);
+
+    private const string RevokedKeyPrefix = "revoked_";
 
     private const char KeySeparator = '\u001f';
 
@@ -122,18 +125,23 @@ public sealed partial class RealtimeAdmission : IDisposable
             var isDelete = string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
             var isMemberUpdate = string.Equals(entry.Collection, "project_members", StringComparison.Ordinal)
                 && string.Equals(entry.Kind, OpLogKinds.DocumentUpdate, StringComparison.Ordinal);
-            if ((!isDelete && !isMemberUpdate) || entry.DocId is not { Length: > 0 } docId)
+            var revokedKey = LedgerSubject(entry, "api_key_ledger", RevokedKeyPrefix);
+            var deniedMembership = LedgerSubject(entry, AuthLedger.Collection, AuthLedger.MembershipPrefix);
+            if ((!isDelete && !isMemberUpdate && revokedKey is null && deniedMembership is null) || entry.DocId is not { Length: > 0 } entryId)
             {
                 continue;
             }
 
-            (string? EventType, string? Reason) action = entry.Collection switch
+            var docId = revokedKey ?? entryId;
+            (string? EventType, string? Reason) action = (revokedKey, deniedMembership, entry.Collection) switch
             {
-                "api_keys" => (RealtimeEventTypes.Revoked, "api_key_revoked"),
-                "projects" => (RealtimeEventTypes.Closed, "project_deleted"),
-                "databases" => (RealtimeEventTypes.Closed, "database_deleted"),
-                "sessions" => (string.Empty, string.Empty),
-                "project_members" => (string.Empty, string.Empty),
+                ({ }, _, _) => (RealtimeEventTypes.Revoked, "api_key_revoked"),
+                (_, { }, _) => (string.Empty, string.Empty),
+                (_, _, "api_keys") => (RealtimeEventTypes.Revoked, "api_key_revoked"),
+                (_, _, "projects") => (RealtimeEventTypes.Closed, "project_deleted"),
+                (_, _, "databases") => (RealtimeEventTypes.Closed, "database_deleted"),
+                (_, _, "sessions") => (string.Empty, string.Empty),
+                (_, _, "project_members") => (string.Empty, string.Empty),
                 _ => (null, null),
             };
             if (action.EventType is not { } eventType || action.Reason is not { } reason)
@@ -146,7 +154,7 @@ public sealed partial class RealtimeAdmission : IDisposable
             {
                 affected = eventType.Length == 0
                     ? [.. _userSessions]
-                    : _watchers.TryGetValue(WatchKey(entry.Collection, docId), out var list) ? [.. list] : [];
+                    : _watchers.TryGetValue(WatchKey(revokedKey is null ? entry.Collection : "api_keys", docId), out var list) ? [.. list] : [];
             }
 
             foreach (var lease in affected)
@@ -162,6 +170,14 @@ public sealed partial class RealtimeAdmission : IDisposable
             }
         }
     }
+
+    private static string? LedgerSubject(OpLogEntry entry, string collection, string prefix) =>
+        string.Equals(entry.Collection, collection, StringComparison.Ordinal)
+        && !string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)
+        && entry.DocId is { } id
+        && id.StartsWith(prefix, StringComparison.Ordinal)
+            ? id[prefix.Length..]
+            : null;
 
     public void Dispose()
     {

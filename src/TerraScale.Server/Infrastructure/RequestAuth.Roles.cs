@@ -7,17 +7,14 @@ public sealed partial class RequestAuth
     public async ValueTask<ProjectRoleOutcome> AuthorizeUserRoleAsync(
         HttpContext context,
         string projectId,
-        ProjectRole minimum,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         var caller = await ResolveCallerAsync(context, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, minimum, cancellationToken),
-            AuthenticatedApiKey => new AccessDenied(
-                StatusCodes.Status403Forbidden,
-                new ApiError("owner_session_required", "This operation requires a signed-in project member's user session; project API keys are not accepted.")),
+            AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, ProjectAccessPolicy.For(context).MinimumRole, cancellationToken),
+            AuthenticatedApiKey => SessionRequired(),
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
         };
     }

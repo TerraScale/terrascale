@@ -8,41 +8,6 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Members;
 
-public sealed record MemberCreatedCredentials(int ApiKeys, int Webhooks, int OAuthClients);
-
-public sealed record MemberRevokedCredentials(int ApiKeys, int Webhooks, int OAuthClients);
-
-public sealed record RemovedProjectMemberResponse(
-    bool Removed,
-    string UserId,
-    MemberCreatedCredentials CreatedCredentials,
-    MemberRevokedCredentials RevokedCredentials);
-
-public sealed record MemberCredentials(
-    IReadOnlyList<ApiKeyInfo> ApiKeys,
-    IReadOnlyList<WebhookRecord> Webhooks,
-    IReadOnlyList<OAuthClientInfo> OAuthClients,
-    IReadOnlyList<ProjectInviteInfo> PendingInvites)
-{
-    public MemberCreatedCredentials Counts => new(ApiKeys.Count, Webhooks.Count, OAuthClients.Count);
-
-    public bool IsEmpty => ApiKeys.Count == 0 && Webhooks.Count == 0 && OAuthClients.Count == 0 && PendingInvites.Count == 0;
-
-    public bool HasCredentials => ApiKeys.Count > 0 || Webhooks.Count > 0 || OAuthClients.Count > 0;
-}
-
-public sealed record MemberOffboardingApplied(MemberRevokedCredentials Revoked, int RevokedInvites);
-
-public readonly record struct OffboardingDeferred(int Operations);
-
-public readonly union MemberCredentialsOutcome(MemberCredentials, SystemStorageError);
-
-public readonly union MemberCommitOutcome(MemberOffboardingApplied, OffboardingDeferred, SystemStorageError);
-
-public readonly union MemberRevocationOutcome(MemberOffboardingApplied, SystemStorageError);
-
-public readonly union MemberCredentialsRevocationOutcome(MemberRevokedCredentials, SystemStorageError);
-
 public sealed class MemberCredentialOffboarding(
     SystemStore systemStore,
     WebhookStore webhookStore,
@@ -56,8 +21,6 @@ public sealed class MemberCredentialOffboarding(
 
     public const string UnverifiedReason = "email_unverified";
 
-    private static readonly MemberCredentials NoCredentials = new([], [], [], []);
-
     private sealed record OffboardingPlan(IReadOnlyList<TransactionOperation> Operations, bool Overflow);
 
     private readonly union OffboardingPlanOutcome(OffboardingPlan, SystemStorageError);
@@ -65,6 +28,8 @@ public sealed class MemberCredentialOffboarding(
     private readonly union MemberEmailOutcome(string, SystemStorageError);
 
     private readonly union UserProjectsOutcome(string[], SystemStorageError);
+
+    private readonly union RevokedEntriesOutcome(List<MemberCredentialEntry>, SystemStorageError);
 
     public async ValueTask<MemberCredentialsOutcome> FindAsync(string projectId, string userId, CancellationToken cancellationToken)
     {
@@ -112,17 +77,16 @@ public sealed class MemberCredentialOffboarding(
     public async ValueTask<MemberCommitOutcome> CommitAsync(
         HttpContext context,
         ProjectMembership membership,
-        MemberCredentials credentials,
-        bool revokeCreated,
+        MemberCredentials revoke,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(credentials);
-        var planned = await PlanAsync(membership, credentials, revokeCreated, cancellationToken);
+        ArgumentNullException.ThrowIfNull(revoke);
+        var planned = await PlanAsync(membership, revoke, cancellationToken);
         return planned switch
         {
             SystemStorageError planFailure => planFailure,
             OffboardingPlan { Overflow: true } plan => new OffboardingDeferred(plan.Operations.Count),
-            OffboardingPlan plan => await CommitPlanAsync(context, membership, credentials, revokeCreated, plan, cancellationToken),
+            OffboardingPlan plan => await CommitPlanAsync(context, membership, revoke, plan, cancellationToken),
         };
     }
 
@@ -130,32 +94,18 @@ public sealed class MemberCredentialOffboarding(
         HttpContext context,
         string projectId,
         string userId,
-        MemberCredentials credentials,
-        bool revokeCreated,
+        MemberCredentials revoke,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(credentials);
-        var revoked = new MemberRevokedCredentials(0, 0, 0);
-        if (revokeCreated)
+        ArgumentNullException.ThrowIfNull(revoke);
+        var outcome = await RevokeCredentialsAsync(context, projectId, userId, revoke, removal: true, cancellationToken);
+        if (outcome is SystemStorageError failure)
         {
-            var outcome = await RevokeCredentialsAsync(
-                context,
-                projectId,
-                userId,
-                credentials,
-                RemovalReason,
-                AuditActions.WebhookDisabledOnMemberRemoval,
-                cancellationToken);
-            if (outcome is SystemStorageError failure)
-            {
-                return failure;
-            }
-
-            revoked = outcome is MemberRevokedCredentials counts ? counts : revoked;
+            return failure;
         }
 
-        var revokedInvites = 0;
-        foreach (var invite in credentials.PendingInvites)
+        var revoked = outcome is List<MemberCredentialEntry> entries ? entries : [];
+        foreach (var invite in revoke.PendingInvites)
         {
             var removed = await team.RevokeInviteAsync(invite, cancellationToken);
             if (removed is SystemStorageError inviteFailure)
@@ -165,12 +115,12 @@ public sealed class MemberCredentialOffboarding(
 
             if (removed is bool)
             {
-                revokedInvites++;
+                revoked.Add(MemberCredentials.Entry(invite));
                 await AuditInviteAsync(context, projectId, userId, invite, RemovalReason);
             }
         }
 
-        return new MemberOffboardingApplied(revoked, revokedInvites);
+        return new MemberOffboardingApplied(revoked);
     }
 
     public async ValueTask<MemberRevocationOutcome> RevokeUnverifiedCredentialsAsync(
@@ -184,7 +134,7 @@ public sealed class MemberCredentialOffboarding(
             return projectFailure;
         }
 
-        var revoked = new MemberRevokedCredentials(0, 0, 0);
+        var revoked = new List<MemberCredentialEntry>();
         foreach (var projectId in projects is string[] projectIds ? projectIds : [])
         {
             var found = await FindAsync(projectId, userId, cancellationToken);
@@ -193,69 +143,53 @@ public sealed class MemberCredentialOffboarding(
                 return findFailure;
             }
 
-            var credentials = found is MemberCredentials located ? located : NoCredentials;
-            var outcome = await RevokeCredentialsAsync(
-                context,
-                projectId,
-                userId,
-                credentials,
-                UnverifiedReason,
-                AuditActions.WebhookDisabledOnVerification,
-                cancellationToken);
+            var credentials = found is MemberCredentials located ? located : MemberCredentials.None;
+            var outcome = await RevokeCredentialsAsync(context, projectId, userId, credentials, removal: false, cancellationToken);
             if (outcome is SystemStorageError failure)
             {
                 return failure;
             }
 
-            if (outcome is MemberRevokedCredentials counts)
+            if (outcome is List<MemberCredentialEntry> entries)
             {
-                revoked = new MemberRevokedCredentials(revoked.ApiKeys + counts.ApiKeys, revoked.Webhooks + counts.Webhooks, revoked.OAuthClients + counts.OAuthClients);
+                revoked.AddRange(entries);
             }
         }
 
-        return new MemberOffboardingApplied(revoked, 0);
+        return new MemberOffboardingApplied(revoked);
     }
 
-    private async ValueTask<MemberCredentialsRevocationOutcome> RevokeCredentialsAsync(
+    private async ValueTask<RevokedEntriesOutcome> RevokeCredentialsAsync(
         HttpContext context,
         string projectId,
         string userId,
         MemberCredentials credentials,
-        string reason,
-        string webhookAction,
+        bool removal,
         CancellationToken cancellationToken)
     {
-        var revokedKeys = 0;
-        var disabledHooks = 0;
-        var deletedClients = 0;
+        var reason = removal ? RemovalReason : UnverifiedReason;
+        var revoked = new List<MemberCredentialEntry>();
         foreach (var key in credentials.ApiKeys)
         {
-            var revoked = await systemStore.RevokeApiKeyAsync(projectId, key.Id, cancellationToken);
-            if (revoked is SystemStorageError keyFailure)
+            var outcome = await systemStore.RevokeApiKeyAsync(projectId, key.Id, cancellationToken);
+            if (outcome is SystemStorageError keyFailure)
             {
                 return keyFailure;
             }
 
-            if (revoked is bool)
+            if (outcome is bool)
             {
-                revokedKeys++;
+                revoked.Add(MemberCredentials.Entry(key));
                 await AuditKeyAsync(context, projectId, userId, key, reason);
             }
         }
 
-        foreach (var hook in credentials.Webhooks.Where(static hook => hook.Enabled))
+        var hooks = removal
+            ? await RemoveWebhooksAsync(context, projectId, userId, credentials.Webhooks, revoked, cancellationToken)
+            : await DisableWebhooksAsync(context, projectId, userId, credentials.Webhooks, revoked, cancellationToken);
+        if (hooks is { } hookFailure)
         {
-            var disabled = await webhookStore.UpdateWebhookAsync(hook, DisableWebhook(), cancellationToken);
-            if (disabled is WebhookStorageFailure hookFailure)
-            {
-                return new SystemStorageError(hookFailure.Message);
-            }
-
-            if (disabled is WebhookRecord)
-            {
-                disabledHooks++;
-                await AuditHookAsync(context, projectId, userId, hook, webhookAction, reason);
-            }
+            return hookFailure;
         }
 
         foreach (var client in credentials.OAuthClients)
@@ -268,19 +202,72 @@ public sealed class MemberCredentialOffboarding(
 
             if (deleted is OAuthClientDeleted)
             {
-                deletedClients++;
+                revoked.Add(MemberCredentials.Entry(client));
                 await AuditClientAsync(context, projectId, userId, client, reason);
             }
         }
 
-        return new MemberRevokedCredentials(revokedKeys, disabledHooks, deletedClients);
+        return revoked;
+    }
+
+    private async ValueTask<SystemStorageError?> RemoveWebhooksAsync(
+        HttpContext context,
+        string projectId,
+        string userId,
+        IReadOnlyList<WebhookRecord> hooks,
+        List<MemberCredentialEntry> revoked,
+        CancellationToken cancellationToken)
+    {
+        foreach (var hook in hooks)
+        {
+            if (await ledger.WriteAsync([ledger.DenyWebhook(hook.Id)], cancellationToken) is { } denyFailure)
+            {
+                return denyFailure;
+            }
+
+            var deleted = await webhookStore.DeleteWebhookAsync(projectId, hook.Id, cancellationToken);
+            if (deleted is WebhookStorageFailure deleteFailure)
+            {
+                return new SystemStorageError(deleteFailure.Message);
+            }
+
+            revoked.Add(MemberCredentials.Entry(hook));
+            await AuditHookAsync(context, projectId, userId, hook, AuditActions.WebhookDeleted, RemovalReason);
+        }
+
+        return null;
+    }
+
+    private async ValueTask<SystemStorageError?> DisableWebhooksAsync(
+        HttpContext context,
+        string projectId,
+        string userId,
+        IReadOnlyList<WebhookRecord> hooks,
+        List<MemberCredentialEntry> revoked,
+        CancellationToken cancellationToken)
+    {
+        foreach (var hook in hooks.Where(static hook => hook.Enabled))
+        {
+            var disabled = await webhookStore.UpdateWebhookAsync(hook, DisableWebhook(), cancellationToken);
+            if (disabled is WebhookStorageFailure hookFailure)
+            {
+                return new SystemStorageError(hookFailure.Message);
+            }
+
+            if (disabled is WebhookRecord)
+            {
+                revoked.Add(MemberCredentials.Entry(hook));
+                await AuditHookAsync(context, projectId, userId, hook, AuditActions.WebhookDisabledOnVerification, UnverifiedReason);
+            }
+        }
+
+        return null;
     }
 
     private async ValueTask<MemberCommitOutcome> CommitPlanAsync(
         HttpContext context,
         ProjectMembership membership,
-        MemberCredentials credentials,
-        bool revokeCreated,
+        MemberCredentials revoke,
         OffboardingPlan plan,
         CancellationToken cancellationToken)
     {
@@ -300,43 +287,34 @@ public sealed class MemberCredentialOffboarding(
             return notApplied;
         }
 
-        systemStore.ForgetApiKeyUsage(credentials.ApiKeys);
+        systemStore.ForgetApiKeyUsage(revoke.ApiKeys);
         webhookStore.Invalidate(membership.ProjectId);
-        if (revokeCreated)
+        foreach (var key in revoke.ApiKeys)
         {
-            foreach (var key in credentials.ApiKeys)
-            {
-                await AuditKeyAsync(context, membership.ProjectId, membership.UserId, key, RemovalReason);
-            }
-
-            foreach (var hook in credentials.Webhooks.Where(static hook => hook.Enabled))
-            {
-                await AuditHookAsync(context, membership.ProjectId, membership.UserId, hook, AuditActions.WebhookDisabledOnMemberRemoval, RemovalReason);
-            }
-
-            foreach (var client in credentials.OAuthClients)
-            {
-                await AuditClientAsync(context, membership.ProjectId, membership.UserId, client, RemovalReason);
-            }
+            await AuditKeyAsync(context, membership.ProjectId, membership.UserId, key, RemovalReason);
         }
 
-        foreach (var invite in credentials.PendingInvites)
+        foreach (var hook in revoke.Webhooks)
+        {
+            await AuditHookAsync(context, membership.ProjectId, membership.UserId, hook, AuditActions.WebhookDeleted, RemovalReason);
+        }
+
+        foreach (var client in revoke.OAuthClients)
+        {
+            await AuditClientAsync(context, membership.ProjectId, membership.UserId, client, RemovalReason);
+        }
+
+        foreach (var invite in revoke.PendingInvites)
         {
             await AuditInviteAsync(context, membership.ProjectId, membership.UserId, invite, RemovalReason);
         }
 
-        return new MemberOffboardingApplied(
-            new MemberRevokedCredentials(
-                revokeCreated ? credentials.ApiKeys.Count : 0,
-                revokeCreated ? credentials.Webhooks.Count(static hook => hook.Enabled) : 0,
-                revokeCreated ? credentials.OAuthClients.Count : 0),
-            credentials.PendingInvites.Count);
+        return new MemberOffboardingApplied(revoke.Entries);
     }
 
     private async ValueTask<OffboardingPlanOutcome> PlanAsync(
         ProjectMembership membership,
-        MemberCredentials credentials,
-        bool revokeCreated,
+        MemberCredentials revoke,
         CancellationToken cancellationToken)
     {
         var operations = new List<TransactionOperation>
@@ -344,32 +322,24 @@ public sealed class MemberCredentialOffboarding(
             ledger.DenyMembership(membership.Grant, membership.UserId),
             new(TransactionOpKind.Delete, ProjectTeamStore.MembersCollection, membership.Id),
         };
-        foreach (var invite in credentials.PendingInvites)
+        foreach (var invite in revoke.PendingInvites)
         {
             operations.Add(new TransactionOperation(TransactionOpKind.Delete, ProjectTeamStore.InvitesCollection, invite.Id));
         }
 
-        if (!revokeCreated)
-        {
-            return new OffboardingPlan([.. operations], false);
-        }
-
-        foreach (var key in credentials.ApiKeys)
+        foreach (var key in revoke.ApiKeys)
         {
             operations.Add(systemStore.CreateKeyRevocationLedgerOperation(key.Id));
             operations.Add(new TransactionOperation(TransactionOpKind.Delete, SystemStore.ApiKeysCol, key.Id));
         }
 
-        foreach (var hook in credentials.Webhooks.Where(static hook => hook.Enabled))
+        foreach (var hook in revoke.Webhooks)
         {
-            operations.Add(new TransactionOperation(
-                TransactionOpKind.Update,
-                WebhookStore.WebhooksCollection,
-                hook.Id,
-                SystemDocuments.BuildJson(DisableWebhook())));
+            operations.Add(ledger.DenyWebhook(hook.Id));
+            operations.Add(new TransactionOperation(TransactionOpKind.Delete, WebhookStore.WebhooksCollection, hook.Id));
         }
 
-        foreach (var client in credentials.OAuthClients)
+        foreach (var client in revoke.OAuthClients)
         {
             if (operations.Count >= DocumentEngine.MaxTransactionOperations)
             {

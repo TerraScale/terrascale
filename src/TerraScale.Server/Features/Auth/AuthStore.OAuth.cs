@@ -102,7 +102,7 @@ public sealed partial class AuthStore
             cancellationToken);
         return found switch
         {
-            QueryResponse r => new OAuthClientPage(r.Items.Select(ToClientInfo).ToArray(), r.Total),
+            QueryResponse r => await ActivePageAsync([.. r.Items.Select(ToClientInfo)], r.Total, cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -151,7 +151,35 @@ public sealed partial class AuthStore
             }
         }
 
-        return clients.ToArray();
+        var denied = await ledger.DeniedClientsAsync([.. clients.Select(static client => client.ClientId)], cancellationToken);
+        return denied switch
+        {
+            IReadOnlySet<string> revoked => clients.Where(client => !revoked.Contains(client.ClientId)).ToArray(),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<OAuthClientListOutcome> ActivePageAsync(OAuthClientInfo[] clients, long total, CancellationToken cancellationToken)
+    {
+        var denied = await ledger.DeniedClientsAsync([.. clients.Select(static client => client.ClientId)], cancellationToken);
+        return denied switch
+        {
+            IReadOnlySet<string> revoked => new OAuthClientPage(
+                [.. clients.Where(client => !revoked.Contains(client.ClientId))],
+                total - clients.Count(client => revoked.Contains(client.ClientId))),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<OAuthClientLookupOutcome> UnlessDeniedAsync(OAuthClientRecord client, CancellationToken cancellationToken)
+    {
+        var denied = await ledger.DeniedClientsAsync([client.Info.ClientId], cancellationToken);
+        return denied switch
+        {
+            IReadOnlySet<string> revoked when revoked.Contains(client.Info.ClientId) => new OAuthClientNotFound(client.Info.ClientId),
+            IReadOnlySet<string> => client,
+            SystemStorageError s => s,
+        };
     }
 
     public async ValueTask<OAuthClientGrantsOutcome> ListClientGrantsAsync(string clientId, CancellationToken cancellationToken)
@@ -202,7 +230,7 @@ public sealed partial class AuthStore
         var found = await FindOneAsync(OAuthClientsCol, Eq("client_id", clientId), cancellationToken);
         return found switch
         {
-            StoredDocument doc => new OAuthClientRecord(ToClientInfo(doc), GetString(doc, "client_secret_hash")),
+            StoredDocument doc => await UnlessDeniedAsync(new OAuthClientRecord(ToClientInfo(doc), GetString(doc, "client_secret_hash")), cancellationToken),
             NoMatchingDocument => new OAuthClientNotFound(clientId),
             SystemStorageError s => s,
         };

@@ -70,25 +70,26 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
             return await AuthorizeInferredProjectAsync(context, caller, cancellationToken);
         }
 
+        var rule = ProjectAccessPolicy.For(context);
         return caller switch
         {
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
             AuthenticatedApiKey key when key.ProjectId != projectId =>
                 new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.")),
-            AuthenticatedApiKey key when MissingScope(context, key) is { } missing =>
-                new AccessDenied(
-                    StatusCodes.Status403Forbidden,
-                    new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
+            AuthenticatedApiKey when rule.SessionOnly => SessionRequired(),
+            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => InsufficientScope(missing),
             AuthenticatedApiKey => await LookupProjectForKeyAsync(projectId, cancellationToken),
-            AuthenticatedUser user => await LookupProjectForUserAsync(projectId, user.UserId, ProjectRoles.RequiredFor(context.Request), cancellationToken),
+            AuthenticatedUser user => await LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, cancellationToken),
         };
     }
 
     private async ValueTask<ProjectAccessOutcome> AuthorizeInferredProjectAsync(
         HttpContext context,
         CallerIdentity caller,
-        CancellationToken cancellationToken) =>
-        caller switch
+        CancellationToken cancellationToken)
+    {
+        var rule = ProjectAccessPolicy.For(context);
+        return caller switch
         {
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
             AuthenticatedUser => new AccessDenied(
@@ -96,19 +97,24 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
                 new ApiError(
                     "api_key_required",
                     "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session.")),
-            AuthenticatedApiKey key when MissingScope(context, key) is { } missing =>
-                new AccessDenied(
-                    StatusCodes.Status403Forbidden,
-                    new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.")),
+            AuthenticatedApiKey when rule.SessionOnly => SessionRequired(),
+            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => InsufficientScope(missing),
             AuthenticatedApiKey key => await LookupProjectForKeyAsync(key.ProjectId, cancellationToken),
         };
-
-    public static ApiKeyScopes? MissingScope(HttpContext context, AuthenticatedApiKey key)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        var required = ApiKeyScopePolicy.Required(context.Request);
-        return (key.Scopes & required) == required ? null : required;
     }
+
+    private static ApiKeyScopes? MissingScope(ProjectAccessRule rule, AuthenticatedApiKey key) =>
+        (key.Scopes & rule.KeyScope) == rule.KeyScope ? null : rule.KeyScope;
+
+    private static AccessDenied InsufficientScope(ApiKeyScopes missing) =>
+        new(
+            StatusCodes.Status403Forbidden,
+            new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation."));
+
+    private static AccessDenied SessionRequired() =>
+        new(
+            StatusCodes.Status403Forbidden,
+            new ApiError("owner_session_required", "This operation requires a signed-in project member's user session; project API keys are not accepted."));
 
     public static void MarkAuthorizedProject(HttpContext context, string projectId)
     {

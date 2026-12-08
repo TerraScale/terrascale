@@ -24,7 +24,7 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
     public override async ValueTask<IResult> HandleAsync(CreateOAuthClientRequest request, CancellationToken cancellationToken)
     {
         var projectId = AuthHttp.RouteValue(HttpContext, "projectId");
-        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, ProjectRole.Admin, cancellationToken);
+        var access = await OwnerSessionAccess.AuthorizeAsync(auth, HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),

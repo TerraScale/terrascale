@@ -49,6 +49,7 @@ public sealed partial class AuthLedger(
     internal const string RedemptionPrefix = "r_";
     internal const string IssuerPrefix = "i_";
     internal const string DeletedPrefix = "d_";
+    public const string WebhookPrefix = "w_";
 
     private const string SystemDb = SystemStore.SystemDb;
     private const string KindField = "kind";
@@ -68,6 +69,7 @@ public sealed partial class AuthLedger(
     private const string MembershipKind = "member";
     private const string IssuerKind = "issuer";
     private const string DeletedKind = "deleted";
+    private const string WebhookKind = "webhook";
     private const string RedemptionKindPrefix = "redeem_";
     private const string EngineTimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffffffZ";
     private const int DenyRowLimit = 64;
@@ -104,13 +106,16 @@ public sealed partial class AuthLedger(
         Row(FamilyPrefix + familyKey, FamilyKind, familyKey, userId, Now().Add(config.Oidc.RefreshTokenLifetime).Add(ReplayWindow), []);
 
     public TransactionOperation DenyClient(string clientId) =>
-        Row(FamilyPrefix + ClientFamilyKey(clientId), FamilyKind, ClientFamilyKey(clientId), null, Now().Add(config.Oidc.RefreshTokenLifetime).Add(ReplayWindow), []);
+        Row(FamilyPrefix + ClientFamilyKey(clientId), FamilyKind, ClientFamilyKey(clientId), null, NeverExpires, []);
 
     public TransactionOperation RecordDeletion(string userId) =>
         Row(DeletedPrefix + userId, DeletedKind, userId, userId, NeverExpires, []);
 
     public TransactionOperation DenyMembership(string grant, string userId) =>
         Row(MembershipPrefix + grant, MembershipKind, grant, userId, Now().Add(ReplayWindow), []);
+
+    public TransactionOperation DenyWebhook(string webhookId) =>
+        Row(WebhookPrefix + webhookId, WebhookKind, webhookId, null, NeverExpires, []);
 
     public TransactionOperation CutUserCredentials(string userId, string? keepSessionId, string? retiredFingerprint, string? idSeed = null)
     {
@@ -254,7 +259,9 @@ public sealed partial class AuthLedger(
     private static string RedemptionId(RedemptionKind kind, string tokenHash, string nodeId) =>
         RedemptionPrefix + KindCode(kind) + "_" + tokenHash + "_" + ShortHash(nodeId, 16);
 
-    private static string ClientFamilyKey(string clientId) => "client_" + clientId;
+    private const string ClientFamilyKeyPrefix = "client_";
+
+    private static string ClientFamilyKey(string clientId) => ClientFamilyKeyPrefix + clientId;
 
     private static string KindCode(RedemptionKind kind) => KindCodes[(int)kind];
 

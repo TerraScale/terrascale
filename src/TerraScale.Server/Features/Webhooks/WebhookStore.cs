@@ -10,7 +10,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookStore> logger) : IServerInitializer
+public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookStore> logger, AuthLedger ledger) : IServerInitializer
 {
     private readonly ConcurrentDictionary<string, byte> _malformedWarned = new(StringComparer.Ordinal);
 
@@ -175,7 +175,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document => ToWebhook(document),
+            StoredDocument document => await UnlessRevokedAsync(ToWebhook(document), cancellationToken),
             DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             EngineValidationFailure => new WebhookNotFound($"Webhook '{webhookId}' not found."),
@@ -219,9 +219,30 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             records.AddRange(items);
             if (items.Count < MaxListed)
             {
-                return records.ToArray();
+                return await ActiveOnlyAsync(records, cancellationToken);
             }
         }
+    }
+
+    private async ValueTask<WebhookRecordOutcome> UnlessRevokedAsync(WebhookRecord record, CancellationToken cancellationToken)
+    {
+        var active = await ActiveOnlyAsync([record], cancellationToken);
+        return active switch
+        {
+            IReadOnlyList<WebhookRecord> { Count: 1 } => record,
+            IReadOnlyList<WebhookRecord> => new WebhookNotFound($"Webhook '{record.Id}' not found."),
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<WebhookRecordsOutcome> ActiveOnlyAsync(List<WebhookRecord> records, CancellationToken cancellationToken)
+    {
+        var denied = await ledger.DeniedWebhooksAsync([.. records.Select(static record => record.Id)], cancellationToken);
+        return denied switch
+        {
+            IReadOnlySet<string> revoked => records.Where(record => !revoked.Contains(record.Id)).ToArray(),
+            SystemStorageError failure => new WebhookStorageFailure(failure.Message),
+        };
     }
 
     public async ValueTask<WebhookCountOutcome> CountWebhooksAsync(string projectId, CancellationToken cancellationToken)
