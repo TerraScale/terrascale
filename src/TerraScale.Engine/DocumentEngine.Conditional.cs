@@ -225,7 +225,7 @@ public sealed partial class DocumentEngine
                 };
             }
 
-            var written = await UpdateExistingInTransactionAsync(conn, tx, schema, existing, payload, partial, cancellationToken).ConfigureAwait(false);
+            var written = await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial, existing, cancellationToken).ConfigureAwait(false);
             var committed = await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
             return committed switch
             {

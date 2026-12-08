@@ -78,11 +78,13 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
       "PATCH p1",
     );
     equal(patched.data["views"], 150, "p1.views");
+    await post("/collections/notes/documents", { id: "n_cap", a: "数".repeat(600_000) });
     equal(
-      expectJson(await http.send("PATCH", `${base}/collections/posts/documents/p1`, { token, json: { title: "<".repeat(400_000) } }), 400, "PATCH p1 past the stored size cap")["code"],
+      expectJson(await http.send("PATCH", `${base}/collections/notes/documents/n_cap`, { token, json: { b: "x".repeat(400_000) } }), 400, "PATCH n_cap past the document size cap")["code"],
       "validation_error",
-      "stored size cap code",
+      "document size cap code",
     );
+    await del("/collections/notes/documents/n_cap");
     equal(
       expectJson(await post("/collections/users/documents", { id: "u_dup", email: "alice@example.com", name: "Dup" }), 409, "dup email")["code"],
       "unique_violation",

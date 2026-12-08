@@ -401,13 +401,15 @@ public sealed partial class DocumentEngine
 
     private DocumentOpOutcome DocumentWriteOp(string kind, string collection, StoredDocument doc)
     {
-        var snapshot = EngineJson.SerializeDocumentSnapshot(new DocumentSnapshotPayload(
+        var payload = new DocumentSnapshotPayload(
             doc.Id,
             QueryCompiler.FormatTimestamp(doc.CreatedAt),
             QueryCompiler.FormatTimestamp(doc.UpdatedAt),
-            doc.Data));
-        return snapshot.DataBytes > _maxDocumentBytes
-            ? new EngineValidationFailure($"Document would be {snapshot.DataBytes} bytes once stored; the maximum is {_maxDocumentBytes} bytes.")
+            doc.Data);
+        var snapshot = EngineJson.SerializeDocumentSnapshot(payload);
+        var bytes = snapshot.DataBytes > _maxDocumentBytes ? EngineJson.DocumentValueBytes(payload, snapshot) : snapshot.DataBytes;
+        return bytes > _maxDocumentBytes
+            ? new EngineValidationFailure($"Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes.")
             : new PendingOp(kind, collection, doc.Id, snapshot.Json);
     }
 

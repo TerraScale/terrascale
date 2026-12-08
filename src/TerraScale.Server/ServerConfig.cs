@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -117,8 +118,18 @@ public sealed record ServerConfig(
 
     public bool PublicUrlIsHttps => PublicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
+    public const long MaxReplicableDocumentBytes =
+        (ReplicationCompression.MaxControlBytes - ReplicationCompression.PullEnvelopeReserveBytes) / ReplicationCompression.MaxEncodedBytesPerDocumentByte;
+
     public static ServerConfig FromEnvironment()
     {
+        var maxDocumentBytes = DocumentEngine.ReadMaxDocumentBytes();
+        if (maxDocumentBytes > MaxReplicableDocumentBytes)
+        {
+            throw new InvalidOperationException(
+                $"{DocumentEngine.MaxDocumentBytesVariable} is {maxDocumentBytes.ToString(CultureInfo.InvariantCulture)} bytes; the maximum is {MaxReplicableDocumentBytes.ToString(CultureInfo.InvariantCulture)} bytes, because one document op can take {ReplicationCompression.MaxEncodedBytesPerDocumentByte.ToString(CultureInfo.InvariantCulture)} wire bytes per document byte and must fit in the {ReplicationCompression.MaxControlBytes.ToString(CultureInfo.InvariantCulture)}-byte replication limit beside a {ReplicationCompression.PullEnvelopeReserveBytes.ToString(CultureInfo.InvariantCulture)}-byte envelope reserve.");
+        }
+
         var dataDir = Environment.GetEnvironmentVariable("TS_DATA_DIR") is { Length: > 0 } dir
             ? Path.GetFullPath(dir)
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), ".terrascale-data"));

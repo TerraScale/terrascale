@@ -15,19 +15,6 @@ public sealed partial class DocumentEngine
 
     private readonly union FetchExistingOutcome(ExistingRow, DocumentNotFound, StorageFailure);
 
-    private EngineValidationFailure? CheckDocumentSize(JsonElement payload)
-    {
-        if (payload.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var bytes = JsonMarshal.GetRawUtf8Value(payload).Length;
-        return bytes > _maxDocumentBytes
-            ? new EngineValidationFailure($"Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes.")
-            : null;
-    }
-
     private static EngineValidationFailure? CheckPayloadText(JsonElement payload)
     {
         if (payload.ValueKind != JsonValueKind.Object)
@@ -126,11 +113,6 @@ public sealed partial class DocumentEngine
         string? explicitId,
         CancellationToken cancellationToken)
     {
-        if (CheckDocumentSize(payload) is { } tooLarge)
-        {
-            return tooLarge;
-        }
-
         if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId))
         {
             return new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$.");
@@ -248,11 +230,6 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure("Invalid document id.");
         }
 
-        if (CheckDocumentSize(payload) is { } tooLarge)
-        {
-            return tooLarge;
-        }
-
         var existingOutcome = await FetchExistingAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
         return existingOutcome switch
         {
@@ -260,23 +237,6 @@ public sealed partial class DocumentEngine
             StorageFailure f => f,
             ExistingRow existing => await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial, existing, cancellationToken).ConfigureAwait(false),
         };
-    }
-
-    private async ValueTask<WriteDocumentOutcome> UpdateExistingInTransactionAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
-        ExistingRow existing,
-        JsonElement payload,
-        bool partial,
-        CancellationToken cancellationToken)
-    {
-        if (CheckDocumentSize(payload) is { } tooLarge)
-        {
-            return tooLarge;
-        }
-
-        return await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial, existing, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> ExecuteUpdateWithExistingAsync(

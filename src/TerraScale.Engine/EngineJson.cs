@@ -93,6 +93,45 @@ internal static class EngineJson
         return new DocumentSnapshotJson(json, Encoding.UTF8.GetByteCount(json) - envelopeBytes);
     }
 
+    public static long DocumentValueBytes(DocumentSnapshotPayload payload, DocumentSnapshotJson snapshot) =>
+        snapshot.DataBytes - EscapeSurplus(snapshot.Json) + EscapeSurplus(JsonSerializer.Serialize(payload with { Data = NoData }, Options));
+
+    private static long EscapeSurplus(string json)
+    {
+        long surplus = 0;
+        var at = json.IndexOf('\\');
+        while (at >= 0)
+        {
+            var step = 2;
+            if (json[at + 1] == 'u')
+            {
+                var unit = EscapedUnit(json, at);
+                var paired = char.IsHighSurrogate(unit) && at + 12 <= json.Length && json[at + 6] == '\\' && json[at + 7] == 'u' && char.IsLowSurrogate(EscapedUnit(json, at + 6));
+                surplus += paired ? 8 : 6 - RequiredBytes(unit);
+                step = paired ? 12 : 6;
+            }
+
+            at = json.IndexOf('\\', at + step);
+        }
+
+        return surplus;
+    }
+
+    private static char EscapedUnit(string json, int at) =>
+        (char)((HexDigit(json[at + 2]) << 12) | (HexDigit(json[at + 3]) << 8) | (HexDigit(json[at + 4]) << 4) | HexDigit(json[at + 5]));
+
+    private static int HexDigit(char digit) => digit <= '9' ? digit - '0' : (digit | ' ') - 'a' + 10;
+
+    private static int RequiredBytes(char unit) => unit switch
+    {
+        '"' or '\\' or '\b' or '\f' or '\n' or '\r' or '\t' => 2,
+        < ' ' => 6,
+        _ when char.IsSurrogate(unit) => 6,
+        < '\u0080' => 1,
+        < '\u0800' => 2,
+        _ => 3,
+    };
+
     public static string SerializeCollectionAddField(CollectionAddFieldPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
 

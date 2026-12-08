@@ -22,7 +22,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
     private readonly bool _cacheConfigured = ConfigureSqliteCacheFromEnvironment();
 
-    private readonly int _maxDocumentBytes = ReadPositiveIntVariable(MaxDocumentBytesVariable, DefaultMaxDocumentBytes);
+    private readonly int _maxDocumentBytes = ReadMaxDocumentBytes();
 
     private readonly string _dataDirectory = dataDirectory;
     private readonly string _dbsDirectory = Path.Combine(dataDirectory, "dbs");
@@ -283,7 +283,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         var existingOutcome = await FetchExistingAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
         return existingOutcome switch
         {
-            ExistingRow existing => await UpdateExistingInTransactionAsync(conn, tx, schema, existing, payload, partial: false, cancellationToken).ConfigureAwait(false),
+            ExistingRow existing => await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial: false, existing, cancellationToken).ConfigureAwait(false),
             DocumentNotFound => await InsertInTransactionAsync(conn, tx, schema, payload, id, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };

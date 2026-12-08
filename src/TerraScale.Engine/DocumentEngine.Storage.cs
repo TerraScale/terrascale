@@ -27,6 +27,8 @@ public sealed partial class DocumentEngine
 
     public int MaxDocumentBytes => _maxDocumentBytes;
 
+    public static int ReadMaxDocumentBytes() => ReadPositiveIntVariable(MaxDocumentBytesVariable, DefaultMaxDocumentBytes);
+
     private static int ReadPositiveIntVariable(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
             ? parsed
