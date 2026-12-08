@@ -8,7 +8,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { follow, Mirror } from "../live-wire.ts";
 import type { Step } from "../runner.ts";
-import { freePort, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
@@ -62,12 +62,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   };
   const masterKey = `repl-master-${randomBytes(24).toString("hex")}`;
   const peerSecret = `repl-peer-${randomBytes(24).toString("hex")}`;
-  const ports = new Set<number>();
-  while (ports.size < 4) {
-    ports.add(await freePort());
-  }
-  const [p1, i1, p2, i2] = [...ports];
-  ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four distinct ports");
+  const [p1, i1, p2, i2] = (await reservePorts(4)).ports;
+  ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four reserved ports");
   const peersFile = path.join(root, "peers.json");
   fs.writeFileSync(peersFile, JSON.stringify([
     { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: i1 },

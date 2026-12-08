@@ -1,8 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { reservePorts, type PortReservation } from "./ports.ts";
+
+export { reservePorts };
 
 const e2eRoot = path.resolve(import.meta.dirname, "..");
 const repoRoot = path.resolve(e2eRoot, "..");
@@ -157,24 +159,6 @@ export function resolveDotnetRoot(): string | undefined {
   return roots.at(-1);
 }
 
-export function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.unref();
-    probe.on("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      if (address === null || typeof address === "string") {
-        probe.close();
-        reject(new Error("could not determine ephemeral port"));
-        return;
-      }
-      const port = address.port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const waitForExit = (child: ChildProcess, timeoutMs: number): Promise<boolean> => {
@@ -202,15 +186,17 @@ export class ServerProcess {
   readonly mailDir: string;
   readonly binary: string;
   readonly logs = new LogBuffer(400);
+  readonly #reservation: PortReservation;
   #child: ChildProcess | undefined;
   #exitReason: string | undefined;
   #stopped = false;
 
   readonly dotnetRoot: string | undefined;
 
-  private constructor(binary: string, port: number, dataDir: string, s3Dir: string, mailDir: string, dotnetRoot: string | undefined) {
+  private constructor(binary: string, reservation: PortReservation, port: number, dataDir: string, s3Dir: string, mailDir: string, dotnetRoot: string | undefined) {
     this.binary = binary;
     this.dotnetRoot = dotnetRoot;
+    this.#reservation = reservation;
     this.port = port;
     this.dataDir = dataDir;
     this.s3Dir = s3Dir;
@@ -219,11 +205,15 @@ export class ServerProcess {
   }
 
   static async create(binary: string): Promise<ServerProcess> {
-    const port = await freePort();
+    const reservation = await reservePorts(1);
+    const [port] = reservation.ports;
+    if (port === undefined) {
+      throw new Error("port reservation returned no port");
+    }
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
     const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
-    return new ServerProcess(binary, port, dataDir, s3Dir, mailDir, resolveDotnetRoot());
+    return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, resolveDotnetRoot());
   }
 
   start(): void {
@@ -316,6 +306,9 @@ export class ServerProcess {
         }
       }
     } finally {
+      if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
+        await this.#reservation.release();
+      }
       fs.rmSync(this.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.s3Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.mailDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
