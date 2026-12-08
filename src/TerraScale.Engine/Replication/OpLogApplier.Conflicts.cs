@@ -306,7 +306,7 @@ internal static partial class OpLogApplier
         DisplacedRow displaced,
         CancellationToken cancellationToken)
     {
-        var evicted = await EvictLosingRowAsync(conn, tx, schemas, schema, entry, existingId, current, cancellationToken).ConfigureAwait(false);
+        var evicted = await EvictLosingRowAsync(conn, tx, schemas, schema, entry.Hlc, entry.OriginNode, existingId, current, cancellationToken).ConfigureAwait(false);
         return evicted switch
         {
             int => new UniqueRowEvicted(existingId, displaced),
@@ -318,12 +318,13 @@ internal static partial class OpLogApplier
         };
     }
 
-    private static async ValueTask<SqliteWriteOutcome> EvictLosingRowAsync(
+    internal static async ValueTask<SqliteWriteOutcome> EvictLosingRowAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
-        OpLogEntry entry,
+        long winnerHlc,
+        string winnerOrigin,
         string loserId,
         DocVersionRecord loserVersion,
         CancellationToken cancellationToken)
@@ -331,10 +332,10 @@ internal static partial class OpLogApplier
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         return await DocumentEngine.RunWriteStepsAsync(
             [
-                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, loserId, entry.Hlc, entry.OriginNode, cancellationToken),
+                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, loserId, winnerHlc, winnerOrigin, cancellationToken),
                 () => FtsIndex.RemoveAsync(conn, tx, schema.Name, loserId, cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", loserId)], cancellationToken),
-                () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, loserId, loserVersion.Hlc, loserVersion.OriginNode, deleted: true, cancellationToken),
+                () => OpLogWriter.UpsertDocVersionAsync(conn, tx, schema.Name, loserId, loserVersion.Hlc, loserVersion.OriginNode, deleted: true, cancellationToken),
             ],
             0).ConfigureAwait(false);
     }
