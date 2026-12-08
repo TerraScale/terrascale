@@ -73,7 +73,7 @@ public sealed partial class ReplicationChangeIndex
         var durable = DurableGeneration;
         if (since >= durable)
         {
-            return new ChangeIndexPage(node, Incarnation, durable, [], false);
+            return new ChangeIndexPage(node, Incarnation, durable, [], false) { Ready = Ready };
         }
 
         try
@@ -97,7 +97,7 @@ public sealed partial class ReplicationChangeIndex
                 rows.Add(new ChangeIndexRow(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5) != 0));
             }
 
-            return new ChangeIndexPage(node, Incarnation, durable, rows, more);
+            return new ChangeIndexPage(node, Incarnation, durable, rows, more) { Ready = Ready };
         }
         catch (SqliteException ex)
         {

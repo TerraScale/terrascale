@@ -27,6 +27,7 @@ public sealed partial class ReplicationCoordinator
     private readonly UnfinishedCopies _unfinished;
     private readonly ConcurrentDictionary<string, StrongBox<int>> _fetchDeletes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _refusedPushes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PeerSystemSeen> _peerSystemSeq = new(StringComparer.Ordinal);
     private Func<string, CancellationToken, ValueTask<DatabaseRecordOutcome>>? _recordChecker;
 
     public bool IsUnfinished(string databaseKey) => _unfinished.Contains(databaseKey);
@@ -60,6 +61,49 @@ public sealed partial class ReplicationCoordinator
             ? await checker(databaseKey, cancellationToken)
             : new DatabaseRecorded(databaseKey, string.Empty);
 
+    private void AccountForLedger()
+    {
+        if (_unfinished.FormatWriteFailure is { } formatFailure)
+        {
+            LogLedgerFormatFailed(_logger, formatFailure);
+        }
+
+        var lostAt = _unfinished.Start switch
+        {
+            LedgerOpened => null,
+            LedgerCreated created => NoteLedgerCreated(created),
+            LedgerLost lost => lost.LedgerPath,
+        };
+        if (lostAt is null)
+        {
+            return;
+        }
+
+        var marked = 0;
+        foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
+        {
+            if (!IsTenantKey(databaseKey) || _index.Get(databaseKey) is not null || _unfinished.Contains(databaseKey))
+            {
+                continue;
+            }
+
+            marked += _unfinished.Mark(databaseKey, UnfinishedCopies.UnknownRecord) switch
+            {
+                UnfinishedRecorded => 1,
+                UnfinishedWriteFailed failed => throw new InvalidOperationException(
+                    $"The unfinished copy ledger at '{lostAt}' was missing and {databaseKey} could not be recorded as unfinished: {failed.Detail}"),
+            };
+        }
+
+        LogLedgerLost(_logger, lostAt, marked);
+    }
+
+    private string? NoteLedgerCreated(LedgerCreated created)
+    {
+        LogLedgerCreated(_logger, created.LedgerPath);
+        return null;
+    }
+
     private void NoteFetchDeleted(string databaseKey)
     {
         if (_fetchDeletes.TryGetValue(databaseKey, out var deletes))
@@ -81,6 +125,7 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask<ReadGateOutcome> ForgetUnrecordedAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        _refusedPushes.TryRemove(databaseKey, out _);
         if (_unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken))
         {
             return new GateCatchingUp(databaseKey);
@@ -94,7 +139,7 @@ public sealed partial class ReplicationCoordinator
     {
         var databaseKey = record.DatabaseKey;
         if (_unfinished.RecordOf(databaseKey) is { } markedFor
-            && !string.Equals(markedFor, record.RecordId, StringComparison.Ordinal)
+            && !MarkedFor(markedFor, record)
             && !await DiscardUnfinishedAsync(databaseKey, cancellationToken))
         {
             return new GateCatchingUp(databaseKey);
@@ -144,7 +189,7 @@ public sealed partial class ReplicationCoordinator
             asks[i] = AskHoldsAsync(peers[i], databaseKey, abandon.Token);
         }
 
-        var run = new FetchRun(record);
+        var run = new FetchRun(record, _timeProvider.GetTimestamp());
         await foreach (var finished in Task.WhenEach(asks).WithCancellation(cancellationToken))
         {
             var answer = await finished;
@@ -207,9 +252,13 @@ public sealed partial class ReplicationCoordinator
         return null;
     }
 
+    private static bool MarkedFor(string markedFor, DatabaseRecorded record) =>
+        string.Equals(markedFor, UnfinishedCopies.UnknownRecord, StringComparison.Ordinal)
+        || string.Equals(markedFor, record.RecordId, StringComparison.Ordinal);
+
     private bool EnsureUnfinished(DatabaseRecorded record)
     {
-        if (string.Equals(_unfinished.RecordOf(record.DatabaseKey), record.RecordId, StringComparison.Ordinal))
+        if (_unfinished.RecordOf(record.DatabaseKey) is { } markedFor && MarkedFor(markedFor, record))
         {
             return true;
         }
@@ -231,8 +280,8 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask<ReadGateOutcome> FinishFetchAsync(FetchRun run, PeerDescriptor holder, StrongBox<int> deletes, CancellationToken cancellationToken)
     {
         var databaseKey = run.Record.DatabaseKey;
-        var catalog = await PullDatabaseAsync(holder, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
-        if (!catalog.CaughtUp)
+        if (!await CatalogCoversAsync(holder, run.StartedAt, cancellationToken)
+            && !(await PullDatabaseAsync(holder, SystemStore.SystemDb, highWaterHint: -1, cancellationToken)).CaughtUp)
         {
             run.Unanswered.Add(holder.Node);
             return await EndWithoutCopyAsync(run, cancellationToken);
@@ -250,6 +299,36 @@ public sealed partial class ReplicationCoordinator
         };
     }
 
+    private void NotePeerSystemSeq(string node, long? systemSeq)
+    {
+        if (systemSeq is not { } seq)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetTimestamp();
+        _peerSystemSeq.AddOrUpdate(
+            node,
+            static (_, state) => new PeerSystemSeen(state.Seq, state.Now),
+            static (_, current, state) => new PeerSystemSeen(Math.Max(current.Seq, state.Seq), state.Now),
+            (Seq: seq, Now: now));
+    }
+
+    private async ValueTask<bool> CatalogCoversAsync(PeerDescriptor holder, long fetchStartedAt, CancellationToken cancellationToken)
+    {
+        if (!_peerSystemSeq.TryGetValue(holder.Node, out var seen) || seen.At < fetchStartedAt)
+        {
+            return false;
+        }
+
+        var cursor = await _engine.GetPeerCursorAsync(SystemStore.SystemDb, holder.Node, cancellationToken);
+        return cursor switch
+        {
+            long through => through >= seen.Seq,
+            StorageFailure => false,
+        };
+    }
+
     private async ValueTask<ReadGateOutcome> RestartAfterDiscardAsync(string databaseKey, CancellationToken cancellationToken)
     {
         await DiscardUnfinishedAsync(databaseKey, cancellationToken);
@@ -261,11 +340,13 @@ public sealed partial class ReplicationCoordinator
         var databaseKey = run.Record.DatabaseKey;
         if (run.Holders == 0 && run.Unanswered.Count == 0)
         {
-            return _unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken)
+            var onlyCopy = string.Equals(_unfinished.RecordOf(databaseKey), UnfinishedCopies.UnknownRecord, StringComparison.Ordinal);
+            return !onlyCopy && _unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken)
                 ? new GateCatchingUp(databaseKey)
                 : await AdoptFetchedAsync(databaseKey, run, cancellationToken);
         }
 
+        _refusedPushes.TryRemove(databaseKey, out _);
         for (var i = 0; i < run.Unanswered.Count; i++)
         {
             _index.AddBehind(databaseKey, run.Unanswered[i]);
@@ -354,7 +435,7 @@ public sealed partial class ReplicationCoordinator
 
     private PeerCannotTell Unreachable(PeerDescriptor peer, PeerUnreachable unreachable)
     {
-        _discovery.Record(peer.Node, unreachable.Reason);
+        RecordUnreachable(unreachable);
         return new PeerCannotTell(peer.Node);
     }
 
@@ -386,18 +467,26 @@ public sealed partial class ReplicationCoordinator
             return new GateUnavailable(databaseKey);
         }
 
+        NoteFetchBehind(found, run);
         var cleared = _unfinished.Clear(databaseKey);
         var complete = cleared switch
         {
             UnfinishedRecorded => true,
             UnfinishedWriteFailed failed => LogUnfinishedFailed(databaseKey, failed.Detail),
         };
-        return complete ? Adopted(found, run) : new GateUnavailable(databaseKey);
+        return complete ? Adopted(found) : new GateUnavailable(databaseKey);
     }
 
-    private ReadGateOutcome Adopted(DatabaseReplicationSummary found, FetchRun run)
+    private ReadGateOutcome Adopted(DatabaseReplicationSummary found)
     {
         NoteHeld(found);
+        NoteRefusedPushes(found.DatabaseKey, ToRow(found));
+        RecordCatchUp(found.DatabaseKey, caughtUp: true);
+        return _index.Peek(found.DatabaseKey).Behind.Length == 0 ? new GateOpen(found.DatabaseKey) : new GateStale(found.DatabaseKey);
+    }
+
+    private void NoteFetchBehind(DatabaseReplicationSummary found, FetchRun run)
+    {
         var row = ToRow(found);
         for (var i = 0; i < run.Unanswered.Count; i++)
         {
@@ -412,24 +501,32 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        if (_refusedPushes.TryRemove(found.DatabaseKey, out var refused))
-        {
-            foreach (var (sender, throughSeq) in refused)
-            {
-                if (row.CursorFor(sender) < throughSeq)
-                {
-                    _index.AddBehind(found.DatabaseKey, sender);
-                }
-            }
-        }
-
-        RecordCatchUp(found.DatabaseKey, caughtUp: true);
-        return _index.Peek(found.DatabaseKey).Behind.Length == 0 ? new GateOpen(found.DatabaseKey) : new GateStale(found.DatabaseKey);
+        NoteRefusedPushes(found.DatabaseKey, row);
     }
 
-    private sealed class FetchRun(DatabaseRecorded record)
+    private void NoteRefusedPushes(string databaseKey, ChangeIndexRow row)
+    {
+        if (!_refusedPushes.TryRemove(databaseKey, out var refused))
+        {
+            return;
+        }
+
+        foreach (var (sender, throughSeq) in refused)
+        {
+            if (row.CursorFor(sender) < throughSeq)
+            {
+                _index.AddBehind(databaseKey, sender);
+            }
+        }
+    }
+
+    private readonly record struct PeerSystemSeen(long Seq, long At);
+
+    private sealed class FetchRun(DatabaseRecorded record, long startedAt)
     {
         public DatabaseRecorded Record { get; } = record;
+
+        public long StartedAt { get; } = startedAt;
 
         public HashSet<string> Seen { get; } = new(StringComparer.Ordinal);
 
@@ -447,24 +544,31 @@ public sealed partial class ReplicationCoordinator
             return null;
         }
 
-        public void Late(PeerHoldAnswer answer)
+        public bool Late(PeerHoldAnswer answer) => answer switch
         {
-            switch (answer)
-            {
-                case PeerHolds holds:
-                    LateHolders.Add(holds);
-                    break;
-                case PeerHoldsNothing:
-                    break;
-                case PeerCannotTell unknown:
-                    Unanswered.Add(unknown.Node);
-                    break;
-            }
+            PeerHolds holds => Add(LateHolders, holds),
+            PeerHoldsNothing => false,
+            PeerCannotTell unknown => Add(Unanswered, unknown.Node),
+        };
+
+        private static bool Add<T>(List<T> list, T item)
+        {
+            list.Add(item);
+            return true;
         }
     }
 
     [LoggerMessage(EventId = 7106, Level = LogLevel.Warning, Message = "Replication could not record the unfinished copy state of {DatabaseKey}: {Detail}")]
     private static partial void LogUnfinishedWriteFailed(ILogger logger, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7109, Level = LogLevel.Warning, Message = "Replication found no unfinished copy ledger at {LedgerPath} on a node that kept one before; {Marked} local database copies without a held row in the change index are fetched again before they are served")]
+    private static partial void LogLedgerLost(ILogger logger, string ledgerPath, int marked);
+
+    [LoggerMessage(EventId = 7122, Level = LogLevel.Information, Message = "Replication created the unfinished copy ledger at {LedgerPath}; database files already on this node are adopted as complete copies")]
+    private static partial void LogLedgerCreated(ILogger logger, string ledgerPath);
+
+    [LoggerMessage(EventId = 7123, Level = LogLevel.Warning, Message = "Replication could not write the unfinished copy ledger format marker: {Detail}")]
+    private static partial void LogLedgerFormatFailed(ILogger logger, string detail);
 
     [LoggerMessage(EventId = 7107, Level = LogLevel.Information, Message = "Replication discarded the unfinished copy of {DatabaseKey}; it no longer matches the database record")]
     private static partial void LogUnfinishedDiscarded(ILogger logger, string databaseKey);

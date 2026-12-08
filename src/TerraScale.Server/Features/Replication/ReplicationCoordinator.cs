@@ -89,7 +89,10 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _logger = logger;
         _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
         _index = new ReplicationChangeIndex(config.StateDirectory, config.TempDirectory, logger);
+        _uncleanStart = _index.NeedsRecovery && HasTenantFiles(engine);
         _unfinished = new UnfinishedCopies(config.StateDirectory);
+        AccountForLedger();
+        _index.OnBehindCleared(databaseKey => _failing.TryRemove(databaseKey, out _));
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =
         [
@@ -327,58 +330,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
         return ReferenceEquals(finished, _pushLoopDrained.Task);
     }
 
-    public async ValueTask<ReplicationStatusResponse> GetStatusAsync(CancellationToken cancellationToken)
-    {
-        var summaries = new List<DatabaseReplicationSummary>();
-        _active.Touch(SystemStore.SystemDb);
-        var expired = new List<string>();
-        var active = _active.Snapshot(expired);
-        ForgetPushCursors(expired);
-        foreach (var databaseKey in active)
-        {
-            if (!IsReplicableDatabaseKey(databaseKey) || !_engine.DatabaseExists(databaseKey) || _unfinished.Contains(databaseKey))
-            {
-                continue;
-            }
-
-            var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-            var item = summary switch
-            {
-                DatabaseReplicationSummary found => found,
-                StorageFailure => null,
-            };
-            if (item is not null)
-            {
-                summaries.Add(item);
-            }
-        }
-
-        return new ReplicationStatusResponse(
-            _config.NodeId,
-            _config.Region,
-            _engine.Clock.Current(),
-            _discovery.GetSyncStates(),
-            summaries)
-        {
-            Waiters = new ReplicationWaiterSummary(PulseCount, PushCursorCount),
-            Backlog = BacklogStatus(),
-            Index = _index.Mark,
-            Convergence = GetConvergence(),
-        };
-    }
-
-    private ReplicationBacklogStatus BacklogStatus()
-    {
-        var backlog = _engine.LastReplicationBacklog;
-        return new ReplicationBacklogStatus(
-            backlog.Parked,
-            backlog.DeadLetters,
-            backlog.DatabasesWithBacklog,
-            backlog.PendingDatabaseDeletes,
-            backlog.StoppedStreams,
-            _engine.GetStaleIncarnationSupersedes());
-    }
-
     private void OnLocalCommit(CommittedOpBatch batch)
     {
         if (batch.Entries.Count == 0 || !IsReplicableDatabaseKey(batch.DatabaseKey))
@@ -399,6 +350,10 @@ public sealed partial class ReplicationCoordinator : IDisposable
         if (IsTenantKey(batch.DatabaseKey))
         {
             _index.NoteChange(batch.DatabaseKey, last.Seq, last.Hlc);
+        }
+        else
+        {
+            NoteSystemSeq(last.Seq);
         }
 
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
@@ -526,13 +481,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 switch (pushed)
                 {
                     case ReplicationPushResponse:
-                        _discovery.Record(peer.Node, null);
                         break;
                     case PeerUnreachable unreachable:
-                        _discovery.Record(peer.Node, unreachable.Reason);
+                        RecordUnreachable(unreachable);
                         break;
                     case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
-                        _discovery.Record(peer.Node, null);
                         break;
                     case PeerRejected rejected:
                         RecordRejected(peer, rejected);
@@ -561,25 +514,28 @@ public sealed partial class ReplicationCoordinator : IDisposable
         var response = status switch
         {
             ReplicationStatusResponse found => found,
-            PeerUnreachable unreachable => RecordFailure(peer, unreachable.Reason),
+            PeerUnreachable unreachable => RecordFailure(unreachable),
             PeerRejected rejected => RecordRejectedStatus(peer, rejected),
         };
 
         if (response is null)
         {
-            _discovery.RecordSystemSyncFinished(peer.Node);
-            Walk(peer.Node).Advertised = null;
-            SettleSystem(peer.Node, pulled: false);
+            if (status is PeerRejected { StatusCode: StatusCodes.Status403Forbidden })
+            {
+                _discovery.RecordSystemSyncFinished(peer.Node);
+                SettleSystem(peer.Node, pulled: false);
+                return;
+            }
+
+            await SyncPeerWithoutStatusAsync(peer, cancellationToken);
             return;
         }
 
-        _discovery.Record(peer.Node, null);
         var databases = OrderDatabases(response.Databases);
         for (var i = 0; i < databases.Count; i++)
         {
-            if (IsTenantKey(databases[i].DatabaseKey) && !HoldsCopy(databases[i].DatabaseKey))
+            if (IsTenantKey(databases[i].DatabaseKey) && SkipsStatusPull(peer.Node, databases[i]))
             {
-                _index.AddBehind(databases[i].DatabaseKey, peer.Node);
                 continue;
             }
 
@@ -593,17 +549,73 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
         _discovery.RecordSystemSyncFinished(peer.Node);
         await WalkPeerAsync(peer, response.Index, cancellationToken);
+        if (response.Index is null)
+        {
+            NoteVerified(peer.Node);
+        }
+
         if (!await _blobSync.SyncPeerFilesAsync(peer, cancellationToken))
         {
             Volatile.Write(ref _blobHealRequested, 1);
         }
     }
 
-    private ReplicationStatusResponse? RecordFailure(PeerDescriptor peer, string error)
+    private async ValueTask SyncPeerWithoutStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
-        _discovery.Record(peer.Node, error);
+        var mark = await ProbeIndexMarkAsync(peer, cancellationToken);
+        if (mark is not null)
+        {
+            await WalkPeerAsync(peer, mark, cancellationToken);
+        }
+
+        var pulled = _discovery.IsReachable(peer.Node)
+            && (await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken)).CaughtUp;
+        _discovery.RecordSystemSyncFinished(peer.Node);
+        SettleSystem(peer.Node, pulled);
+    }
+
+    private bool SkipsStatusPull(string node, DatabaseReplicationSummary remote)
+    {
+        var databaseKey = remote.DatabaseKey;
+        if (!HoldsCopy(databaseKey))
+        {
+            _index.AddBehind(databaseKey, node);
+            return true;
+        }
+
+        if (_index.Get(databaseKey) is not { Cold: false } mine
+            || !InSyncWith(mine, node, ToRow(remote))
+            || HasPendingTie(databaseKey, mine.RestoreEpoch))
+        {
+            return false;
+        }
+
+        _index.RemoveBehind(databaseKey, node);
+        return true;
+    }
+
+    private ReplicationStatusResponse? RecordFailure(PeerUnreachable unreachable)
+    {
+        RecordUnreachable(unreachable);
         return null;
     }
+
+    public bool IsFormerPeer(string node)
+    {
+        var peers = _discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (string.Equals(peers[i].Node, node, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return _index.GetPeer(node) is not null;
+    }
+
+    private void RecordUnreachable(PeerUnreachable unreachable) =>
+        _discovery.RecordFailure(unreachable.PeerNode, unreachable.Reason, unreachable.StartedAt);
 
     private ReplicationStatusResponse? RecordRejectedStatus(PeerDescriptor peer, PeerRejected rejected)
     {
@@ -617,7 +629,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         if (IsPeerFault(rejected))
         {
-            _discovery.Record(peer.Node, Describe(rejected));
+            _discovery.RecordFailure(peer.Node, Describe(rejected), rejected.StartedAt);
         }
         else
         {

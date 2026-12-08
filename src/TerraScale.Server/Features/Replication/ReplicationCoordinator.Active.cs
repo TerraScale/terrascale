@@ -107,16 +107,25 @@ public sealed partial class ReplicationCoordinator
         }
 
         _active.Touch(batch.DatabaseKey);
-        if (batch.Entries.Count > 0 && IsTenantKey(batch.DatabaseKey))
+        if (batch.Entries.Count == 0)
         {
-            var seq = 0L;
-            var hlc = 0L;
-            for (var i = 0; i < batch.Entries.Count; i++)
-            {
-                seq = Math.Max(seq, batch.Entries[i].Seq);
-                hlc = Math.Max(hlc, batch.Entries[i].Hlc);
-            }
+            return;
+        }
 
+        var seq = 0L;
+        var hlc = 0L;
+        for (var i = 0; i < batch.Entries.Count; i++)
+        {
+            seq = Math.Max(seq, batch.Entries[i].Seq);
+            hlc = Math.Max(hlc, batch.Entries[i].Hlc);
+        }
+
+        if (!IsTenantKey(batch.DatabaseKey))
+        {
+            NoteSystemSeq(seq);
+        }
+        else if (!_unfinished.Contains(batch.DatabaseKey))
+        {
             _index.NoteChange(batch.DatabaseKey, seq, hlc);
         }
     }
@@ -314,7 +323,7 @@ public sealed partial class ReplicationCoordinator
                 switch (downloaded)
                 {
                     case PeerUnreachable unreachable:
-                        _discovery.Record(peer.Node, unreachable.Reason);
+                        RecordUnreachable(unreachable);
                         break;
                     case PeerRejected rejected:
                         RecordRejected(peer, rejected);

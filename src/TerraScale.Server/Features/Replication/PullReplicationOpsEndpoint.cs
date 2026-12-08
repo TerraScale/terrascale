@@ -25,6 +25,7 @@ public sealed class PullReplicationOpsEndpoint(
         Produces<ReplicationPullResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
         Produces<ReplicationError>(StatusCodes.Status409Conflict);
     }
 
@@ -34,6 +35,7 @@ public sealed class PullReplicationOpsEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await PullAsync(cancellationToken),
         };
     }
@@ -86,6 +88,7 @@ public sealed class PullReplicationOpsEndpoint(
                 OriginMaxHlc = batch.OriginMaxHlc,
                 RestoreEpoch = batch.RestoreEpoch,
                 Exists = true,
+                SystemSeq = coordinator.SystemSeq,
             }),
             StorageFailure failure => PeerAuth.ErrorResult(StatusCodes.Status409Conflict, "database_unavailable", failure.Detail),
         };

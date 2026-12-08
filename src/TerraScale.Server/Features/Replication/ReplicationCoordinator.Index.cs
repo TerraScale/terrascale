@@ -142,7 +142,7 @@ public sealed partial class ReplicationCoordinator
 
     private string? SkipUnreachable(PeerDescriptor peer, PeerUnreachable unreachable)
     {
-        _discovery.Record(peer.Node, unreachable.Reason);
+        RecordUnreachable(unreachable);
         return null;
     }
 

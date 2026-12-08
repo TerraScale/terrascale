@@ -54,6 +54,8 @@ public sealed record ReplicationPullResponse(
     public long RestoreEpoch { get; init; }
 
     public bool? Exists { get; init; }
+
+    public long? SystemSeq { get; init; }
 }
 
 public sealed record ReplicationPushRequest(

@@ -15,6 +15,8 @@ public sealed record ChangeIndexRow(string DatabaseKey, long Generation, long La
 public sealed record ChangeIndexPage(string Node, string Incarnation, long Generation, IReadOnlyList<ChangeIndexRow> Rows, bool More)
 {
     public bool Certain { get; init; }
+
+    public bool Ready { get; init; }
 }
 
 public sealed record ChangeIndexPeer(string Node, string Region, string Url, string Incarnation, long Mark, DateTimeOffset? DepartedAt)
@@ -33,6 +35,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
     private readonly Lock _stateLock = new();
     private readonly Dictionary<string, ChangeIndexPeer> _peers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dirtyPeers = new(StringComparer.Ordinal);
+    private Action<string>? _behindCleared;
     private int _ready;
     private int _closed;
 
@@ -255,6 +258,22 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
     public int BehindCountFor(string node) => _behindPerNode.TryGetValue(node, out var count) ? count : 0;
 
+    public int CountHeldOrBehind()
+    {
+        var count = 0;
+        foreach (var (_, entry) in _rows)
+        {
+            if (Volatile.Read(ref entry.Behind).Length > 0 || (entry.Held && !entry.Removed))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    public void OnBehindCleared(Action<string> listener) => Volatile.Write(ref _behindCleared, listener);
+
     public ChangeIndexPeer? GetPeer(string node)
     {
         lock (_stateLock)
@@ -366,9 +385,9 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         {
             _behindKeys.TryAdd(entry.Key, 0);
         }
-        else
+        else if (_behindKeys.TryRemove(entry.Key, out _))
         {
-            _behindKeys.TryRemove(entry.Key, out _);
+            Volatile.Read(ref _behindCleared)?.Invoke(entry.Key);
         }
     }
 

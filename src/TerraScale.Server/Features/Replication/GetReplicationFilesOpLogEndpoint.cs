@@ -25,6 +25,7 @@ public sealed class GetReplicationFilesOpLogEndpoint(
         Metadata(new ExcludeFromDescriptionAttribute());
         Produces<FileOpLogPageResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
         Produces<ReplicationError>(StatusCodes.Status500InternalServerError);
     }
 
@@ -34,6 +35,7 @@ public sealed class GetReplicationFilesOpLogEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await ListAsync(request, cancellationToken),
         };
     }

@@ -26,6 +26,7 @@ public sealed partial class PushReplicationOpsEndpoint(
         Produces<ReplicationPushResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
         Produces<ReplicationError>(StatusCodes.Status409Conflict);
         Produces<ReplicationError>(StatusCodes.Status413PayloadTooLarge);
         Produces<ReplicationError>(StatusCodes.Status415UnsupportedMediaType);
@@ -37,6 +38,7 @@ public sealed partial class PushReplicationOpsEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await ReadAndApplyAsync(cancellationToken),
         };
     }

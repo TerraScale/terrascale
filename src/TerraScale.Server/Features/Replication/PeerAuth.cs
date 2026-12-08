@@ -8,11 +8,15 @@ public readonly record struct PeerAuthorized;
 
 public readonly record struct PeerUnauthorized(string Reason);
 
-public readonly union PeerAuthOutcome(PeerAuthorized, PeerUnauthorized);
+public readonly record struct PeerRefused(string Node);
 
-public sealed class PeerAuth(ReplicationConfig config)
+public readonly union PeerAuthOutcome(PeerAuthorized, PeerUnauthorized, PeerRefused);
+
+public sealed class PeerAuth(ReplicationConfig config, ReplicationCoordinator coordinator)
 {
     public const string HeaderName = "X-TerraScale-Peer-Secret";
+    public const string NodeHeaderName = "X-TerraScale-Peer-Node";
+    public const string NotAPeerCode = "not_a_peer";
 
     public PeerAuthOutcome Verify(HttpContext context)
     {
@@ -24,10 +28,22 @@ public sealed class PeerAuth(ReplicationConfig config)
         }
 
         var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
-        return CryptographicOperations.FixedTimeEquals(providedHash, config.PeerSecretHash)
-            ? new PeerAuthorized()
-            : new PeerUnauthorized("Invalid peer secret.");
+        if (!CryptographicOperations.FixedTimeEquals(providedHash, config.PeerSecretHash))
+        {
+            return new PeerUnauthorized("Invalid peer secret.");
+        }
+
+        var node = context.Request.Headers[NodeHeaderName].ToString();
+        return node.Length > 0 && coordinator.IsFormerPeer(node)
+            ? new PeerRefused(node)
+            : new PeerAuthorized();
     }
+
+    public static IResult RefusedResult(PeerRefused refused) =>
+        Results.Json(
+            new ReplicationError(NotAPeerCode, $"This node no longer lists {refused.Node} as a peer."),
+            ServerJson.Options,
+            statusCode: StatusCodes.Status403Forbidden);
 
     public static IResult UnauthorizedResult(PeerUnauthorized denied) =>
         Results.Json(

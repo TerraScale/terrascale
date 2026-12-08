@@ -9,9 +9,21 @@ public readonly record struct UnfinishedWriteFailed(string Detail);
 
 public readonly union UnfinishedWriteOutcome(UnfinishedRecorded, UnfinishedWriteFailed);
 
+public readonly record struct LedgerOpened(string LedgerPath);
+
+public readonly record struct LedgerCreated(string LedgerPath);
+
+public readonly record struct LedgerLost(string LedgerPath);
+
+public readonly union LedgerStart(LedgerOpened, LedgerCreated, LedgerLost);
+
 public sealed class UnfinishedCopies
 {
     public const string FileName = "unfinished-copies.db";
+
+    public const string FormatFileName = "unfinished-copies.format";
+
+    public const string UnknownRecord = "";
 
     private const string SchemaSql = """
         PRAGMA journal_mode = WAL;
@@ -29,6 +41,10 @@ public sealed class UnfinishedCopies
     {
         Directory.CreateDirectory(stateDirectory);
         var path = Path.Combine(stateDirectory, FileName);
+        var formatPath = Path.Combine(stateDirectory, FormatFileName);
+        var existed = File.Exists(path);
+        var formatKnown = File.Exists(formatPath);
+        Start = existed ? new LedgerOpened(path) : formatKnown ? new LedgerLost(path) : new LedgerCreated(path);
         _connectionString = new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = true }.ToString();
         try
         {
@@ -52,9 +68,22 @@ public sealed class UnfinishedCopies
         }
         catch (SqliteException ex)
         {
-            throw new InvalidOperationException($"The unfinished copy ledger at '{path}' cannot be read: {ex.Message}", ex);
+            throw new InvalidOperationException(
+                $"The unfinished copy ledger at '{path}' cannot be read: {ex.Message.TrimEnd('.')}. To start this node, move the ledger aside: rename '{path}' "
+                + $"(and '{path}-wal' and '{path}-shm' if present) within the same directory. On the next start the node treats every local database copy "
+                + "it cannot prove complete as unfinished and fetches it again from its peers.",
+                ex);
+        }
+
+        if (!formatKnown)
+        {
+            FormatWriteFailure = WriteFormat(formatPath);
         }
     }
+
+    public LedgerStart Start { get; }
+
+    public string? FormatWriteFailure { get; }
 
     public int Count => Volatile.Read(ref _count);
 
@@ -96,6 +125,20 @@ public sealed class UnfinishedCopies
             }
 
             return written;
+        }
+    }
+
+    private static string? WriteFormat(string formatPath)
+    {
+        try
+        {
+            using var stream = new FileStream(formatPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+            stream.Write("1"u8);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex.Message;
         }
     }
 

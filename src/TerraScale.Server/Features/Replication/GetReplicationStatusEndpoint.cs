@@ -17,6 +17,7 @@ public sealed class GetReplicationStatusEndpoint(
         Metadata(new ExcludeFromDescriptionAttribute());
         Produces<ReplicationStatusResponse>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -25,6 +26,7 @@ public sealed class GetReplicationStatusEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await StatusAsync(cancellationToken),
         };
     }

@@ -55,7 +55,7 @@ public sealed partial class ReplicationCoordinator
             var step = pulled switch
             {
                 ReplicationPullResponse response => await ApplyPulledAsync(peer, databaseKey, since, response, cancellationToken),
-                PeerUnreachable unreachable => StopPulling(peer, since, unreachable.Reason),
+                PeerUnreachable unreachable => StopPulling(peer, since, unreachable),
                 PeerRejected rejected => StopPulling(peer, since, rejected),
             };
 
@@ -82,7 +82,7 @@ public sealed partial class ReplicationCoordinator
         ReplicationPullResponse response,
         CancellationToken cancellationToken)
     {
-        _discovery.Record(peer.Node, null);
+        NotePeerSystemSeq(peer.Node, response.SystemSeq);
         var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
         var epochs = view switch
         {
@@ -147,9 +147,9 @@ public sealed partial class ReplicationCoordinator
         return step;
     }
 
-    private PullStep StopPulling(PeerDescriptor peer, long since, string error)
+    private PullStep StopPulling(PeerDescriptor peer, long since, PeerUnreachable unreachable)
     {
-        _discovery.Record(peer.Node, error);
+        RecordUnreachable(unreachable);
         return PullStep.Stopped(since);
     }
 
@@ -198,7 +198,7 @@ public sealed partial class ReplicationCoordinator
         return downloaded switch
         {
             SnapshotDownloaded file => await ImportSnapshotAsync(peer, databaseKey, file, cancellationToken),
-            PeerUnreachable unreachable => StopBootstrap(peer, unreachable.Reason),
+            PeerUnreachable unreachable => StopBootstrap(unreachable),
             PeerRejected rejected => StopBootstrap(peer, rejected),
         };
     }
@@ -229,9 +229,9 @@ public sealed partial class ReplicationCoordinator
         return since;
     }
 
-    private long StopBootstrap(PeerDescriptor peer, string error)
+    private long StopBootstrap(PeerUnreachable unreachable)
     {
-        _discovery.Record(peer.Node, error);
+        RecordUnreachable(unreachable);
         return -1;
     }
 

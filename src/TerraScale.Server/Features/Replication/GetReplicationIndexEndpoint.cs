@@ -19,6 +19,7 @@ public sealed class GetReplicationIndexEndpoint(
         Produces<ChangeIndexPage>(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status400BadRequest);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
         Produces<ReplicationError>(StatusCodes.Status503ServiceUnavailable);
     }
 
@@ -28,6 +29,7 @@ public sealed class GetReplicationIndexEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await ReadAsync(cancellationToken),
         };
     }

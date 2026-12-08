@@ -25,6 +25,7 @@ public sealed class GetReplicationSnapshotEndpoint(
         Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
         Produces<ReplicationError>(StatusCodes.Status404NotFound);
         Produces<ReplicationError>(StatusCodes.Status409Conflict);
     }
@@ -35,6 +36,7 @@ public sealed class GetReplicationSnapshotEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await ExportAsync(cancellationToken),
         };
     }

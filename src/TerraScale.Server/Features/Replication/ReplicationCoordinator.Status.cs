@@ -1,0 +1,105 @@
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Replication;
+
+public sealed partial class ReplicationCoordinator
+{
+    private static bool HasTenantFiles(DocumentEngine engine)
+    {
+        foreach (var (databaseKey, _) in engine.EnumerateDatabaseFiles())
+        {
+            if (IsTenantKey(databaseKey))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public async ValueTask<ReplicationStatusResponse> GetStatusAsync(CancellationToken cancellationToken)
+    {
+        _active.Touch(SystemStore.SystemDb);
+        var expired = new List<string>();
+        var active = _active.Snapshot(expired);
+        ForgetPushCursors(expired);
+        var summaries = new List<DatabaseReplicationSummary>(active.Count);
+        for (var i = 0; i < active.Count; i++)
+        {
+            if (StatusSummary(active[i]) is { } held)
+            {
+                summaries.Add(held);
+            }
+        }
+
+        var system = await _engine.GetReplicationSummaryAsync(SystemStore.SystemDb, cancellationToken);
+        var systemSummary = system switch
+        {
+            DatabaseReplicationSummary found => found,
+            StorageFailure => null,
+        };
+        if (systemSummary is not null)
+        {
+            summaries.Insert(0, systemSummary);
+        }
+
+        return new ReplicationStatusResponse(
+            _config.NodeId,
+            _config.Region,
+            _engine.Clock.Current(),
+            _discovery.GetSyncStates(),
+            summaries)
+        {
+            Waiters = new ReplicationWaiterSummary(PulseCount, PushCursorCount),
+            Backlog = BacklogStatus(),
+            Index = _index.Mark,
+            Convergence = GetConvergence(),
+        };
+    }
+
+    private DatabaseReplicationSummary? StatusSummary(string databaseKey)
+    {
+        if (!IsTenantKey(databaseKey) || _unfinished.Contains(databaseKey))
+        {
+            return null;
+        }
+
+        var row = _index.Get(databaseKey);
+        if (row is null)
+        {
+            return _index.Ready && _engine.DatabaseExists(databaseKey)
+                ? new DatabaseReplicationSummary(databaseKey, 0, 0, [])
+                : null;
+        }
+
+        if (row.Cold)
+        {
+            return null;
+        }
+
+        var cursors = new List<PeerCursor>(row.Cursors?.Count ?? 0);
+        if (row.Cursors is { } known)
+        {
+            foreach (var (node, seq) in known)
+            {
+                cursors.Add(new PeerCursor(node, seq, string.Empty));
+            }
+        }
+
+        return new DatabaseReplicationSummary(databaseKey, row.LastSeq, row.MaxHlc, cursors) { RestoreEpoch = row.RestoreEpoch };
+    }
+
+    private ReplicationBacklogStatus BacklogStatus()
+    {
+        var backlog = _engine.LastReplicationBacklog;
+        return new ReplicationBacklogStatus(
+            backlog.Parked,
+            backlog.DeadLetters,
+            backlog.DatabasesWithBacklog,
+            backlog.PendingDatabaseDeletes,
+            backlog.StoppedStreams,
+            _engine.GetStaleIncarnationSupersedes());
+    }
+}

@@ -17,7 +17,12 @@ public sealed record ConvergenceSummary(
     int BehindDatabases,
     int FailingDatabases,
     long BackupsSkipped,
-    IReadOnlyList<PeerWalkView> Walks);
+    IReadOnlyList<PeerWalkView> Walks)
+{
+    public int UnfinishedCopies { get; init; }
+
+    public IReadOnlyList<string> UnverifiedPeers { get; init; } = [];
+}
 
 public sealed partial class ReplicationCoordinator
 {
@@ -32,12 +37,16 @@ public sealed partial class ReplicationCoordinator
     private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
     private readonly Lock _settleLock = new();
     private readonly HashSet<string> _systemSettled = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _verifiedPeers = new(StringComparer.Ordinal);
+    private readonly bool _uncleanStart;
+    private int _allVerified;
     private Func<string?, CancellationToken, ValueTask<ColdListOutcome>>? _coldLister;
     private bool _systemPulled;
     private int _systemFresh = -1;
     private int _initialSyncComplete;
     private int _catalogCurrent;
     private int _recoveryStarted;
+    private long _systemSeq = -1;
 
     public bool InitialSyncComplete
     {
@@ -116,6 +125,23 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
+    public long? SystemSeq => Interlocked.Read(ref _systemSeq) is >= 0 and var seq ? seq : null;
+
+    private void NoteSystemSeq(long seq)
+    {
+        var current = Interlocked.Read(ref _systemSeq);
+        while (seq > current)
+        {
+            var observed = Interlocked.CompareExchange(ref _systemSeq, seq, current);
+            if (observed == current)
+            {
+                return;
+            }
+
+            current = observed;
+        }
+    }
+
     public void SetColdLister(Func<string?, CancellationToken, ValueTask<ColdListOutcome>>? lister) =>
         Volatile.Write(ref _coldLister, lister);
 
@@ -137,13 +163,90 @@ public sealed partial class ReplicationCoordinator
                 peer.DepartedAt));
         }
 
+        var unverified = UnverifiedPeers();
         return new ConvergenceSummary(
             InitialSyncComplete,
             _index.Ready,
-            _index.BehindCount,
+            unverified.Count > 0 ? _index.CountHeldOrBehind() : _index.BehindCount,
             _failing.Count,
             Interlocked.Read(ref _backupsSkipped),
-            walks);
+            walks)
+        {
+            UnfinishedCopies = _unfinished.Count,
+            UnverifiedPeers = unverified,
+        };
+    }
+
+    private bool Unverified()
+    {
+        if (!_uncleanStart || Volatile.Read(ref _allVerified) == 1)
+        {
+            return false;
+        }
+
+        var peers = _discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (!_verifiedPeers.ContainsKey(peers[i].Node))
+            {
+                return true;
+            }
+        }
+
+        Volatile.Write(ref _allVerified, 1);
+        return false;
+    }
+
+    private List<string> UnverifiedPeers()
+    {
+        var pending = new List<string>();
+        if (!_uncleanStart || Volatile.Read(ref _allVerified) == 1)
+        {
+            return pending;
+        }
+
+        var peers = _discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (!_verifiedPeers.ContainsKey(peers[i].Node))
+            {
+                pending.Add(peers[i].Node);
+            }
+        }
+
+        if (pending.Count == 0)
+        {
+            Volatile.Write(ref _allVerified, 1);
+        }
+
+        return pending;
+    }
+
+    private void NoteVerified(string node)
+    {
+        if (_uncleanStart && _index.Ready && _verifiedPeers.TryAdd(node, 0))
+        {
+            LogPeerVerified(_logger, node);
+        }
+    }
+
+    private async ValueTask<ChangeIndexMark?> ProbeIndexMarkAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.Page(long.MaxValue, 1), cancellationToken);
+        var page = answered switch
+        {
+            ChangeIndexPage found when string.Equals(found.Node, peer.Node, StringComparison.Ordinal) => found,
+            ChangeIndexPage found => NoteWrongNode(peer, found.Node),
+            PeerUnreachable unreachable => NoteUnreachable(peer, unreachable),
+            PeerRejected rejected => NoteRejected(peer, rejected),
+        };
+        if (page is null)
+        {
+            Walk(peer.Node).Advertised = null;
+            return null;
+        }
+
+        return new ChangeIndexMark(page.Incarnation, page.Generation, page.Ready);
     }
 
     private PeerWalk Walk(string node) => _walks.GetOrAdd(node, static _ => new PeerWalk());
@@ -185,6 +288,11 @@ public sealed partial class ReplicationCoordinator
             DatabaseReplicationSummary found => !found.PeerCursors.Any(static cursor => cursor.LastSeq > 0),
             StorageFailure => true,
         };
+        if (summary is DatabaseReplicationSummary known)
+        {
+            NoteSystemSeq(known.LastSeq);
+        }
+
         lock (_settleLock)
         {
             _systemFresh = fresh ? 1 : 0;
@@ -283,6 +391,11 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
+        if (WalkComplete(peer.Node))
+        {
+            NoteVerified(peer.Node);
+        }
+
         if (WalkComplete(peer.Node) && _index.GetPeer(peer.Node) is { DepartedAt: not null } && _index.BehindCountFor(peer.Node) == 0)
         {
             _index.ForgetPeer(peer.Node);
@@ -358,19 +471,28 @@ public sealed partial class ReplicationCoordinator
             var startedAt = _index.DurableGeneration;
             _index.ResetPeerMarks();
             var held = new HashSet<string>(StringComparer.Ordinal);
-            var unreadable = 0;
             foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
             {
-                if (IsTenantKey(databaseKey) && !_unfinished.Contains(databaseKey) && held.Add(databaseKey))
+                if (IsTenantKey(databaseKey) && !_unfinished.Contains(databaseKey))
                 {
-                    var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-                    unreadable += summary switch
+                    held.Add(databaseKey);
+                }
+            }
+
+            var unreadable = 0;
+            await Parallel.ForEachAsync(
+                held,
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 1, 8), CancellationToken = cancellationToken },
+                async (databaseKey, token) =>
+                {
+                    var summary = await _engine.GetReplicationSummaryAsync(databaseKey, token);
+                    var failed = summary switch
                     {
                         DatabaseReplicationSummary found => NoteHeld(found),
                         StorageFailure failure => NoteUnreadable(databaseKey, failure),
                     };
-                }
-            }
+                    Interlocked.Add(ref unreadable, failed);
+                });
 
             var hot = held.Count;
             var removed = await ListColdAsync(held, cancellationToken)
@@ -447,7 +569,7 @@ public sealed partial class ReplicationCoordinator
 
     private ChangeIndexPage? NoteUnreachable(PeerDescriptor peer, PeerUnreachable unreachable)
     {
-        _discovery.Record(peer.Node, unreachable.Reason);
+        RecordUnreachable(unreachable);
         return null;
     }
 
@@ -489,6 +611,9 @@ public sealed partial class ReplicationCoordinator
 
     [LoggerMessage(EventId = 7117, Level = LogLevel.Warning, Message = "Replication change index recovery could not read {Subject}: {Detail}")]
     private static partial void LogRecoveryReadFailed(ILogger logger, string subject, string detail);
+
+    [LoggerMessage(EventId = 7108, Level = LogLevel.Information, Message = "Replication verified every local copy against peer {Node} after an unclean shutdown")]
+    private static partial void LogPeerVerified(ILogger logger, string node);
 
     [LoggerMessage(EventId = 7119, Level = LogLevel.Error, Message = "Replication change index recovery failed; it restarts on the next anti-entropy tick")]
     private static partial void LogRecoveryFailed(ILogger logger, Exception exception);

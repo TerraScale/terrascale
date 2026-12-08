@@ -17,6 +17,7 @@ public sealed class GetReplicationBlobEndpoint(
         Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status200OK);
         Produces<ReplicationError>(StatusCodes.Status401Unauthorized);
+        Produces<ReplicationError>(StatusCodes.Status403Forbidden);
         Produces<ReplicationError>(StatusCodes.Status404NotFound);
     }
 
@@ -26,6 +27,7 @@ public sealed class GetReplicationBlobEndpoint(
         return auth switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await ReadAsync(cancellationToken),
         };
     }

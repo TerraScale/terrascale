@@ -43,7 +43,7 @@ public sealed partial class ReplicationCoordinator
 
         var view = _index.Peek(databaseKey);
         return view.Behind.Length == 0 && HoldsCopy(view, databaseKey)
-            ? new GateOpen(databaseKey)
+            ? Verified(new GateOpen(databaseKey))
             : new GateCatchingUp(databaseKey);
     }
 
@@ -54,6 +54,21 @@ public sealed partial class ReplicationCoordinator
             return new GateCatchingUp(databaseKey);
         }
 
+        var outcome = await PassCatalogGateAsync(databaseKey, cancellationToken);
+        return outcome switch
+        {
+            GateOpen open when HoldsCopy(databaseKey) => Verified(open),
+            GateOpen open => open,
+            GateCatchingUp catchingUp => catchingUp,
+            GateStale stale => stale,
+            GateUnavailable unavailable => unavailable,
+        };
+    }
+
+    private ReadGateOutcome Verified(GateOpen open) => Unverified() ? new GateStale(open.DatabaseKey) : open;
+
+    private async ValueTask<ReadGateOutcome> PassCatalogGateAsync(string databaseKey, CancellationToken cancellationToken)
+    {
         var now = _timeProvider.GetTimestamp();
         if (_failing.TryGetValue(databaseKey, out var failing) && now < failing.NextRetry)
         {

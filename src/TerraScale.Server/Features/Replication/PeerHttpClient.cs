@@ -8,9 +8,9 @@ using ZstdSharp;
 
 namespace TerraScale.Server.Features.Replication;
 
-public readonly record struct PeerUnreachable(string PeerNode, string Reason);
+public readonly record struct PeerUnreachable(string PeerNode, string Reason, long StartedAt);
 
-public readonly record struct PeerRejected(string PeerNode, int StatusCode, string Reason);
+public readonly record struct PeerRejected(string PeerNode, int StatusCode, string Reason, long StartedAt);
 
 public readonly record struct SnapshotDownloaded(string FilePath, long SizeBytes);
 
@@ -44,10 +44,12 @@ public sealed class PeerHttpClient : IDisposable
     private readonly ReplicationConfig _config;
     private readonly ReplicationWireMetrics _metrics;
     private readonly TimeProvider _timeProvider;
+    private readonly PeerDiscovery _discovery;
 
-    public PeerHttpClient(ReplicationConfig config, ReplicationWireMetrics metrics, TimeProvider timeProvider)
+    public PeerHttpClient(ReplicationConfig config, ReplicationWireMetrics metrics, PeerDiscovery discovery, TimeProvider timeProvider)
     {
         _config = config;
+        _discovery = discovery;
         _metrics = metrics;
         _timeProvider = timeProvider;
         var handler = new SocketsHttpHandler
@@ -66,11 +68,21 @@ public sealed class PeerHttpClient : IDisposable
         };
     }
 
-    public async ValueTask<PushOpsOutcome> PushOpsAsync(
-        PeerDescriptor peer,
-        ReplicationPushRequest request,
-        CancellationToken cancellationToken)
+    public async ValueTask<PushOpsOutcome> PushOpsAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken)
     {
+        var outcome = await SendPushAsync(peer, request, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            ReplicationPushResponse => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
+
+    private async ValueTask<PushOpsOutcome> SendPushAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken)
+    {
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
@@ -91,41 +103,49 @@ public sealed class PeerHttpClient : IDisposable
             _metrics.RecordSent(ReplicationWireKind.Push, json.Length, payload.Length);
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response);
+                return Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, token);
+            var decoded = await DecodeAsync(peer, response, started, token);
             return decoded switch
             {
-                DecodedPayload body => Receive<ReplicationPushResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
+                DecodedPayload body => Receive<ReplicationPushResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
                 PeerRejected rejected => rejected,
             };
         }
         catch (HttpRequestException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, TimeoutReason);
+            return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
         catch (JsonException ex)
         {
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
         }
         catch (IOException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
     }
 
-    public async ValueTask<PullOpsOutcome> PullOpsAsync(
-        PeerDescriptor peer,
-        string databaseKey,
-        long since,
-        int limit,
-        CancellationToken cancellationToken)
+    public async ValueTask<PullOpsOutcome> PullOpsAsync(PeerDescriptor peer, string databaseKey, long since, int limit, CancellationToken cancellationToken)
     {
+        var outcome = await SendPullAsync(peer, databaseKey, since, limit, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            ReplicationPullResponse => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
+
+    private async ValueTask<PullOpsOutcome> SendPullAsync(PeerDescriptor peer, string databaseKey, long since, int limit, CancellationToken cancellationToken)
+    {
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
@@ -138,41 +158,49 @@ public sealed class PeerHttpClient : IDisposable
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response);
+                return Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, token);
+            var decoded = await DecodeAsync(peer, response, started, token);
             return decoded switch
             {
-                DecodedPayload body => Receive<ReplicationPullResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
+                DecodedPayload body => Receive<ReplicationPullResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
                 PeerRejected rejected => rejected,
             };
         }
         catch (HttpRequestException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, TimeoutReason);
+            return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
         catch (JsonException ex)
         {
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
         }
         catch (IOException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
     }
 
-    public async ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(
-        PeerDescriptor peer,
-        long afterHlc,
-        long afterSeq,
-        int limit,
-        CancellationToken cancellationToken)
+    public async ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(PeerDescriptor peer, long afterHlc, long afterSeq, int limit, CancellationToken cancellationToken)
     {
+        var outcome = await SendFileOpLogPullAsync(peer, afterHlc, afterSeq, limit, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            FileOpLogPageResponse => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
+
+    private async ValueTask<FileOpLogPullOutcome> SendFileOpLogPullAsync(PeerDescriptor peer, long afterHlc, long afterSeq, int limit, CancellationToken cancellationToken)
+    {
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
@@ -185,39 +213,57 @@ public sealed class PeerHttpClient : IDisposable
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response);
+                return Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, token);
+            var decoded = await DecodeAsync(peer, response, started, token);
             return decoded switch
             {
-                DecodedPayload body => Receive<FileOpLogPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response),
+                DecodedPayload body => Receive<FileOpLogPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
                 PeerRejected rejected => rejected,
             };
         }
         catch (HttpRequestException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, TimeoutReason);
+            return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
         catch (JsonException ex)
         {
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
         }
         catch (IOException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
     }
 
-    public ValueTask<PeerStatusOutcome> GetStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken) =>
-        GetJsonAsync<ReplicationStatusResponse, PeerStatusOutcome>(peer, "internal/replication/status", static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+    public async ValueTask<PeerStatusOutcome> GetStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        var outcome = await GetJsonAsync<ReplicationStatusResponse, PeerStatusOutcome>(peer, "internal/replication/status", static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            ReplicationStatusResponse => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
 
-    public ValueTask<PeerChangeIndexOutcome> GetChangeIndexAsync(PeerDescriptor peer, ChangeIndexQuery query, CancellationToken cancellationToken) =>
-        GetJsonAsync<ChangeIndexPage, PeerChangeIndexOutcome>(peer, query.ToRelativePath(), static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+    public async ValueTask<PeerChangeIndexOutcome> GetChangeIndexAsync(PeerDescriptor peer, ChangeIndexQuery query, CancellationToken cancellationToken)
+    {
+        var outcome = await GetJsonAsync<ChangeIndexPage, PeerChangeIndexOutcome>(peer, query.ToRelativePath(), static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            ChangeIndexPage => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
 
     private async ValueTask<TOutcome> GetJsonAsync<T, TOutcome>(
         PeerDescriptor peer,
@@ -228,6 +274,7 @@ public sealed class PeerHttpClient : IDisposable
         CancellationToken cancellationToken)
         where T : class
     {
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
@@ -237,40 +284,49 @@ public sealed class PeerHttpClient : IDisposable
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
-                return rejected(Rejected(peer, response));
+                return rejected(Rejected(peer, response, started));
             }
 
-            var decoded = await DecodeAsync(peer, response, token);
+            var decoded = await DecodeAsync(peer, response, started, token);
             return decoded switch
             {
-                DecodedPayload body => Receive<T>(body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response)),
+                DecodedPayload body => Receive<T>(body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response, started)),
                 PeerRejected refused => rejected(refused),
             };
         }
         catch (HttpRequestException ex)
         {
-            return unreachable(new PeerUnreachable(peer.Node, ex.Message));
+            return unreachable(new PeerUnreachable(peer.Node, ex.Message, started));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return unreachable(new PeerUnreachable(peer.Node, TimeoutReason));
+            return unreachable(new PeerUnreachable(peer.Node, TimeoutReason, started));
         }
         catch (JsonException ex)
         {
-            return rejected(new PeerRejected(peer.Node, 0, ex.Message));
+            return rejected(new PeerRejected(peer.Node, 0, ex.Message, started));
         }
         catch (IOException ex)
         {
-            return unreachable(new PeerUnreachable(peer.Node, ex.Message));
+            return unreachable(new PeerUnreachable(peer.Node, ex.Message, started));
         }
     }
 
-    public async ValueTask<SnapshotDownloadOutcome> DownloadSnapshotAsync(
-        PeerDescriptor peer,
-        string databaseKey,
-        string destinationFilePath,
-        CancellationToken cancellationToken)
+    public async ValueTask<SnapshotDownloadOutcome> DownloadSnapshotAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, CancellationToken cancellationToken)
     {
+        var outcome = await SendSnapshotDownloadAsync(peer, databaseKey, destinationFilePath, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            SnapshotDownloaded => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
+
+    private async ValueTask<SnapshotDownloadOutcome> SendSnapshotDownloadAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, CancellationToken cancellationToken)
+    {
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.TransferTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
@@ -280,12 +336,12 @@ public sealed class PeerHttpClient : IDisposable
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response);
+                return Rejected(peer, response, started);
             }
 
             if (ResponseEncoding(response) is not { } encoding)
             {
-                return UnsupportedEncoding(peer, response);
+                return UnsupportedEncoding(peer, response, started);
             }
 
             await using var source = await response.Content.ReadAsStreamAsync(token);
@@ -306,7 +362,7 @@ public sealed class PeerHttpClient : IDisposable
             {
                 await target.DisposeAsync();
                 DiscardFile(destinationFilePath);
-                return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Snapshot exceeded the {over.LimitBytes}-byte limit.");
+                return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Snapshot exceeded the {over.LimitBytes}-byte limit.", started);
             }
 
             _metrics.RecordReceived(target.Length, counting.BytesRead);
@@ -315,22 +371,22 @@ public sealed class PeerHttpClient : IDisposable
         catch (HttpRequestException ex)
         {
             DiscardFile(destinationFilePath);
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             DiscardFile(destinationFilePath);
-            return new PeerUnreachable(peer.Node, TimeoutReason);
+            return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
         catch (ZstdException ex)
         {
             DiscardFile(destinationFilePath);
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             DiscardFile(destinationFilePath);
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch
         {
@@ -339,13 +395,23 @@ public sealed class PeerHttpClient : IDisposable
         }
     }
 
-    public async ValueTask<BlobDownloadOutcome> DownloadBlobAsync(
-        PeerDescriptor peer,
-        string projectId,
-        string bucket,
-        string key,
-        CancellationToken cancellationToken)
+    public async ValueTask<BlobDownloadOutcome> DownloadBlobAsync(PeerDescriptor peer, string projectId, string bucket, string key, CancellationToken cancellationToken)
     {
+        var outcome = await SendBlobDownloadAsync(peer, projectId, bucket, key, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            BlobDownloaded => true,
+            PeerBlobNotFound => true,
+            PeerBlobIoFailure => false,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
+
+    private async ValueTask<BlobDownloadOutcome> SendBlobDownloadAsync(PeerDescriptor peer, string projectId, string bucket, string key, CancellationToken cancellationToken)
+    {
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.TransferTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var token = linked.Token;
@@ -362,12 +428,12 @@ public sealed class PeerHttpClient : IDisposable
 
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response);
+                return Rejected(peer, response, started);
             }
 
             if (ResponseEncoding(response) is not { } encoding)
             {
-                return UnsupportedEncoding(peer, response);
+                return UnsupportedEncoding(peer, response, started);
             }
 
             await using var source = await response.Content.ReadAsStreamAsync(token);
@@ -380,7 +446,7 @@ public sealed class PeerHttpClient : IDisposable
             if (decoded.State is BoundedReadOverLimit over)
             {
                 DiscardFile(tempPath);
-                return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Blob exceeded the {over.LimitBytes}-byte limit.");
+                return new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Blob exceeded the {over.LimitBytes}-byte limit.", started);
             }
 
             if (copied is not { } file)
@@ -395,22 +461,22 @@ public sealed class PeerHttpClient : IDisposable
         catch (HttpRequestException ex)
         {
             DiscardFile(tempPath);
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             DiscardFile(tempPath);
-            return new PeerUnreachable(peer.Node, TimeoutReason);
+            return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
         catch (ZstdException ex)
         {
             DiscardFile(tempPath);
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
         }
         catch (IOException ex)
         {
             DiscardFile(tempPath);
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -438,10 +504,21 @@ public sealed class PeerHttpClient : IDisposable
 
     public void Dispose() => _http.Dispose();
 
+    private static bool Answered(PeerRejected rejected) => rejected.StatusCode is > 0 and < StatusCodes.Status500InternalServerError;
+
+    private void NoteAnswer(PeerDescriptor peer, bool answered)
+    {
+        if (answered)
+        {
+            _discovery.RecordSuccess(peer.Node);
+        }
+    }
+
     private HttpRequestMessage CreateRequest(HttpMethod method, PeerDescriptor peer, string relativePath)
     {
         var message = new HttpRequestMessage(method, new Uri($"{peer.Url}/{relativePath}", UriKind.Absolute));
         message.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, _config.PeerSecretValue);
+        message.Headers.TryAddWithoutValidation(PeerAuth.NodeHeaderName, _config.NodeId);
         message.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(ReplicationCompression.Encoding));
         return message;
     }
@@ -453,17 +530,18 @@ public sealed class PeerHttpClient : IDisposable
             WireEncoding encoding => encoding,
         };
 
-    private static PeerRejected UnsupportedEncoding(PeerDescriptor peer, HttpResponseMessage response) =>
+    private static PeerRejected UnsupportedEncoding(PeerDescriptor peer, HttpResponseMessage response, long started) =>
         new(
             peer.Node,
             (int)response.StatusCode,
-            $"Unsupported Content-Encoding '{ReplicationCompression.DescribeEncoding(response.Content.Headers.ContentEncoding)}'.");
+            $"Unsupported Content-Encoding '{ReplicationCompression.DescribeEncoding(response.Content.Headers.ContentEncoding)}'.",
+            started);
 
-    private async ValueTask<PeerDecodeOutcome> DecodeAsync(PeerDescriptor peer, HttpResponseMessage response, CancellationToken cancellationToken)
+    private async ValueTask<PeerDecodeOutcome> DecodeAsync(PeerDescriptor peer, HttpResponseMessage response, long started, CancellationToken cancellationToken)
     {
         if (ResponseEncoding(response) is not { } encoding)
         {
-            return UnsupportedEncoding(peer, response);
+            return UnsupportedEncoding(peer, response, started);
         }
 
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -472,8 +550,8 @@ public sealed class PeerHttpClient : IDisposable
         return decoded switch
         {
             DecodedPayload payload => payload,
-            ReplicationBodyInvalid invalid => new PeerRejected(peer.Node, 0, invalid.Reason),
-            ReplicationBodyTooLarge tooLarge => new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Decoded response exceeds {tooLarge.LimitBytes} bytes."),
+            ReplicationBodyInvalid invalid => new PeerRejected(peer.Node, 0, invalid.Reason, started),
+            ReplicationBodyTooLarge tooLarge => new PeerRejected(peer.Node, StatusCodes.Status413PayloadTooLarge, $"Decoded response exceeds {tooLarge.LimitBytes} bytes.", started),
         };
     }
 
@@ -484,11 +562,11 @@ public sealed class PeerHttpClient : IDisposable
         return JsonSerializer.Deserialize<T>(payload.Body.Span, ServerJson.Options);
     }
 
-    private static PeerRejected Rejected(PeerDescriptor peer, HttpResponseMessage response) =>
-        new(peer.Node, (int)response.StatusCode, response.ReasonPhrase is { Length: > 0 } reason ? reason : response.StatusCode.ToString());
+    private static PeerRejected Rejected(PeerDescriptor peer, HttpResponseMessage response, long started) =>
+        new(peer.Node, (int)response.StatusCode, response.ReasonPhrase is { Length: > 0 } reason ? reason : response.StatusCode.ToString(), started);
 
-    private static PeerRejected EmptyBody(PeerDescriptor peer, HttpResponseMessage response) =>
-        new(peer.Node, (int)response.StatusCode, "Empty response body.");
+    private static PeerRejected EmptyBody(PeerDescriptor peer, HttpResponseMessage response, long started) =>
+        new(peer.Node, (int)response.StatusCode, "Empty response body.", started);
 
     private static string EscapeKey(string key)
     {

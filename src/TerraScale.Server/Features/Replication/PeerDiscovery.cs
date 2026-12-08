@@ -3,6 +3,7 @@ namespace TerraScale.Server.Features.Replication;
 public sealed partial class PeerDiscovery : IDisposable
 {
     public static readonly TimeSpan FileCheckInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan FailureGrace = TimeSpan.FromSeconds(2);
 
     private readonly ReplicationConfig _config;
     private readonly TimeProvider _timeProvider;
@@ -64,20 +65,30 @@ public sealed partial class PeerDiscovery : IDisposable
     {
         lock (_gate)
         {
-            var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null);
+            var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, long.MinValue);
             _health[node] = previous with { LastError = error };
         }
     }
 
-    public void Record(string node, string? error)
+    public void RecordSuccess(string node)
     {
         var now = _timeProvider.GetUtcNow();
+        var stamp = _timeProvider.GetTimestamp();
         lock (_gate)
         {
-            var known = _health.TryGetValue(node, out var previous);
-            _health[node] = error is null
-                ? new PeerHealth(true, now, null)
-                : new PeerHealth(false, known ? previous.LastSuccessAt : null, error);
+            _health[node] = new PeerHealth(true, now, null, stamp);
+        }
+    }
+
+    public void RecordFailure(string node, string error, long startedAt)
+    {
+        lock (_gate)
+        {
+            var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, long.MinValue);
+            _health[node] = previous.LastSuccessStamp != long.MinValue
+                && _timeProvider.GetElapsedTime(previous.LastSuccessStamp, startedAt) < FailureGrace
+                ? previous with { LastError = error }
+                : previous with { Reachable = false, LastError = error };
         }
     }
 
@@ -344,7 +355,7 @@ public sealed partial class PeerDiscovery : IDisposable
         return peers;
     }
 
-    private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError);
+    private readonly record struct PeerHealth(bool Reachable, DateTimeOffset? LastSuccessAt, string? LastError, long LastSuccessStamp);
 
     [LoggerMessage(EventId = 7120, Level = LogLevel.Warning, Message = "Peer list from {Source} is malformed JSON; keeping the previous peer set")]
     private static partial void LogMalformedPeersFile(ILogger logger, string source);
