@@ -56,12 +56,17 @@ public sealed record MemberCredentials(
         .. PendingInvites.Select(static invite => Entry(invite)),
     ];
 
-    public MemberCredentials CreatedBefore(DateTimeOffset cut) =>
-        new(
-            [.. ApiKeys.Where(key => key.CreatedAt < cut)],
-            [.. Webhooks.Where(hook => hook.UpdatedAt < cut)],
-            [.. OAuthClients.Where(client => client.CreatedAt < cut)],
-            [.. PendingInvites.Where(invite => invite.CreatedAt < cut)]);
+    public IReadOnlyDictionary<string, CredentialAuthor> Authors { get; init; } = new Dictionary<string, CredentialAuthor>(StringComparer.Ordinal);
+
+    public MemberCredentials Only(Func<string, bool> include)
+    {
+        ArgumentNullException.ThrowIfNull(include);
+        return new(
+            [.. ApiKeys.Where(key => include(key.Id))],
+            [.. Webhooks.Where(hook => include(hook.Id))],
+            [.. OAuthClients.Where(client => include(client.Id))],
+            [.. PendingInvites.Where(invite => include(invite.Id))]);
+    }
 
     public MemberCredentialSplit Split(IReadOnlySet<string> keep)
     {

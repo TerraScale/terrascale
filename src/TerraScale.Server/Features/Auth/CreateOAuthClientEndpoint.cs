@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit) : Endpoint<CreateOAuthClientRequest, IResult>
+public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit, CredentialAuthors authors) : Endpoint<CreateOAuthClientRequest, IResult>
 {
     public override void Configure()
     {
@@ -35,7 +35,13 @@ public sealed class CreateOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
     private async ValueTask<IResult> CreateAsync(string projectId, CreateOAuthClientRequest request, string createdBy, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
-        var created = await authStore.CreateOAuthClientAsync(projectId, request, createdBy, cancellationToken);
+        var author = await authors.OfUserAsync(projectId, createdBy, createdBy, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", authorFailure.Message);
+        }
+
+        var created = await authStore.CreateOAuthClientAsync(projectId, request, CredentialAuthors.Of(author), cancellationToken);
         return created switch
         {
             CreatedOAuthClientResponse response => await audit.RecordedAsync(

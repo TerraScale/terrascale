@@ -16,7 +16,8 @@ public sealed class InviteProjectMemberEndpoint(
     ServerConfig config,
     AuthMailContent mailContent,
     MailOutbox mailOutbox,
-    LocalRateLimiter limiter)
+    LocalRateLimiter limiter,
+    CredentialAuthors authors)
     : Endpoint<InviteProjectMemberRequest, IResult>
 {
     private const int PerInviterLimitPerMinute = 15;
@@ -114,7 +115,13 @@ public sealed class InviteProjectMemberEndpoint(
 
     private async ValueTask<IResult> CreateAsync(ProjectRoleGranted granted, InviteProjectMemberRequest request, ProjectRole role, CancellationToken cancellationToken)
     {
-        var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.Role, granted.User.Email, cancellationToken);
+        var author = await authors.OfUserAsync(granted.Project.Id, granted.User.UserId, granted.User.Email, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return RequestAuth.StorageErrorResult(authorFailure.Message);
+        }
+
+        var created = await team.CreateInviteAsync(granted.Project, request.Email, role, granted.Role, granted.User.Email, CredentialAuthors.Of(author), cancellationToken);
         return created switch
         {
             CreatedProjectInvite invite => await CompleteAsync(granted, invite, cancellationToken),

@@ -40,7 +40,7 @@ public sealed partial class ProjectTeamStore(
             return membersFailure;
         }
 
-        var grant = await EnsureGrantFieldAsync(cancellationToken);
+        var grant = await EnsureTextFieldAsync(MembersCollection, GrantField, cancellationToken);
         if (grant is { } grantFailure)
         {
             return grantFailure;
@@ -50,6 +50,14 @@ public sealed partial class ProjectTeamStore(
         if (invites is { } invitesFailure)
         {
             return invitesFailure;
+        }
+
+        foreach (var field in CredentialAuthor.Fields)
+        {
+            if (await EnsureTextFieldAsync(InvitesCollection, field, cancellationToken) is { } authorFailure)
+            {
+                return authorFailure;
+            }
         }
 
         return new TeamStoreReady(2);
@@ -181,12 +189,12 @@ public sealed partial class ProjectTeamStore(
 
     private readonly union ActiveMembershipsOutcome(ProjectMembership[], SystemStorageError);
 
-    private async ValueTask<SystemStorageError?> EnsureGrantFieldAsync(CancellationToken cancellationToken)
+    private async ValueTask<SystemStorageError?> EnsureTextFieldAsync(string collection, string name, CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, MembersCollection, cancellationToken);
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, collection, cancellationToken);
         var present = existing switch
         {
-            CollectionDefinition definition => definition.Fields.Any(static field => field.Name == GrantField),
+            CollectionDefinition definition => definition.Fields.Any(field => field.Name == name),
             CollectionNotFound => false,
             StorageFailure => false,
         };
@@ -195,7 +203,7 @@ public sealed partial class ProjectTeamStore(
             return null;
         }
 
-        var added = await engine.AddFieldAsync(SystemStore.SystemDb, MembersCollection, new FieldDefinition(GrantField, FieldType.Text), cancellationToken);
+        var added = await engine.AddFieldAsync(SystemStore.SystemDb, collection, new FieldDefinition(name, FieldType.Text), cancellationToken);
         return added switch
         {
             CollectionDefinition => null,
@@ -332,6 +340,8 @@ public sealed partial class ProjectTeamStore(
     private static FilterNode Eq(string field, string value) => new(FilterOperator.Eq, field, SystemDocuments.ToElement(value));
 
     private static FilterNode And(params FilterNode[] children) => new(FilterOperator.And, Children: children);
+
+    private static FilterNode Or(params FilterNode[] children) => new(FilterOperator.Or, Children: children);
 
     private static SystemStorageError Missing(CollectionNotFound nf) =>
         new($"Collection '{nf.Name}' is missing; call InitializeAsync first.");

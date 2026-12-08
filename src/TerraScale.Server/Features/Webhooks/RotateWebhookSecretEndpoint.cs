@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -12,7 +13,7 @@ public readonly union RotateWebhookSecretResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore audit, WebhookService? webhooks = null)
+public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore audit, CredentialAuthors authors, WebhookService? webhooks = null)
     : EndpointWithoutRequest<RotateWebhookSecretResult>
 {
     public override void Configure()
@@ -50,7 +51,13 @@ public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore aud
     private async ValueTask<RotateWebhookSecretResult> RotateAsync(WebhookService webhooks, string projectId, CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
-        var rotatedBy = await CredentialAttribution.ResolveAsync(auth, HttpContext, cancellationToken);
+        var author = await authors.OfCallerAsync(HttpContext, projectId, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return WebhookEndpointSupport.StorageError(new WebhookStorageFailure(authorFailure.Message));
+        }
+
+        var rotatedBy = CredentialAuthors.Of(author);
         var rotated = await webhooks.RotateSecretAsync(projectId, webhookId, rotatedBy, cancellationToken);
         return rotated switch
         {

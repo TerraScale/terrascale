@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, CredentialAuthors authors) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -34,7 +34,13 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
 
     private async ValueTask<IResult> RotateAsync(string projectId, string keyId, string rotatedBy, CancellationToken cancellationToken)
     {
-        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, rotatedBy, cancellationToken);
+        var author = await authors.OfUserAsync(projectId, rotatedBy, rotatedBy, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return RequestAuth.StorageErrorResult(authorFailure.Message);
+        }
+
+        var res = await systemStore.RotateApiKeyAsync(projectId, keyId, CredentialAuthors.Of(author), cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse rotated => await audit.RecordedAsync(

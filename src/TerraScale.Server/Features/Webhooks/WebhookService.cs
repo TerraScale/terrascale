@@ -21,7 +21,7 @@ public sealed class WebhookService(
     public async ValueTask<WebhookCreateOutcome> CreateAsync(
         string projectId,
         CreateWebhookRequest? request,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         if (request is null)
@@ -41,7 +41,7 @@ public sealed class WebhookService(
         string projectId,
         CreateWebhookRequest request,
         string[] events,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         var description = NormalizeDescription(request.Description);
@@ -78,7 +78,7 @@ public sealed class WebhookService(
         string webhookId,
         UpdateWebhookRequest? request,
         CancellationToken cancellationToken,
-        string? updatedBy = null)
+        CredentialAuthor? updatedBy = null)
     {
         if (request is null)
         {
@@ -121,7 +121,7 @@ public sealed class WebhookService(
         };
     }
 
-    public async ValueTask<WebhookRotateOutcome> RotateSecretAsync(string projectId, string webhookId, string? rotatedBy, CancellationToken cancellationToken)
+    public async ValueTask<WebhookRotateOutcome> RotateSecretAsync(string projectId, string webhookId, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
     {
         var found = await FindAsync(projectId, webhookId, cancellationToken);
         return found switch
@@ -187,7 +187,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         var checkedUrl = await guard.ValidateUrlAsync(url, cancellationToken);
@@ -204,7 +204,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         await _createGate.WaitAsync(cancellationToken);
@@ -231,7 +231,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         var secret = signer.CreateSecret();
@@ -265,7 +265,7 @@ public sealed class WebhookService(
     private async ValueTask<WebhookUpdateOutcome> ApplyUpdateAsync(
         WebhookRecord record,
         UpdateWebhookRequest request,
-        string? updatedBy,
+        CredentialAuthor? updatedBy,
         CancellationToken cancellationToken)
     {
         var changes = new Dictionary<string, object?>();
@@ -316,9 +316,10 @@ public sealed class WebhookService(
                 return new WebhookInvalid(invalidUrl);
             }
 
-            if (updatedBy is { Length: > 0 })
+            if (updatedBy is { } author)
             {
-                changes[CredentialAttribution.Field] = updatedBy;
+                changes[CredentialAttribution.Field] = author.Actor;
+                author.WriteTo(changes);
             }
         }
 
@@ -349,7 +350,7 @@ public sealed class WebhookService(
         };
     }
 
-    private async ValueTask<WebhookRotateOutcome> RotateRecordSecretAsync(WebhookRecord record, string? rotatedBy, CancellationToken cancellationToken)
+    private async ValueTask<WebhookRotateOutcome> RotateRecordSecretAsync(WebhookRecord record, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
     {
         var secret = signer.CreateSecret();
         var expiresAt = time.GetUtcNow() + PreviousSecretGrace;
@@ -360,9 +361,10 @@ public sealed class WebhookService(
             ["previous_secret_enc"] = record.SecretEnc,
             ["previous_secret_expires_at"] = WebhookStore.FormatTimestamp(expiresAt),
         };
-        if (rotatedBy is { Length: > 0 })
+        if (rotatedBy is { } author)
         {
-            changes[CredentialAttribution.Field] = rotatedBy;
+            changes[CredentialAttribution.Field] = author.Actor;
+            author.WriteTo(changes);
         }
 
         var updated = await store.UpdateWebhookAsync(record, changes, cancellationToken);

@@ -21,6 +21,8 @@ public sealed class MemberCredentialOffboarding(
 
     public const string UnverifiedReason = "email_unverified";
 
+    private const string InvitedByField = "invited_by";
+
     private sealed record OffboardingPlan(IReadOnlyList<TransactionOperation> Operations, bool Overflow);
 
     private readonly union OffboardingPlanOutcome(OffboardingPlan, SystemStorageError);
@@ -31,6 +33,14 @@ public sealed class MemberCredentialOffboarding(
 
     private readonly union RevokedEntriesOutcome(List<MemberCredentialEntry>, SystemStorageError);
 
+    private readonly record struct Attribution(string? Actor, CredentialAuthor? Author);
+
+    private readonly union AttributionsOutcome(Dictionary<string, Attribution>, SystemStorageError);
+
+    private readonly record struct NoAttribution;
+
+    private readonly union AttributionReadOutcome(Attribution, NoAttribution, SystemStorageError);
+
     public async ValueTask<MemberCredentialsOutcome> FindAsync(string projectId, string userId, CancellationToken cancellationToken)
     {
         var keys = await systemStore.ListApiKeysCreatedByAsync(projectId, userId, cancellationToken);
@@ -39,19 +49,42 @@ public sealed class MemberCredentialOffboarding(
             return keyFailure;
         }
 
+        var keyList = keys is IReadOnlyList<ApiKeyInfo> foundKeys ? foundKeys : [];
+        var keyAttributions = await AttributionsAsync(SystemStore.ApiKeysCol, CredentialAttribution.Field, [.. keyList.Select(static key => key.Id)], cancellationToken);
+        if (keyAttributions is SystemStorageError keyAttributionFailure)
+        {
+            return keyAttributionFailure;
+        }
+
+        var authors = new Dictionary<string, CredentialAuthor>(StringComparer.Ordinal);
+        var attributed = keyAttributions is Dictionary<string, Attribution> keyMap ? keyMap : new Dictionary<string, Attribution>(StringComparer.Ordinal);
+        ApiKeyInfo[] ownKeys = [.. keyList.Where(key => Belongs(key.Id, attributed, userId, actor => actor == userId, authors))];
+        var actors = Actors(userId, ownKeys);
+
         var hooks = await webhookStore.ListWebhookRecordsAsync(projectId, cancellationToken);
         if (hooks is WebhookStorageFailure hookFailure)
         {
             return new SystemStorageError(hookFailure.Message);
         }
 
-        var keyList = keys is IReadOnlyList<ApiKeyInfo> foundKeys ? foundKeys : [];
-        var actors = Actors(userId, keyList);
+        var hookMap = (hooks is IReadOnlyList<WebhookRecord> hookList ? hookList : []).ToDictionary(static hook => hook.Id, static hook => new Attribution(hook.CreatedBy, hook.Author), StringComparer.Ordinal);
+        WebhookRecord[] ownHooks = [.. (hooks is IReadOnlyList<WebhookRecord> listed ? listed : []).Where(hook => Belongs(hook.Id, hookMap, userId, actors.Contains, authors))];
+
         var clients = await authStore.ListOAuthClientsCreatedByAsync(projectId, actors, cancellationToken);
         if (clients is SystemStorageError clientFailure)
         {
             return clientFailure;
         }
+
+        var clientList = clients is IReadOnlyList<OAuthClientInfo> foundClients ? foundClients : [];
+        var clientAttributions = await AttributionsAsync(AuthStore.OAuthClientsCol, CredentialAttribution.Field, [.. clientList.Select(static client => client.Id)], cancellationToken);
+        if (clientAttributions is SystemStorageError clientAttributionFailure)
+        {
+            return clientAttributionFailure;
+        }
+
+        var clientMap = clientAttributions is Dictionary<string, Attribution> foundClientMap ? foundClientMap : new Dictionary<string, Attribution>(StringComparer.Ordinal);
+        OAuthClientInfo[] ownClients = [.. clientList.Where(client => Belongs(client.Id, clientMap, userId, actors.Contains, authors))];
 
         var email = await EmailOfAsync(userId, cancellationToken);
         if (email is SystemStorageError emailFailure)
@@ -59,19 +92,23 @@ public sealed class MemberCredentialOffboarding(
             return emailFailure;
         }
 
-        var invites = await team.ListPendingInvitesCreatedByAsync(
-            projectId,
-            email is string address ? address : null,
-            cancellationToken);
-        return invites switch
+        var address = email is string found ? found : null;
+        var invites = await team.ListPendingInvitesCreatedByAsync(projectId, userId, address, cancellationToken);
+        if (invites is SystemStorageError inviteFailure)
         {
-            IReadOnlyList<ProjectInviteInfo> pending => new MemberCredentials(
-                keyList,
-                [.. (hooks is IReadOnlyList<WebhookRecord> hookList ? hookList : []).Where(hook => CreatedByActor(hook, actors))],
-                clients is IReadOnlyList<OAuthClientInfo> clientList ? clientList : [],
-                pending),
-            SystemStorageError s => s,
-        };
+            return inviteFailure;
+        }
+
+        var inviteList = invites is IReadOnlyList<ProjectInviteInfo> pending ? pending : [];
+        var inviteAttributions = await AttributionsAsync(ProjectTeamStore.InvitesCollection, InvitedByField, [.. inviteList.Select(static invite => invite.Id)], cancellationToken);
+        if (inviteAttributions is SystemStorageError inviteAttributionFailure)
+        {
+            return inviteAttributionFailure;
+        }
+
+        var inviteMap = inviteAttributions is Dictionary<string, Attribution> foundInviteMap ? foundInviteMap : new Dictionary<string, Attribution>(StringComparer.Ordinal);
+        ProjectInviteInfo[] ownInvites = [.. inviteList.Where(invite => Belongs(invite.Id, inviteMap, userId, actor => address is not null && actor == address, authors))];
+        return new MemberCredentials(ownKeys, ownHooks, ownClients, ownInvites) { Authors = authors };
     }
 
     public async ValueTask<MemberCommitOutcome> CommitAsync(
@@ -450,9 +487,9 @@ public sealed class MemberCredentialOffboarding(
             invite.Id,
             AuditStore.Details(("email", invite.Email), ("role", invite.Role), ("reason", reason), ("member", userId)));
 
-    private static string[] Actors(string userId, IReadOnlyList<ApiKeyInfo> keys)
+    private static string[] Actors(string userId, ApiKeyInfo[] keys)
     {
-        var actors = new List<string>(keys.Count + 1) { userId };
+        var actors = new List<string>(keys.Length + 1) { userId };
         foreach (var key in keys)
         {
             actors.Add($"{CredentialAttribution.ApiKeyPrefix}{key.Id}");
@@ -461,8 +498,59 @@ public sealed class MemberCredentialOffboarding(
         return [.. actors];
     }
 
-    private static bool CreatedByActor(WebhookRecord hook, IReadOnlyList<string> actors) =>
-        hook.CreatedBy is { Length: > 0 } actor && actors.Contains(actor);
+    private static bool Belongs(
+        string id,
+        IReadOnlyDictionary<string, Attribution> attributions,
+        string userId,
+        Func<string, bool> createdBy,
+        Dictionary<string, CredentialAuthor> authors)
+    {
+        if (!attributions.TryGetValue(id, out var attribution))
+        {
+            return false;
+        }
+
+        if (attribution.Author is { } author)
+        {
+            if (!string.Equals(author.User, userId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            authors[id] = author;
+            return true;
+        }
+
+        return attribution.Actor is { Length: > 0 } actor && createdBy(actor);
+    }
+
+    private async ValueTask<AttributionsOutcome> AttributionsAsync(string collection, string actorField, IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var attributions = new Dictionary<string, Attribution>(StringComparer.Ordinal);
+        foreach (var id in ids)
+        {
+            var found = await engine.GetDocumentAsync(SystemStore.SystemDb, collection, id, cancellationToken: cancellationToken);
+            AttributionReadOutcome read = found switch
+            {
+                StoredDocument document => new Attribution(SystemDocuments.ReadString(document, actorField), CredentialAuthor.Read(document, actorField)),
+                DocumentNotFound => new NoAttribution(),
+                CollectionNotFound => new NoAttribution(),
+                EngineValidationFailure v => new SystemStorageError(v.Message),
+                StorageFailure f => new SystemStorageError(f.Detail),
+            };
+            if (read is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            if (read is Attribution attribution)
+            {
+                attributions[id] = attribution;
+            }
+        }
+
+        return attributions;
+    }
 
     private static Dictionary<string, object?> DisableWebhook() => new() { ["enabled"] = false };
 }

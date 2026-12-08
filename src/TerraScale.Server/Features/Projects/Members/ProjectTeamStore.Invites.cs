@@ -31,18 +31,17 @@ public sealed partial class ProjectTeamStore
         };
     }
 
-    public async ValueTask<InviteListOutcome> ListPendingInvitesCreatedByAsync(string projectId, string? invitedBy, CancellationToken cancellationToken)
+    public async ValueTask<InviteListOutcome> ListPendingInvitesCreatedByAsync(string projectId, string userId, string? invitedBy, CancellationToken cancellationToken)
     {
-        if (invitedBy is not { Length: > 0 } creator)
-        {
-            return (IReadOnlyList<ProjectInviteInfo>)[];
-        }
+        var createdBy = invitedBy is { Length: > 0 } creator
+            ? Or(Eq("invited_by", creator), Eq(CredentialAuthor.UserField, userId))
+            : Eq(CredentialAuthor.UserField, userId);
 
         var res = await engine.QueryAsync(
             SystemStore.SystemDb,
             InvitesCollection,
             new QueryRequest(
-                Where: And(Eq("project_id", projectId), Eq("invited_by", creator), new FilterNode(FilterOperator.IsNull, "accepted_at")),
+                Where: And(Eq("project_id", projectId), createdBy, new FilterNode(FilterOperator.IsNull, "accepted_at")),
                 Sort: [new SortSpec("created_at", SortDirection.Desc), new SortSpec("id")],
                 Limit: MaxPendingInvites * 2,
                 IncludeTotal: false),
@@ -121,6 +120,7 @@ public sealed partial class ProjectTeamStore
         ProjectRole role,
         ProjectRole callerRole,
         string invitedBy,
+        CredentialAuthor? author,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -150,7 +150,7 @@ public sealed partial class ProjectTeamStore
         var pending = await PendingInviteDocsAsync(project.Id, cancellationToken);
         return pending switch
         {
-            StoredDocument[] docs => await ReplaceAndInsertAsync(project.Id, email, role, callerRole, invitedBy, docs, cancellationToken),
+            StoredDocument[] docs => await ReplaceAndInsertAsync(project.Id, email, role, callerRole, invitedBy, author, docs, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -329,6 +329,7 @@ public sealed partial class ProjectTeamStore
         ProjectRole role,
         ProjectRole callerRole,
         string invitedBy,
+        CredentialAuthor? author,
         StoredDocument[] pending,
         CancellationToken cancellationToken)
     {
@@ -355,7 +356,7 @@ public sealed partial class ProjectTeamStore
 
         var token = InviteTokenPrefix + crypto.GenerateUrlSafeToken(32);
         var now = timeProvider.GetUtcNow();
-        var payload = SystemDocuments.BuildJson(new Dictionary<string, object?>
+        var fields = new Dictionary<string, object?>
         {
             ["project_id"] = projectId,
             ["email"] = email,
@@ -364,7 +365,9 @@ public sealed partial class ProjectTeamStore
             ["invited_by"] = invitedBy,
             ["expires_at"] = SystemDocuments.Timestamp(now.Add(InviteLifetime)),
             ["created_at"] = SystemDocuments.Timestamp(now),
-        });
+        };
+        author?.WriteTo(fields);
+        var payload = SystemDocuments.BuildJson(fields);
         var inserted = await engine.InsertDocumentAsync(SystemStore.SystemDb, InvitesCollection, payload, cancellationToken: cancellationToken);
         return inserted switch
         {

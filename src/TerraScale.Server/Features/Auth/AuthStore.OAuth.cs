@@ -51,7 +51,7 @@ public sealed partial class AuthStore
     public async ValueTask<OAuthClientCreateOutcome> CreateOAuthClientAsync(
         string projectId,
         CreateOAuthClientRequest request,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         if (NormalizeClientName(request.Name) is not { } name)
@@ -81,9 +81,10 @@ public sealed partial class AuthStore
             WriteRedirectUris(writer, distinctUris);
             writer.WriteString("scopes", OAuthScopes.Join(scopes));
             writer.WriteBoolean("is_public", request.IsPublic);
-            if (createdBy is { Length: > 0 })
+            if (createdBy is { } author)
             {
-                writer.WriteString(CredentialAttribution.Field, createdBy);
+                writer.WriteString(CredentialAttribution.Field, author.Actor);
+                author.WriteTo(writer);
             }
         });
         var inserted = await InsertAsync(OAuthClientsCol, payload, cancellationToken);
@@ -127,7 +128,13 @@ public sealed partial class AuthStore
             Children:
             [
                 Eq("project_id", projectId),
-                new FilterNode(FilterOperator.In, CredentialAttribution.Field, JsonSerializer.SerializeToElement(creators, ServerJson.Options)),
+                new FilterNode(
+                    FilterOperator.Or,
+                    Children:
+                    [
+                        new FilterNode(FilterOperator.In, CredentialAttribution.Field, JsonSerializer.SerializeToElement(creators, ServerJson.Options)),
+                        new FilterNode(FilterOperator.In, CredentialAuthor.UserField, JsonSerializer.SerializeToElement(creators, ServerJson.Options)),
+                    ]),
             ]);
         var clients = new List<OAuthClientInfo>();
         for (var page = 0; page < MaxClientPurgePages; page++)
@@ -316,7 +323,7 @@ public sealed partial class AuthStore
     public async ValueTask<OAuthClientRotateOutcome> RotateOAuthClientSecretAsync(
         string projectId,
         string clientId,
-        string? rotatedBy,
+        CredentialAuthor? rotatedBy,
         CancellationToken cancellationToken)
     {
         var lookup = await GetOwnedClientAsync(projectId, clientId, cancellationToken);
@@ -405,7 +412,7 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<OAuthClientRotateOutcome> StoreRotatedSecretAsync(OAuthClientRecord client, string? rotatedBy, CancellationToken cancellationToken)
+    private async ValueTask<OAuthClientRotateOutcome> StoreRotatedSecretAsync(OAuthClientRecord client, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
     {
         var secret = crypto.GenerateSecretToken("ts_cs");
         var secretHash = crypto.HashToken(secret);
@@ -420,9 +427,10 @@ public sealed partial class AuthStore
                     Payload(writer =>
                     {
                         writer.WriteString("client_secret_hash", secretHash);
-                        if (rotatedBy is { Length: > 0 })
+                        if (rotatedBy is { } author)
                         {
-                            writer.WriteString(CredentialAttribution.Field, rotatedBy);
+                            writer.WriteString(CredentialAttribution.Field, author.Actor);
+                            author.WriteTo(writer);
                         }
                     })),
                 ledger.RotateClientSecret(client.Info.ClientId, secretHash, client.SecretHash),

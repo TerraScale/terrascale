@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -13,7 +14,7 @@ public readonly union UpdateWebhookResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, WebhookService? webhooks = null)
+public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, CredentialAuthors authors, WebhookService? webhooks = null)
     : Endpoint<UpdateWebhookRequest, UpdateWebhookResult>
 {
     public override void Configure()
@@ -55,7 +56,13 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, We
         CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
-        var updatedBy = await CredentialAttribution.ResolveAsync(auth, HttpContext, cancellationToken);
+        var author = await authors.OfCallerAsync(HttpContext, projectId, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return WebhookEndpointSupport.StorageError(new WebhookStorageFailure(authorFailure.Message));
+        }
+
+        var updatedBy = CredentialAuthors.Of(author);
         var updated = await webhooks.UpdateAsync(projectId, webhookId, request, cancellationToken, updatedBy);
         return updated switch
         {

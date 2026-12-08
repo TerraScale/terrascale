@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore authStore, AuditStore audit, CredentialAuthors authors) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -37,7 +37,13 @@ public sealed class RotateOAuthClientSecretEndpoint(RequestAuth auth, AuthStore 
 
     private async ValueTask<IResult> RotateAsync(string projectId, string clientId, string rotatedBy, CancellationToken cancellationToken)
     {
-        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, rotatedBy, cancellationToken);
+        var author = await authors.OfUserAsync(projectId, rotatedBy, rotatedBy, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", authorFailure.Message);
+        }
+
+        var rotated = await authStore.RotateOAuthClientSecretAsync(projectId, clientId, CredentialAuthors.Of(author), cancellationToken);
         return rotated switch
         {
             CreatedOAuthClientResponse response => await audit.RecordedAsync(

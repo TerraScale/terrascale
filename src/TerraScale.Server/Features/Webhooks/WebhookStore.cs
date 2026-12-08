@@ -130,7 +130,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         IReadOnlyList<string> events,
         bool enabled,
         string? description,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(secret);
@@ -150,9 +150,10 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             values["description"] = description;
         }
 
-        if (!string.IsNullOrEmpty(createdBy))
+        if (createdBy is { } author)
         {
-            values[CredentialAttribution.Field] = createdBy;
+            values[CredentialAttribution.Field] = author.Actor;
+            author.WriteTo(values);
         }
 
         var inserted = await engine.InsertDocumentAsync(
@@ -483,6 +484,9 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             new FieldDefinition("previous_secret_enc", FieldType.Text),
             new FieldDefinition("previous_secret_expires_at", FieldType.DateTime),
             new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
+            new FieldDefinition(CredentialAuthor.UserField, FieldType.Text),
+            new FieldDefinition(CredentialAuthor.GrantField, FieldType.Text),
+            new FieldDefinition(CredentialAuthor.ActorField, FieldType.Text),
             new FieldDefinition(SubscribedAtField, FieldType.Json),
             new FieldDefinition(ListeningField, FieldType.Json),
         ],
@@ -559,6 +563,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
             PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
             CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),
+            Author = CredentialAuthor.Read(document, CredentialAttribution.Field),
             ListeningHlc = listening,
             LastWriteHlc = version?.Hlc ?? WebhookListening.FromTime(document.UpdatedAt),
         };

@@ -27,6 +27,7 @@ public sealed partial class SystemStore
         new FieldDefinition(ApiKeyExpiresAtField, FieldType.DateTime),
         new FieldDefinition(ApiKeyLastUsedAtField, FieldType.DateTime),
         new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
+        .. CredentialAuthor.Fields.Select(static name => new FieldDefinition(name, FieldType.Text)),
     ];
 
     private async ValueTask EnsureApiKeyLifecycleFieldsAsync(CancellationToken cancellationToken)
@@ -67,7 +68,7 @@ public sealed partial class SystemStore
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(
         string projectId,
         CreateApiKeyRequest request,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -90,7 +91,7 @@ public sealed partial class SystemStore
         string name,
         ApiKeyScopes scopes,
         DateTimeOffset? expiresAt,
-        string? createdBy,
+        CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         if (expiresAt is { } expiry && expiry <= timeProvider.GetUtcNow())
@@ -112,9 +113,10 @@ public sealed partial class SystemStore
             fields[ApiKeyExpiresAtField] = FormatInstant(expires);
         }
 
-        if (createdBy is { Length: > 0 })
+        if (createdBy is { } author)
         {
-            fields[CredentialAttribution.Field] = createdBy;
+            fields[CredentialAttribution.Field] = author.Actor;
+            author.WriteTo(fields);
         }
 
         var inserted = await engine.InsertDocumentAsync(SystemDb, ApiKeysCol, BuildJson(fields), cancellationToken: cancellationToken);
@@ -208,7 +210,7 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<ApiKeyRotateOutcome> RotateApiKeyAsync(string projectId, string keyId, string? rotatedBy, CancellationToken cancellationToken)
+    public async ValueTask<ApiKeyRotateOutcome> RotateApiKeyAsync(string projectId, string keyId, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
     {
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         return found switch
@@ -222,7 +224,7 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<ApiKeyRotateOutcome> RotateLiveApiKeyAsync(StoredDocument doc, string? rotatedBy, CancellationToken cancellationToken)
+    private async ValueTask<ApiKeyRotateOutcome> RotateLiveApiKeyAsync(StoredDocument doc, CredentialAuthor? rotatedBy, CancellationToken cancellationToken)
     {
         var ledger = await ReadKeyLedgerAsync(doc.Id, null, cancellationToken);
         return ledger switch
@@ -236,7 +238,7 @@ public sealed partial class SystemStore
     private async ValueTask<ApiKeyRotateOutcome> ReplaceApiKeySecretAsync(
         StoredDocument doc,
         DateTimeOffset? lastUsed,
-        string? rotatedBy,
+        CredentialAuthor? rotatedBy,
         CancellationToken cancellationToken)
     {
         if (await RecordKeyRevocationAsync(RetiredEntryId(GetString(doc, "key_hash")), doc.Id, cancellationToken) is { } retireFailure)
@@ -250,9 +252,10 @@ public sealed partial class SystemStore
             ["prefix"] = secret[..14],
             ["key_hash"] = crypto.HashToken(secret),
         };
-        if (rotatedBy is { Length: > 0 })
+        if (rotatedBy is { } author)
         {
-            fields[CredentialAttribution.Field] = rotatedBy;
+            fields[CredentialAttribution.Field] = author.Actor;
+            author.WriteTo(fields);
         }
 
         var patch = BuildJson(fields);
@@ -276,7 +279,13 @@ public sealed partial class SystemStore
             Children:
             [
                 new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
-                new FilterNode(FilterOperator.Eq, CredentialAttribution.Field, ToElement(createdBy)),
+                new FilterNode(
+                    FilterOperator.Or,
+                    Children:
+                    [
+                        new FilterNode(FilterOperator.Eq, CredentialAttribution.Field, ToElement(createdBy)),
+                        new FilterNode(FilterOperator.Eq, CredentialAuthor.UserField, ToElement(createdBy)),
+                    ]),
             ]);
         var keys = new List<ApiKeyInfo>();
         while (true)

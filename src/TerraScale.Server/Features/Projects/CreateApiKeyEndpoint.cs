@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit) : Endpoint<CreateApiKeyRequest, IResult>
+public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, CredentialAuthors authors) : Endpoint<CreateApiKeyRequest, IResult>
 {
     public override void Configure()
     {
@@ -33,7 +33,13 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
 
     private async ValueTask<IResult> CreateAsync(string projectId, CreateApiKeyRequest request, string createdBy, CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateApiKeyAsync(projectId, request, createdBy, cancellationToken);
+        var author = await authors.OfUserAsync(projectId, createdBy, createdBy, cancellationToken);
+        if (author is SystemStorageError authorFailure)
+        {
+            return RequestAuth.StorageErrorResult(authorFailure.Message);
+        }
+
+        var res = await systemStore.CreateApiKeyAsync(projectId, request, CredentialAuthors.Of(author), cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse created => await audit.RecordedAsync(

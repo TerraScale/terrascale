@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
@@ -175,6 +176,8 @@ public sealed record WebhookRecord(
     public DateTimeOffset? PreviousSecretExpiresAt { get; init; }
 
     public string? CreatedBy { get; init; }
+
+    public CredentialAuthor? Author { get; init; }
 
     public IReadOnlyDictionary<string, long>? ListeningHlc { get; init; }
 

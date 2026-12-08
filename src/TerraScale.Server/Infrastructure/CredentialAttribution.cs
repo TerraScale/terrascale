@@ -1,3 +1,7 @@
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Tiering;
+
 namespace TerraScale.Server.Infrastructure;
 
 public static class CredentialAttribution
@@ -17,5 +21,41 @@ public static class CredentialAttribution
     {
         ArgumentNullException.ThrowIfNull(auth);
         return Of(await auth.ResolveCallerAsync(context, cancellationToken));
+    }
+}
+
+public sealed record CredentialAuthor(string Actor, string User, string? GrantId)
+{
+    public const string UserField = "grant_user";
+    public const string GrantField = "grant_id";
+    public const string ActorField = "grant_actor";
+
+    public static IReadOnlyList<string> Fields { get; } = [UserField, GrantField, ActorField];
+
+    public void WriteTo(IDictionary<string, object?> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        fields[UserField] = User;
+        fields[GrantField] = GrantId ?? string.Empty;
+        fields[ActorField] = Actor;
+    }
+
+    public void WriteTo(Utf8JsonWriter writer)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        writer.WriteString(UserField, User);
+        writer.WriteString(GrantField, GrantId ?? string.Empty);
+        writer.WriteString(ActorField, Actor);
+    }
+
+    public static CredentialAuthor? Read(StoredDocument document, string actorField)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var actor = SystemDocuments.ReadString(document, actorField);
+        return actor is { Length: > 0 }
+            && string.Equals(actor, SystemDocuments.ReadString(document, ActorField), StringComparison.Ordinal)
+            && SystemDocuments.ReadString(document, UserField) is { Length: > 0 } user
+                ? new CredentialAuthor(actor, user, SystemDocuments.ReadString(document, GrantField) is { Length: > 0 } grant ? grant : null)
+                : null;
     }
 }

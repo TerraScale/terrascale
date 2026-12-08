@@ -5,7 +5,6 @@ namespace TerraScale.Server.Features.Projects;
 
 public static class ProjectAccessTableCheck
 {
-    private const string InternalPrefix = "/internal/";
     private const string ProjectsSegment = "projects";
 
     private static readonly string[] EveryMethod = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -16,6 +15,7 @@ public static class ProjectAccessTableCheck
         {
             var mapped = new HashSet<string>(StringComparer.Ordinal);
             var unlisted = new List<string>();
+            var unplaceable = new List<string>();
             foreach (var endpoint in ((IEndpointRouteBuilder)app).DataSources.SelectMany(static source => source.Endpoints).OfType<RouteEndpoint>())
             {
                 if (endpoint.RoutePattern.RawText is not { } route || !IsProjectScoped(endpoint.RoutePattern, route))
@@ -23,17 +23,20 @@ public static class ProjectAccessTableCheck
                     continue;
                 }
 
+                var name = endpoint.DisplayName ?? "unnamed endpoint";
+                if (ProjectAccessPolicy.Relative(route) is not { } relative)
+                {
+                    unplaceable.Add($"{route} ({name})");
+                    continue;
+                }
+
                 var declared = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods is { Count: > 0 } methods ? methods : EveryMethod;
                 foreach (var method in declared)
                 {
-                    if (ProjectAccessPolicy.Relative(route) is { } relative)
-                    {
-                        mapped.Add(method.ToUpperInvariant() + " " + relative);
-                    }
-
+                    mapped.Add(method.ToUpperInvariant() + " " + relative);
                     if (!ProjectAccessPolicy.IsListed(method, route))
                     {
-                        unlisted.Add($"{method} {route} ({endpoint.DisplayName ?? "unnamed endpoint"})");
+                        unlisted.Add($"{method} {route} ({name})");
                     }
                 }
             }
@@ -42,36 +45,19 @@ public static class ProjectAccessTableCheck
                 .Select(static rule => rule.Method + " " + rule.Route)
                 .Where(row => !mapped.Contains(row))
                 .ToArray();
-            return unlisted.Count == 0 && stale.Length == 0
+            return unlisted.Count == 0 && unplaceable.Count == 0 && stale.Length == 0
                 ? app
                 : throw new InvalidOperationException(
-                    $"Every project route needs exactly one row in ProjectAccessPolicy.Table, written as /projects/{{projectId}}/... with no route constraint and with its HTTP methods declared; unlisted: [{string.Join(", ", unlisted)}]; stale: [{string.Join(", ", stale)}]");
+                    $"Every project route needs exactly one row in ProjectAccessPolicy.Table. Add a row for each of these methods and routes: [{string.Join(", ", unlisted)}]. A row cannot cover these routes until they are written as /projects/{{projectId}}/... with no route constraint: [{string.Join(", ", unplaceable)}]. Remove these rows, which match no route: [{string.Join(", ", stale)}].");
         }
     }
 
     private static bool IsProjectScoped(RoutePattern pattern, string route) =>
-        ProjectAccessPolicy.Relative(route) is not null
-        || (!route.StartsWith(InternalPrefix, StringComparison.OrdinalIgnoreCase)
-            && (pattern.Parameters.Any(static parameter => IsProjectIdName(parameter.Name)) || HasParameterAfterProjects(pattern)));
+        ProjectAccessPolicy.Relative(route) is not null || UnderProjects(pattern);
 
-    private static bool IsProjectIdName(string name)
-    {
-        var normalized = name.Replace("_", string.Empty, StringComparison.Ordinal).Replace("-", string.Empty, StringComparison.Ordinal);
-        return normalized.Equals("projectid", StringComparison.OrdinalIgnoreCase) || normalized.Equals("project", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool HasParameterAfterProjects(RoutePattern pattern)
-    {
-        for (var index = 0; index + 1 < pattern.PathSegments.Count; index++)
-        {
-            if (pattern.PathSegments[index].Parts is [RoutePatternLiteralPart { Content: var literal }]
-                && literal.Equals(ProjectsSegment, StringComparison.OrdinalIgnoreCase)
-                && pattern.PathSegments[index + 1].Parts.Any(static part => part.IsParameter))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool UnderProjects(RoutePattern pattern) =>
+        pattern.PathSegments.Count >= 2
+        && pattern.PathSegments[0].Parts is [RoutePatternLiteralPart { Content: var literal }]
+        && literal.Equals(ProjectsSegment, StringComparison.OrdinalIgnoreCase)
+        && pattern.PathSegments[1].Parts.Any(static part => part.IsParameter);
 }
