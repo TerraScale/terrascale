@@ -95,18 +95,7 @@ public sealed partial class DefaultIndexWorker(
             {
                 while (_queue.Reader.TryRead(out var databaseKey))
                 {
-                    lock (_stateLock)
-                    {
-                        _pending.Remove(databaseKey);
-                    }
-
-                    var end = await ReconcileAsync(databaseKey, stoppingToken);
-                    var pause = end switch
-                    {
-                        Reconciled => Succeeded(databaseKey),
-                        GateTaken => Requeue(databaseKey),
-                        StepFailed failed => ScheduleRetry(databaseKey, failed, stoppingToken),
-                    };
+                    var pause = await TurnAsync(databaseKey, stoppingToken);
                     await Task.Delay(pause, timeProvider, stoppingToken);
                 }
             }
@@ -116,19 +105,32 @@ public sealed partial class DefaultIndexWorker(
         }
     }
 
-    private async ValueTask<ReconcileEnd> ReconcileAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<TimeSpan> TurnAsync(string databaseKey, CancellationToken stoppingToken)
     {
-        DefaultIndexStepOutcome step;
-        try
+        lock (_stateLock)
         {
-            step = await engine.StepDefaultIndexesAsync(databaseKey, maxRows, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
-        {
-            LogStepCrashed(logger, databaseKey, exception);
-            return new StepFailed(exception.Message);
+            _pending.Remove(databaseKey);
         }
 
+        try
+        {
+            return await ReconcileAsync(databaseKey, stoppingToken) switch
+            {
+                Reconciled => Succeeded(databaseKey),
+                GateTaken => Requeue(databaseKey),
+                StepFailed failed => ScheduleRetry(databaseKey, failed, stoppingToken),
+            };
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException && !(exception is OperationCanceledException && stoppingToken.IsCancellationRequested))
+        {
+            LogStepCrashed(logger, databaseKey, exception);
+            return ScheduleRetry(databaseKey, new StepFailed(exception.Message), stoppingToken);
+        }
+    }
+
+    private async ValueTask<ReconcileEnd> ReconcileAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var step = await engine.StepDefaultIndexesAsync(databaseKey, maxRows, cancellationToken);
         var verdict = step switch
         {
             DefaultIndexBuilt built => Built(built),
@@ -292,21 +294,21 @@ public sealed partial class DefaultIndexWorker(
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Built default index {IndexName} on database {DatabaseKey} over {Rows} rows; write gate held {HeldMs} ms")]
+    [LoggerMessage(EventId = 8200, Level = LogLevel.Information, Message = "Built default index {IndexName} on database {DatabaseKey} over {Rows} rows; write gate held {HeldMs} ms")]
     private static partial void LogBuilt(ILogger logger, string indexName, string databaseKey, long rows, long heldMs);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Dropped default index {IndexName} on database {DatabaseKey}; write gate held {HeldMs} ms")]
+    [LoggerMessage(EventId = 8201, Level = LogLevel.Information, Message = "Dropped default index {IndexName} on database {DatabaseKey}; write gate held {HeldMs} ms")]
     private static partial void LogDropped(ILogger logger, string indexName, string databaseKey, long heldMs);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Default indexes {Indexes} on database {DatabaseKey} are not built because their collections exceed " + MaxRowsVariable + "={MaxRows} rows. Building one holds this database's write gate for its whole build, expected {ExpectedHold}. To build them, set " + MaxRowsVariable + " to at least {NeededRows} and restart the node in a maintenance window; the variable applies to every database on the node. Logged once per database until the node restarts.")]
+    [LoggerMessage(EventId = 8202, Level = LogLevel.Warning, Message = "Default indexes {Indexes} on database {DatabaseKey} are not built because their collections exceed " + MaxRowsVariable + "={MaxRows} rows. Building one holds this database's write gate for its whole build, expected {ExpectedHold}. To build them, set " + MaxRowsVariable + " to at least {NeededRows} and restart the node in a maintenance window; the variable applies to every database on the node. Logged once per database until the node restarts.")]
     private static partial void LogDeferred(ILogger logger, string databaseKey, string indexes, long maxRows, string expectedHold, long neededRows);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Default index step failed on database {DatabaseKey} (attempt {Attempt} of {Attempts}); retrying in {RetryMinutes} min: {Detail}")]
+    [LoggerMessage(EventId = 8203, Level = LogLevel.Warning, Message = "Default index step failed on database {DatabaseKey} (attempt {Attempt} of {Attempts}); retrying in {RetryMinutes} min: {Detail}")]
     private static partial void LogStepFailed(ILogger logger, string databaseKey, int attempt, int attempts, long retryMinutes, string detail);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Default index step failed on database {DatabaseKey} after {Attempts} retries; it resumes when the database is next opened or its schema changes: {Detail}")]
+    [LoggerMessage(EventId = 8204, Level = LogLevel.Error, Message = "Default index step failed on database {DatabaseKey} after {Attempts} retries; it resumes when the database is next opened or its schema changes: {Detail}")]
     private static partial void LogRetriesExhausted(ILogger logger, string databaseKey, int attempts, string detail);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Default index step crashed on database {DatabaseKey}")]
+    [LoggerMessage(EventId = 8205, Level = LogLevel.Error, Message = "Default index step crashed on database {DatabaseKey}")]
     private static partial void LogStepCrashed(ILogger logger, string databaseKey, Exception exception);
 }
