@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Tiering;
 
 namespace TerraScale.Server.Infrastructure;
@@ -93,28 +94,24 @@ public sealed partial class AuthLedger
     public ValueTask<LedgerIdsOutcome> DeniedGrantsAsync(IReadOnlyCollection<string> grants, CancellationToken cancellationToken) =>
         DeniedSubjectsAsync(MembershipPrefix, grants, cancellationToken);
 
-    public ValueTask<LedgerIdsOutcome> DeniedWebhooksAsync(IReadOnlyCollection<string> webhookIds, CancellationToken cancellationToken) =>
-        DeniedSubjectsAsync(WebhookPrefix, webhookIds, cancellationToken);
-
-    public ValueTask<LedgerIdsOutcome> DeniedClientsAsync(IReadOnlyCollection<string> clientIds, CancellationToken cancellationToken) =>
-        DeniedSubjectsAsync(FamilyPrefix + ClientFamilyKeyPrefix, clientIds, cancellationToken);
-
     private async ValueTask<LedgerIdsOutcome> DeniedSubjectsAsync(string prefix, IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(subjects);
-        if (subjects.Count == 0)
+        var denied = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var chunk in subjects.Distinct(StringComparer.Ordinal).Chunk(QueryLimits.MaxInValues))
         {
-            return new HashSet<string>(StringComparer.Ordinal);
+            var rows = await QueryAsync(IdIn(chunk.Select(subject => prefix + subject)), chunk.Length, cancellationToken);
+            switch (rows)
+            {
+                case IReadOnlyList<StoredDocument> found:
+                    denied.UnionWith(found.Select(row => row.Id[prefix.Length..]));
+                    break;
+                case SystemStorageError failure:
+                    return failure;
+            }
         }
 
-        var rows = await QueryAsync(IdIn(subjects.Distinct(StringComparer.Ordinal).Select(subject => prefix + subject)), subjects.Count, cancellationToken);
-        return rows switch
-        {
-            IReadOnlyList<StoredDocument> found => found
-                .Select(row => row.Id[prefix.Length..])
-                .ToHashSet(StringComparer.Ordinal),
-            SystemStorageError failure => failure,
-        };
+        return denied;
     }
 
     private static HashSet<string> DeniedAmong(IReadOnlyList<LedgerSession> sessions, IReadOnlyList<StoredDocument> rows, bool truncated)

@@ -41,7 +41,7 @@ public static class ProjectAccessPolicy
         new(Get, "", Viewer, ReadKey),
         new(Patch, "", Owner, SessionOnly),
         new(Delete, "", Owner, SessionOnly),
-        new(Get, "/audit", Viewer, ReadKey),
+        new(Get, "/audit", Admin, AdminKey),
         new(Get, "/analytics", Viewer, ReadKey),
         new(Get, "/metrics/summary", Viewer, ReadKey),
         new(Get, "/usage", Viewer, ReadKey),

@@ -79,7 +79,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     ]);
     const hookId = str(expectJson(hook, 201, "owner creates webhook")["id"], "webhook id");
     const backupId = str(expectJson(backup, 201, "owner creates backup")["id"], "backup id");
-    const adminReads = [`${base}/databases/teamdb/backups/${backupId}/download`, `${base}/databases/teamdb/backups`, `${base}/webhooks/${hookId}`, `${base}/webhooks`, `${base}/webhooks/${hookId}/deliveries`];
+    const adminReads = [`${base}/databases/teamdb/backups/${backupId}/download`, `${base}/databases/teamdb/backups`, `${base}/webhooks/${hookId}`, `${base}/webhooks`, `${base}/webhooks/${hookId}/deliveries`, `${base}/audit`];
     const lowered = [...adminReads.map((path) => ({ path, token: viewer?.token ?? "", code: "insufficient_role" })), ...adminReads.map((path) => ({ path, token: readKey.secret, code: "insufficient_scope" }))];
     const refusals = await Promise.all(lowered.map(({ path, token }) => http.get(path, { token })));
     lowered.forEach(({ path, code }, i) => {

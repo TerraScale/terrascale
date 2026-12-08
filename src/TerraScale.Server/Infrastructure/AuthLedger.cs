@@ -259,7 +259,7 @@ public sealed partial class AuthLedger(
     private static string RedemptionId(RedemptionKind kind, string tokenHash, string nodeId) =>
         RedemptionPrefix + KindCode(kind) + "_" + tokenHash + "_" + ShortHash(nodeId, 16);
 
-    private const string ClientFamilyKeyPrefix = "client_";
+    internal const string ClientFamilyKeyPrefix = "client_";
 
     private static string ClientFamilyKey(string clientId) => ClientFamilyKeyPrefix + clientId;
 

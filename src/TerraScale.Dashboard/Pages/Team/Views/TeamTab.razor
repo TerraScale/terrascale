@@ -7,7 +7,7 @@
     </div>
 
     <section class="card stack" id="team-members">
-        <SectionHeader Title="Members" Kicker="Project access" Subtitle="Owners and admins manage members and API keys. Members build databases, files, backups and webhooks. Viewers have read-only access." />
+        <SectionHeader Title="Members" Kicker="Project access" Subtitle="Owners and admins manage members, API keys, backups, webhooks and the audit log. Members build databases, collections and files. Viewers have read-only access to data." />
         <ErrorBanner Error="@Model.MembersError" />
         <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project.">
             <Header>
@@ -111,50 +111,57 @@
         </section>
     }
 
-    <section class="card stack" id="team-audit">
-        <SectionHeader Title="Audit log" Kicker="Activity" Subtitle="Security-relevant changes to this project, newest first." />
-        <form class="row" method="get" action="@TeamRoutes.FilterAction">
-            <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
-            <label class="field-label" for="team-audit-action">Action</label>
-            <select id="team-audit-action" class="select" name="@TeamRoutes.ActionQuery">
-                <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
-                @foreach (var action in TeamRoutes.AuditActionOptions)
-                {
-                    <option value="@action" selected="@(action == Model.ActionFilter)">@action</option>
-                }
-            </select>
-            <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-        </form>
-        <ErrorBanner Error="@Model.AuditError" />
-        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="No audit entries" EmptyMessage="Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.">
-            <Header>
-                <th>Time</th>
-                <th>Action</th>
-                <th>Actor</th>
-                <th>Target</th>
-                <th>Details</th>
-            </Header>
-            <Row Context="entry">
-                <tr data-audit-id="@entry.Id" data-action="@entry.Action">
-                    <td class="muted">@DashboardFormat.Date(entry.CreatedAt)</td>
-                    <td><Badge Tone="@DashboardTones.Info" Mono="true" Text="@entry.Action" /></td>
-                    <td>
-                        <div class="stack-sm">
-                            <span>@entry.ActorLabel</span>
-                            <span class="muted mono">@entry.ActorType</span>
-                        </div>
-                    </td>
-                    <td>
-                        <div class="stack-sm">
-                            <span class="mono truncate">@entry.TargetId</span>
-                            <span class="muted mono">@entry.TargetType</span>
-                        </div>
-                    </td>
-                    <td class="muted mono">@TeamRoutes.MetadataText(entry)@(entry.IpAddress is { Length: > 0 } ip ? $" · ip={ip}" : string.Empty)</td>
-                </tr>
-            </Row>
-        </DataTable>
-    </section>
+    @if (Model.AuditError is { NeedsAdminRole: true })
+    {
+        <AdminRoleNotice Id="team-audit" What="The audit log and the IP addresses and emails in it" />
+    }
+    else
+    {
+        <section class="card stack" id="team-audit">
+            <SectionHeader Title="Audit log" Kicker="Activity" Subtitle="Security-relevant changes to this project, newest first." />
+            <form class="row" method="get" action="@TeamRoutes.FilterAction">
+                <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
+                <label class="field-label" for="team-audit-action">Action</label>
+                <select id="team-audit-action" class="select" name="@TeamRoutes.ActionQuery">
+                    <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
+                    @foreach (var action in TeamRoutes.AuditActionOptions)
+                    {
+                        <option value="@action" selected="@(action == Model.ActionFilter)">@action</option>
+                    }
+                </select>
+                <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+            </form>
+            <ErrorBanner Error="@Model.AuditError" />
+            <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="No audit entries" EmptyMessage="Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.">
+                <Header>
+                    <th>Time</th>
+                    <th>Action</th>
+                    <th>Actor</th>
+                    <th>Target</th>
+                    <th>Details</th>
+                </Header>
+                <Row Context="entry">
+                    <tr data-audit-id="@entry.Id" data-action="@entry.Action">
+                        <td class="muted">@DashboardFormat.Date(entry.CreatedAt)</td>
+                        <td><Badge Tone="@DashboardTones.Info" Mono="true" Text="@entry.Action" /></td>
+                        <td>
+                            <div class="stack-sm">
+                                <span>@entry.ActorLabel</span>
+                                <span class="muted mono">@entry.ActorType</span>
+                            </div>
+                        </td>
+                        <td>
+                            <div class="stack-sm">
+                                <span class="mono truncate">@entry.TargetId</span>
+                                <span class="muted mono">@entry.TargetType</span>
+                            </div>
+                        </td>
+                        <td class="muted mono">@TeamRoutes.MetadataText(entry)@(entry.IpAddress is { Length: > 0 } ip ? $" · ip={ip}" : string.Empty)</td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+    }
 </div>
 
 @code {

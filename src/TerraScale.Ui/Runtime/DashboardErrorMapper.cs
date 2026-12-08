@@ -3,7 +3,10 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Ui.Runtime;
 
-public sealed record DashboardError(string Title, string Message, int StatusCode, string Tone, string Code, string? RequestId);
+public sealed record DashboardError(string Title, string Message, int StatusCode, string Tone, string Code, string? RequestId)
+{
+    public bool NeedsAdminRole => StatusCode == StatusCodes.Status403Forbidden && string.Equals(Code, "insufficient_role", StringComparison.Ordinal);
+}
 
 public static class DashboardErrorMapper
 {

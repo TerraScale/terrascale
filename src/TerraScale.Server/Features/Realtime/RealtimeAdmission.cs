@@ -86,6 +86,7 @@ public sealed partial class RealtimeAdmission : IDisposable
             Interlocked.Increment(ref _activeSubscribers);
         }
 
+        lease.Reauthorize();
         return lease;
     }
 
@@ -112,9 +113,11 @@ public sealed partial class RealtimeAdmission : IDisposable
         LogShutdown(_logger, all.Length);
     }
 
-    public void HandleSystemDeletes(CommittedOpBatch batch)
+    public void HandleSystemDeletes(CommittedOpBatch batch, Action invalidateAuth)
     {
         ArgumentNullException.ThrowIfNull(batch);
+        ArgumentNullException.ThrowIfNull(invalidateAuth);
+        var invalidated = false;
         if (Volatile.Read(ref _activeSubscribers) == 0)
         {
             return;
@@ -155,6 +158,12 @@ public sealed partial class RealtimeAdmission : IDisposable
                 affected = eventType.Length == 0
                     ? [.. _userSessions]
                     : _watchers.TryGetValue(WatchKey(revokedKey is null ? entry.Collection : "api_keys", docId), out var list) ? [.. list] : [];
+            }
+
+            if (eventType.Length == 0 && !invalidated)
+            {
+                invalidateAuth();
+                invalidated = true;
             }
 
             foreach (var lease in affected)

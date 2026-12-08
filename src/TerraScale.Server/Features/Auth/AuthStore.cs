@@ -61,7 +61,8 @@ public sealed partial class AuthStore(
     ServerConfig config,
     TimeProvider timeProvider,
     AuthHardeningConfig hardening,
-    AuthLedger ledger) : IDisposable, IServerInitializer
+    AuthLedger ledger,
+    RevokedCredentials revoked) : IDisposable, IServerInitializer
 {
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch

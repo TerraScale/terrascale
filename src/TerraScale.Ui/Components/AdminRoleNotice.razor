@@ -1,0 +1,11 @@
+<div class="card stack admin-role-notice" id="@Id" role="status">
+    <EmptyState Title="Needs the admin role" Message="@($"{What} are visible to project owners and admins. Ask one of them if you need access.")" />
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string What { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Id { get; set; }
+}

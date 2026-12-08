@@ -151,33 +151,76 @@ public sealed partial class AuthStore
             }
         }
 
-        var denied = await ledger.DeniedClientsAsync([.. clients.Select(static client => client.ClientId)], cancellationToken);
-        return denied switch
-        {
-            IReadOnlySet<string> revoked => clients.Where(client => !revoked.Contains(client.ClientId)).ToArray(),
-            SystemStorageError s => s,
-        };
+        await revoked.WhenLoadedAsync(cancellationToken);
+        return clients.Where(client => !IsRevoked(client)).ToArray();
     }
 
     private async ValueTask<OAuthClientListOutcome> ActivePageAsync(OAuthClientInfo[] clients, long total, CancellationToken cancellationToken)
     {
-        var denied = await ledger.DeniedClientsAsync([.. clients.Select(static client => client.ClientId)], cancellationToken);
-        return denied switch
-        {
-            IReadOnlySet<string> revoked => new OAuthClientPage(
-                [.. clients.Where(client => !revoked.Contains(client.ClientId))],
-                total - clients.Count(client => revoked.Contains(client.ClientId))),
-            SystemStorageError s => s,
-        };
+        await revoked.WhenLoadedAsync(cancellationToken);
+        var hidden = clients.Count(IsRevoked);
+        return new OAuthClientPage([.. clients.Where(client => !IsRevoked(client))], total - hidden);
     }
 
     private async ValueTask<OAuthClientLookupOutcome> UnlessDeniedAsync(OAuthClientRecord client, CancellationToken cancellationToken)
     {
-        var denied = await ledger.DeniedClientsAsync([client.Info.ClientId], cancellationToken);
-        return denied switch
+        await revoked.WhenLoadedAsync(cancellationToken);
+        return IsRevoked(client.Info) ? new OAuthClientNotFound(client.Info.ClientId) : client;
+    }
+
+    private bool IsRevoked(OAuthClientInfo client)
+    {
+        if (!revoked.IsClientRevoked(client.ClientId))
         {
-            IReadOnlySet<string> revoked when revoked.Contains(client.Info.ClientId) => new OAuthClientNotFound(client.Info.ClientId),
-            IReadOnlySet<string> => client,
+            return false;
+        }
+
+        revoked.Sweep(new ClientSweep(client.ClientId));
+        return true;
+    }
+
+    public async ValueTask<RevokedEraseOutcome> EraseRevokedClientAsync(string clientId, CancellationToken cancellationToken)
+    {
+        var found = await FindOneAsync(OAuthClientsCol, Eq("client_id", clientId), cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => await EraseRevokedClientDocumentAsync(doc, cancellationToken),
+            NoMatchingDocument => false,
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<RevokedEraseOutcome> EraseRevokedClientDocumentByIdAsync(string documentId, CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(SystemDb, OAuthClientsCol, documentId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => await EraseRevokedClientDocumentAsync(doc, cancellationToken),
+            DocumentNotFound => false,
+            CollectionNotFound => false,
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<RevokedEraseOutcome> EraseRevokedClientDocumentAsync(StoredDocument doc, CancellationToken cancellationToken)
+    {
+        var clientId = GetString(doc, "client_id");
+        if (!revoked.IsClientRevoked(clientId))
+        {
+            return false;
+        }
+
+        var removed = await RemoveAsync(OAuthClientsCol, doc.Id, cancellationToken);
+        return removed switch
+        {
+            DocumentDeleted => await PurgeClientGrantsAsync(clientId, cancellationToken) switch
+            {
+                OAuthClientDeleted => true,
+                OAuthClientNotFound => true,
+                SystemStorageError s => s,
+            },
+            DocumentNotFound => false,
             SystemStorageError s => s,
         };
     }
@@ -383,7 +426,7 @@ public sealed partial class AuthStore
         return removed switch
         {
             DocumentDeleted => await PurgeClientGrantsAsync(client.ClientId, cancellationToken),
-            DocumentNotFound => new OAuthClientNotFound(client.ClientId),
+            DocumentNotFound => await PurgeClientGrantsAsync(client.ClientId, cancellationToken),
             SystemStorageError s => s,
         };
     }

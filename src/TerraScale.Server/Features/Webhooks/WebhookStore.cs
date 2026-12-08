@@ -10,7 +10,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookStore> logger, AuthLedger ledger) : IServerInitializer
+public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookStore> logger, RevokedCredentials revoked) : IServerInitializer
 {
     private readonly ConcurrentDictionary<string, byte> _malformedWarned = new(StringComparer.Ordinal);
 
@@ -226,38 +226,69 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
 
     private async ValueTask<WebhookRecordOutcome> UnlessRevokedAsync(WebhookRecord record, CancellationToken cancellationToken)
     {
-        var active = await ActiveOnlyAsync([record], cancellationToken);
-        return active switch
-        {
-            IReadOnlyList<WebhookRecord> { Count: 1 } => record,
-            IReadOnlyList<WebhookRecord> => new WebhookNotFound($"Webhook '{record.Id}' not found."),
-            WebhookStorageFailure failure => failure,
-        };
+        await revoked.WhenLoadedAsync(cancellationToken);
+        return IsRevoked(record) ? new WebhookNotFound($"Webhook '{record.Id}' not found.") : record;
     }
 
     private async ValueTask<WebhookRecordsOutcome> ActiveOnlyAsync(List<WebhookRecord> records, CancellationToken cancellationToken)
     {
-        var denied = await ledger.DeniedWebhooksAsync([.. records.Select(static record => record.Id)], cancellationToken);
-        return denied switch
+        await revoked.WhenLoadedAsync(cancellationToken);
+        return records.Where(record => !IsRevoked(record)).ToArray();
+    }
+
+    private bool IsRevoked(WebhookRecord record)
+    {
+        if (!revoked.IsWebhookRevoked(record.Id))
         {
-            IReadOnlySet<string> revoked => records.Where(record => !revoked.Contains(record.Id)).ToArray(),
-            SystemStorageError failure => new WebhookStorageFailure(failure.Message),
-        };
+            return false;
+        }
+
+        revoked.Sweep(new WebhookSweep(record.Id));
+        return true;
     }
 
     public async ValueTask<WebhookCountOutcome> CountWebhooksAsync(string projectId, CancellationToken cancellationToken)
     {
-        var listed = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            WebhooksCollection,
-            new QueryRequest(Where: Eq("project_id", projectId), Limit: 1),
-            cancellationToken);
+        var listed = await ListWebhookRecordsAsync(projectId, cancellationToken);
         return listed switch
         {
-            QueryResponse response => response.Total,
-            CollectionNotFound => 0L,
-            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
-            StorageFailure s => new WebhookStorageFailure(s.Detail),
+            IReadOnlyList<WebhookRecord> records => (long)records.Count,
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    public async ValueTask<RevokedEraseOutcome> EraseRevokedWebhookAsync(string webhookId, CancellationToken cancellationToken)
+    {
+        if (!revoked.IsWebhookRevoked(webhookId) || !Identifiers.IsValidDocumentId(webhookId))
+        {
+            return false;
+        }
+
+        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
+        var projectId = found switch
+        {
+            StoredDocument document => ToWebhook(document).ProjectId,
+            DocumentNotFound => null,
+            CollectionNotFound => null,
+            EngineValidationFailure => null,
+            StorageFailure => null,
+        };
+        if (found is StorageFailure readFailure)
+        {
+            return new SystemStorageError(readFailure.Detail);
+        }
+
+        if (projectId is null)
+        {
+            return false;
+        }
+
+        var deleted = await DeleteWebhookAsync(projectId, webhookId, cancellationToken);
+        return deleted switch
+        {
+            DeletedResponse => true,
+            WebhookNotFound => false,
+            WebhookStorageFailure failure => new SystemStorageError(failure.Message),
         };
     }
 

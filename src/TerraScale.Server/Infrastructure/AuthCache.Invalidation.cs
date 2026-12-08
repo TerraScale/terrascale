@@ -69,6 +69,12 @@ public sealed partial class AuthCache
         public static readonly CacheDrop Nothing = new(false, false, false, false, []);
     }
 
+    public void InvalidateFor(CommittedOpBatch batch, bool remote)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        OnCommitted(batch, remote);
+    }
+
     private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
         if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))

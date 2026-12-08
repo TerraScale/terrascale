@@ -123,6 +123,8 @@ public static class ServicesExtension
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();
             services.AddServerInitializer<AuthLedger>();
+            services.AddServerInitializer<RevokedCredentials>();
+            services.AddHostedService<RevokedCredentialSweeper>();
             services.AddSingleton<AuthReuseMonitor>();
             services.AddHostedService(static sp => sp.GetRequiredService<AuthReuseMonitor>());
             services.AddServerInitializer<SystemStore>();

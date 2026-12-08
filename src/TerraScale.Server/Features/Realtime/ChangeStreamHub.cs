@@ -20,7 +20,8 @@ public sealed partial class ChangeStreamHub : IDisposable
     private readonly SystemChangeScopes _systemScopes = new();
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
-    private readonly Channel<CommittedOpBatch> _dispatch;
+    private readonly Channel<CommittedDispatch> _dispatch;
+    private readonly AuthCache _authCache;
     private int _activeSubscribers;
     private long _published;
     private long _rejected;
@@ -31,24 +32,26 @@ public sealed partial class ChangeStreamHub : IDisposable
     public ChangeStreamHub(
         DocumentEngine engine,
         RealtimeAdmission admission,
+        AuthCache authCache,
         TimeProvider timeProvider,
         ILogger<ChangeStreamHub> logger)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(admission);
         _admission = admission;
+        _authCache = authCache;
         _timeProvider = timeProvider;
         _logger = logger;
         NodeId = engine.NodeId;
-        _dispatch = Channel.CreateBounded<CommittedOpBatch>(new BoundedChannelOptions(Math.Max(16, admission.Config.DispatchQueueCapacity))
+        _dispatch = Channel.CreateBounded<CommittedDispatch>(new BoundedChannelOptions(Math.Max(16, admission.Config.DispatchQueueCapacity))
         {
             FullMode = BoundedChannelFullMode.DropWrite,
             SingleReader = true,
             SingleWriter = false,
         });
         _ = Task.Run(PumpAsync);
-        _localListener = engine.AddLocalCommitListener(OnCommitted);
-        _remoteListener = engine.AddRemoteApplyListener(OnCommitted);
+        _localListener = engine.AddLocalCommitListener(batch => OnCommitted(new CommittedDispatch(batch, false)));
+        _remoteListener = engine.AddRemoteApplyListener(batch => OnCommitted(new CommittedDispatch(batch, true)));
     }
 
     public string NodeId { get; }
@@ -248,7 +251,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         LogReleased(_logger, active, _topics.Count);
     }
 
-    private void OnCommitted(CommittedOpBatch batch)
+    private void OnCommitted(CommittedDispatch batch)
     {
         if (_admission.ActiveSubscribers == 0)
         {
@@ -264,16 +267,16 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     private async Task PumpAsync()
     {
-        await foreach (var batch in _dispatch.Reader.ReadAllAsync())
+        await foreach (var item in _dispatch.Reader.ReadAllAsync())
         {
             try
             {
-                Dispatch(batch);
+                Dispatch(item);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 Interlocked.Increment(ref _listenerFailures);
-                LogDispatchFailed(_logger, batch.DatabaseKey, ex);
+                LogDispatchFailed(_logger, item.Batch.DatabaseKey, ex);
             }
         }
     }
@@ -299,13 +302,14 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public static string WatchKey(string collection, string documentId) => RealtimeAdmission.WatchKey(collection, documentId);
 
-    private void Dispatch(CommittedOpBatch batch)
+    private void Dispatch(CommittedDispatch item)
     {
+        var batch = item.Batch;
         var databaseKey = batch.DatabaseKey;
         var isSystem = string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
         if (isSystem)
         {
-            _admission.HandleSystemDeletes(batch);
+            _admission.HandleSystemDeletes(batch, () => _authCache.InvalidateFor(batch, item.Remote));
         }
 
         var databaseSubscribers = isSystem ? null : Lookup(DatabaseTopic(databaseKey));
@@ -402,4 +406,6 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     [LoggerMessage(EventId = 7622, Level = LogLevel.Error, Message = "Realtime dispatch failed for database {DatabaseKey}")]
     private static partial void LogDispatchFailed(ILogger logger, string databaseKey, Exception exception);
+
+    private readonly record struct CommittedDispatch(CommittedOpBatch Batch, bool Remote);
 }
