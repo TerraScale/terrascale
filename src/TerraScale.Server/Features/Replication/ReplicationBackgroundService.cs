@@ -24,7 +24,8 @@ public sealed partial class ReplicationBackgroundService(
         await Task.WhenAll(
             RunGuardedAsync("push", coordinator.PushLoopAsync, stoppingToken),
             RunGuardedAsync("anti-entropy", coordinator.AntiEntropyLoopAsync, stoppingToken),
-            RunGuardedAsync("catch-up", coordinator.CatchUpLoopAsync, stoppingToken));
+            RunGuardedAsync("catch-up", coordinator.CatchUpLoopAsync, stoppingToken),
+            RunGuardedAsync("origins", coordinator.OriginsLoopAsync, stoppingToken));
         LogStopped(logger);
     }
 

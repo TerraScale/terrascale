@@ -112,21 +112,19 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
-        var seq = 0L;
-        var hlc = 0L;
-        for (var i = 0; i < batch.Entries.Count; i++)
-        {
-            seq = Math.Max(seq, batch.Entries[i].Seq);
-            hlc = Math.Max(hlc, batch.Entries[i].Hlc);
-        }
-
         if (!IsTenantKey(batch.DatabaseKey))
         {
+            var seq = 0L;
+            for (var i = 0; i < batch.Entries.Count; i++)
+            {
+                seq = Math.Max(seq, batch.Entries[i].Seq);
+            }
+
             NoteSystemSeq(seq);
         }
         else if (!_unfinished.Contains(batch.DatabaseKey))
         {
-            _index.NoteChange(batch.DatabaseKey, seq, hlc);
+            _index.NoteChange(batch.DatabaseKey, batch.Entries);
         }
     }
 

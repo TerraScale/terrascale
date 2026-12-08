@@ -44,7 +44,7 @@ public sealed partial class ReplicationCoordinator
 
         if (_engine.DatabaseExists(databaseKey))
         {
-            var local = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+            var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
             return local switch
             {
                 DatabaseReplicationSummary found => KeyAnswer(ToRow(found)),
@@ -90,7 +90,7 @@ public sealed partial class ReplicationCoordinator
             return new PeersUnconfirmed($"The local copy of {databaseKey} is an unfinished fetch.");
         }
 
-        var local = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+        var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
         var summary = local switch
         {
             DatabaseReplicationSummary found => found,

@@ -95,6 +95,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _unfinished = new UnfinishedCopies(config.StateDirectory, timeProvider.GetUtcNow());
         AccountForLedger();
         _index.OnBehindCleared(databaseKey => _failing.TryRemove(databaseKey, out _));
+        _index.OnOriginsWanted(RequestOrigins);
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =
         [
@@ -379,7 +380,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _active.Touch(batch.DatabaseKey);
         if (IsTenantKey(batch.DatabaseKey))
         {
-            _index.NoteChange(batch.DatabaseKey, last.Seq, last.Hlc);
+            _index.NoteChange(batch.DatabaseKey, batch.Entries);
         }
         else
         {

@@ -199,7 +199,7 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask<ReadGateOutcome> ServeLocalColdAsync(LocalColdDatabase found, CancellationToken cancellationToken)
     {
-        _index.NoteState(found.DatabaseKey, found.LastSeq, found.MaxHlc, found.RestoreEpoch, null, cold: true);
+        _index.NoteState(found.DatabaseKey, found.LastSeq, found.MaxHlc, found.RestoreEpoch, null, null, cold: true);
         return await CatchUpHeldAsync(found.DatabaseKey, cancellationToken);
     }
 
@@ -481,7 +481,7 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
+        var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
         var found = summary switch
         {
             DatabaseReplicationSummary held => held,

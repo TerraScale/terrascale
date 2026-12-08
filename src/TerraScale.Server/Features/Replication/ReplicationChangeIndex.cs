@@ -9,7 +9,30 @@ public sealed record ChangeIndexRow(string DatabaseKey, long Generation, long La
 {
     public IReadOnlyDictionary<string, long>? Cursors { get; init; }
 
+    public IReadOnlyDictionary<string, long>? Origins { get; init; }
+
     public long CursorFor(string node) => Cursors is { } cursors && cursors.TryGetValue(node, out var seq) ? seq : -1;
+
+    public long? ForeignHighWater(string self)
+    {
+        if (Origins is not { } origins)
+        {
+            return null;
+        }
+
+        var highest = 0L;
+        var foreign = 0L;
+        foreach (var (origin, seq) in origins)
+        {
+            highest = Math.Max(highest, seq);
+            if (!string.Equals(origin, self, StringComparison.Ordinal))
+            {
+                foreign = Math.Max(foreign, seq);
+            }
+        }
+
+        return highest >= LastSeq ? foreign : null;
+    }
 }
 
 public sealed record ChangeIndexPage(string Node, string Incarnation, long Generation, IReadOnlyList<ChangeIndexRow> Rows, bool More)
@@ -65,29 +88,45 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             ? new ChangeIndexView(entry.Held, entry.Cold, Volatile.Read(ref entry.Behind))
             : new ChangeIndexView(false, false, []);
 
-    public void NoteChange(string databaseKey, long seq, long hlc)
+    public void NoteChange(string databaseKey, IReadOnlyList<OpLogEntry> entries)
     {
         var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
+        int? wanted;
         lock (entry.Gate)
         {
-            entry.LastSeq = Math.Max(entry.LastSeq, seq);
-            entry.MaxHlc = Math.Max(entry.MaxHlc, hlc);
+            for (var i = 0; i < entries.Count; i++)
+            {
+                entry.LastSeq = Math.Max(entry.LastSeq, entries[i].Seq);
+                entry.MaxHlc = Math.Max(entry.MaxHlc, entries[i].Hlc);
+            }
+
+            wanted = NoteOrigins(entry, entries);
             entry.Cold = false;
             entry.Held = true;
             entry.Removed = false;
         }
 
         MarkDirty(entry);
+        RequestOrigins(databaseKey, wanted);
     }
 
-    public void NoteState(string databaseKey, long lastSeq, long maxHlc, long restoreEpoch, IReadOnlyList<PeerCursor>? cursors, bool cold)
+    public void NoteState(
+        string databaseKey,
+        long lastSeq,
+        long maxHlc,
+        long restoreEpoch,
+        IReadOnlyList<PeerCursor>? cursors,
+        IReadOnlyDictionary<string, long>? origins,
+        bool cold)
     {
         var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
+        int? wanted;
         lock (entry.Gate)
         {
             var sameCursors = SameCursors(entry.Cursors, cursors);
+            var sameOrigins = AdoptOrigins(entry, cold ? null : origins, cold || entry.RestoreEpoch != restoreEpoch || entry.Removed);
             if (entry.Held && !entry.Removed && entry.LastSeq == lastSeq && entry.MaxHlc == maxHlc
-                && entry.RestoreEpoch == restoreEpoch && entry.Cold == cold && sameCursors)
+                && entry.RestoreEpoch == restoreEpoch && entry.Cold == cold && sameCursors && sameOrigins)
             {
                 return;
             }
@@ -102,9 +141,12 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             {
                 entry.Cursors = ToCursors(cursors);
             }
+
+            wanted = RecheckOrigins(entry);
         }
 
         MarkDirty(entry);
+        RequestOrigins(databaseKey, wanted);
     }
 
     public void NoteCursor(string databaseKey, string node, long seq)
@@ -131,6 +173,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
     public void NoteRestored(string databaseKey, long restoreEpoch, long lastSeq)
     {
         var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));
+        int wanted;
         lock (entry.Gate)
         {
             entry.RestoreEpoch = restoreEpoch;
@@ -139,9 +182,12 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             entry.Held = true;
             entry.Removed = false;
             entry.Cursors = null;
+            wanted = ForgetOrigins(entry);
+            entry.OriginsRequested = true;
         }
 
         MarkDirty(entry);
+        RequestOrigins(databaseKey, wanted);
     }
 
     public void NoteResidency(string databaseKey, bool cold)
@@ -180,6 +226,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
             entry.Held = false;
             entry.Cursors = null;
             entry.Removed = true;
+            ForgetOrigins(entry);
             SetBehindLocked(entry, []);
         }
 
@@ -456,12 +503,17 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         public bool Held;
         public bool Removed;
         public Dictionary<string, long>? Cursors;
+        public Dictionary<string, long>? Origins;
+        public Dictionary<string, long>? PendingOrigins;
+        public int OriginsVersion;
+        public bool OriginsRequested;
         public string[] Behind = [];
         public int Dirty;
 
         public ChangeIndexRow ToRow() => new(Key, Generation, LastSeq, MaxHlc, RestoreEpoch, Cold)
         {
             Cursors = Cursors is { Count: > 0 } cursors ? new Dictionary<string, long>(cursors, StringComparer.Ordinal) : null,
+            Origins = Origins is { } origins && CoversThrough(origins, LastSeq) ? new Dictionary<string, long>(origins, StringComparer.Ordinal) : null,
         };
     }
 }

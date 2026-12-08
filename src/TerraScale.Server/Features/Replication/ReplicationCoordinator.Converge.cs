@@ -355,7 +355,8 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
-        if (InSyncWith(_index.Get(theirs.DatabaseKey), node, theirs))
+        var mine = _index.Get(theirs.DatabaseKey);
+        if (InSyncWith(mine, node, theirs) || LacksOnlyOwnOperations(mine, node, theirs))
         {
             _index.RemoveBehind(theirs.DatabaseKey, node);
         }
@@ -377,11 +378,11 @@ public sealed partial class ReplicationCoordinator
             cursors[summary.PeerCursors[i].PeerNode] = summary.PeerCursors[i].LastSeq;
         }
 
-        return new ChangeIndexRow(summary.DatabaseKey, 0, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, Cold: false) { Cursors = cursors };
+        return new ChangeIndexRow(summary.DatabaseKey, 0, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, Cold: false) { Cursors = cursors, Origins = summary.Origins };
     }
 
     private static DatabaseReplicationSummary ToSummary(ChangeIndexRow row) =>
-        new(row.DatabaseKey, row.LastSeq, row.MaxHlc, []) { RestoreEpoch = row.RestoreEpoch };
+        new(row.DatabaseKey, row.LastSeq, row.MaxHlc, []) { RestoreEpoch = row.RestoreEpoch, Origins = row.Origins };
 
     private static bool IsTenantKey(string databaseKey) =>
         IsReplicableDatabaseKey(databaseKey) && !string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
@@ -429,7 +430,7 @@ public sealed partial class ReplicationCoordinator
                 new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 1, 8), CancellationToken = cancellationToken },
                 async (databaseKey, token) =>
                 {
-                    var summary = await _engine.GetReplicationSummaryAsync(databaseKey, token);
+                    var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, token);
                     var failed = summary switch
                     {
                         DatabaseReplicationSummary found => NoteHeld(found),
@@ -451,7 +452,7 @@ public sealed partial class ReplicationCoordinator
 
     private int NoteHeld(DatabaseReplicationSummary summary)
     {
-        _index.NoteState(summary.DatabaseKey, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, summary.PeerCursors, cold: false);
+        _index.NoteState(summary.DatabaseKey, summary.LastSeq, summary.MaxHlc, summary.RestoreEpoch, summary.PeerCursors, summary.Origins, cold: false);
         return 0;
     }
 
@@ -486,7 +487,7 @@ public sealed partial class ReplicationCoordinator
             {
                 if (IsTenantKey(page[i].DatabaseKey) && held.Add(page[i].DatabaseKey))
                 {
-                    _index.NoteState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch, null, cold: true);
+                    _index.NoteState(page[i].DatabaseKey, page[i].LastSeq, page[i].MaxHlc, page[i].RestoreEpoch, null, null, cold: true);
                 }
             }
 

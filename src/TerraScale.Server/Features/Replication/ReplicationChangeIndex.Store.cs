@@ -27,7 +27,9 @@ public sealed partial class ReplicationChangeIndex
             cold INTEGER NOT NULL,
             held INTEGER NOT NULL,
             cursors TEXT,
-            behind TEXT
+            behind TEXT,
+            origins TEXT,
+            origins_gen INTEGER
         ) STRICT, WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_index_rows_gen ON index_rows(gen);
         CREATE TABLE IF NOT EXISTS index_peers (
@@ -39,6 +41,10 @@ public sealed partial class ReplicationChangeIndex
             departed_ms INTEGER
         ) STRICT, WITHOUT ROWID;
         """;
+
+    private const string OriginsColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('index_rows') WHERE name = 'origins';";
+
+    private const string AddOriginsColumnsSql = "ALTER TABLE index_rows ADD COLUMN origins TEXT; ALTER TABLE index_rows ADD COLUMN origins_gen INTEGER;";
 
     private const string ConnectionPragmas = "PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;";
 
@@ -80,7 +86,7 @@ public sealed partial class ReplicationChangeIndex
         {
             await using var connection = await OpenAsync(cancellationToken);
             await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold FROM index_rows WHERE gen > @since AND held = 1 ORDER BY gen LIMIT @limit;";
+            command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold, origins, origins_gen FROM index_rows WHERE gen > @since AND held = 1 ORDER BY gen LIMIT @limit;";
             command.Parameters.AddWithValue("@since", since);
             command.Parameters.AddWithValue("@limit", limit + 1);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -94,7 +100,10 @@ public sealed partial class ReplicationChangeIndex
                     break;
                 }
 
-                rows.Add(new ChangeIndexRow(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5) != 0));
+                rows.Add(new ChangeIndexRow(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5) != 0)
+                {
+                    Origins = ReadOrigins(reader, 6, 7, reader.GetInt64(1)),
+                });
             }
 
             return new ChangeIndexPage(node, Incarnation, durable, rows, more) { Ready = Ready };
@@ -187,9 +196,10 @@ public sealed partial class ReplicationChangeIndex
                     connection,
                     transaction,
                     """
-                    INSERT INTO index_rows (db_key, gen, last_seq, max_hlc, restore_epoch, cold, held, cursors, behind) VALUES (@k, @g, @s, @h, @e, @c, @d, @u, @b)
+                    INSERT INTO index_rows (db_key, gen, last_seq, max_hlc, restore_epoch, cold, held, cursors, behind, origins, origins_gen) VALUES (@k, @g, @s, @h, @e, @c, @d, @u, @b, @o, @g)
                     ON CONFLICT(db_key) DO UPDATE SET gen = excluded.gen, last_seq = excluded.last_seq, max_hlc = excluded.max_hlc,
-                        restore_epoch = excluded.restore_epoch, cold = excluded.cold, held = excluded.held, cursors = excluded.cursors, behind = excluded.behind;
+                        restore_epoch = excluded.restore_epoch, cold = excluded.cold, held = excluded.held, cursors = excluded.cursors, behind = excluded.behind,
+                        origins = excluded.origins, origins_gen = excluded.origins_gen;
                     """,
                     cancellationToken,
                     ("@k", row.DatabaseKey),
@@ -200,7 +210,8 @@ public sealed partial class ReplicationChangeIndex
                     ("@c", row.Cold ? 1L : 0L),
                     ("@d", flushed.Held ? 1L : 0L),
                     ("@u", row.Cursors is { } cursors ? JsonSerializer.Serialize(cursors, ServerJson.Options) : null),
-                    ("@b", flushed.Behind.Length > 0 ? JsonSerializer.Serialize(flushed.Behind, ServerJson.Options) : null));
+                    ("@b", flushed.Behind.Length > 0 ? JsonSerializer.Serialize(flushed.Behind, ServerJson.Options) : null),
+                    ("@o", row.Origins is { } origins ? JsonSerializer.Serialize(origins, ServerJson.Options) : null));
             }
 
             for (var i = 0; i < peerNodes.Count; i++)
@@ -286,6 +297,11 @@ public sealed partial class ReplicationChangeIndex
             connection.Open();
             Execute(connection, ConnectionPragmas);
             Execute(connection, SchemaSql);
+            if (Convert.ToInt64(Scalar(connection, OriginsColumnCountSql), CultureInfo.InvariantCulture) == 0)
+            {
+                Execute(connection, AddOriginsColumnsSql);
+            }
+
             var incarnation = ReadMeta(connection, "incarnation");
             if (incarnation is null)
             {
@@ -320,7 +336,7 @@ public sealed partial class ReplicationChangeIndex
     private void LoadRows(SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold, held, cursors, behind FROM index_rows;";
+        command.CommandText = "SELECT db_key, gen, last_seq, max_hlc, restore_epoch, cold, held, cursors, behind, origins, origins_gen FROM index_rows;";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -333,6 +349,7 @@ public sealed partial class ReplicationChangeIndex
                 Cold = reader.GetInt64(5) != 0,
                 Held = reader.GetInt64(6) != 0,
                 Cursors = reader.IsDBNull(7) ? null : JsonSerializer.Deserialize<Dictionary<string, long>>(reader.GetString(7), ServerJson.Options),
+                Origins = ReadOrigins(reader, 9, 10, reader.GetInt64(1)),
             };
             _rows[entry.Key] = entry;
             if (!reader.IsDBNull(8) && JsonSerializer.Deserialize<string[]>(reader.GetString(8), ServerJson.Options) is { Length: > 0 } behind)
@@ -467,6 +484,18 @@ public sealed partial class ReplicationChangeIndex
         }
 
         command.ExecuteNonQuery();
+    }
+
+    private static Dictionary<string, long>? ReadOrigins(SqliteDataReader reader, int originsOrdinal, int generationOrdinal, long generation) =>
+        reader.IsDBNull(originsOrdinal) || reader.IsDBNull(generationOrdinal) || reader.GetInt64(generationOrdinal) != generation
+            ? null
+            : JsonSerializer.Deserialize<Dictionary<string, long>>(reader.GetString(originsOrdinal), ServerJson.Options);
+
+    private static object? Scalar(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
     }
 
     private static string? ReadMeta(SqliteConnection connection, string key)

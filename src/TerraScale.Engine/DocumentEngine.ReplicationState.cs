@@ -57,28 +57,74 @@ public sealed partial class DocumentEngine
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
-                OpLogStats s => await ReadSummaryAsync(conn, databaseKey, s, cancellationToken).ConfigureAwait(false),
+                OpLogStats s => await ReadSummaryAsync(conn, null, databaseKey, s, cancellationToken).ConfigureAwait(false),
                 StorageFailure f => f,
             };
         }
     }
 
+    private static async ValueTask<DatabaseSummaryOutcome> RunGetHeldSummaryAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction(deferred: true);
+            var stats = await ReadOpLogStatsAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            var summary = stats switch
+            {
+                OpLogStats s => await ReadSummaryAsync(conn, tx, databaseKey, s, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
+            };
+            DatabaseSummaryOutcome outcome = summary switch
+            {
+                DatabaseReplicationSummary found => await WithOriginsAsync(conn, tx, found, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
+            };
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return outcome;
+        }
+    }
+
+    private static async ValueTask<DatabaseSummaryOutcome> WithOriginsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        DatabaseReplicationSummary summary,
+        CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            "SELECT origin_node, max_seq FROM _ts_origin_watermarks;",
+            [],
+            static reader => (Origin: reader.GetString(0), Seq: reader.GetInt64(1)),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<(string Origin, long Seq)> found => summary with { Origins = found.ToDictionary(static row => row.Origin, static row => row.Seq, StringComparer.Ordinal) },
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     private static async ValueTask<DatabaseSummaryOutcome> ReadSummaryAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         string databaseKey,
         OpLogStats stats,
         CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn,
-            transaction: null,
+            tx,
             "SELECT peer_node, last_seq, updated_at FROM _ts_peer_cursors ORDER BY peer_node ASC;",
             [],
             static reader => new PeerCursor(reader.GetString(0), reader.GetInt64(1), reader.GetString(2)),
             cancellationToken).ConfigureAwait(false);
         return rows switch
         {
-            IReadOnlyList<PeerCursor> cursors => await WithRestoreEpochAsync(conn, new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors), cancellationToken).ConfigureAwait(false),
+            IReadOnlyList<PeerCursor> cursors => await WithRestoreEpochAsync(conn, tx, new DatabaseReplicationSummary(databaseKey, stats.LastSeq, stats.MaxHlc, cursors), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -86,10 +132,11 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<DatabaseSummaryOutcome> WithRestoreEpochAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         DatabaseReplicationSummary summary,
         CancellationToken cancellationToken)
     {
-        var epoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
         return epoch switch
         {
             long value => summary with { RestoreEpoch = value },

@@ -236,6 +236,24 @@ public sealed partial class DocumentEngine
         };
     }
 
+    public async ValueTask<DatabaseSummaryOutcome> GetHeldReplicationSummaryAsync(
+        string databaseKey,
+        CancellationToken cancellationToken = default)
+    {
+        if (!DatabaseExists(databaseKey))
+        {
+            return new DatabaseReplicationSummary(databaseKey, 0, 0, []) { Origins = new Dictionary<string, long>(StringComparer.Ordinal) };
+        }
+
+        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            SqliteConnection conn => await RunGetHeldSummaryAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     public async ValueTask<PeerCursorOutcome> GetOriginMaxHlcAsync(
         string databaseKey,
         string originNode,

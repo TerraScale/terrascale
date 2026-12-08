@@ -121,6 +121,8 @@ public sealed record DatabaseReplicationSummary(
     IReadOnlyList<PeerCursor> PeerCursors)
 {
     public long RestoreEpoch { get; init; }
+
+    public IReadOnlyDictionary<string, long>? Origins { get; init; }
 }
 
 public sealed record DocumentSnapshotPayload(

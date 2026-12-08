@@ -91,7 +91,7 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        return new DatabaseReplicationSummary(databaseKey, row.LastSeq, row.MaxHlc, cursors) { RestoreEpoch = row.RestoreEpoch };
+        return new DatabaseReplicationSummary(databaseKey, row.LastSeq, row.MaxHlc, cursors) { RestoreEpoch = row.RestoreEpoch, Origins = row.Origins };
     }
 
     private ReplicationBacklogStatus BacklogStatus()
