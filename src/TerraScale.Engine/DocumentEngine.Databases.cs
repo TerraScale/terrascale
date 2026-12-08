@@ -40,7 +40,7 @@ public sealed partial class DocumentEngine
         var opened = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
         SqliteOpenOutcome booted = opened switch
         {
-            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, path, hydrated: false, fresh: true, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await BootstrapConnectionAsync(conn, new PendingAdmission(databaseKey, path, Hydrated: false, Fresh: true), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };

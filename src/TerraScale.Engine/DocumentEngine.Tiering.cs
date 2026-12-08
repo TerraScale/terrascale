@@ -36,11 +36,20 @@ public sealed record SnapshotExportMeta(
     long RestoreEpoch,
     string Sha256);
 
-public readonly record struct DatabaseRestored(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc);
+public readonly record struct DatabaseRestored(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc, long DiscardedWrites);
+
+public readonly record struct RestoreAdmission(bool ReplacesSameEpoch, bool CountsDiscardedWrites)
+{
+    public static RestoreAdmission Operator => new(ReplacesSameEpoch: true, CountsDiscardedWrites: false);
+
+    public static RestoreAdmission Adoption(bool tieWinner) => new(ReplacesSameEpoch: tieWinner, CountsDiscardedWrites: true);
+}
 
 public readonly record struct RestoreBusy(string DatabaseKey, int ActiveReaders);
 
-public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, StorageFailure);
+public readonly record struct RestoreSuperseded(string DatabaseKey, long RestoreEpoch, long CurrentEpoch);
+
+public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, RestoreSuperseded, StorageFailure);
 
 public sealed partial class DocumentEngine
 {
@@ -190,6 +199,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string sourcePath,
         long restoreEpoch,
+        RestoreAdmission admission,
         CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -205,16 +215,37 @@ public sealed partial class DocumentEngine
         }
 
         SqliteRestoreOutcome restored;
+        var discarded = 0L;
         try
         {
             var targetPath = DatabasePath(databaseKey);
+            var currentEpoch = await ReadReplacedEpochAsync(targetPath, exclusive, cancellationToken).ConfigureAwait(false);
+            if (restoreEpoch < currentEpoch || (restoreEpoch == currentEpoch && !admission.ReplacesSameEpoch))
+            {
+                return new RestoreSuperseded(databaseKey, restoreEpoch, currentEpoch);
+            }
+
+            if (admission.CountsDiscardedWrites)
+            {
+                discarded = await CountDiscardedWritesAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
+            }
+
             ForgetHot(databaseKey);
             if (EnsureParentDirectory(targetPath) is { } directoryFailure)
             {
                 return new StorageFailure(directoryFailure.Detail);
             }
 
-            restored = await SqliteAdapter.RestoreFromFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
+            restored = await SqliteAdapter.RestoreFromFileAsync(
+                sourcePath,
+                targetPath,
+                cancellationToken,
+                (conn, ct) => PrepareRestoredTargetAsync(conn, restoreEpoch, ct)).ConfigureAwait(false);
+            if (restored is SqliteRestoreCompleted)
+            {
+                ForgetReplicationBacklog(databaseKey);
+            }
+
             ForgetHot(databaseKey);
         }
         finally
@@ -224,10 +255,91 @@ public sealed partial class DocumentEngine
 
         return restored switch
         {
-            SqliteRestoreCompleted => await FinishRestoreAsync(databaseKey, restoreEpoch, cancellationToken).ConfigureAwait(false),
+            SqliteRestoreCompleted => await FinishRestoreAsync(databaseKey, restoreEpoch, discarded, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private static async ValueTask<long> ReadReplacedEpochAsync(string targetPath, ExclusiveSlot exclusive, CancellationToken cancellationToken)
+    {
+        var slotEpoch = exclusive.Slot?.RestoreEpoch ?? -1L;
+        if (!File.Exists(targetPath))
+        {
+            return slotEpoch;
+        }
+
+        var opened = await SqliteAdapter.OpenDirectAsync(targetPath, cancellationToken).ConfigureAwait(false);
+        PeerCursorOutcome read = opened switch
+        {
+            SqliteConnection conn => await ReadEpochAndCloseAsync(conn, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+        return read switch
+        {
+            long fileEpoch => Math.Max(fileEpoch, slotEpoch),
+            StorageFailure => slotEpoch,
+        };
+    }
+
+    private async ValueTask<long> CountDiscardedWritesAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(targetPath))
+        {
+            return 0L;
+        }
+
+        var incoming = await SqliteAdapter.ScalarReadOnlyAsync(
+            sourcePath,
+            "SELECT value FROM _ts_meta WHERE key = @key LIMIT 1;",
+            [("@key", RestoredHlcMetaKey)],
+            cancellationToken).ConfigureAwait(false);
+        var restoredHlc = incoming switch
+        {
+            SqliteScalarValue { Value: string text } when long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hlc) => hlc,
+            SqliteScalarValue => 0L,
+            SqliteUniqueViolation => 0L,
+            SqliteForeignKeyViolation => 0L,
+            SqliteConstraintViolation => 0L,
+            SqliteBusy => 0L,
+            SqliteStorageFailure => 0L,
+        };
+        if (restoredHlc <= 0)
+        {
+            return 0L;
+        }
+
+        var opened = await SqliteAdapter.OpenDirectAsync(targetPath, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await CountLocalOpsAfterAsync(conn, restoredHlc, cancellationToken).ConfigureAwait(false),
+            SqliteBusy => 0L,
+            SqliteStorageFailure => 0L,
+        };
+    }
+
+    private async ValueTask<long> CountLocalOpsAfterAsync(SqliteConnection conn, long restoredHlc, CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var counted = await SqliteAdapter.ScalarAsync(
+                conn,
+                null,
+                "SELECT COUNT(*) FROM _ts_oplog WHERE origin_node = @node AND hlc > @hlc;",
+                [("@node", NodeId), ("@hlc", restoredHlc)],
+                cancellationToken).ConfigureAwait(false);
+            return counted switch
+            {
+                SqliteScalarValue { Value: long count } => count,
+                SqliteScalarValue => 0L,
+                SqliteUniqueViolation => 0L,
+                SqliteForeignKeyViolation => 0L,
+                SqliteConstraintViolation => 0L,
+                SqliteBusy => 0L,
+                SqliteStorageFailure => 0L,
+            };
+        }
     }
 
     private void ForgetHot(string databaseKey)
@@ -238,7 +350,39 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<RestoreDatabaseOutcome> FinishRestoreAsync(string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
+    private static async ValueTask<long> ReadSnapshotEpochAsync(string sourcePath, CancellationToken cancellationToken)
+    {
+        var read = await SqliteAdapter.ScalarReadOnlyAsync(
+            sourcePath,
+            "SELECT value FROM _ts_meta WHERE key = @key LIMIT 1;",
+            [("@key", RestoreEpochMetaKey)],
+            cancellationToken).ConfigureAwait(false);
+        return read switch
+        {
+            SqliteScalarValue { Value: string text } when long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var epoch) => epoch,
+            SqliteScalarValue => 0L,
+            SqliteUniqueViolation => 0L,
+            SqliteForeignKeyViolation => 0L,
+            SqliteConstraintViolation => 0L,
+            SqliteBusy => 0L,
+            SqliteStorageFailure => 0L,
+        };
+    }
+
+    private async ValueTask<SqliteStorageFailure?> PrepareRestoredTargetAsync(SqliteConnection conn, long restoreEpoch, CancellationToken cancellationToken)
+    {
+        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
+        if (MapReplicationWriteFailure(boot) is { } bootFailure)
+        {
+            return new SqliteStorageFailure(bootFailure.Detail);
+        }
+
+        return await StampRestoreAsync(conn, restoreEpoch, cancellationToken).ConfigureAwait(false) is { } stampFailure
+            ? new SqliteStorageFailure(stampFailure.Detail)
+            : null;
+    }
+
+    private async ValueTask<RestoreDatabaseOutcome> FinishRestoreAsync(string databaseKey, long restoreEpoch, long discarded, CancellationToken cancellationToken)
     {
         var announced = false;
         try
@@ -246,7 +390,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             RestoreDatabaseOutcome finished = openOutcome switch
             {
-                SqliteConnection conn => await StampRestoreAsync(conn, databaseKey, restoreEpoch, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await CompleteRestoreAsync(conn, databaseKey, restoreEpoch, discarded, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -262,77 +406,85 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<RestoreDatabaseOutcome> StampRestoreAsync(SqliteConnection conn, string databaseKey, long restoreEpoch, CancellationToken cancellationToken)
+    private async ValueTask<RestoreDatabaseOutcome> CompleteRestoreAsync(SqliteConnection conn, string databaseKey, long restoreEpoch, long discarded, CancellationToken cancellationToken)
     {
         await using (conn)
         {
             var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
-            if (stats is not OpLogStats opLog)
+            return stats switch
             {
-                return stats switch
-                {
-                    StorageFailure failure => failure,
-                    OpLogStats => new StorageFailure("The restored op log could not be read."),
-                };
-            }
-
-            var fileEpoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-            if (fileEpoch is not long carriedEpoch)
-            {
-                return fileEpoch switch
-                {
-                    StorageFailure failure => failure,
-                    long => new StorageFailure("The restored database epoch could not be read."),
-                };
-            }
-
-            Clock.SeedFrom(opLog.MaxHlc);
-            var stamps = new List<(string Name, object? Value)>
-            {
-                ("@epochKey", RestoreEpochMetaKey),
-                ("@epoch", restoreEpoch.ToString(CultureInfo.InvariantCulture)),
+                OpLogStats opLog => CompleteRestore(databaseKey, restoreEpoch, opLog, discarded),
+                StorageFailure failure => failure,
             };
-            if (carriedEpoch < restoreEpoch)
-            {
-                stamps.Add(("@restoredKey", RestoredHlcMetaKey));
-                stamps.Add(("@restored", Clock.Next().ToString(CultureInfo.InvariantCulture)));
-            }
-
-            await using var tx = conn.BeginTransaction();
-            var stamped = await SqliteAdapter.ExecuteAsync(
-                conn,
-                tx,
-                $"""
-                INSERT INTO _ts_meta (key, value) VALUES (@epochKey, @epoch) ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-                {(stamps.Count > 2 ? "INSERT INTO _ts_meta (key, value) VALUES (@restoredKey, @restored) ON CONFLICT(key) DO UPDATE SET value = excluded.value;" : string.Empty)}
-                DELETE FROM _ts_peer_cursors;
-                DELETE FROM _ts_deferred_ops;
-                DELETE FROM _ts_dead_letters;
-                """,
-                stamps,
-                cancellationToken).ConfigureAwait(false);
-            if (MapReplicationWriteFailure(stamped) is { } stampFailure)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return stampFailure;
-            }
-
-            if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
-            {
-                return commitFailure;
-            }
-
-            ForgetReplicationBacklog(databaseKey);
-            return CompleteRestore(databaseKey, restoreEpoch, opLog);
         }
     }
 
-    private DatabaseRestored CompleteRestore(string databaseKey, long restoreEpoch, OpLogStats stats)
+    private async ValueTask<StorageFailure?> StampRestoreAsync(SqliteConnection conn, long restoreEpoch, CancellationToken cancellationToken)
     {
-        _hot.Peek(databaseKey)?.SetRestoreEpoch(restoreEpoch);
+        var stats = await ReadOpLogStatsAsync(conn, null, cancellationToken).ConfigureAwait(false);
+        if (stats is not OpLogStats opLog)
+        {
+            return stats switch
+            {
+                StorageFailure failure => failure,
+                OpLogStats => new StorageFailure("The restored op log could not be read."),
+            };
+        }
+
+        var fileEpoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        if (fileEpoch is not long carriedEpoch)
+        {
+            return fileEpoch switch
+            {
+                StorageFailure failure => failure,
+                long => new StorageFailure("The restored database epoch could not be read."),
+            };
+        }
+
+        Clock.SeedFrom(opLog.MaxHlc);
+        var stamps = new List<(string Name, object? Value)>
+        {
+            ("@epochKey", RestoreEpochMetaKey),
+            ("@epoch", restoreEpoch.ToString(CultureInfo.InvariantCulture)),
+        };
+        if (carriedEpoch < restoreEpoch)
+        {
+            stamps.Add(("@restoredKey", RestoredHlcMetaKey));
+            stamps.Add(("@restored", Clock.Next().ToString(CultureInfo.InvariantCulture)));
+        }
+
+        await using var tx = conn.BeginTransaction();
+        var stamped = await SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            $"""
+            INSERT INTO _ts_meta (key, value) VALUES (@epochKey, @epoch) ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            {(stamps.Count > 2 ? "INSERT INTO _ts_meta (key, value) VALUES (@restoredKey, @restored) ON CONFLICT(key) DO UPDATE SET value = excluded.value;" : string.Empty)}
+            DELETE FROM _ts_peer_cursors;
+            DELETE FROM _ts_deferred_ops;
+            DELETE FROM _ts_dead_letters;
+            """,
+            stamps,
+            cancellationToken).ConfigureAwait(false);
+        if (MapReplicationWriteFailure(stamped) is { } stampFailure)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return stampFailure;
+        }
+
+        if (MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } commitFailure)
+        {
+            return commitFailure;
+        }
+
+        return null;
+    }
+
+    private DatabaseRestored CompleteRestore(string databaseKey, long restoreEpoch, OpLogStats stats, long discarded)
+    {
         Clock.SeedFrom(stats.MaxHlc);
         RaiseDatabaseRestored(new DatabaseRestoredEvent(databaseKey, restoreEpoch, stats.LastSeq));
-        return new DatabaseRestored(databaseKey, restoreEpoch, stats.LastSeq, stats.MaxHlc);
+        return new DatabaseRestored(databaseKey, restoreEpoch, stats.LastSeq, stats.MaxHlc, discarded);
     }
 
     private static async ValueTask<PeerCursorOutcome> ReadEpochAndCloseAsync(SqliteConnection conn, CancellationToken cancellationToken)

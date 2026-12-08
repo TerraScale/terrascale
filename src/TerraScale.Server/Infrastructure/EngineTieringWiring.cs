@@ -207,6 +207,7 @@ public static class EngineTieringWiring
             if (ParseEpoch(entry.Payload) is { } parsed)
             {
                 backupStore.UpdateCachedRestoreEpoch(parsed.DatabaseKey, parsed.Epoch);
+                coordinator.NoteAuthoritativeRestoreEpoch(parsed.DatabaseKey, parsed.Epoch, parsed.RestoredByNode);
                 ResolveEpochTie(backupStore, coordinator, backupStore.ObserveRemoteEpoch(parsed), stopping);
             }
             else if (entry.DocId is { Length: > 0 } unparsedKey)

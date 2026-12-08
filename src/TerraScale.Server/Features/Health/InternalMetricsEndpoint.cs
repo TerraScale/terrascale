@@ -148,7 +148,9 @@ public sealed class InternalMetricsEndpoint(
             peers.Count,
             reachable,
             coordinator?.ActiveDatabaseCount ?? 0,
-            coordinator?.DroppedOutboundBatches ?? 0);
+            coordinator?.DroppedOutboundBatches ?? 0,
+            coordinator?.DroppedStaleEpochOps ?? 0,
+            coordinator?.RestoreDiscardedWrites ?? 0);
     }
 
     private async ValueTask<TieringSaturation?> TieringStatsAsync(CancellationToken cancellationToken)

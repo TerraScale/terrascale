@@ -5,7 +5,7 @@ using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Live;
 
-public sealed record LiveView(IReadOnlyList<LiveQueryState?> States, IReadOnlyList<LiveWatermark?> Through, bool Settled);
+public sealed record LiveView(IReadOnlyList<LiveQueryState?> States, IReadOnlyList<LiveWatermark?> Through, bool Settled, bool EpochCurrent = true);
 
 public readonly record struct LiveSharedCapacityExceeded(int Limit, string Scope);
 
@@ -199,6 +199,7 @@ public sealed partial class LiveDatabase : IDisposable
         var states = new LiveQueryState?[shared.Count];
         var through = new LiveWatermark?[shared.Count];
         var settled = true;
+        var epochCurrent = true;
         lock (_lock)
         {
             for (var i = 0; i < shared.Count; i++)
@@ -206,6 +207,11 @@ public sealed partial class LiveDatabase : IDisposable
                 var query = shared[i];
                 states[i] = query.Latest;
                 through[i] = query.CurrentThrough;
+                if (_epoch >= 0 && query.CurrentThrough is { } cut && cut.RestoreEpoch != _epoch)
+                {
+                    epochCurrent = false;
+                }
+
                 if (openedAt is { } seq && query.Dirty && query.MinDirtySeq <= seq && !Heavy(query) && !query.Failing && query.Latest is { Outcome: LiveQuerySnapshot })
                 {
                     settled = false;
@@ -213,7 +219,7 @@ public sealed partial class LiveDatabase : IDisposable
             }
         }
 
-        return new LiveView(states, through, settled);
+        return new LiveView(states, through, settled, epochCurrent);
     }
 
     public void Opened(LiveStreamSession stream)

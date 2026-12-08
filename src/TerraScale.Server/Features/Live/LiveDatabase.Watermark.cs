@@ -16,6 +16,11 @@ public sealed partial class LiveDatabase
         _broadcastSeq = -1;
         _awaiting.Clear();
         _dependenciesStale = true;
+        foreach (var query in _queries.Values)
+        {
+            ClearDirty(query);
+        }
+
         MarkAllDirty(0, force: true);
         ReleaseSeqWaiter();
     }
@@ -79,17 +84,30 @@ public sealed partial class LiveDatabase
         return cut;
     }
 
-    private static bool Covered(LiveStreamSession stream, long seq)
+    private bool Covered(LiveStreamSession stream, long seq)
     {
         foreach (var query in stream.Shared)
         {
-            if (query.CurrentThrough is not { } through || through.Seq < seq)
+            if (query.CurrentThrough is not { } through || through.RestoreEpoch != _epoch || through.Seq < seq)
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private bool HoldsOtherEpoch(LiveStreamSession stream)
+    {
+        foreach (var query in stream.Shared)
+        {
+            if (query.CurrentThrough is { } through && through.RestoreEpoch != _epoch)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private HashSet<LiveStreamSession>? Answer(HashSet<LiveStreamSession>? notify)

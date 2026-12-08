@@ -209,6 +209,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             StartIndexRecovery();
             WarnUnverified();
             await RunAntiEntropyRoundAsync(probeDeparted: tick % BlobHealEveryTicks == 0, cancellationToken);
+            await CheckAwaitingAdoptionsAsync(cancellationToken);
             await _index.FlushAsync(cancellationToken);
             var healDue = tick % BlobHealEveryTicks == 0;
             if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)
@@ -408,6 +409,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
         };
         if (appliedEpoch != committedEpoch)
         {
+            if (appliedEpoch >= 0)
+            {
+                RecordStaleEpochDrop(databaseKey, committedEpoch, appliedEpoch, entries.Count);
+            }
+
             return null;
         }
 
@@ -699,97 +705,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
             _discovery.RecordLocalIssue(peer.Node, Describe(rejected));
         }
     }
-
-    private static List<DatabaseReplicationSummary> OrderDatabases(IReadOnlyList<DatabaseReplicationSummary> databases)
-    {
-        var ordered = new List<DatabaseReplicationSummary>(databases.Count);
-        for (var i = 0; i < databases.Count; i++)
-        {
-            if (databases[i].DatabaseKey == SystemStore.SystemDb)
-            {
-                ordered.Add(databases[i]);
-            }
-        }
-
-        var tenants = new List<DatabaseReplicationSummary>(databases.Count);
-        for (var i = 0; i < databases.Count; i++)
-        {
-            if (databases[i].DatabaseKey != SystemStore.SystemDb && IsReplicableDatabaseKey(databases[i].DatabaseKey))
-            {
-                tenants.Add(databases[i]);
-            }
-        }
-
-        tenants.Sort(static (a, b) => string.CompareOrdinal(a.DatabaseKey, b.DatabaseKey));
-        ordered.AddRange(tenants);
-        return ordered;
-    }
-
-    private PulseSlot RegisterPulse(string databaseKey)
-    {
-        lock (_gate)
-        {
-            if (!_pulses.TryGetValue(databaseKey, out var pulse))
-            {
-                pulse = new PulseSlot();
-                _pulses[databaseKey] = pulse;
-            }
-
-            pulse.Waiters++;
-            return pulse;
-        }
-    }
-
-    private void ReleasePulse(string databaseKey, PulseSlot pulse)
-    {
-        lock (_gate)
-        {
-            pulse.Waiters--;
-            if (pulse.Waiters <= 0 && _pulses.TryGetValue(databaseKey, out var current) && ReferenceEquals(current, pulse))
-            {
-                _pulses.Remove(databaseKey);
-            }
-        }
-    }
-
-    private void Pulse(string databaseKey)
-    {
-        PulseSlot? pulse;
-        lock (_gate)
-        {
-            _pulses.Remove(databaseKey, out pulse);
-        }
-
-        pulse?.Completion.TrySetResult();
-    }
-
-    private void ForgetPushCursors(List<string> databaseKeys)
-    {
-        if (databaseKeys.Count == 0)
-        {
-            return;
-        }
-
-        lock (_pushedLock)
-        {
-            for (var i = 0; i < databaseKeys.Count; i++)
-            {
-                _lastPushedSeq.Remove(databaseKeys[i]);
-            }
-        }
-    }
-
-    private sealed class PulseSlot
-    {
-        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public Task Task => Completion.Task;
-
-        public int Waiters { get; set; }
-    }
-
-    private static string Describe(PeerRejected rejected) =>
-        rejected.StatusCode == 0 ? rejected.Reason : $"HTTP {rejected.StatusCode}: {rejected.Reason}";
 
     [LoggerMessage(EventId = 7110, Level = LogLevel.Warning, Message = "Replication outbound queue full; dropped push of {Count} op(s) for {DatabaseKey} (total dropped {Dropped}); anti-entropy will deliver them")]
     private static partial void LogOutboundDropped(ILogger logger, int count, string databaseKey, long dropped);

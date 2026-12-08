@@ -58,7 +58,9 @@ public sealed record ReplicationSaturation(
     int Peers,
     int ReachablePeers,
     int ActiveDatabases,
-    long DroppedOutboundBatches);
+    long DroppedOutboundBatches,
+    long DroppedStaleEpochOps,
+    long RestoreDiscardedWrites);
 
 public sealed record TieringSaturation(bool Enabled, long PendingS3Tasks);
 

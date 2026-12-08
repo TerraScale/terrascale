@@ -155,6 +155,7 @@ public sealed partial class ReplicationCoordinator
         ForgetDatabase(deleted.DatabaseKey);
         _index.Remove(deleted.DatabaseKey);
         ForgetPendingTie(deleted.DatabaseKey);
+        ForgetAwaitingAdoption(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
     }
 
@@ -163,6 +164,7 @@ public sealed partial class ReplicationCoordinator
         if (IsTenantKey(restored.DatabaseKey))
         {
             _index.NoteRestored(restored.DatabaseKey, restored.RestoreEpoch, restored.LastSeq);
+            ClearAdoptedIfCurrent(restored.DatabaseKey, restored.RestoreEpoch);
         }
     }
 
@@ -199,6 +201,7 @@ public sealed partial class ReplicationCoordinator
             return false;
         }
 
+        TrackAdoption(current, peer.Node, remote.RestoreEpoch);
         if (remote.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
         {
             _index.RemoveBehind(databaseKey, peer.Node);
@@ -336,12 +339,13 @@ public sealed partial class ReplicationCoordinator
                 return false;
             }
 
-            var restored = await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, cancellationToken);
-            var error = restored switch
+            var restored = await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, RestoreAdmission.Adoption(tieWinner: force), cancellationToken);
+            var (error, settledEpoch, discarded) = restored switch
             {
-                DatabaseRestored => null,
-                RestoreBusy busy => $"Restore of {busy.DatabaseKey} deferred: {busy.ActiveReaders} active reader(s).",
-                StorageFailure failure => failure.Detail,
+                DatabaseRestored done => ((string?)null, restoreEpoch, done.DiscardedWrites),
+                RestoreSuperseded superseded => (null, superseded.CurrentEpoch, 0L),
+                RestoreBusy busy => ($"Restore of {busy.DatabaseKey} deferred: {busy.ActiveReaders} active reader(s).", restoreEpoch, 0L),
+                StorageFailure failure => (failure.Detail, restoreEpoch, 0L),
             };
             if (error is not null)
             {
@@ -355,7 +359,8 @@ public sealed partial class ReplicationCoordinator
                 await adopted(databaseKey, cancellationToken);
             }
 
-            SettleTieAdoption(databaseKey, peer.Node, restoreEpoch);
+            RecordAdoptionDiscard(databaseKey, settledEpoch, discarded);
+            SettleTieAdoption(databaseKey, peer.Node, settledEpoch);
             _active.Touch(databaseKey);
             Pulse(databaseKey);
             return true;

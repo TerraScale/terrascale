@@ -58,6 +58,7 @@ public sealed partial class ReplicationCoordinator
             Convergence = GetConvergence(),
             FileReconcileHeldBuckets = _blobSync.FileReconcileHeldBuckets,
             FileOpLogHold = _blobSync.FileOpLogHold,
+            Restores = await ReadRestoreStatusAsync(summaries, cancellationToken),
         };
     }
 

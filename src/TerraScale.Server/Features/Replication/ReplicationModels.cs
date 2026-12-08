@@ -33,7 +33,11 @@ public sealed record ReplicationStatusResponse(
     public long FileReconcileHeldBuckets { get; init; }
 
     public string? FileOpLogHold { get; init; }
+
+    public IReadOnlyList<RestoreEpochStatus>? Restores { get; init; }
 }
+
+public sealed record RestoreEpochStatus(string DatabaseKey, long LocalEpoch, long AuthoritativeEpoch, bool AwaitingAdoption);
 
 public sealed record ReplicationWaiterSummary(int Pulses, int PushCursors);
 

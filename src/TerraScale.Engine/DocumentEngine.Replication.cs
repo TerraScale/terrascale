@@ -59,21 +59,16 @@ public sealed partial class DocumentEngine
         var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
         var epoch = TombstoneEpoch(databaseKey);
         PeerCursorOutcome tombstoneRead = isSystem ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var tombstoneFailure = tombstoneRead switch
+        var (tombstoneHlc, tombstoneFailure) = tombstoneRead switch
         {
-            long => (StorageFailure?)null,
-            StorageFailure f => f,
+            long hlc => (hlc, (StorageFailure?)null),
+            StorageFailure f => (0L, f),
         };
         if (tombstoneFailure is { } readFailure)
         {
             return readFailure;
         }
 
-        var tombstoneHlc = tombstoneRead switch
-        {
-            long hlc => hlc,
-            StorageFailure => 0L,
-        };
         var allTombstoned = AllTombstoned(entries, tombstoneHlc);
         if (tombstoneHlc > 0 && !allTombstoned)
         {
@@ -414,6 +409,13 @@ public sealed partial class DocumentEngine
         try
         {
             var targetPath = DatabasePath(databaseKey);
+            var currentEpoch = await ReadReplacedEpochAsync(targetPath, exclusive, cancellationToken).ConfigureAwait(false);
+            var incomingEpoch = await ReadSnapshotEpochAsync(sourceSnapshotPath, cancellationToken).ConfigureAwait(false);
+            if (incomingEpoch < currentEpoch)
+            {
+                return new SnapshotImportRejected(databaseKey, 0);
+            }
+
             ForgetHot(databaseKey);
             if (EnsureParentDirectory(targetPath) is { } directoryFailure)
             {
@@ -492,10 +494,10 @@ public sealed partial class DocumentEngine
         }
 
         var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-        var epochFailure = epochRead switch
+        var (committedEpoch, epochFailure) = epochRead switch
         {
-            long => (StorageFailure?)null,
-            StorageFailure f => f,
+            long epoch => (epoch, (StorageFailure?)null),
+            StorageFailure f => (0L, f),
         };
         if (epochFailure is { } unreadEpoch)
         {
@@ -503,11 +505,6 @@ public sealed partial class DocumentEngine
             return new SqliteStorageFailure(unreadEpoch.Detail);
         }
 
-        var committedEpoch = epochRead switch
-        {
-            long epoch => epoch,
-            StorageFailure => 0L,
-        };
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {

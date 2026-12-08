@@ -552,6 +552,7 @@ public sealed partial class LiveDatabase
             }
 
             notify = Advance(tick, watermark, now, notify);
+            notify?.RemoveWhere(HoldsOtherEpoch);
         }
 
         Notify(notify);
@@ -597,12 +598,17 @@ public sealed partial class LiveDatabase
 
     private HashSet<LiveStreamSession>? Current(LiveSharedQuery query, LiveWatermark watermark, HashSet<LiveStreamSession>? notify)
     {
-        if (query.Latest is not { } latest || (latest.Outcome is not LiveQueryError && query.Dirty && query.MinDirtySeq <= watermark.Seq))
+        if (query.Latest is not { } latest
+            || (query.Dirty
+                && query.MinDirtySeq <= watermark.Seq
+                && (latest.Outcome is not LiveQueryError || query.CurrentThrough is not { } existing || existing.RestoreEpoch != watermark.RestoreEpoch)))
         {
             return notify;
         }
 
-        if (query.CurrentThrough is not { } through || (_broadcast is { } sent && Older(through, sent)))
+        if (query.CurrentThrough is not { } through
+            || through.RestoreEpoch != watermark.RestoreEpoch
+            || (_broadcast is { } sent && Older(through, sent)))
         {
             notify = SubscribersOf(query, notify);
         }
@@ -700,6 +706,7 @@ public sealed partial class LiveDatabase
             }
 
             notify = Advance(tick, _watermark ?? _registry.EmptyWatermark, now, notify);
+            notify?.RemoveWhere(HoldsOtherEpoch);
         }
 
         Notify(notify);
@@ -737,6 +744,8 @@ public sealed partial class LiveDatabase
                 notify ??= new HashSet<LiveStreamSession>(ReferenceEqualityComparer.Instance);
                 notify.UnionWith(_opening);
             }
+
+            notify?.RemoveWhere(HoldsOtherEpoch);
         }
 
         Notify(notify);

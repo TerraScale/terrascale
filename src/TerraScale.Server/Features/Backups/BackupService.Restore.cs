@@ -162,11 +162,12 @@ public sealed partial class BackupService
 
     private async ValueTask<BackupApplyOutcome> DefaultApplyAsync(string databaseKey, string rawSnapshotPath, long restoreEpoch, CancellationToken cancellationToken)
     {
-        var outcome = await _engine.RestoreFromBackupAsync(databaseKey, rawSnapshotPath, restoreEpoch, cancellationToken);
+        var outcome = await _engine.RestoreFromBackupAsync(databaseKey, rawSnapshotPath, restoreEpoch, RestoreAdmission.Operator, cancellationToken);
         return outcome switch
         {
             DatabaseRestored restored => new BackupRestoreApplied(restored.DatabaseKey, restored.LastSeq, restored.MaxHlc),
             RestoreBusy busy => new BackupConflict($"Database '{busy.DatabaseKey}' has {busy.ActiveReaders} active reader(s); retry restore."),
+            RestoreSuperseded superseded => new BackupConflict($"Database '{superseded.DatabaseKey}' was restored to epoch {superseded.CurrentEpoch} by another region while this restore ran; retry restore."),
             StorageFailure failure => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
         };
     }

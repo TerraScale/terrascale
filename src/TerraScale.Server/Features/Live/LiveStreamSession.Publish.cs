@@ -15,6 +15,11 @@ public sealed partial class LiveStreamSession
 
         var initial = !_initialSent;
         var view = database.Read(_shared, initial && _timeProvider.GetElapsedTime(_openedTime) < _config.FirstFrameWait ? _openedAt : null);
+        if (!view.EpochCurrent)
+        {
+            return true;
+        }
+
         var updates = Compute(view, initial);
         if (updates is null)
         {

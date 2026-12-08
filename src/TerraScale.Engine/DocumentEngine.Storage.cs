@@ -219,7 +219,7 @@ public sealed partial class DocumentEngine
         var openOutcome = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await BootstrapConnectionAsync(conn, databaseKey, path, hydrated, fresh, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await BootstrapConnectionAsync(conn, new PendingAdmission(databaseKey, path, hydrated, fresh), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
@@ -271,17 +271,14 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> BootstrapConnectionAsync(
         SqliteConnection conn,
-        string databaseKey,
-        string path,
-        bool hydrated,
-        bool fresh,
+        PendingAdmission admission,
         CancellationToken cancellationToken)
     {
-        var bootstrapSql = fresh ? $"{SqliteAdapter.NewDatabasePragma}\n{DatabaseBootstrapSql}" : DatabaseBootstrapSql;
+        var bootstrapSql = admission.Fresh ? $"{SqliteAdapter.NewDatabasePragma}\n{DatabaseBootstrapSql}" : DatabaseBootstrapSql;
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, bootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
-            int => await BootstrapReplicationAsync(conn, new PendingAdmission(databaseKey, path, hydrated, fresh), cancellationToken).ConfigureAwait(false),
+            int => await BootstrapReplicationAsync(conn, admission, cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
             SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
             SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
