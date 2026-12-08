@@ -15,9 +15,18 @@ public sealed partial class AnalyticsPublisher(
 
     private static readonly TimeSpan ExpiryInterval = TimeSpan.FromMinutes(10);
 
+    private static readonly TimeSpan UnreachableGrace = TimeSpan.FromMinutes(10);
+
+    private static readonly TimeSpan PausedReminder = TimeSpan.FromMinutes(10);
+
+    private readonly Dictionary<string, bool> _answeredCurrent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Since> _unreachableSince = new(StringComparer.Ordinal);
+
     private bool _seeded;
     private bool _collections;
-    private string? _waitingFor;
+    private Since? _pausedSince;
+    private Since? _warnedAt;
+    private string? _pausedFor;
     private DateTimeOffset _lastExpiry = DateTimeOffset.MinValue;
 
     public async ValueTask PublishAsync(CancellationToken cancellationToken)
@@ -120,31 +129,86 @@ public sealed partial class AnalyticsPublisher(
     {
         var listed = discovery.GetPeers();
         var probes = await Task.WhenAll(listed.Select(peer => peers.ProbeAsync(peer, cancellationToken).AsTask()));
-        var waiting = probes
-            .Select(static probe => probe switch
-            {
-                AnalyticsPeerReady => null,
-                PeerUnreachable unreachable => $"{unreachable.PeerNode} ({unreachable.Reason})",
-                PeerRejected rejected => $"{rejected.PeerNode} ({rejected.Reason})",
-            })
-            .OfType<string>()
-            .FirstOrDefault();
-        if (!string.Equals(waiting, _waitingFor, StringComparison.Ordinal))
+        var now = Now();
+        var blocking = new List<(string Node, string Reason)>();
+        foreach (var probe in probes)
         {
-            if (waiting is null)
+            var blocked = probe switch
             {
-                LogResumed(logger);
-            }
-            else
+                AnalyticsPeerReady ready => Answered(ready.PeerNode, true, null),
+                PeerRejected rejected => Answered(rejected.PeerNode, false, rejected.Reason),
+                PeerUnreachable unreachable => Unanswered(unreachable, now),
+            };
+            if (blocked is { } reason)
             {
-                LogWaiting(logger, waiting);
+                blocking.Add(reason);
             }
-
-            _waitingFor = waiting;
         }
 
-        return waiting is null;
+        if (blocking.Count == 0)
+        {
+            if (_pausedSince is { } since)
+            {
+                var pausedMinutes = Minutes(since);
+                LogResumed(logger, pausedMinutes);
+            }
+
+            _pausedSince = null;
+            _warnedAt = null;
+            _pausedFor = null;
+            return true;
+        }
+
+        var names = string.Join(", ", blocking.Select(static block => block.Node));
+        _pausedSince ??= now;
+        if (!string.Equals(names, _pausedFor, StringComparison.Ordinal) || _warnedAt is not { } warned || Elapsed(warned) >= PausedReminder)
+        {
+            var minutes = Minutes(_pausedSince.Value);
+            var reasons = string.Join("; ", blocking.Select(static block => $"{block.Node}: {block.Reason}"));
+            LogPaused(logger, minutes, reasons);
+            _pausedFor = names;
+            _warnedAt = now;
+        }
+
+        return false;
     }
+
+    private (string Node, string Reason)? Answered(string node, bool current, string? rejected)
+    {
+        _answeredCurrent[node] = current;
+        _unreachableSince.Remove(node);
+        return rejected is null ? null : (node, rejected);
+    }
+
+    private (string Node, string Reason)? Unanswered(PeerUnreachable unreachable, Since now)
+    {
+        var node = unreachable.PeerNode;
+        if (_answeredCurrent.TryGetValue(node, out var current) && current)
+        {
+            return null;
+        }
+
+        if (!_unreachableSince.TryGetValue(node, out var since))
+        {
+            since = now;
+            _unreachableSince[node] = since;
+        }
+
+        return Elapsed(since) < UnreachableGrace
+            ? (node, $"unreachable and not yet seen on a current build; publication continues without it {UnreachableGrace.TotalMinutes:0} min after the first failed probe ({unreachable.Reason})")
+            : null;
+    }
+
+    private Since Now() => new(timeProvider.GetUtcNow(), timeProvider.GetTimestamp());
+
+    private TimeSpan Elapsed(Since since)
+    {
+        var wall = timeProvider.GetUtcNow() - since.Wall;
+        var monotonic = timeProvider.GetElapsedTime(since.Timestamp);
+        return wall > monotonic ? wall : monotonic;
+    }
+
+    private long Minutes(Since since) => (long)Elapsed(since).TotalMinutes;
 
     private async ValueTask<bool> CollectionsAsync(CancellationToken cancellationToken)
     {
@@ -258,12 +322,14 @@ public sealed partial class AnalyticsPublisher(
     [LoggerMessage(EventId = 7641, Level = LogLevel.Information, Message = "Analytics rollup publication skipped {Count} hours of deleted projects")]
     private static partial void LogProjectsGone(ILogger logger, int count);
 
-    [LoggerMessage(EventId = 7642, Level = LogLevel.Information, Message = "Analytics rollup publication waits until every configured peer serves cluster analytics; first not ready: {Peer}")]
-    private static partial void LogWaiting(ILogger logger, string peer);
+    [LoggerMessage(EventId = 7642, Level = LogLevel.Warning, Message = "Analytics rollup publication is paused for {Minutes} min; waiting for: {Peers}")]
+    private static partial void LogPaused(ILogger logger, long minutes, string peers);
 
-    [LoggerMessage(EventId = 7643, Level = LogLevel.Information, Message = "Analytics rollup publication resumed: every configured peer serves cluster analytics")]
-    private static partial void LogResumed(ILogger logger);
+    [LoggerMessage(EventId = 7643, Level = LogLevel.Information, Message = "Analytics rollup publication resumed after {Minutes} min")]
+    private static partial void LogResumed(ILogger logger, long minutes);
 
     [LoggerMessage(EventId = 7644, Level = LogLevel.Information, Message = "Analytics marked {Rows} local rollups unpublished at start (hours from epoch {HoursFrom}, days from epoch {DaysFrom})")]
     private static partial void LogSeeded(ILogger logger, int rows, long hoursFrom, long daysFrom);
+
+    private readonly record struct Since(DateTimeOffset Wall, long Timestamp);
 }

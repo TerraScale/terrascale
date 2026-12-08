@@ -49,7 +49,10 @@ public sealed partial class AnalyticsCluster
         }
 
         var listed = discovery.GetPeers();
-        var fanOut = listed.Count > 0 && await _fanOut.WaitAsync(TimeSpan.Zero, cancellationToken);
+        var started = timeProvider.GetTimestamp();
+        var immediate = listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
+        var fanOut = immediate || (listed.Count > 0 && await _fanOut.WaitAsync(AnalyticsConfig.PeerTimeout, cancellationToken));
+        var budget = immediate ? AnalyticsConfig.PeerTimeout : AnalyticsConfig.PeerTimeout - timeProvider.GetElapsedTime(started);
         var shares = new List<Task<NodeShare>>(listed.Count + 1)
         {
             LocalShareAsync(projectId, Remaining(window, hourly, published, config.Node), database, cancellationToken),
@@ -60,8 +63,8 @@ public sealed partial class AnalyticsCluster
             {
                 var remaining = Remaining(window, hourly, published, peer.Node);
                 shares.Add(fanOut
-                    ? PeerShareAsync(peer, projectId, remaining, database, cancellationToken)
-                    : Task.FromResult(new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, remaining, $"{config.Node} is at its limit of {MaxConcurrentReads} concurrent cluster analytics reads"))));
+                    ? PeerShareAsync(peer, projectId, remaining, database, budget, cancellationToken)
+                    : Task.FromResult(new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, remaining, $"{config.Node} stayed at its limit of {MaxConcurrentReads} concurrent cluster analytics reads for the whole {AnalyticsConfig.PeerTimeout.TotalSeconds:0} s read budget"))));
             }
 
             await Task.WhenAll(shares);
@@ -88,6 +91,16 @@ public sealed partial class AnalyticsCluster
             if (rollup is { } found)
             {
                 accumulator.AddRollup(found);
+            }
+        }
+
+        foreach (var (node, mark) in published)
+        {
+            if (!string.Equals(node, config.Node, StringComparison.Ordinal)
+                && discovery.Find(node) is null
+                && window.StartEpoch < mark.PublishedThrough + AnalyticsStore.HourStep)
+            {
+                missing.Add(new AnalyticsMissingNode(node, mark.Region, DateTimeOffset.FromUnixTimeSeconds(mark.PublishedThrough), "the node is no longer configured; traffic it served after its last published hour is not known"));
             }
         }
 
@@ -189,14 +202,14 @@ public sealed partial class AnalyticsCluster
         };
     }
 
-    private async Task<NodeShare> PeerShareAsync(PeerDescriptor peer, string projectId, AnalyticsWindow window, string? database, CancellationToken cancellationToken)
+    private async Task<NodeShare> PeerShareAsync(PeerDescriptor peer, string projectId, AnalyticsWindow window, string? database, TimeSpan budget, CancellationToken cancellationToken)
     {
         if (!discovery.IsReachable(peer.Node))
         {
             return new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, window, "the node is unreachable"));
         }
 
-        var fetched = await peers.FetchAsync(peer, projectId, window, database, cancellationToken);
+        var fetched = await peers.FetchAsync(peer, projectId, window, database, budget, cancellationToken);
         return fetched switch
         {
             AnalyticsPartialResponse partial => new NodeShare(peer.Node, peer.Region, FromPartial(window, partial), null),

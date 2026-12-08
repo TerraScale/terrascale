@@ -24,7 +24,7 @@ public readonly record struct AnalyticsPeerReady(string PeerNode);
 
 public readonly union AnalyticsProbeOutcome(AnalyticsPeerReady, PeerUnreachable, PeerRejected);
 
-public sealed class AnalyticsPeerClient : IDisposable
+public sealed partial class AnalyticsPeerClient : IDisposable
 {
     public const string PartialPath = "internal/analytics/partial";
 
@@ -39,12 +39,14 @@ public sealed class AnalyticsPeerClient : IDisposable
     private readonly HttpClient _http;
     private readonly ReplicationConfig _replication;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<AnalyticsPeerClient> _logger;
     private readonly ConcurrentDictionary<string, PeerGate> _gates = new(StringComparer.Ordinal);
 
-    public AnalyticsPeerClient(ReplicationConfig replication, TimeProvider timeProvider)
+    public AnalyticsPeerClient(ReplicationConfig replication, TimeProvider timeProvider, ILogger<AnalyticsPeerClient> logger)
     {
         _replication = replication;
         _timeProvider = timeProvider;
+        _logger = logger;
         _http = new HttpClient(
             new SocketsHttpHandler
             {
@@ -65,6 +67,7 @@ public sealed class AnalyticsPeerClient : IDisposable
         string projectId,
         AnalyticsWindow window,
         string? database,
+        TimeSpan budget,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(peer);
@@ -79,7 +82,8 @@ public sealed class AnalyticsPeerClient : IDisposable
             return new PeerUnreachable(peer.Node, $"the node failed to answer recently; it is asked again at most every {RetryAfter.TotalSeconds:0} s");
         }
 
-        using var timeout = new CancellationTokenSource(AnalyticsConfig.PeerTimeout, _timeProvider);
+        var shared = budget < AnalyticsConfig.PeerTimeout;
+        using var timeout = new CancellationTokenSource(budget > TimeSpan.Zero ? budget : TimeSpan.Zero, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var query = string.Create(
             CultureInfo.InvariantCulture,
@@ -104,7 +108,7 @@ public sealed class AnalyticsPeerClient : IDisposable
             var failed = outcome switch
             {
                 AnalyticsPartialResponse => false,
-                PeerUnreachable => true,
+                PeerUnreachable => !shared || !timeout.IsCancellationRequested,
                 PeerRejected => false,
             };
             if (failed)
@@ -161,14 +165,29 @@ public sealed class AnalyticsPeerClient : IDisposable
 
     private async Task ReopenAsync(PeerDescriptor peer, PeerGate gate)
     {
-        var probed = await ProbeAsync(peer, CancellationToken.None);
-        gate.FinishProbe(probed switch
+        long? closedUntil = RetryAt();
+        try
         {
-            AnalyticsPeerReady => null,
-            PeerUnreachable => RetryAt(),
-            PeerRejected => null,
-        });
+            var probed = await ProbeAsync(peer, CancellationToken.None);
+            closedUntil = probed switch
+            {
+                AnalyticsPeerReady => null,
+                PeerUnreachable => RetryAt(),
+                PeerRejected => null,
+            };
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProbeCrashed(_logger, peer.Node, ex);
+        }
+        finally
+        {
+            gate.FinishProbe(closedUntil);
+        }
     }
+
+    [LoggerMessage(EventId = 7645, Level = LogLevel.Warning, Message = "Analytics probe of peer {Peer} failed unexpectedly; the peer is asked again later")]
+    private static partial void LogProbeCrashed(ILogger logger, string peer, Exception exception);
 
     private long RetryAt() => _timeProvider.GetTimestamp() + (long)(RetryAfter.TotalSeconds * _timeProvider.TimestampFrequency);
 
