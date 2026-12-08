@@ -50,6 +50,7 @@ public sealed partial class SystemStore
             var verified = await crypto.VerifyPasswordAsync(string.Empty, password, cancellationToken);
             return verified switch
             {
+                bool when authFailures.Unrecorded => FailClosed(email),
                 bool => Counted(await turn.RecordGuessAsync(email, cancellationToken), email),
                 PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
             };

@@ -17,7 +17,7 @@ public readonly record struct EmailVerificationConsumed(string UserId, bool Firs
 
 public readonly union EmailVerifyOutcome(EmailVerificationConsumed, MailTokenInvalid, SystemStorageError);
 
-public readonly record struct PasswordResetConsumed(string UserId, bool FirstVerification);
+public readonly record struct PasswordResetConsumed(string UserId, string Email, bool FirstVerification);
 
 public readonly union PasswordResetOutcome(PasswordResetConsumed, MailTokenInvalid, SystemValidation, AuthBusy, SystemStorageError);
 
@@ -247,19 +247,19 @@ public sealed partial class AuthStore
             cancellationToken);
         return committed switch
         {
-            MailTokenCommitted done => await RevokeRemainingResetTokensAsync(userId, done.WasUnverified, cancellationToken),
+            MailTokenCommitted done => await RevokeRemainingResetTokensAsync(userId, GetString(tokenDoc, "email"), done.WasUnverified, cancellationToken),
             MailTokenInvalid invalid => invalid,
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<PasswordResetOutcome> RevokeRemainingResetTokensAsync(string userId, bool firstVerification, CancellationToken cancellationToken)
+    private async ValueTask<PasswordResetOutcome> RevokeRemainingResetTokensAsync(string userId, string email, bool firstVerification, CancellationToken cancellationToken)
     {
         var revoked = await RevokeUnusedMailTokensAsync(PasswordResetTokensCol, userId, cancellationToken);
         return revoked switch
         {
-            int => new PasswordResetConsumed(userId, firstVerification),
-            SystemStorageError => new PasswordResetConsumed(userId, firstVerification),
+            int => new PasswordResetConsumed(userId, email, firstVerification),
+            SystemStorageError => new PasswordResetConsumed(userId, email, firstVerification),
         };
     }
 

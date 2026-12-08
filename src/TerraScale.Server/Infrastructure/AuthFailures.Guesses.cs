@@ -15,7 +15,7 @@ public sealed partial class AuthFailures
 
     private const string ShadowPrefix = "guess_";
 
-    private static readonly TimeSpan GuessSweepInterval = TimeSpan.FromMinutes(10);
+    private const int GuessSweepBatch = 32;
 
     private readonly Lock _guessLock = new();
 
@@ -23,13 +23,21 @@ public sealed partial class AuthFailures
 
     private readonly SortedSet<GuessSlot> _guessOrder = [];
 
-    private long _nextGuessSweepMs;
+    private readonly LinkedList<Guess> _guessRecency = [];
 
     private int _unrecorded;
 
-    private sealed class Guess(UInt128 key)
+    private sealed class Guess
     {
-        public UInt128 Key { get; } = key;
+        public Guess(UInt128 key)
+        {
+            Key = key;
+            Recent = new LinkedListNode<Guess>(this);
+        }
+
+        public UInt128 Key { get; }
+
+        public LinkedListNode<Guess> Recent { get; }
 
         public long[] Failures { get; set; } = [];
 
@@ -66,6 +74,8 @@ public sealed partial class AuthFailures
     public ValueTask<FailureTurnOutcome> EnterUnknownLoginAsync(string email, CancellationToken cancellationToken) =>
         EnterCoreAsync(ShadowId(email), FailureScope.Login, email, cancellationToken);
 
+    public bool Unrecorded => Volatile.Read(ref _unrecorded) == 1;
+
     public FailureState RecordUnrecorded(string email)
     {
         Interlocked.Exchange(ref _unrecorded, 1);
@@ -74,7 +84,7 @@ public sealed partial class AuthFailures
 
     public bool GuessesPending(string email)
     {
-        if (Volatile.Read(ref _unrecorded) == 1)
+        if (Unrecorded)
         {
             return true;
         }
@@ -90,9 +100,9 @@ public sealed partial class AuthFailures
     {
         lock (_guessLock)
         {
-            if (_guesses.Remove(KeyOf(email), out var guess))
+            if (_guesses.TryGetValue(KeyOf(email), out var guess))
             {
-                _guessOrder.Remove(guess.Slot);
+                DropGuess(guess);
             }
         }
     }
@@ -155,12 +165,14 @@ public sealed partial class AuthFailures
             else
             {
                 _guessOrder.Remove(guess.Slot);
+                _guessRecency.Remove(guess.Recent);
             }
 
             var oldest = now - (long)Memory.TotalMilliseconds;
             guess.Failures = [.. guess.Failures.Where(at => at > oldest).Append(now).TakeLast(RecordedPerNode)];
             guess.UntilMs = LockedUntilMs(guess.Failures) ?? 0L;
             _guessOrder.Add(guess.Slot);
+            _guessRecency.AddLast(guess.Recent);
             return new FailureState(guess.Failures.Length, guess.UntilMs > now ? DateTimeOffset.FromUnixTimeMilliseconds(guess.UntilMs) : null);
         }
     }
@@ -172,33 +184,23 @@ public sealed partial class AuthFailures
             return;
         }
 
-        var victim = _guessOrder.Min;
-        _guessOrder.Remove(victim);
-        _guesses.Remove(victim.Key);
+        DropGuess(_guesses[_guessOrder.Min.Key]);
     }
 
     private void SweepGuesses(long now)
     {
-        if (now < _nextGuessSweepMs)
-        {
-            return;
-        }
-
-        _nextGuessSweepMs = now + (long)GuessSweepInterval.TotalMilliseconds;
         var oldest = now - (long)Memory.TotalMilliseconds;
-        foreach (var guess in _guesses.Values.Where(guess => guess.Failures.Length > 0 && guess.Failures[0] <= oldest).ToArray())
+        for (var swept = 0; swept < GuessSweepBatch && _guessRecency.First is { } stale && stale.Value.Failures[^1] <= oldest; swept++)
         {
-            _guessOrder.Remove(guess.Slot);
-            guess.Failures = [.. guess.Failures.Where(at => at > oldest)];
-            if (guess.Failures.Length == 0)
-            {
-                _guesses.Remove(guess.Key);
-                continue;
-            }
-
-            guess.UntilMs = LockedUntilMs(guess.Failures) ?? 0L;
-            _guessOrder.Add(guess.Slot);
+            DropGuess(stale.Value);
         }
+    }
+
+    private void DropGuess(Guess guess)
+    {
+        _guessOrder.Remove(guess.Slot);
+        _guessRecency.Remove(guess.Recent);
+        _guesses.Remove(guess.Key);
     }
 
     private void MarkRecorded(bool recorded) => Interlocked.Exchange(ref _unrecorded, recorded ? 0 : 1);

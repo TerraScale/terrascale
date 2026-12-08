@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class ResetPasswordEndpoint(AuthStore authStore, AccountTakeoverRecovery recovery)
+public sealed class ResetPasswordEndpoint(AuthStore authStore, AccountTakeoverRecovery recovery, AuthFailures authFailures)
     : Endpoint<ResetPasswordRequest, IResult>
 {
     public override void Configure()
@@ -36,6 +36,7 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, AccountTakeoverRe
 
     private async ValueTask<IResult> RecoverAsync(PasswordResetConsumed reset, CancellationToken cancellationToken)
     {
+        authFailures.ForgetGuesses(reset.Email);
         var recovered = reset.FirstVerification
             ? await recovery.RecoverAsync(HttpContext, reset.UserId, keepToken: null, cancellationToken)
             : await recovery.RevokeSessionsAsync(reset.UserId, keepToken: null, cancellationToken);

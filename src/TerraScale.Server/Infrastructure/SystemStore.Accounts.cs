@@ -164,9 +164,19 @@ public sealed partial class SystemStore
         var hashed = await crypto.HashPasswordAsync(newPassword, cancellationToken);
         return hashed switch
         {
-            string hash => await ReplacePasswordHashAsync(userDoc.Id, GetString(userDoc, "password_hash"), hash, currentToken, cancellationToken),
+            string hash => ForgetGuessesAfter(await ReplacePasswordHashAsync(userDoc.Id, GetString(userDoc, "password_hash"), hash, currentToken, cancellationToken), GetString(userDoc, "email")),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
+    }
+
+    private PasswordChangeOutcome ForgetGuessesAfter(PasswordChangeOutcome changed, string email)
+    {
+        if (changed is PasswordChangedResponse)
+        {
+            authFailures.ForgetGuesses(email);
+        }
+
+        return changed;
     }
 
     private async ValueTask<PasswordChangeOutcome> RevokeOtherSessionsAfterPasswordChangeAsync(

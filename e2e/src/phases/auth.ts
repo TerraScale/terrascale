@@ -76,16 +76,14 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
 
   await step("unknown email answers and locks exactly like an account", async () => {
     const ghost = `ghost-${randomUUID().slice(0, 8)}@example.com`;
-    const statuses: number[] = [];
-    for (let attempt = 1; attempt < 10; attempt++) {
-      statuses.push((await http.post("/auth/login", { email: ghost, password: `wrong-${attempt}` })).status);
-    }
-    equal(statuses, Array<number>(9).fill(401), "first nine wrong guesses on an unknown email");
+    const guesses = await Promise.all(Array.from({ length: 10 }, (_, attempt) => http.post("/auth/login", { email: ghost, password: `wrong-${attempt}` })));
+    equal(guesses.map((res) => res.status).sort(), [...Array<number>(9).fill(401), 429], "ten parallel wrong guesses on an unknown email");
     const locked = await http.post("/auth/login", { email: ghost, password: "wrong-10" });
-    const body = expectJson(locked, 429, "tenth wrong guess on an unknown email");
+    const body = expectJson(locked, 429, "wrong guess after the lock on an unknown email");
     equal(body["code"], "account_locked", "unknown email lock code");
-    equal(body["message"], "Too many failed sign-in attempts for this account. Retry after 900 seconds.", "unknown email lock message");
-    equal(locked.headers.get("retry-after"), "900", "unknown email Retry-After");
+    const retryAfter = Number(locked.headers.get("retry-after"));
+    ok(retryAfter >= 890 && retryAfter <= 900, `unknown email Retry-After ${String(retryAfter)} within 890..900`);
+    equal(body["message"], `Too many failed sign-in attempts for this account. Retry after ${String(retryAfter)} seconds.`, "unknown email lock message");
   });
 
   await step("email verification, forgot and reset password via captured mail", async () => {

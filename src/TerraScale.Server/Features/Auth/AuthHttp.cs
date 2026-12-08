@@ -82,7 +82,7 @@ public static class AuthHttp
         return RequestAuth.ErrorResult(
             StatusCodes.Status503ServiceUnavailable,
             "auth_busy",
-            "Authentication is temporarily saturated. Retry shortly.");
+            "Authentication is temporarily unavailable. Retry shortly.");
     }
 
     public static IResult Throttled(HttpContext context, TimeSpan retryAfter)
