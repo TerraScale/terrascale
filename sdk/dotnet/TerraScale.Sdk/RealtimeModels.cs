@@ -60,9 +60,10 @@ public sealed record CollectionChangeEvent(
     string DocumentId,
     JsonElement? Document,
     DateTimeOffset Timestamp,
-    string? OverflowReason = null,
-    string? DocumentOmitted = null)
+    string? OverflowReason = null)
 {
+    public string? DocumentOmitted { get; init; }
+
     public bool IsOverflow => string.Equals(EventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
 }
 

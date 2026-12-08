@@ -51,7 +51,7 @@ public sealed partial class LiveClient
         var positions = new List<LiveWatermark?>(cores.Count);
         foreach (var core in cores)
         {
-            if (core.Health() is { Healthy: true } health)
+            if (core.Health() is { HoldsSettle: true } health)
             {
                 positions.Add(health.Position);
             }

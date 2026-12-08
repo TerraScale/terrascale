@@ -403,8 +403,10 @@ internal sealed class ServerSentEventReader : IDisposable
             wire.DocumentId ?? string.Empty,
             wire.Document is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } document ? document : null,
             wire.Timestamp ?? DateTimeOffset.MinValue,
-            overflow ? wire.Reason ?? string.Empty : null,
-            wire.DocumentOmitted is { Length: > 0 } omitted ? omitted : null);
+            overflow ? wire.Reason ?? string.Empty : null)
+        {
+            DocumentOmitted = wire.DocumentOmitted is { Length: > 0 } omitted ? omitted : null,
+        };
     }
 
     public static ValidationFailed? EventLimitFailure(int maxEventBytes, string option) =>

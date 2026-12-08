@@ -25,7 +25,7 @@ internal sealed record LiveAggregateSnapshot(
     LiveWatermark? Watermark,
     LiveError? Error);
 
-internal readonly record struct LiveQueryHealth(bool Healthy, LiveWatermark? Position);
+internal readonly record struct LiveQueryHealth(bool HoldsSettle, LiveWatermark? Position);
 
 internal interface ILiveView
 {
@@ -84,7 +84,11 @@ internal abstract class LiveQueryCore
 
     protected abstract bool HasData { get; }
 
-    protected bool HealthyLocked => HasData && !_queryError && !_closed && !_excluded && !_faulted;
+    protected bool HealthyLocked => HasData && ActiveLocked;
+
+    private bool ActiveLocked => !_queryError && !_closed && !_excluded && !_faulted && Status != LiveStatus.Error;
+
+    private bool WaitingLocked => !HasData && ActiveLocked;
 
     public LiveRequestEntry? CaptureEntry()
     {
@@ -145,7 +149,7 @@ internal abstract class LiveQueryCore
     {
         lock (Gate)
         {
-            return new LiveQueryHealth(HealthyLocked, Position);
+            return new LiveQueryHealth(HealthyLocked || WaitingLocked, HealthyLocked ? Position : null);
         }
     }
 

@@ -71,7 +71,7 @@ internal sealed partial class SdkTransport
                 deadline.Touch();
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
                 ObserveBookmarks(response);
-                ObserveAffinity(response);
+                ObserveAffinity(method, response);
                 deadline.Touch();
                 if (response.StatusCode == HttpStatusCode.Unauthorized && bearer.Provided && call.Replayable && !reauthorized && session.Tokens is { } tokens)
                 {
@@ -249,9 +249,9 @@ internal sealed partial class SdkTransport
         }
     }
 
-    private void ObserveAffinity(HttpResponseMessage response)
+    private void ObserveAffinity(HttpMethod method, HttpResponseMessage response)
     {
-        if (response.Headers.TryGetValues(EdgeHeaders.Affinity, out var values))
+        if (Unsafe(method) && response.Headers.TryGetValues(EdgeHeaders.Affinity, out var values))
         {
             foreach (var value in values)
             {
@@ -259,6 +259,9 @@ internal sealed partial class SdkTransport
             }
         }
     }
+
+    private static bool Unsafe(HttpMethod method) =>
+        method == HttpMethod.Post || method == HttpMethod.Put || method == HttpMethod.Patch || method == HttpMethod.Delete;
 
     private static bool NeverSent(HttpRequestException exception) => exception.HttpRequestError
         is HttpRequestError.NameResolutionError

@@ -65,6 +65,8 @@ public readonly record struct ServiceUnavailable(string Code, string Message, in
 
 public readonly record struct ServerFailure(int StatusCode, string Code, string Message, string? RequestId = null, bool OutcomeUnknown = false)
 {
+    public int? RetryAfterSeconds { get; init; }
+
     public string? Region { get; init; }
 
     public IReadOnlyList<string>? Failover { get; init; }
@@ -167,6 +169,7 @@ public static class ApiErrorCodes
     public const string PreconditionFailed = "precondition_failed";
     public const string AuthBusy = "auth_busy";
     public const string EmailUnverified = "email_unverified";
+    public const string SubscriptionExists = "subscription_exists";
     public const string LastAuthMethod = "last_auth_method";
     public const string SocialIdentityNotFound = "social_identity_not_found";
     public const string ColdStorageUnavailable = "cold_storage_unavailable";
@@ -325,6 +328,7 @@ public static class ApiFailureExtensions
         {
             RateLimited r => r.RetryAfterSeconds,
             ServiceUnavailable s => s.RetryAfterSeconds,
+            ServerFailure s => s.RetryAfterSeconds,
             ValidationFailed => null,
             Unauthorized => null,
             PlanLimitExceeded => null,
@@ -332,7 +336,6 @@ public static class ApiFailureExtensions
             NotFound => null,
             Conflict => null,
             PayloadTooLarge => null,
-            ServerFailure => null,
             UnexpectedResponse => null,
             TransportFailure => null,
             RequestTimedOut => null,
@@ -410,7 +413,7 @@ public static class ApiFailureExtensions
         422 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
         503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent) { Region = region, Failover = failover },
-        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !string.Equals(code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal)) { Region = region, Failover = failover },
+        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !string.Equals(code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal)) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         < 500 => new UnexpectedResponse(status, code, message, requestId) { Region = region, Failover = failover },
     };
 

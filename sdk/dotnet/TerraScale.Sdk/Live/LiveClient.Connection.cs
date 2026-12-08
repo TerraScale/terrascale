@@ -429,6 +429,7 @@ public sealed partial class LiveClient
     {
         _attempt = 0;
         Broadcast(LiveStatus.Error, core => core.OnFailure(error));
+        EvaluateSettled();
         return new LiveDecision(null, plan.Generation, Stop: false);
     }
 
