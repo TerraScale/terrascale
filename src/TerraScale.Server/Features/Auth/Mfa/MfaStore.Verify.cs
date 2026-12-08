@@ -1,4 +1,3 @@
-using System.Text.Json;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
 
@@ -76,21 +75,13 @@ public sealed partial class MfaStore
             return new SystemStorageError("Stored MFA secret could not be decrypted.");
         }
 
-        var now = timeProvider.GetUtcNow();
-        if (TotpCodec.MatchStep(secret, code, TotpCodec.TimeStep(now), GetLong(doc, "last_used_step")) is not { } step)
+        var currentStep = TotpCodec.TimeStep(timeProvider.GetUtcNow());
+        var used = await LastUsedStepAsync(turn.UserId, currentStep, GetLong(doc, "last_used_step"), cancellationToken);
+        return used switch
         {
-            return await RegisterFailureAsync(turn, cancellationToken);
-        }
-
-        var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
-        {
-            writer.WriteNumber("last_used_step", step);
-            writer.WriteString("updated_at", FormatTimestamp(now));
-        }), cancellationToken);
-        return updated switch
-        {
-            StoredDocument saved => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, false, RecoveryHashes(saved).Count, $"totp:{turn.UserId}:{step}"), cancellationToken),
-            CasLost => new MfaCodeRejected("The authenticator code was already used."),
+            UsedStep last when TotpCodec.MatchStep(secret, code, currentStep, last.Step) is { } step =>
+                await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, false, TotpFactor(turn.UserId, step)), cancellationToken),
+            UsedStep => await RegisterFailureAsync(turn, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -103,23 +94,17 @@ public sealed partial class MfaStore
         }
 
         var hash = HashRecoveryCode(normalized);
-        var hashes = RecoveryHashes(doc);
-        var index = hashes.FindIndex(candidate => CryptoEquals(candidate, hash));
-        if (index < 0)
+        if (!RecoveryHashes(doc).Any(candidate => CryptoEquals(candidate, hash)))
         {
             return await RegisterFailureAsync(turn, cancellationToken);
         }
 
-        hashes.RemoveAt(index);
-        var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
+        var factor = RecoveryFactor(turn.UserId, hash);
+        var redeemed = await ledger.RedeemedAsync(RedemptionKind.MfaFactor, [FactorKey(factor)], cancellationToken);
+        return redeemed switch
         {
-            writer.WriteString("recovery_hashes_json", JsonSerializer.Serialize(hashes, ServerJson.Options));
-            writer.WriteString("updated_at", FormatTimestamp(timeProvider.GetUtcNow()));
-        }), cancellationToken);
-        return updated switch
-        {
-            StoredDocument saved => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, true, RecoveryHashes(saved).Count, $"recovery:{turn.UserId}:{hash}"), cancellationToken),
-            CasLost => new MfaCodeRejected("The recovery code was already used."),
+            IReadOnlySet<string> { Count: > 0 } => await RegisterFailureAsync(turn, cancellationToken),
+            IReadOnlySet<string> => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, true, factor), cancellationToken),
             SystemStorageError s => s,
         };
     }

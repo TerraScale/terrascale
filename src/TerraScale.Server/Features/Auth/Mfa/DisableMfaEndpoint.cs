@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore, MfaStore mfaStore, TimeProvider timeProvider)
+public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore, MfaStore mfaStore, AuthLedger ledger, TimeProvider timeProvider)
     : Endpoint<MfaDisableRequest, IResult>
 {
     public override void Configure()
@@ -42,11 +42,22 @@ public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore
         var verified = await mfaStore.VerifyCodeAsync(user.UserId, request.Code, cancellationToken);
         return verified switch
         {
-            MfaVerified => await DisableAsync(user, cancellationToken),
+            MfaVerified factor => await ConsumeFactorAsync(user, factor, cancellationToken),
             MfaNotEnabled => await DisableAsync(user, cancellationToken),
             MfaCodeRejected rejected => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "invalid_mfa_code", rejected.Reason),
             MfaLocked locked => AuthHttp.MfaLocked(HttpContext, locked.RetryAt - timeProvider.GetUtcNow()),
             MfaBusy busy => AuthHttp.Throttled(HttpContext, busy.RetryAfter),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> ConsumeFactorAsync(AuthenticatedUser user, MfaVerified factor, CancellationToken cancellationToken)
+    {
+        var reuse = await ledger.RecordAndCheckAsync([mfaStore.FactorRedemption(factor, string.Empty)], cancellationToken);
+        return reuse switch
+        {
+            SingleRedemption => await DisableAsync(user, cancellationToken),
+            ReuseDetected => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "invalid_mfa_code", "The code was already used; every sign-in made with it was revoked."),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

@@ -128,11 +128,11 @@ public sealed partial class AuthLedger
             var userId = SystemDocuments.ReadRequiredString(row, UserIdField);
             var result = SystemDocuments.ReadRequiredString(row, ResultField);
             var detail = SystemDocuments.ReadString(row, DetailField);
-            if (kind is RedemptionKind.AuthCode or RedemptionKind.RefreshToken && result.Length > 0)
+            if (kind is RedemptionKind.AuthCode or RedemptionKind.RefreshToken or RedemptionKind.Consent && result.Length > 0)
             {
                 denials.Add(DenyFamily(result, userId));
             }
-            else if (kind is RedemptionKind.MfaChallenge or RedemptionKind.MfaFactor && result.Length > 0)
+            else if (kind is RedemptionKind.MfaChallenge or RedemptionKind.MfaFactor or RedemptionKind.SocialState && result.Length > 0)
             {
                 denials.Add(DenySession(result, userId, Now().Add(SystemStore.SessionLifetime)));
             }

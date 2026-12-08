@@ -14,8 +14,6 @@ public sealed class MfaChallengeEndpoint(
 {
     private const int PerUserChallengeLimitPerMinute = 10;
 
-    private static readonly TimeSpan FactorReplayLifetime = TimeSpan.FromSeconds(90);
-
     public override void Configure()
     {
         Post("/auth/mfa/challenge");
@@ -81,7 +79,7 @@ public sealed class MfaChallengeEndpoint(
         var reuse = await ledger.RecordAndCheckAsync(
             [
                 new Redemption(RedemptionKind.MfaChallenge, challengeHash, userId, sessionId, null, now.Add(MfaStore.ChallengeLifetime)),
-                new Redemption(RedemptionKind.MfaFactor, ledger.TokenKey("mfa-factor", factor.Factor), userId, sessionId, null, factor.UsedRecoveryCode ? AuthLedger.NeverExpires : now.Add(FactorReplayLifetime)),
+                mfaStore.FactorRedemption(factor, sessionId),
             ],
             cancellationToken);
         return reuse switch

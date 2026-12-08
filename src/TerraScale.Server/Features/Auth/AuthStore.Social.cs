@@ -44,7 +44,7 @@ public sealed partial class AuthStore
         var found = await FindOneAsync(SocialStatesCol, Eq("state_hash", crypto.HashToken(state)), cancellationToken);
         return found switch
         {
-            StoredDocument doc => await RedeemSocialStateAsync(doc, provider, cancellationToken),
+            StoredDocument doc => await RedeemSocialStateAsync(doc, provider, ledger.TokenKey("social-state", state), cancellationToken),
             NoMatchingDocument => new SocialStateInvalid("Sign-in state is invalid or was already used."),
             SystemStorageError s => s,
         };
@@ -86,13 +86,36 @@ public sealed partial class AuthStore
     private async ValueTask<SocialStateConsumeOutcome> RedeemSocialStateAsync(
         StoredDocument doc,
         string provider,
+        string stateKey,
         CancellationToken cancellationToken)
     {
         var removed = await RemoveAsync(SocialStatesCol, doc.Id, cancellationToken);
         return removed switch
         {
-            DocumentDeleted => ValidateSocialState(doc, provider),
+            DocumentDeleted => await RecordSocialStateAsync(ValidateSocialState(doc, provider), stateKey, ParseExpiry(doc), cancellationToken),
             DocumentNotFound => new SocialStateInvalid("Sign-in state is invalid or was already used."),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<SocialStateConsumeOutcome> RecordSocialStateAsync(
+        SocialStateConsumeOutcome validated,
+        string stateKey,
+        DateTimeOffset expiresAt,
+        CancellationToken cancellationToken)
+    {
+        if (validated is not SocialStateGrant grant)
+        {
+            return validated;
+        }
+
+        var reuse = await ledger.RecordAndCheckAsync(
+            [new Redemption(RedemptionKind.SocialState, stateKey, string.Empty, grant.SessionId, null, expiresAt)],
+            cancellationToken);
+        return reuse switch
+        {
+            SingleRedemption => grant,
+            ReuseDetected => new SocialStateInvalid("Sign-in state was already used on another server; every sign-in made with it was revoked. Sign in again."),
             SystemStorageError s => s,
         };
     }
@@ -111,7 +134,7 @@ public sealed partial class AuthStore
         var decrypted = crypto.DecryptSecret(GetString(doc, "code_verifier"));
         return decrypted switch
         {
-            string verifier => new SocialStateGrant(provider, verifier, GetOptionalString(doc, "return_url")),
+            string verifier => new SocialStateGrant(provider, verifier, GetOptionalString(doc, "return_url"), Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(13))),
             SecretDecryptFailed failed => new SocialStateInvalid(failed.Reason),
         };
     }

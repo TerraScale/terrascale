@@ -32,7 +32,7 @@ public readonly record struct MfaLocked(string UserId, DateTimeOffset RetryAt);
 
 public readonly record struct MfaBusy(TimeSpan RetryAfter);
 
-public readonly record struct MfaVerified(string UserId, bool UsedRecoveryCode, int RecoveryCodesRemaining, string Factor);
+public readonly record struct MfaVerified(string UserId, bool UsedRecoveryCode, string Factor);
 
 public readonly record struct IssuedMfaChallenge(string ChallengeToken, DateTimeOffset ExpiresAt);
 

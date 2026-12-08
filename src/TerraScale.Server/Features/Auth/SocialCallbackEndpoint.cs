@@ -71,7 +71,7 @@ public sealed class SocialCallbackEndpoint(
             cancellationToken);
         return profile switch
         {
-            SocialUserProfile user => await SignInAsync(user, grant.ReturnUrl, cancellationToken),
+            SocialUserProfile user => await SignInAsync(user, grant, cancellationToken),
             SocialProviderUnsupported unsupported => RequestAuth.ErrorResult(
                 StatusCodes.Status404NotFound,
                 "provider_not_supported",
@@ -87,7 +87,7 @@ public sealed class SocialCallbackEndpoint(
         };
     }
 
-    private async ValueTask<IResult> SignInAsync(SocialUserProfile profile, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> SignInAsync(SocialUserProfile profile, SocialStateGrant grant, CancellationToken cancellationToken)
     {
         var outcome = await authStore.ResolveOrLinkSocialUserAsync(
             profile.Provider,
@@ -98,7 +98,7 @@ public sealed class SocialCallbackEndpoint(
             cancellationToken);
         return outcome switch
         {
-            UserInfo user => await UnlessDeletedAsync(user, returnUrl, cancellationToken),
+            UserInfo user => await UnlessDeletedAsync(user, grant, cancellationToken),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",
@@ -113,30 +113,30 @@ public sealed class SocialCallbackEndpoint(
         };
     }
 
-    private async ValueTask<IResult> UnlessDeletedAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> UnlessDeletedAsync(UserInfo user, SocialStateGrant grant, CancellationToken cancellationToken)
     {
         var deleted = await ledger.IsUserDeletedAsync(user.Id, cancellationToken);
         return deleted switch
         {
             bool gone when gone => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "account_deleted", "This account was deleted."),
-            bool => await BootstrapAndEnforceMfaAsync(user, returnUrl, cancellationToken),
+            bool => await BootstrapAndEnforceMfaAsync(user, grant, cancellationToken),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> BootstrapAndEnforceMfaAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> BootstrapAndEnforceMfaAsync(UserInfo user, SocialStateGrant grant, CancellationToken cancellationToken)
     {
         await platformBootstrap.EnsureForUserIfOwnerAsync(user, cancellationToken);
-        return await EnforceMfaAsync(user, returnUrl, cancellationToken);
+        return await EnforceMfaAsync(user, grant, cancellationToken);
     }
 
-    private async ValueTask<IResult> EnforceMfaAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> EnforceMfaAsync(UserInfo user, SocialStateGrant grant, CancellationToken cancellationToken)
     {
         var enabled = await mfaStore.IsEnabledAsync(user.Id, cancellationToken);
         return enabled switch
         {
-            bool required when required => await ChallengeAsync(user, returnUrl, cancellationToken),
-            bool => await IssueSessionAsync(user, returnUrl, cancellationToken),
+            bool required when required => await ChallengeAsync(user, grant.ReturnUrl, cancellationToken),
+            bool => await IssueSessionAsync(user.Id, grant.SessionId, grant.ReturnUrl, cancellationToken),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
@@ -157,12 +157,13 @@ public sealed class SocialCallbackEndpoint(
         return Results.Redirect(DashboardUrls.WithNext(DashboardUrls.LoginMfa, SafeReturnUrl(returnUrl)));
     }
 
-    private async ValueTask<IResult> IssueSessionAsync(UserInfo user, string? returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> IssueSessionAsync(string userId, string sessionId, string? returnUrl, CancellationToken cancellationToken)
     {
-        var issued = await systemStore.IssueSessionAsync(user, cancellationToken);
+        var issued = await systemStore.IssueSessionForUserAsync(userId, sessionId, cancellationToken);
         return issued switch
         {
             AuthResponse auth => await CompleteAsync(auth, returnUrl, cancellationToken),
+            UserNotFound => AccountAccess.UserGone(),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

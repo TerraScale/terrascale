@@ -4,7 +4,12 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore authStore, OAuthConsentTokens consentTokens) : EndpointWithoutRequest<IResult>
+public sealed class OAuthConsentDecisionEndpoint(
+    RequestAuth auth,
+    AuthStore authStore,
+    OAuthConsentTokens consentTokens,
+    AuthLedger ledger,
+    CryptoService crypto) : EndpointWithoutRequest<IResult>
 {
     private const string ApproveDecision = "approve";
     private const string DenyDecision = "deny";
@@ -76,13 +81,32 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
         var consumed = await consentTokens.TryConsumeAsync(payload, cancellationToken);
         return consumed switch
         {
-            bool fresh when fresh => await ApplyDecisionAsync(payload, decision, cancellationToken),
+            bool fresh when fresh => await RecordAsync(payload, decision, cancellationToken),
             bool => Invalid("invalid_request", "The consent request was already used. Start the sign-in again from the application."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> ApplyDecisionAsync(OAuthConsentPayload payload, string decision, CancellationToken cancellationToken)
+    private async ValueTask<IResult> RecordAsync(OAuthConsentPayload payload, string decision, CancellationToken cancellationToken)
+    {
+        var familyId = decision == ApproveDecision ? crypto.GenerateUrlSafeToken(16) : string.Empty;
+        var redemption = new Redemption(
+            RedemptionKind.Consent,
+            ledger.TokenKey("consent", payload.Jti),
+            payload.UserId,
+            familyId,
+            null,
+            DateTimeOffset.FromUnixTimeSeconds(payload.ExpiresAt));
+        var reuse = await ledger.RecordAndCheckAsync([redemption], cancellationToken);
+        return reuse switch
+        {
+            SingleRedemption => await ApplyDecisionAsync(payload, decision, familyId, cancellationToken),
+            ReuseDetected => Invalid("invalid_request", "The consent request was already used on another server; every grant made with it was revoked. Start the sign-in again from the application."),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> ApplyDecisionAsync(OAuthConsentPayload payload, string decision, string familyId, CancellationToken cancellationToken)
     {
         var lookup = await authStore.GetOAuthClientByClientIdAsync(payload.ClientId, cancellationToken);
         return lookup switch
@@ -91,13 +115,13 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
                 Invalid("invalid_request", "redirect_uri is no longer registered for this client."),
             OAuthClientRecord when decision == DenyDecision =>
                 Results.Redirect(RedirectLocation(payload.RedirectUri, "error", "access_denied", payload.State)),
-            OAuthClientRecord => await IssueCodeAsync(payload, cancellationToken),
+            OAuthClientRecord => await IssueCodeAsync(payload, familyId, cancellationToken),
             OAuthClientNotFound => Invalid("invalid_client", "Unknown client_id."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> IssueCodeAsync(OAuthConsentPayload payload, CancellationToken cancellationToken)
+    private async ValueTask<IResult> IssueCodeAsync(OAuthConsentPayload payload, string familyId, CancellationToken cancellationToken)
     {
         var issued = await authStore.CreateAuthCodeAsync(
             new PendingAuthCode(
@@ -107,7 +131,8 @@ public sealed class OAuthConsentDecisionEndpoint(RequestAuth auth, AuthStore aut
                 payload.Scope,
                 payload.CodeChallenge,
                 payload.CodeChallengeMethod,
-                payload.Nonce),
+                payload.Nonce,
+                familyId),
             cancellationToken);
         return issued switch
         {

@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto, AuthFailures failures, TimeProvider timeProvider) : IServerInitializer
+public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto, AuthFailures failures, AuthLedger ledger, TimeProvider timeProvider) : IServerInitializer
 {
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch
@@ -140,8 +140,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
         var found = await FindOneAsync(UserMfaCol, Eq("user_id", userId), cancellationToken);
         return found switch
         {
-            StoredDocument doc when GetBool(doc, "enabled") =>
-                new MfaStatusResponse(true, RecoveryHashes(doc).Count, GetOptionalTimestamp(doc, "enabled_at")),
+            StoredDocument doc when GetBool(doc, "enabled") => await EnabledStatusAsync(doc, cancellationToken),
             StoredDocument => new MfaStatusResponse(false, 0, null),
             NoMatch => new MfaStatusResponse(false, 0, null),
             SystemStorageError s => s,

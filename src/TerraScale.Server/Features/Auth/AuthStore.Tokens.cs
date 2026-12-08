@@ -13,7 +13,8 @@ public sealed record PendingAuthCode(
     string Scope,
     string CodeChallenge,
     string CodeChallengeMethod,
-    string? Nonce);
+    string? Nonce,
+    string FamilyId);
 
 public readonly record struct IssuedAuthCode(string Code);
 
@@ -78,6 +79,7 @@ public sealed partial class AuthStore
             }
             writer.WriteString("expires_at", FormatTimestamp(timeProvider.GetUtcNow().Add(config.Oidc.AuthCodeLifetime)));
             writer.WriteBoolean("consumed", false);
+            writer.WriteString(FamilyIdField, pending.FamilyId);
         });
         var inserted = await InsertAsync(OAuthCodesCol, payload, cancellationToken);
         return inserted switch
@@ -239,7 +241,7 @@ public sealed partial class AuthStore
         string codeVerifier,
         CancellationToken cancellationToken)
     {
-        var familyId = crypto.GenerateUrlSafeToken(16);
+        var familyId = GetOptionalString(doc, FamilyIdField) is { Length: > 0 } assigned ? assigned : crypto.GenerateUrlSafeToken(16);
         var userId = GetString(doc, "user_id");
         var redemption = new Redemption(RedemptionKind.AuthCode, codeHash, userId, familyId, null, ParseExpiry(doc));
         var committed = await engine.ExecuteTransactionAsync(

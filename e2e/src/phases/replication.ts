@@ -296,6 +296,29 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     expectJson(await refresh(h2, fresh), 200, "a new sign-in refreshes on fra-1");
   });
 
+  await step("an OAuth client secret rotated on gru-1 stays the only one accepted after a rename on fra-1", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const created = expectJson(await h1.post(`${projectBase}/oauth/clients`, { name: "rotating-app", redirectUris: ["https://app.example.com/callback"], isPublic: false }, { token }), 201, "create confidential OAuth client on gru-1");
+    const clientId = str(obj(created["client"], "created.client")["clientId"], "client.clientId");
+    const original = str(created["clientSecret"], "client secret");
+    const accepted = async (http: HttpClient, secret: string): Promise<boolean> =>
+      (await http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: "unknown", client_id: clientId, client_secret: secret })).status === 400;
+    await eventually("fra-1 accepts the original secret", 10_000, async () => ok(await accepted(h2, original), "fra-1 holds the client"), 50);
+    await setPeers("[]", 0);
+    let rotated: string;
+    try {
+      rotated = str(expectJson(await h1.post(`${projectBase}/oauth/clients/${clientId}/rotate-secret`, {}, { token }), 200, "rotate secret on gru-1")["clientSecret"], "rotated secret");
+      expectJson(await h2.send("PATCH", `${projectBase}/oauth/clients/${clientId}`, { token, json: { name: "renamed-app" } }), 200, "rename client on fra-1 after the rotation");
+    } finally {
+      await setPeers(linked, linkedPeers);
+    }
+    for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
+      await eventually(`${name} accepts only the rotated secret`, 10_000, async () => {
+        equal([await accepted(http, rotated), await accepted(http, original)], [true, false], `${name} rotated and original secret`);
+      }, 50);
+    }
+  });
+
   await step("a wrong password on fra-1 during a split cannot undo a password change made on gru-1", async () => {
     const login = (http: HttpClient, password: string): Promise<HttpResponse> => http.post("/auth/login", { email: accountEmail, password });
     const systemLog = async (http: HttpClient): Promise<{ last: number; pulled: number }> => {
