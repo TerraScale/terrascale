@@ -10,20 +10,20 @@ public sealed partial class MfaStore
 
     private const string InvalidCodeMessage = "The code is invalid, expired or already used.";
 
-    private async ValueTask<MfaVerifyOutcome> RegisterFailureAsync(string userId, CancellationToken cancellationToken)
+    private static async ValueTask<MfaVerifyOutcome> RegisterFailureAsync(FailureTurn turn, CancellationToken cancellationToken)
     {
-        var recorded = await failures.RecordAsync(userId, FailureScope.Mfa, cancellationToken);
+        var recorded = await turn.RecordFailureAsync(cancellationToken);
         return recorded switch
         {
-            FailureState { RetryAt: { } retryAt } => new MfaLocked(userId, retryAt),
+            FailureState { RetryAt: { } retryAt } => new MfaLocked(turn.UserId, retryAt),
             FailureState => new MfaCodeRejected(InvalidCodeMessage),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifiedAfterClearingAsync(string userId, FailureState observed, MfaVerified verified, CancellationToken cancellationToken)
+    private static async ValueTask<MfaVerifyOutcome> VerifiedAfterClearingAsync(FailureTurn turn, MfaVerified verified, CancellationToken cancellationToken)
     {
-        var cleared = await failures.ClearAsync(userId, FailureScope.Mfa, observed, cancellationToken);
+        var cleared = await turn.RecordSuccessAsync(cancellationToken);
         return cleared is { } failure ? failure : verified;
     }
 }

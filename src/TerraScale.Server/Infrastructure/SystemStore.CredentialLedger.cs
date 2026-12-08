@@ -8,13 +8,13 @@ public sealed partial class SystemStore
 {
     public const string RetiredPasswordMessage = "Invalid email or password. If you recently reset or changed your password, reset it again.";
 
-    private async ValueTask<AccountLoginOutcome> AdmitUnlessRetiredAsync(StoredDocument userDoc, string passwordHash, FailureState observed, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> AdmitUnlessRetiredAsync(StoredDocument userDoc, string passwordHash, FailureTurn turn, CancellationToken cancellationToken)
     {
         var retired = await authLedger.IsCredentialRetiredAsync(userDoc.Id, authLedger.CredentialFingerprint(passwordHash), cancellationToken);
         return retired switch
         {
             bool stale when stale => new SystemValidation(RetiredPasswordMessage),
-            bool => await AdmitAsync(userDoc, observed, cancellationToken),
+            bool => await AdmitAsync(userDoc, turn, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -51,7 +51,7 @@ public sealed partial class SystemStore
                     TransactionOpKind.Update,
                     UsersCol,
                     userId,
-                    BuildJson(new Dictionary<string, object?> { ["password_hash"] = newHash })),
+                    BuildJson(new Dictionary<string, object?>(LegacyLockoutCleared()) { ["password_hash"] = newHash })),
                 authLedger.CutUserCredentials(userId, keep is string keptId ? keptId : null, authLedger.CredentialFingerprint(oldHash)),
             ]),
             cancellationToken);

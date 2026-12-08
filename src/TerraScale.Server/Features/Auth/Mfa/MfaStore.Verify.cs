@@ -19,22 +19,38 @@ public sealed partial class MfaStore
         return found switch
         {
             StoredDocument doc when !GetBool(doc, "enabled") => new MfaNotEnabled(userId),
-            StoredDocument doc => await VerifyUnlessLockedAsync(doc, userId, trimmed, cancellationToken),
+            StoredDocument => await VerifyUnlessLockedAsync(userId, trimmed, cancellationToken),
             NoMatch => new MfaNotEnabled(userId),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyUnlessLockedAsync(StoredDocument doc, string userId, string code, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyUnlessLockedAsync(string userId, string code, CancellationToken cancellationToken)
     {
-        var state = await failures.CheckAsync(userId, FailureScope.Mfa, cancellationToken);
-        return state switch
+        var turn = await failures.EnterAsync(userId, FailureScope.Mfa, cancellationToken);
+        return turn switch
         {
-            FailureState { RetryAt: { } retryAt } => new MfaLocked(userId, retryAt),
-            FailureState open when TotpCodec.IsTotpShape(code) => await VerifyTotpAsync(doc, userId, code, open, cancellationToken),
-            FailureState open => await VerifyRecoveryAsync(doc, userId, code, open, cancellationToken),
+            FailureTurn open => await VerifyInTurnAsync(open, code, cancellationToken),
+            FailureLocked locked => new MfaLocked(userId, locked.RetryAt),
+            FailureTurnBusy busy => new MfaBusy(busy.RetryAfter),
             SystemStorageError s => s,
         };
+    }
+
+    private async ValueTask<MfaVerifyOutcome> VerifyInTurnAsync(FailureTurn turn, string code, CancellationToken cancellationToken)
+    {
+        await using (turn)
+        {
+            var current = await FindOneAsync(UserMfaCol, Eq("user_id", turn.UserId), cancellationToken);
+            return current switch
+            {
+                StoredDocument fresh when !GetBool(fresh, "enabled") => new MfaNotEnabled(turn.UserId),
+                StoredDocument fresh when TotpCodec.IsTotpShape(code) => await VerifyTotpAsync(fresh, turn, code, cancellationToken),
+                StoredDocument fresh => await VerifyRecoveryAsync(fresh, turn, code, cancellationToken),
+                NoMatch => new MfaNotEnabled(turn.UserId),
+                SystemStorageError s => s,
+            };
+        }
     }
 
     public async ValueTask<MfaDisableOutcome> DisableAsync(string userId, CancellationToken cancellationToken)
@@ -53,7 +69,7 @@ public sealed partial class MfaStore
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyTotpAsync(StoredDocument doc, string userId, string code, FailureState observed, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyTotpAsync(StoredDocument doc, FailureTurn turn, string code, CancellationToken cancellationToken)
     {
         if (DecryptSecret(doc) is not { } secret)
         {
@@ -63,7 +79,7 @@ public sealed partial class MfaStore
         var now = timeProvider.GetUtcNow();
         if (TotpCodec.MatchStep(secret, code, TotpCodec.TimeStep(now), GetLong(doc, "last_used_step")) is not { } step)
         {
-            return await RegisterFailureAsync(userId, cancellationToken);
+            return await RegisterFailureAsync(turn, cancellationToken);
         }
 
         var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
@@ -73,17 +89,17 @@ public sealed partial class MfaStore
         }), cancellationToken);
         return updated switch
         {
-            StoredDocument saved => await VerifiedAfterClearingAsync(userId, observed, new MfaVerified(userId, false, RecoveryHashes(saved).Count, $"totp:{userId}:{step}"), cancellationToken),
+            StoredDocument saved => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, false, RecoveryHashes(saved).Count, $"totp:{turn.UserId}:{step}"), cancellationToken),
             CasLost => new MfaCodeRejected("The authenticator code was already used."),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyRecoveryAsync(StoredDocument doc, string userId, string code, FailureState observed, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyRecoveryAsync(StoredDocument doc, FailureTurn turn, string code, CancellationToken cancellationToken)
     {
         if (TotpCodec.NormalizeRecoveryCode(code) is not { } normalized)
         {
-            return await RegisterFailureAsync(userId, cancellationToken);
+            return await RegisterFailureAsync(turn, cancellationToken);
         }
 
         var hash = HashRecoveryCode(normalized);
@@ -91,7 +107,7 @@ public sealed partial class MfaStore
         var index = hashes.FindIndex(candidate => CryptoEquals(candidate, hash));
         if (index < 0)
         {
-            return await RegisterFailureAsync(userId, cancellationToken);
+            return await RegisterFailureAsync(turn, cancellationToken);
         }
 
         hashes.RemoveAt(index);
@@ -102,7 +118,7 @@ public sealed partial class MfaStore
         }), cancellationToken);
         return updated switch
         {
-            StoredDocument saved => await VerifiedAfterClearingAsync(userId, observed, new MfaVerified(userId, true, RecoveryHashes(saved).Count, $"recovery:{userId}:{hash}"), cancellationToken),
+            StoredDocument saved => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, true, RecoveryHashes(saved).Count, $"recovery:{turn.UserId}:{hash}"), cancellationToken),
             CasLost => new MfaCodeRejected("The recovery code was already used."),
             SystemStorageError s => s,
         };

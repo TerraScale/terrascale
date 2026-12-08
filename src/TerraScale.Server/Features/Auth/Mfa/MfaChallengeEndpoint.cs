@@ -55,6 +55,7 @@ public sealed class MfaChallengeEndpoint(
             MfaCodeRejected rejected => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "invalid_mfa_code", rejected.Reason),
             MfaNotEnabled => InvalidChallenge("Two-factor authentication is no longer enabled. Sign in again."),
             MfaLocked locked => Locked(locked),
+            MfaBusy busy => AuthHttp.Throttled(HttpContext, busy.RetryAfter),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

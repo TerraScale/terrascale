@@ -34,6 +34,7 @@ public sealed class ConfirmMfaEndpoint(RequestAuth auth, MfaStore mfaStore) : En
                 "mfa_not_pending",
                 "Start two-factor setup before confirming a code."),
             MfaAlreadyEnabled => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", "Two-factor authentication is already enabled."),
+            MfaBusy busy => AuthHttp.Throttled(HttpContext, busy.RetryAfter),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

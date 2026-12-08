@@ -21,7 +21,7 @@ public readonly union FailureStateOutcome(FailureState, SystemStorageError);
 
 public readonly union FailurePruneOutcome(int, SystemStorageError);
 
-public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeProvider timeProvider) : IServerInitializer
+public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeProvider timeProvider) : IServerInitializer
 {
     public const string Collection = "auth_failures";
 
@@ -44,15 +44,14 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
     private const int MaxRowsPerAccount = 256;
     private const int PruneBatch = 200;
     private const int MaxPrunePages = 500;
-    private const int HlcLogicalBits = 16;
 
     private static readonly string[] FailuresFields = ["login_failures", "mfa_failures"];
 
     private static readonly string[] ResetFields = ["login_reset_hlc", "mfa_reset_hlc"];
 
-    private readonly SemaphoreSlim[] _stripes = [.. Enumerable.Range(0, 64).Select(static _ => new SemaphoreSlim(1, 1))];
+    private readonly record struct Failure(long Hlc, long WallMs);
 
-    private sealed record Row(string Id, string Node, long[][] Failures, long[] Resets);
+    private sealed record Row(string Id, string Node, Failure[][] Failures, long[] Resets);
 
     private readonly union RowsOutcome(IReadOnlyList<Row>, SystemStorageError);
 
@@ -87,49 +86,6 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
         };
     }
 
-    public async ValueTask<FailureStateOutcome> RecordAsync(string userId, FailureScope scope, CancellationToken cancellationToken)
-    {
-        var stripe = Stripe(userId);
-        await stripe.WaitAsync(cancellationToken);
-        try
-        {
-            var rows = await ReadRowsAsync(userId, cancellationToken);
-            return rows switch
-            {
-                IReadOnlyList<Row> current => await RecordAmongAsync(userId, scope, current, cancellationToken),
-                SystemStorageError failure => failure,
-            };
-        }
-        finally
-        {
-            stripe.Release();
-        }
-    }
-
-    public async ValueTask<SystemStorageError?> ClearAsync(string userId, FailureScope scope, FailureState observed, CancellationToken cancellationToken)
-    {
-        if (observed.Active == 0)
-        {
-            return null;
-        }
-
-        var stripe = Stripe(userId);
-        await stripe.WaitAsync(cancellationToken);
-        try
-        {
-            var rows = await ReadRowsAsync(userId, cancellationToken);
-            return rows switch
-            {
-                IReadOnlyList<Row> current => await WriteAsync(userId, Cleared(OwnRow(userId, current), scope), cancellationToken),
-                SystemStorageError failure => failure,
-            };
-        }
-        finally
-        {
-            stripe.Release();
-        }
-    }
-
     public async ValueTask<FailurePruneOutcome> PruneExpiredAsync(CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
@@ -138,7 +94,7 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
             Children:
             [
                 Before(now),
-                new FilterNode(FilterOperator.Or, Children: [Eq(NodeField, ledger.NodeId), Before(now - Memory)]),
+                Eq(NodeField, ledger.NodeId),
             ]);
         var pruned = 0;
         for (var page = 0; page < MaxPrunePages; page++)
@@ -192,6 +148,26 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
         return deleted;
     }
 
+    internal async ValueTask<FailureStateOutcome> RecordInTurnAsync(string userId, FailureScope scope, CancellationToken cancellationToken)
+    {
+        var rows = await ReadRowsAsync(userId, cancellationToken);
+        return rows switch
+        {
+            IReadOnlyList<Row> current => await RecordAmongAsync(userId, scope, current, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+    }
+
+    internal async ValueTask<SystemStorageError?> ClearInTurnAsync(string userId, FailureScope scope, CancellationToken cancellationToken)
+    {
+        var rows = await ReadRowsAsync(userId, cancellationToken);
+        return rows switch
+        {
+            IReadOnlyList<Row> current => await WriteAsync(userId, Cleared(OwnRow(userId, current), scope), cancellationToken),
+            SystemStorageError failure => failure,
+        };
+    }
+
     private async ValueTask<FailureStateOutcome> RecordAmongAsync(string userId, FailureScope scope, IReadOnlyList<Row> rows, CancellationToken cancellationToken)
     {
         var reset = await ResetHlcAsync(userId, scope, rows, cancellationToken);
@@ -207,7 +183,8 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
         var own = OwnRow(userId, rows);
         var index = (int)scope;
         var failures = own.Failures.ToArray();
-        failures[index] = [.. Live(own.Failures[index], reset).Append(ledger.NextHlc()).TakeLast(RecordedPerNode)];
+        var recorded = new Failure(ledger.NextHlc(), timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        failures[index] = [.. Live(own.Failures[index], reset).Append(recorded).TakeLast(RecordedPerNode)];
         var updated = own with { Failures = failures };
         if (await WriteAsync(userId, updated, cancellationToken) is { } writeFailure)
         {
@@ -241,7 +218,7 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
     {
         var index = (int)scope;
         var marker = rows.Select(row => row.Resets[index]).DefaultIfEmpty(0L).Max();
-        var pending = rows.SelectMany(row => Live(row.Failures[index], marker)).DefaultIfEmpty(0L).Min();
+        var pending = rows.SelectMany(row => Live(row.Failures[index], marker)).Select(static failure => failure.Hlc).DefaultIfEmpty(0L).Min();
         if (scope != FailureScope.Login || pending == 0L)
         {
             return marker;
@@ -258,11 +235,11 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
     private FailureState Decide(IEnumerable<Row> rows, FailureScope scope, long reset)
     {
         var index = (int)scope;
-        var failures = rows.SelectMany(row => Live(row.Failures[index], reset)).Order().ToArray();
+        var failures = rows.SelectMany(row => Live(row.Failures[index], reset)).Select(static failure => failure.WallMs).Order().ToArray();
         DateTimeOffset? retryAt = null;
         for (var rank = Threshold; rank <= failures.Length; rank++)
         {
-            var until = WallTime(failures[rank - 1]).Add(LockoutDelay(rank));
+            var until = DateTimeOffset.FromUnixTimeMilliseconds(failures[rank - 1]).Add(LockoutDelay(rank));
             if (retryAt is not { } latest || until > latest)
             {
                 retryAt = until;
@@ -272,13 +249,11 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
         return new FailureState(failures.Length, retryAt is { } at && at > timeProvider.GetUtcNow() ? at : null);
     }
 
-    private IEnumerable<long> Live(long[] failures, long reset)
+    private IEnumerable<Failure> Live(Failure[] failures, long reset)
     {
         var oldest = (timeProvider.GetUtcNow() - Memory).ToUnixTimeMilliseconds();
-        return failures.Where(hlc => hlc > reset && (hlc >> HlcLogicalBits) > oldest);
+        return failures.Where(failure => failure.Hlc > reset && failure.WallMs > oldest);
     }
-
-    private static DateTimeOffset WallTime(long hlc) => DateTimeOffset.FromUnixTimeMilliseconds(hlc >> HlcLogicalBits);
 
     private Row OwnRow(string userId, IReadOnlyList<Row> rows)
     {
@@ -289,17 +264,33 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
     private string RowId(string userId) =>
         "af_" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(userId + "|" + ledger.NodeId)))[..40];
 
-    private SemaphoreSlim Stripe(string userId) =>
-        _stripes[(int)((uint)StringComparer.Ordinal.GetHashCode(userId) % (uint)_stripes.Length)];
-
     private async ValueTask<RowsOutcome> ReadRowsAsync(string userId, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(SystemDb, Collection, new QueryRequest(Where: Eq(UserIdField, userId), Limit: MaxRowsPerAccount, IncludeTotal: false), cancellationToken);
         return found switch
         {
-            QueryResponse response => response.Items.Select(Parse).ToArray(),
+            QueryResponse response => await WithOwnRowAsync(userId, [.. response.Items.Select(Parse)], cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<RowsOutcome> WithOwnRowAsync(string userId, Row[] rows, CancellationToken cancellationToken)
+    {
+        var ownId = RowId(userId);
+        if (rows.Any(row => row.Id == ownId))
+        {
+            return rows;
+        }
+
+        var own = await engine.GetDocumentAsync(SystemDb, Collection, ownId, cancellationToken: cancellationToken);
+        return own switch
+        {
+            StoredDocument doc => (Row[])[.. rows, Parse(doc)],
+            DocumentNotFound => rows,
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
@@ -314,7 +305,7 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
         };
         for (var i = 0; i < FailuresFields.Length; i++)
         {
-            values[FailuresFields[i]] = row.Failures[i];
+            values[FailuresFields[i]] = row.Failures[i].Select(static failure => new[] { failure.Hlc, failure.WallMs }).ToArray();
             values[ResetFields[i]] = row.Resets[i];
         }
 
@@ -335,13 +326,19 @@ public sealed class AuthFailures(DocumentEngine engine, AuthLedger ledger, TimeP
         new(
             doc.Id,
             SystemDocuments.ReadRequiredString(doc, NodeField),
-            [.. FailuresFields.Select(field => ReadHlcs(doc, field))],
+            [.. FailuresFields.Select(field => ReadFailures(doc, field))],
             [.. ResetFields.Select(field => SystemDocuments.ReadLong(doc, field))]);
 
-    private static long[] ReadHlcs(StoredDocument doc, string field) =>
+    private static Failure[] ReadFailures(StoredDocument doc, string field) =>
         doc.Data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.Array
-            ? [.. element.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.Number && item.TryGetInt64(out _)).Select(static item => item.GetInt64())]
+            ? [.. element.EnumerateArray().Where(IsFailurePair).Select(static pair => new Failure(pair[0].GetInt64(), pair[1].GetInt64()))]
             : [];
+
+    private static bool IsFailurePair(JsonElement item) =>
+        item.ValueKind == JsonValueKind.Array
+        && item.GetArrayLength() == 2
+        && item[0].ValueKind == JsonValueKind.Number && item[0].TryGetInt64(out _)
+        && item[1].ValueKind == JsonValueKind.Number && item[1].TryGetInt64(out _);
 
     private static CreateCollectionRequest Definition() => new(
         Collection,

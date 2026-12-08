@@ -217,6 +217,15 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             return new MfaCodeRejected("The authenticator code is invalid or expired.");
         }
 
+        var reset = await failures.ResetAsync(GetString(doc, "user_id"), FailureScope.Mfa, cancellationToken);
+        switch (reset)
+        {
+            case FailureTurnBusy busy:
+                return new MfaBusy(busy.RetryAfter);
+            case SystemStorageError failure:
+                return failure;
+        }
+
         var stamp = FormatTimestamp(now);
         var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
         {

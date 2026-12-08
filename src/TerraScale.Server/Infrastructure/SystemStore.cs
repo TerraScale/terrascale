@@ -381,14 +381,14 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, FailureState observed, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, FailureTurn turn, CancellationToken cancellationToken)
     {
         var hash = GetOptionalString(userDoc, "password_hash") ?? string.Empty;
         var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
         return verified switch
         {
-            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, hash, observed, cancellationToken),
-            bool => await RegisterLoginFailureAsync(userDoc.Id, cancellationToken),
+            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, hash, turn, cancellationToken),
+            bool => await RegisterLoginFailureAsync(turn, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }

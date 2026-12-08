@@ -46,6 +46,7 @@ public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore
             MfaNotEnabled => await DisableAsync(user, cancellationToken),
             MfaCodeRejected rejected => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "invalid_mfa_code", rejected.Reason),
             MfaLocked locked => AuthHttp.MfaLocked(HttpContext, locked.RetryAt - timeProvider.GetUtcNow()),
+            MfaBusy busy => AuthHttp.Throttled(HttpContext, busy.RetryAfter),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

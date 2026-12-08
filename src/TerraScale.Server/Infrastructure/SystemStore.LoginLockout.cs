@@ -11,18 +11,27 @@ public sealed partial class SystemStore
 
     private async ValueTask<AccountLoginOutcome> VerifyUnlessLockedAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
     {
-        var state = await authFailures.CheckAsync(userDoc.Id, FailureScope.Login, cancellationToken);
-        return state switch
+        var turn = await authFailures.EnterAsync(userDoc.Id, FailureScope.Login, cancellationToken);
+        return turn switch
         {
-            FailureState { RetryAt: { } retryAt } => new AccountLocked(retryAt),
-            FailureState open => await VerifyLoginPasswordAsync(userDoc, password, open, cancellationToken),
+            FailureTurn open => await VerifyInTurnAsync(open, userDoc, password, cancellationToken),
+            FailureLocked locked => new AccountLocked(locked.RetryAt),
+            FailureTurnBusy busy => new AuthThrottled(busy.RetryAfter),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<AccountLoginOutcome> RegisterLoginFailureAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> VerifyInTurnAsync(FailureTurn turn, StoredDocument userDoc, string password, CancellationToken cancellationToken)
     {
-        var recorded = await authFailures.RecordAsync(userId, FailureScope.Login, cancellationToken);
+        await using (turn)
+        {
+            return await VerifyLoginPasswordAsync(userDoc, password, turn, cancellationToken);
+        }
+    }
+
+    private static async ValueTask<AccountLoginOutcome> RegisterLoginFailureAsync(FailureTurn turn, CancellationToken cancellationToken)
+    {
+        var recorded = await turn.RecordFailureAsync(cancellationToken);
         return recorded switch
         {
             FailureState { RetryAt: { } retryAt } => new AccountLocked(retryAt),
@@ -31,9 +40,15 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<AccountLoginOutcome> AdmitAsync(StoredDocument userDoc, FailureState observed, CancellationToken cancellationToken)
+    private static async ValueTask<AccountLoginOutcome> AdmitAsync(StoredDocument userDoc, FailureTurn turn, CancellationToken cancellationToken)
     {
-        var cleared = await authFailures.ClearAsync(userDoc.Id, FailureScope.Login, observed, cancellationToken);
+        var cleared = await turn.RecordSuccessAsync(cancellationToken);
         return cleared is { } failure ? failure : ToUserInfo(userDoc);
     }
+
+    private static Dictionary<string, object?> LegacyLockoutCleared() => new()
+    {
+        [FailedLoginAttemptsField] = 0L,
+        [LoginLockedUntilField] = null,
+    };
 }
