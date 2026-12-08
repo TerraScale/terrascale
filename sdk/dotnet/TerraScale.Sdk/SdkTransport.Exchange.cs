@@ -83,7 +83,7 @@ internal sealed partial class SdkTransport
                         continue;
                     }
                 }
-                if (attempt < attempts && RetryDelay(response, call, attempt) is { } wait && deadline.Allows(wait))
+                if (attempt < attempts && RetryDelay(response, call, attempt) is { } wait && deadline.Allows(wait) && !await IsQueryTimeoutAsync(response, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     response.Dispose();
                     await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);
@@ -483,6 +483,17 @@ internal sealed partial class SdkTransport
         var requestId = FirstText(body?.RequestId, RequestIdOf(response));
         var retryAfter = RetryAfter(response) is { } after ? (int?)Math.Ceiling(after.TotalSeconds) : null;
         return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent);
+    }
+
+    private static async Task<bool> IsQueryTimeoutAsync(HttpResponseMessage response, SdkDeadline deadline, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode != HttpStatusCode.GatewayTimeout)
+        {
+            return false;
+        }
+        await response.Content.LoadIntoBufferAsync(deadline.Token).ConfigureAwait(false);
+        var body = ParseErrorBody(await ReadErrorTextAsync(response, deadline, cancellationToken).ConfigureAwait(false));
+        return string.Equals(body?.Code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal);
     }
 
     private static async Task<string> ReadErrorTextAsync(HttpResponseMessage response, SdkDeadline deadline, CancellationToken cancellationToken)

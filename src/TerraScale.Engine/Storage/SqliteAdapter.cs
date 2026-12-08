@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
@@ -51,11 +52,6 @@ public readonly union SqliteOpenOutcome(
     SqliteBusy,
     SqliteStorageFailure);
 
-public readonly union SqliteBeginOutcome(
-    SqliteTransaction,
-    SqliteBusy,
-    SqliteStorageFailure);
-
 public readonly record struct SqliteBackupCompleted(string FilePath, long SizeBytes);
 
 public readonly union SqliteBackupOutcome(
@@ -83,6 +79,8 @@ internal static partial class SqliteAdapter
     public const int DefaultCacheSizeKb = 512;
 
     public const int CommandTimeoutSeconds = 5;
+
+    private const string InterruptedMessage = "The SQLite statement was interrupted before it finished.";
 
     private const int MaxCachedCommands = 64;
 
@@ -187,22 +185,36 @@ internal static partial class SqliteAdapter
             DataSource = path,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Default,
-            DefaultTimeout = CommandTimeoutSeconds,
         }.ToString();
 
-    public static SqliteBeginOutcome BeginImmediate(SqliteConnection connection)
+    public static bool TryBeginImmediate(
+        SqliteConnection connection,
+        [NotNullWhen(true)] out SqliteTransaction? transaction,
+        out StorageFailure failure)
     {
+        var previousTimeout = connection.DefaultTimeout;
+        connection.DefaultTimeout = CommandTimeoutSeconds;
         try
         {
-            return connection.BeginTransaction();
+            transaction = connection.BeginTransaction();
+            failure = default;
+            return true;
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
-            return new SqliteBusy(ex.Message);
+            transaction = null;
+            failure = StorageFailure.Busy(ex.Message);
+            return false;
         }
         catch (SqliteException ex)
         {
-            return new SqliteStorageFailure(ex.Message);
+            transaction = null;
+            failure = new StorageFailure(ex.Message);
+            return false;
+        }
+        finally
+        {
+            connection.DefaultTimeout = previousTimeout;
         }
     }
 
@@ -219,6 +231,10 @@ internal static partial class SqliteAdapter
             using var rented = RentCommand(connection, transaction, sql, parameters);
             var affected = await rented.Command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return affected;
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         }
         catch (SqliteException ex)
         {
@@ -240,11 +256,24 @@ internal static partial class SqliteAdapter
             var value = await rented.Command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             return new SqliteScalarValue(value == DBNull.Value ? null : value);
         }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
         catch (SqliteException ex)
         {
             return MapScalarError(ex);
         }
     }
+
+    public static ValueTask<SqliteQueryOutcome<T>> QueryAsync<T>(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        string sql,
+        IReadOnlyList<(string Name, object? Value)> parameters,
+        Func<SqliteDataReader, T> map,
+        CancellationToken cancellationToken) =>
+        QueryAsync(connection, transaction, sql, parameters, map, keepReading: null, cancellationToken);
 
     public static async ValueTask<SqliteQueryOutcome<T>> QueryAsync<T>(
         SqliteConnection connection,
@@ -252,6 +281,7 @@ internal static partial class SqliteAdapter
         string sql,
         IReadOnlyList<(string Name, object? Value)> parameters,
         Func<SqliteDataReader, T> map,
+        Func<T, bool>? keepReading,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -262,7 +292,12 @@ internal static partial class SqliteAdapter
             var list = new List<T>();
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                list.Add(map(reader));
+                var item = map(reader);
+                list.Add(item);
+                if (keepReading is not null && !keepReading(item))
+                {
+                    break;
+                }
             }
             return list;
         }
@@ -270,9 +305,13 @@ internal static partial class SqliteAdapter
         {
             return new SqliteBusy(ex.Message);
         }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode)
         {
-            return new SqliteStorageFailure($"SQLite query exceeded the {CommandTimeoutSeconds}s command timeout.");
+            return new SqliteStorageFailure(InterruptedMessage);
         }
         catch (SqliteException ex)
         {
@@ -299,6 +338,10 @@ internal static partial class SqliteAdapter
                 list.Add(map(reader));
             }
             return list;
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         }
         catch (SqliteException ex)
         {
@@ -567,7 +610,7 @@ internal static partial class SqliteAdapter
         }
         if (ex.SqliteErrorCode == SqliteInterruptCode)
         {
-            return new SqliteStorageFailure($"SQLite statement exceeded the {CommandTimeoutSeconds}s command timeout.");
+            return new SqliteStorageFailure(InterruptedMessage);
         }
         if (ex.SqliteExtendedErrorCode is SqliteConstraintUnique or SqliteConstraintPrimaryKey)
         {

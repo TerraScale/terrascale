@@ -101,11 +101,12 @@ pub const EVENT_TOO_LARGE: &str = "event_too_large";
 pub const INVALID_CURSOR: &str = "invalid_cursor";
 pub const TOKEN_UNAVAILABLE: &str = "token_unavailable";
 
-const NON_RETRYABLE_CODES: [&str; 4] = [
+const NON_RETRYABLE_CODES: [&str; 5] = [
     "feature_unavailable",
     "billing_not_configured",
     "provider_not_configured",
     "tiering_disabled",
+    "query_timeout",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

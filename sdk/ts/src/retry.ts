@@ -48,6 +48,9 @@ export function judge(error: SdkError, idempotent: boolean): RetryVerdict {
       if (error.status === 429) {
         return RETRY;
       }
+      if (error.code === 'query_timeout') {
+        return FINAL;
+      }
       if (error.status === 502 || error.status === 503 || error.status === 504) {
         return idempotent ? RETRY : UNKNOWN;
       }

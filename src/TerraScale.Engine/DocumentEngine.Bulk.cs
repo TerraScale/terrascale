@@ -165,10 +165,9 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
-            var begun = SqliteAdapter.BeginImmediate(conn);
-            if (begun is not SqliteTransaction opened)
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
             {
-                return StorageFailure.BeginFailed(begun);
+                return refused;
             }
 
             await using var tx = opened;
@@ -208,22 +207,21 @@ public sealed partial class DocumentEngine
         BulkApply apply,
         CancellationToken cancellationToken)
     {
-        using var deadline = SqliteAdapter.StartDeadline(conn, timeProvider, cancellationToken);
-        try
-        {
-            var rechecked = await SelectBulkIdsAsync(conn, tx, schema, schemas, where, candidates, deadline.Token).ConfigureAwait(false);
-            var applied = rechecked switch
+        return await WithinDeadlineAsync(
+            conn,
+            SqliteAdapter.ReadCommandTimeout,
+            async token =>
             {
-                BulkWriteOutcome rejected => new BulkApplied(rejected, []),
-                IReadOnlyList<string> { Count: 0 } => new BulkApplied(new BulkWriteResponse(0, 0, []), []),
-                IReadOnlyList<string> ids => await apply(conn, tx, schemas, schema, ids, deadline.Token).ConfigureAwait(false),
-            };
-            return deadline.Expired ? new BulkApplied(StorageFailure.TimedOut(deadline.Budget), []) : applied;
-        }
-        catch (OperationCanceledException) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
-        {
-            return new BulkApplied(StorageFailure.TimedOut(deadline.Budget), []);
-        }
+                var rechecked = await SelectBulkIdsAsync(conn, tx, schema, schemas, where, candidates, token).ConfigureAwait(false);
+                return rechecked switch
+                {
+                    BulkWriteOutcome rejected => new BulkApplied(rejected, []),
+                    IReadOnlyList<string> { Count: 0 } => new BulkApplied(new BulkWriteResponse(0, 0, []), []),
+                    IReadOnlyList<string> ids => await apply(conn, tx, schemas, schema, ids, token).ConfigureAwait(false),
+                };
+            },
+            static budget => new BulkApplied(StorageFailure.WriteTimedOut(budget), []),
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<BulkSelectOutcome> SelectBulkIdsAsync(

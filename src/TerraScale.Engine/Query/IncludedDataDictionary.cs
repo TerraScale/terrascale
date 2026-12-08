@@ -123,13 +123,13 @@ public sealed class IncludedDataDictionary : IReadOnlyDictionary<string, JsonEle
         for (var i = 0; i < pending.Relations.Count; i++)
         {
             var relation = pending.Relations[i];
-            if (_fields.ContainsKey(relation.Name) || !ReferenceEquals(pending.Find(relation.Name), relation) || (skipSystem && IsSystem(relation.Name)))
+            if (_fields.ContainsKey(relation.Name) || pending.FirstIndexOf(relation.Name) != i || (skipSystem && IsSystem(relation.Name)))
             {
                 continue;
             }
 
             writer.WritePropertyName(relation.Name);
-            WriteRelation(writer, relation);
+            WriteRelation(writer, pending.Find(relation.Name) ?? relation);
         }
     }
 
@@ -179,6 +179,19 @@ public sealed class IncludedDataDictionary : IReadOnlyDictionary<string, JsonEle
             }
 
             return null;
+        }
+
+        public int FirstIndexOf(string key)
+        {
+            for (var i = 0; i < Relations.Count; i++)
+            {
+                if (string.Equals(Relations[i].Name, key, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
         }
     }
 

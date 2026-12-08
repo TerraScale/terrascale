@@ -251,6 +251,26 @@ internal static class DocumentCodec
         return sb.ToString();
     }
 
+    public static string BuildStoredSizeExpression(CollectionDefinition schema, string alias)
+    {
+        var sb = new StringBuilder();
+        sb.Append("octet_length(").Append(alias).Append(".id)");
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            sb.Append(" + IFNULL(octet_length(").Append(alias).Append("._data), 0)");
+            return sb.ToString();
+        }
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            sb.Append(" + IFNULL(octet_length(").Append(alias).Append('.').Append(Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name))).Append("), 0)");
+        }
+        if (schema.Mode == CollectionMode.Hybrid)
+        {
+            sb.Append(" + IFNULL(octet_length(").Append(alias).Append("._extra), 0)");
+        }
+        return sb.ToString();
+    }
+
     public static int SelectColumnCount(CollectionDefinition schema) =>
         schema.Mode switch
         {

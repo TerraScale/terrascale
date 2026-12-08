@@ -211,10 +211,9 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
-            var begun = SqliteAdapter.BeginImmediate(conn);
-            if (begun is not SqliteTransaction opened)
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
             {
-                return StorageFailure.BeginFailed(begun);
+                return refused;
             }
 
             await using var tx = opened;
@@ -267,10 +266,9 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
-            var begun = SqliteAdapter.BeginImmediate(conn);
-            if (begun is not SqliteTransaction opened)
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
             {
-                return StorageFailure.BeginFailed(begun);
+                return refused;
             }
 
             await using var tx = opened;

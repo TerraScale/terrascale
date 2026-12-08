@@ -207,16 +207,12 @@ public sealed partial class DocumentEngine
         TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        using var deadline = new CommandDeadline(scope.Conn, budget, timeProvider, cancellationToken);
-        try
-        {
-            var outcome = await EvaluateLiveSpecAsync(scope with { Token = deadline.Token }, spec, limits, schemas, deadline.Token).ConfigureAwait(false);
-            return deadline.Expired ? LiveBudgetExceeded(budget) : outcome;
-        }
-        catch (OperationCanceledException) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
-        {
-            return LiveBudgetExceeded(budget);
-        }
+        return await WithinDeadlineAsync(
+            scope.Conn,
+            budget,
+            token => EvaluateLiveSpecAsync(scope with { Token = token }, spec, limits, schemas, token),
+            static elapsed => (LiveQueryItemOutcome)LiveBudgetExceeded(elapsed),
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static LiveQueryError LiveBudgetExceeded(TimeSpan budget) =>
@@ -301,7 +297,7 @@ public sealed partial class DocumentEngine
                 Retryable: true),
             AggregateResponse response => new LiveQuerySnapshot(LiveCanonical.AggregateDigest(response.Rows), [], null, response.Rows),
             CollectionNotFound nf => LiveCollectionMissing(nf),
-            EngineValidationFailure v => LiveError(LiveErrorCodes.InvalidQuery, v.Message),
+            EngineValidationFailure v => LiveValidationFailure(v),
             StorageFailure f => LiveStorageFailure(f),
         };
     }
@@ -429,7 +425,7 @@ public sealed partial class DocumentEngine
         StoredDocument doc => BuildLiveSnapshot([doc], null),
         DocumentNotFound => BuildLiveSnapshot([], null),
         CollectionNotFound nf => LiveCollectionMissing(nf),
-        EngineValidationFailure v => LiveError(LiveErrorCodes.InvalidQuery, v.Message),
+        EngineValidationFailure v => LiveValidationFailure(v),
         StorageFailure f => LiveStorageFailure(f),
     };
 
@@ -437,7 +433,7 @@ public sealed partial class DocumentEngine
     {
         QueryResponse response => BuildLiveSnapshot(response.Items, includeTotal ? response.Total : null),
         CollectionNotFound nf => LiveCollectionMissing(nf),
-        EngineValidationFailure v => LiveError(LiveErrorCodes.InvalidQuery, v.Message),
+        EngineValidationFailure v => LiveValidationFailure(v),
         StorageFailure f => LiveStorageFailure(f),
     };
 
@@ -460,6 +456,13 @@ public sealed partial class DocumentEngine
         StorageFault => new(LiveErrorCodes.StorageFailure, "A storage error stopped this live query; it is retried with backoff.", Retryable: true),
         StorageTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
         StorageContended => new(LiveErrorCodes.StorageFailure, "The database is busy; this live query is retried with backoff.", Retryable: true),
+        StorageWriteTimedOut timedOut => LiveBudgetExceeded(timedOut.Budget),
+    };
+
+    private static LiveQueryError LiveValidationFailure(EngineValidationFailure failure) => failure.Kind switch
+    {
+        InvalidRequest => LiveError(LiveErrorCodes.InvalidQuery, failure.Message),
+        ResponseBudgetExceeded => new(LiveErrorCodes.LimitExceeded, $"{failure.Message} This live query is retried with backoff.", Retryable: true),
     };
 
     private static LiveQueryError LiveError(string code, string message) =>

@@ -102,6 +102,7 @@ public static class ApiErrorCodes
     public const string CsrfBlocked = "csrf_blocked";
     public const string InternalError = "internal_error";
     public const string DatabaseBusy = "database_busy";
+    public const string QueryTimeout = "query_timeout";
     public const string InsufficientScope = "insufficient_scope";
     public const string InsufficientRole = "insufficient_role";
     public const string InviteNotFound = "invite_not_found";
@@ -248,7 +249,7 @@ public static class ApiFailureExtensions
         {
             RateLimited => true,
             ServiceUnavailable s => !s.OutcomeUnknown && !string.Equals(s.Code, ApiErrorCodes.FeatureUnavailable, StringComparison.Ordinal),
-            ServerFailure s => !s.OutcomeUnknown && s.StatusCode is 502 or 504,
+            ServerFailure s => !s.OutcomeUnknown && s.StatusCode is 502 or 504 && !string.Equals(s.Code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal),
             TransportFailure t => !t.OutcomeUnknown,
             RequestTimedOut t => !t.OutcomeUnknown,
             ValidationFailed => false,
@@ -308,7 +309,7 @@ public static class ApiFailureExtensions
         422 => new ValidationFailed(code, message, requestId),
         429 => new RateLimited(code, message, retryAfterSeconds, requestId),
         503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent),
-        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504),
+        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !string.Equals(code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal)),
         < 500 => new UnexpectedResponse(status, code, message, requestId),
     };
 

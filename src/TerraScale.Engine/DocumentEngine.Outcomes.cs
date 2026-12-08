@@ -3,7 +3,19 @@ using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine;
 
-public readonly record struct EngineValidationFailure(string Message);
+public readonly record struct InvalidRequest;
+
+public readonly record struct ResponseBudgetExceeded(long MeasuredBytes, bool AtLeast, long LimitBytes);
+
+public readonly union ValidationFailureKind(InvalidRequest, ResponseBudgetExceeded);
+
+public readonly record struct EngineValidationFailure(string Message, ValidationFailureKind Kind)
+{
+    public EngineValidationFailure(string message)
+        : this(message, new InvalidRequest())
+    {
+    }
+}
 
 public readonly record struct CollectionAlreadyExists(string Name);
 
@@ -21,7 +33,9 @@ public readonly record struct StorageTimedOut(TimeSpan Budget);
 
 public readonly record struct StorageContended;
 
-public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended);
+public readonly record struct StorageWriteTimedOut(TimeSpan Budget);
+
+public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut);
 
 public readonly record struct StorageFailure(string Detail, StorageFailureKind Kind)
 {
@@ -32,15 +46,11 @@ public readonly record struct StorageFailure(string Detail, StorageFailureKind K
 
     public static StorageFailure Busy(string detail) => new(detail, new StorageContended());
 
-    internal static StorageFailure BeginFailed(Storage.SqliteBeginOutcome begun) => begun switch
-    {
-        Storage.SqliteBusy b => Busy(b.Detail),
-        Storage.SqliteStorageFailure f => new(f.Detail),
-        Microsoft.Data.Sqlite.SqliteTransaction => new("The write transaction opened while reporting a begin failure."),
-    };
-
     public static StorageFailure TimedOut(TimeSpan budget) =>
         new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped.", new StorageTimedOut(budget));
+
+    public static StorageFailure WriteTimedOut(TimeSpan budget) =>
+        new($"The write exceeded its {(long)budget.TotalMilliseconds} ms time budget and was rolled back.", new StorageWriteTimedOut(budget));
 }
 
 public readonly record struct DatabaseDeleted(string DatabaseKey);

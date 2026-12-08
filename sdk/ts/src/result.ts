@@ -246,6 +246,7 @@ const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'billing_not_configured',
   'provider_not_configured',
   'tiering_disabled',
+  'query_timeout',
 ]);
 
 export function isRetryable(error: SdkError): boolean {

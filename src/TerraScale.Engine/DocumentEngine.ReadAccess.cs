@@ -107,21 +107,39 @@ public sealed partial class DocumentEngine
 
             await using (tx)
             {
-                using var deadline = SqliteAdapter.StartDeadline(conn, timeProvider, cancellationToken);
                 try
                 {
-                    var result = await body(new ReadScope(conn, tx, deadline.Token)).ConfigureAwait(false);
-                    return deadline.Expired ? fail(StorageFailure.TimedOut(deadline.Budget)) : result;
-                }
-                catch (OperationCanceledException) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
-                {
-                    return fail(StorageFailure.TimedOut(deadline.Budget));
+                    return await WithinDeadlineAsync(
+                        conn,
+                        SqliteAdapter.ReadCommandTimeout,
+                        token => body(new ReadScope(conn, tx, token)),
+                        budget => fail(StorageFailure.TimedOut(budget)),
+                        cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 }
             }
+        }
+    }
+
+    private async ValueTask<T> WithinDeadlineAsync<T>(
+        SqliteConnection conn,
+        TimeSpan budget,
+        Func<CancellationToken, ValueTask<T>> body,
+        Func<TimeSpan, T> timedOut,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = new CommandDeadline(conn, budget, timeProvider, cancellationToken);
+        try
+        {
+            var result = await body(deadline.Token).ConfigureAwait(false);
+            return deadline.Expired && !cancellationToken.IsCancellationRequested ? timedOut(budget) : result;
+        }
+        catch (OperationCanceledException) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
+        {
+            return timedOut(budget);
         }
     }
 }

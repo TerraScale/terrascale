@@ -197,10 +197,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string? explicitId,
         CancellationToken cancellationToken)
     {
-        var begun = SqliteAdapter.BeginImmediate(conn);
-        if (begun is not SqliteTransaction opened)
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            return StorageFailure.BeginFailed(begun);
+            return refused;
         }
 
         await using var tx = opened;
@@ -239,10 +238,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         bool partial,
         CancellationToken cancellationToken)
     {
-        var begun = SqliteAdapter.BeginImmediate(conn);
-        if (begun is not SqliteTransaction opened)
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            return StorageFailure.BeginFailed(begun);
+            return refused;
         }
 
         await using var tx = opened;
@@ -279,10 +277,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         JsonElement payload,
         CancellationToken cancellationToken)
     {
-        var begun = SqliteAdapter.BeginImmediate(conn);
-        if (begun is not SqliteTransaction opened)
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            return StorageFailure.BeginFailed(begun);
+            return refused;
         }
 
         await using var tx = opened;
@@ -386,10 +383,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string id,
         CancellationToken cancellationToken)
     {
-        var begun = SqliteAdapter.BeginImmediate(conn);
-        if (begun is not SqliteTransaction opened)
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            return StorageFailure.BeginFailed(begun);
+            return refused;
         }
 
         await using var tx = opened;
@@ -436,10 +432,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
-        var begun = SqliteAdapter.BeginImmediate(conn);
-        if (begun is not SqliteTransaction opened)
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            return StorageFailure.BeginFailed(begun);
+            return refused;
         }
 
         await using var tx = opened;

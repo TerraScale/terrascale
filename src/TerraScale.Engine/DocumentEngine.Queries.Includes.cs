@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
@@ -25,15 +26,28 @@ public sealed partial class DocumentEngine
 
     private readonly union IncludePlanOutcome(IncludePlan, QueryCompileError);
 
-    private readonly union FetchRelatedOutcome(IReadOnlyList<StoredDocument>, EngineValidationFailure, StorageFailure);
+    private readonly record struct FetchedRow(StoredDocument Document, long Rank, long Bytes);
 
-    private sealed class IncludeBudget(int remaining)
+    private readonly record struct HydratedLevel(StoredDocument[] Documents, long[] Costs);
+
+    private readonly union LevelOutcome(HydratedLevel, EngineValidationFailure, StorageFailure);
+
+    private readonly union FetchRelatedOutcome(IReadOnlyList<FetchedRow>, EngineValidationFailure, StorageFailure);
+
+    private sealed class IncludeBudget
     {
-        public int Remaining { get; set; } = remaining;
+        public long Fetched { get; set; }
     }
 
-    private static readonly string IncludeBudgetExceededMessage =
-        $"Includes would load more than {QueryLimits.MaxIncludedDocuments} related documents for this request (the per-request include budget). Lower the page limit or the include limits, or filter the included relation.";
+    private static EngineValidationFailure IncludeBudgetExceeded(long measuredBytes, bool atLeast) =>
+        new(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Includes would embed {(atLeast ? "at least " : string.Empty)}{FormatMebibytes(measuredBytes)} of related documents in this response, above the per-request include budget of {FormatMebibytes(QueryLimits.MaxIncludedBytes)}. Each embedded document counts its stored size plus {QueryLimits.IncludedDocumentChargeBytes} bytes, once for every place it appears. Lower the page limit or the include limits, or filter the included relations."),
+            new ResponseBudgetExceeded(measuredBytes, atLeast, QueryLimits.MaxIncludedBytes));
+
+    private static string FormatMebibytes(long bytes) =>
+        (bytes / (1024.0 * 1024.0)).ToString(bytes % (1024 * 1024) == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " MiB";
 
     private readonly record struct IncludeKey(string Text, object Value);
 
@@ -80,16 +94,24 @@ public sealed partial class DocumentEngine
     private static string IncludePropertyName(IncludeSpec include) =>
         include.As is { Length: > 0 } aliasName ? aliasName : include.Relation;
 
-    private static ValueTask<HydrateOutcome> HydrateIncludesAsync(
+    private static async ValueTask<HydrateOutcome> HydrateIncludesAsync(
         ReadScope scope,
         CollectionDefinition schema,
         IReadOnlyList<StoredDocument> documents,
         IReadOnlyList<IncludeSpec> includes,
         Dictionary<string, CollectionDefinition> schemas,
-        CancellationToken cancellationToken) =>
-        HydrateIncludeLevelAsync(scope, schema, documents, includes, schemas, 0, new IncludeBudget(QueryLimits.MaxIncludedDocuments), cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        var level = await HydrateIncludeLevelAsync(scope, schema, documents, includes, schemas, 0, new IncludeBudget(), cancellationToken).ConfigureAwait(false);
+        return level switch
+        {
+            HydratedLevel hydrated => hydrated.Documents,
+            EngineValidationFailure v => v,
+            StorageFailure f => f,
+        };
+    }
 
-    private static async ValueTask<HydrateOutcome> HydrateIncludeLevelAsync(
+    private static async ValueTask<LevelOutcome> HydrateIncludeLevelAsync(
         ReadScope scope,
         CollectionDefinition schema,
         IReadOnlyList<StoredDocument> documents,
@@ -105,6 +127,7 @@ public sealed partial class DocumentEngine
         }
 
         var working = new List<IncludedRelation>[documents.Count];
+        var costs = new long[documents.Count];
         for (var i = 0; i < documents.Count; i++)
         {
             working[i] = new List<IncludedRelation>(includes.Count);
@@ -117,8 +140,8 @@ public sealed partial class DocumentEngine
             var planOutcome = PlanInclude(schema, include, schemas);
             var stepOutcome = planOutcome switch
             {
-                QueryCompileError err => (HydrateOutcome?)new EngineValidationFailure(err.Message),
-                IncludePlan plan => await ApplyIncludeAsync(scope, plan, include, documents, working, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
+                QueryCompileError err => (LevelOutcome?)new EngineValidationFailure(err.Message),
+                IncludePlan plan => await ApplyIncludeAsync(scope, plan, include, documents, working, costs, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
             };
             if (stepOutcome is { } failed)
             {
@@ -126,12 +149,23 @@ public sealed partial class DocumentEngine
             }
         }
 
+        var levelTotal = 0L;
+        for (var i = 0; i < costs.Length; i++)
+        {
+            levelTotal += costs[i];
+        }
+
+        if (levelTotal > QueryLimits.MaxIncludedBytes)
+        {
+            return IncludeBudgetExceeded(levelTotal, atLeast: depth > 0);
+        }
+
         var finalDocs = new StoredDocument[documents.Count];
         for (var i = 0; i < documents.Count; i++)
         {
             finalDocs[i] = documents[i] with { Data = new IncludedDataDictionary(documents[i].Data, working[i]) };
         }
-        return finalDocs;
+        return new HydratedLevel(finalDocs, costs);
     }
 
     private static IncludePlanOutcome PlanInclude(
@@ -173,7 +207,7 @@ public sealed partial class DocumentEngine
         var localOutcome = SchemaCompiler.ResolveFieldExpression(schema, rel.LocalField, "t0");
         var targetOutcome = SchemaCompiler.ResolveFieldExpression(targetSchema, rel.TargetField, "t0");
         var perParent = rel.Many
-            ? include.Limit is int limit and > 0 ? limit : QueryLimits.DefaultIncludeLimit
+            ? include.Limit is int limit and > 0 ? limit : QueryLimits.MaxIncludeLimit
             : 1;
         return orderOutcome switch
         {
@@ -190,12 +224,13 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<HydrateOutcome?> ApplyIncludeAsync(
+    private static async ValueTask<LevelOutcome?> ApplyIncludeAsync(
         ReadScope scope,
         IncludePlan plan,
         IncludeSpec include,
         IReadOnlyList<StoredDocument> documents,
         List<IncludedRelation>[] working,
+        long[] costs,
         Dictionary<string, CollectionDefinition> schemas,
         int depth,
         IncludeBudget budget,
@@ -224,10 +259,10 @@ public sealed partial class DocumentEngine
         var fetched = await FetchRelatedAsync(scope, plan, localValues, budget, cancellationToken).ConfigureAwait(false);
         return fetched switch
         {
-            StorageFailure f => (HydrateOutcome?)f,
+            StorageFailure f => (LevelOutcome?)f,
             EngineValidationFailure v => v,
-            IReadOnlyList<StoredDocument> rows => await HydrateAndMapRelatedAsync(
-                scope, plan, include, documents, working, rows, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
+            IReadOnlyList<FetchedRow> rows => await HydrateAndMapRelatedAsync(
+                scope, plan, include, documents, working, costs, rows, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -240,15 +275,16 @@ public sealed partial class DocumentEngine
     {
         var targetTable = Identifiers.Quote(Identifiers.CollectionTable(plan.TargetSchema.Name));
         var selectCols = DocumentCodec.BuildSelectColumns(plan.TargetSchema, "t0");
-        var collected = new List<StoredDocument>();
+        var sizeExpr = DocumentCodec.BuildStoredSizeExpression(plan.TargetSchema, "t0");
+        var rankOrdinal = DocumentCodec.SelectColumnCount(plan.TargetSchema);
+        var collected = new List<FetchedRow>();
 
         for (var offset = 0; offset < keys.Count; offset += IncludeKeyBatchSize)
         {
             var count = Math.Min(IncludeKeyBatchSize, keys.Count - offset);
-            var parameters = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + count + 2);
+            var parameters = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + count + 1);
             parameters.AddRange(plan.Where.Parameters);
             parameters.Add(("@_ilimit", plan.PerParentLimit));
-            parameters.Add(("@_icap", budget.Remaining - collected.Count + 1));
             var placeholders = new string[count];
             for (var i = 0; i < count; i++)
             {
@@ -258,29 +294,37 @@ public sealed partial class DocumentEngine
             }
 
             var sql = $"""
-                SELECT * FROM (
-                    SELECT {selectCols}, ROW_NUMBER() OVER (PARTITION BY {plan.TargetExpression} ORDER BY {plan.OrderBy}) AS _ts_rn
+                WITH _ts_ranked AS (
+                    SELECT t0.id AS _ts_id, ROW_NUMBER() OVER (PARTITION BY {plan.TargetExpression} ORDER BY {plan.OrderBy}) AS _ts_rn
                     FROM {targetTable} t0
                     WHERE {plan.TargetExpression} IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql})
-                ) WHERE _ts_rn <= @_ilimit ORDER BY _ts_rn ASC LIMIT @_icap;
+                )
+                SELECT {selectCols}, r._ts_rn, {sizeExpr}
+                FROM _ts_ranked r CROSS JOIN {targetTable} t0
+                WHERE r._ts_rn <= @_ilimit AND t0.id = r._ts_id;
                 """;
             var batch = await SqliteAdapter.QueryAsync(
                 scope.Conn,
                 scope.Tx,
                 sql,
                 parameters,
-                reader => DocumentCodec.ReadRow(plan.TargetSchema, reader),
+                reader => new FetchedRow(DocumentCodec.ReadRow(plan.TargetSchema, reader), reader.GetInt64(rankOrdinal), reader.GetInt64(rankOrdinal + 1)),
+                row =>
+                {
+                    budget.Fetched += row.Bytes + QueryLimits.IncludedDocumentChargeBytes;
+                    return budget.Fetched <= QueryLimits.MaxIncludedBytes;
+                },
                 cancellationToken).ConfigureAwait(false);
 
             switch (batch)
             {
-                case IReadOnlyList<StoredDocument> rows:
-                    collected.AddRange(rows);
-                    if (collected.Count > budget.Remaining)
+                case IReadOnlyList<FetchedRow> rows:
+                    if (budget.Fetched > QueryLimits.MaxIncludedBytes)
                     {
-                        return new EngineValidationFailure(IncludeBudgetExceededMessage);
+                        return IncludeBudgetExceeded(budget.Fetched, atLeast: true);
                     }
 
+                    collected.AddRange(rows.OrderBy(static row => row.Rank));
                     break;
                 case SqliteBusy b:
                     return StorageFailure.Busy(b.Detail);
@@ -289,31 +333,43 @@ public sealed partial class DocumentEngine
             }
         }
 
-        budget.Remaining -= collected.Count;
-        return (IReadOnlyList<StoredDocument>)collected;
+        return collected;
     }
 
-    private static async ValueTask<HydrateOutcome?> HydrateAndMapRelatedAsync(
+    private static async ValueTask<LevelOutcome?> HydrateAndMapRelatedAsync(
         ReadScope scope,
         IncludePlan plan,
         IncludeSpec include,
         IReadOnlyList<StoredDocument> documents,
         List<IncludedRelation>[] working,
-        IReadOnlyList<StoredDocument> rows,
+        long[] costs,
+        IReadOnlyList<FetchedRow> rows,
         Dictionary<string, CollectionDefinition> schemas,
         int depth,
         IncludeBudget budget,
         CancellationToken cancellationToken)
     {
         var rel = plan.Relation;
-        var relatedDocs = rows;
-        if (include.Include is { Count: > 0 } nested && relatedDocs.Count > 0)
+        var relatedDocs = new StoredDocument[rows.Count];
+        var units = new long[rows.Count];
+        for (var i = 0; i < rows.Count; i++)
+        {
+            relatedDocs[i] = rows[i].Document;
+            units[i] = rows[i].Bytes + QueryLimits.IncludedDocumentChargeBytes;
+        }
+
+        if (include.Include is { Count: > 0 } nested && relatedDocs.Length > 0)
         {
             var nestedOutcome = await HydrateIncludeLevelAsync(scope, plan.TargetSchema, relatedDocs, nested, schemas, depth + 1, budget, cancellationToken).ConfigureAwait(false);
             switch (nestedOutcome)
             {
-                case IReadOnlyList<StoredDocument> expanded:
-                    relatedDocs = expanded;
+                case HydratedLevel expanded:
+                    relatedDocs = expanded.Documents;
+                    for (var i = 0; i < units.Length; i++)
+                    {
+                        units[i] += expanded.Costs[i];
+                    }
+
                     break;
                 case EngineValidationFailure v:
                     return v;
@@ -323,8 +379,8 @@ public sealed partial class DocumentEngine
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var grouped = new Dictionary<string, List<StoredDocument>>(StringComparer.Ordinal);
-        for (var i = 0; i < relatedDocs.Count; i++)
+        var grouped = new Dictionary<string, RelatedBucket>(StringComparer.Ordinal);
+        for (var i = 0; i < relatedDocs.Length; i++)
         {
             var rDoc = relatedDocs[i];
             if (ExtractKey(rDoc, rel.TargetField) is not { } rKey)
@@ -333,28 +389,44 @@ public sealed partial class DocumentEngine
             }
             if (!grouped.TryGetValue(rKey.Text, out var bucket))
             {
-                bucket = [];
+                bucket = new RelatedBucket();
                 grouped[rKey.Text] = bucket;
             }
-            bucket.Add(rDoc);
+            bucket.Add(rDoc, units[i], plan.PerParentLimit);
         }
 
         var none = new IncludedRelation(plan.PropertyName, rel.Many, []);
         for (var i = 0; i < documents.Count; i++)
         {
-            if (ExtractKey(documents[i], rel.LocalField) is not { } key || !grouped.TryGetValue(key.Text, out var matches) || matches.Count == 0)
+            if (ExtractKey(documents[i], rel.LocalField) is not { } key || !grouped.TryGetValue(key.Text, out var matches) || matches.Documents.Count == 0)
             {
                 working[i].Add(none);
                 continue;
             }
 
-            working[i].Add(new IncludedRelation(
-                plan.PropertyName,
-                rel.Many,
-                rel.Many && matches.Count > plan.PerParentLimit ? matches.GetRange(0, plan.PerParentLimit) : matches));
+            working[i].Add(new IncludedRelation(plan.PropertyName, rel.Many, matches.Documents));
+            costs[i] += matches.EmbeddedBytes;
         }
 
         return null;
+    }
+
+    private sealed class RelatedBucket
+    {
+        public List<StoredDocument> Documents { get; } = [];
+
+        public long EmbeddedBytes { get; private set; }
+
+        public void Add(StoredDocument document, long bytes, int limit)
+        {
+            if (Documents.Count >= limit)
+            {
+                return;
+            }
+
+            Documents.Add(document);
+            EmbeddedBytes += bytes;
+        }
     }
 
     private static IncludeKey? ExtractKey(StoredDocument doc, string fieldPath)

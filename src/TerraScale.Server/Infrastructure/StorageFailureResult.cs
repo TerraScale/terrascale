@@ -9,8 +9,6 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
 
     public const string StorageBusyCode = "storage_busy";
 
-    public const int QueryTimeoutRetryAfterSeconds = 2;
-
     public const int StorageBusyRetryAfterSeconds = 1;
 
     public int StatusCode => failure.Kind switch
@@ -18,6 +16,7 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
         StorageFault => StatusCodes.Status500InternalServerError,
         StorageTimedOut => StatusCodes.Status504GatewayTimeout,
         StorageContended => StatusCodes.Status503ServiceUnavailable,
+        StorageWriteTimedOut => StatusCodes.Status504GatewayTimeout,
     };
 
     int? IStatusCodeHttpResult.StatusCode => StatusCode;
@@ -28,13 +27,19 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
         return failure.Kind switch
         {
             StorageFault => new ApiErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Detail).ExecuteAsync(httpContext),
-            StorageTimedOut timedOut => WriteRetryableAsync(
+            StorageTimedOut timedOut => WriteStoppedAsync(
                 httpContext,
                 StatusCodes.Status504GatewayTimeout,
                 QueryTimeoutCode,
-                $"The request exceeded its {(long)timedOut.Budget.TotalMilliseconds} ms time budget and was stopped; nothing was written. Narrow the filter, lower the limit or the includes, or index the filtered and sorted fields.",
-                QueryTimeoutRetryAfterSeconds),
-            StorageContended => WriteRetryableAsync(
+                $"The request exceeded its {(long)timedOut.Budget.TotalMilliseconds} ms time budget and was stopped; nothing was written. The same request will time out again: narrow the filter, lower the limit or the includes, or index the filtered and sorted fields.",
+                retryAfterSeconds: null),
+            StorageWriteTimedOut timedOut => WriteStoppedAsync(
+                httpContext,
+                StatusCodes.Status504GatewayTimeout,
+                QueryTimeoutCode,
+                $"The write did not finish within its {(long)timedOut.Budget.TotalMilliseconds} ms write budget and was rolled back; nothing was applied. The batch is too large to apply in one transaction: split it into smaller batches with fewer or smaller documents.",
+                retryAfterSeconds: null),
+            StorageContended => WriteStoppedAsync(
                 httpContext,
                 StatusCodes.Status503ServiceUnavailable,
                 StorageBusyCode,
@@ -43,16 +48,19 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
         };
     }
 
-    private Task WriteRetryableAsync(HttpContext httpContext, int statusCode, string code, string message, int retryAfterSeconds)
+    private Task WriteStoppedAsync(HttpContext httpContext, int statusCode, string code, string message, int? retryAfterSeconds)
     {
         var logger = httpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("TerraScale.Server.ApiErrors");
         if (logger is not null)
         {
-            LogRetryableStorage(logger, code, httpContext.TraceIdentifier, failure.Detail);
+            LogStoppedStorage(logger, code, httpContext.TraceIdentifier, failure.Detail);
         }
 
         httpContext.Response.StatusCode = statusCode;
-        httpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        if (retryAfterSeconds is int seconds)
+        {
+            httpContext.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+        }
         return httpContext.Response.WriteAsJsonAsync(
             new ApiError(code, message, httpContext.TraceIdentifier),
             ServerJson.Options,
@@ -61,5 +69,5 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
     }
 
     [LoggerMessage(EventId = 5101, Level = LogLevel.Warning, Message = "Request stopped with {Code} (requestId {RequestId}): {Detail}")]
-    private static partial void LogRetryableStorage(ILogger logger, string code, string requestId, string detail);
+    private static partial void LogStoppedStorage(ILogger logger, string code, string requestId, string detail);
 }
