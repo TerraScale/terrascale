@@ -19,19 +19,19 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           global-json-file: global.json
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           cache: npm
@@ -40,24 +40,25 @@ jobs:
             e2e/package-lock.json
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.4.5'
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version: '1.24'
           cache: true
           cache-dependency-path: sdk/go/go.mod
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: 1.99.1
           components: clippy
 
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/bin/
@@ -72,75 +73,78 @@ jobs:
       - name: Verify (zero comments, legacy check, Release build -warnaserror, SDKs, critical E2E)
         run: bash scripts/verify.sh --e2e
 
-  docker:
-    runs-on: ubuntu-latest
+  image:
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.prove.outputs.digest }}
+    services:
+      registry:
+        image: registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+        ports:
+          - 5000:5000
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
-      - name: Build multi-arch image (linux/amd64, linux/arm64)
-        uses: docker/build-push-action@v6
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
+        with:
+          version: 1.3.6
+
+      - name: Build linux/arm64 image once
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: false
+          platforms: linux/arm64
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=${{ runner.temp }}/terrascale-oci,tar=false
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Load linux/amd64 image for smoke test
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          tags: terrascale:ci
-          cache-from: type=gha
-
-      - name: Container smoke test (/ready, /app.css, /docs, /docs/quickstart, /docs.css, /terms, /privacy, /security, /_/landing/health)
+      - name: Stage the built image by digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          docker run -d --name terrascale-smoke -p 8080:8080 \
-            -e TS_MASTER_KEY="$(openssl rand -hex 32)" \
-            -e TS_LOCAL_DEV=true \
-            terrascale:ci
-          ready=0
-          for _ in $(seq 1 60); do
-            if curl -fsS -o /dev/null http://127.0.0.1:8080/ready; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [ "$ready" != 1 ]; then
-            docker logs terrascale-smoke
-            echo "::error title=Container smoke test::/ready never returned 200"
-            exit 1
-          fi
-          for path in /ready /app.css /docs /docs/quickstart /docs.css /terms /privacy /security /_/landing/health; do
-            status="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$path")"
-            echo "$path -> $status"
-            if [ "$status" != 200 ]; then
-              docker logs terrascale-smoke
-              echo "::error title=Container smoke test::$path returned $status"
-              exit 1
-            fi
-          done
-          if [ "$(docker inspect -f '{{.Config.User}}' terrascale:ci)" != "1654:1654" ]; then
-            echo "::error title=Container smoke test::image must run as 1654:1654"
-            exit 1
-          fi
+          set -euo pipefail
+          layout="$RUNNER_TEMP/terrascale-oci"
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          jq -e --arg digest "$DIGEST" '.manifests | length == 1 and .[0].digest == $digest' "$layout/index.json"
+          oras copy --from-oci-layout "$layout@$DIGEST" --to-plain-http "127.0.0.1:5000/terrascale:$GITHUB_SHA"
+          staged="$(oras resolve --plain-http "127.0.0.1:5000/terrascale:$GITHUB_SHA")"
+          [[ "$staged" == "$DIGEST" ]]
 
-      - name: Stop smoke container
-        if: always()
-        run: docker rm -f terrascale-smoke || true
+      - name: Prove the image with data (register, project, database, write, read, SIGTERM, restart, read)
+        id: prove
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/prove-image.sh "127.0.0.1:5000/terrascale@$DIGEST"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "proven linux/arm64 image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the proven image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: terrascale-image-${{ github.sha }}
+          path: ${{ runner.temp }}/terrascale-oci
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   deploy-server:
-    needs: [verify, docker]
+    needs: [verify, image]
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     concurrency:
       group: terrascale-cd-server
@@ -168,15 +172,18 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Set up ORAS
         uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
         with:
           version: 1.3.6
+
+      - name: Download the proven image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: terrascale-image-${{ github.sha }}
+          path: ${{ runner.temp }}/terrascale-oci
 
       - name: Authenticate to OCIR with GitHub OIDC
         uses: ./.github/actions/ocir-login
@@ -186,35 +193,32 @@ jobs:
           client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
           client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
 
-      - name: Build and push linux/arm64 image to OCIR
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/arm64
-          push: true
-          provenance: false
-          sbom: false
-          tags: sa-saopaulo-1.ocir.io/${{ vars.OCIR_NAMESPACE }}/terrascale/terrascale:${{ github.sha }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Push the proven linux/arm64 image to OCIR
+        env:
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          PROVEN: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $PROVEN =~ ^sha256:[0-9a-f]{64}$ ]]
+          oras copy --from-oci-layout "$RUNNER_TEMP/terrascale-oci@$PROVEN" "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale:${GITHUB_SHA}"
 
-      - name: Verify published linux/arm64 digest
+      - name: Require the pushed digest to equal the proven digest
         id: digest
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          ARM64: ${{ steps.build.outputs.digest }}
+          PROVEN: ${{ needs.image.outputs.digest }}
         run: |
           set -euo pipefail
           image="sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale"
-          [[ $ARM64 =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker buildx imagetools inspect "${image}@${ARM64}" --format '{{json .Image}}' |
-            jq -e --arg revision "$GITHUB_SHA" '.architecture == "arm64" and .os == "linux" and .config.Labels["org.opencontainers.image.revision"] == $revision'
-          echo "arm64=${ARM64}" >> "$GITHUB_OUTPUT"
-          echo "terrascale revision=${GITHUB_SHA} image=${image}@${ARM64}" | tee -a "$GITHUB_STEP_SUMMARY"
+          pushed="$(oras resolve "${image}:${GITHUB_SHA}")"
+          if [[ "$pushed" != "$PROVEN" ]]; then
+            echo "::error title=Digest mismatch::OCIR holds ${pushed} for ${GITHUB_SHA}, but the proven image is ${PROVEN}"
+            exit 1
+          fi
+          config="$(oras manifest fetch-config "${image}@${PROVEN}")"
+          jq -e --arg revision "$GITHUB_SHA" '.architecture == "arm64" and .os == "linux" and .config.Labels["org.opencontainers.image.revision"] == $revision' <<< "$config"
+          echo "arm64=${PROVEN}" >> "$GITHUB_OUTPUT"
+          echo "terrascale revision=${GITHUB_SHA} image=${image}@${PROVEN}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Mirror image to all OCIR regions
         env:

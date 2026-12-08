@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -36,7 +36,7 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
 
@@ -56,12 +56,12 @@ jobs:
           echo "NPM_OUT=$RUNNER_TEMP/release/npm" >> "$GITHUB_ENV"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           global-json-file: global.json
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -71,20 +71,21 @@ jobs:
             e2e/package-lock.json
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.4.5'
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version: '1.24'
           cache: true
           cache-dependency-path: sdk/go/go.mod
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: 1.99.1
           components: clippy
 
       - name: Resolve and validate SDK version
@@ -144,8 +145,8 @@ jobs:
           fi
           echo "Releasing SDK version $dotnet_version (dry run: $DRY_RUN)"
 
-      - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks)
-        run: bash scripts/verify.sh
+      - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
+        run: bash scripts/verify.sh --e2e
 
       - name: Pack TerraScale.Sdk
         env:
@@ -172,8 +173,9 @@ jobs:
               exit 1
             fi
           done
-          if ! unzip -l "$snupkg" | grep -qF 'lib/net11.0/TerraScale.Sdk.pdb'; then
-            unzip -l "$snupkg"
+          symbols="$(unzip -l "$snupkg")"
+          if ! grep -qF 'lib/net11.0/TerraScale.Sdk.pdb' <<< "$symbols"; then
+            printf '%s\n' "$symbols"
             echo "::error title=NuGet pack::$(basename "$snupkg") is missing lib/net11.0/TerraScale.Sdk.pdb."
             exit 1
           fi
@@ -246,7 +248,7 @@ jobs:
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
       - name: Upload release packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: terrascale-sdk-${{ steps.version.outputs.version }}
           path: |

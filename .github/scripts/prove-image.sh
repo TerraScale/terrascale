@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=${1:?usage: prove-image.sh <image reference>}
+prefix=${PROOF_PREFIX:-terrascale-proof}-$(openssl rand -hex 4)
+publish=127.0.0.1:${PROOF_PORT:-}:8080
+volume="$prefix-data"
+work=$(mktemp -d)
+containers=()
+current=""
+value=""
+volume_created=0
+
+cleanup() {
+  local id
+  for id in "${containers[@]}"; do
+    docker rm -f "$id" >/dev/null 2>&1 || true
+  done
+  if ((volume_created)); then
+    docker volume rm -f "$volume" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "prove-image: $*" >&2
+  if [[ -n "$current" ]]; then
+    docker logs --tail 40 "$current" >&2 2>&1 || true
+  fi
+  exit 1
+}
+
+request() {
+  local method=$1 path=$2 expected=$3 token=${4:-} body=${5:-}
+  local args=(-sS --max-time 15 -o "$work/body" -w '%{http_code}' -X "$method" -H 'Content-Type: application/json')
+  if [[ -n "$token" ]]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$token" > "$work/auth.cfg"
+    args+=(-K "$work/auth.cfg")
+  fi
+  if [[ -n "$body" ]]; then
+    args+=(--data-binary "$body")
+  fi
+  local status
+  status=$(curl "${args[@]}" "$base$path") || fail "$method $path did not complete"
+  echo "$method $path -> $status"
+  if [[ "$status" != "$expected" ]]; then
+    fail "$method $path returned $status, expected $expected: $(head -c 400 "$work/body")"
+  fi
+}
+
+field() {
+  value=$(jq -er "$1" "$work/body") || fail "response has no $1: $(head -c 400 "$work/body")"
+}
+
+start() {
+  local name="$prefix-$1"
+  current=$(docker run -d --name "$name" -p "$publish" -v "$volume:/data" -e TS_MASTER_KEY -e TS_LOCAL_DEV=true "$image")
+  containers+=("$current")
+  local mapping
+  mapping=$(docker port "$current" 8080/tcp)
+  mapping=${mapping%%$'\n'*}
+  base="http://127.0.0.1:${mapping##*:}"
+  for _ in $(seq 1 60); do
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$current")" != true ]]; then
+      fail "$name exited before /ready"
+    fi
+    if curl -fsS --max-time 2 -o "$work/ready" "$base/ready" 2>/dev/null && jq -e '.status == "ready"' "$work/ready" >/dev/null 2>&1; then
+      echo "$name ready at $base"
+      return
+    fi
+    sleep 1
+  done
+  fail "$name never reported ready"
+}
+
+stop() {
+  docker stop -t 30 "$current" >/dev/null
+  local code
+  code=$(docker inspect -f '{{.State.ExitCode}}' "$current")
+  echo "SIGTERM -> exit $code"
+  [[ "$code" == 0 ]] || fail "container exited with $code after SIGTERM"
+}
+
+TS_MASTER_KEY=$(openssl rand -hex 32)
+export TS_MASTER_KEY
+docker volume create "$volume" >/dev/null
+volume_created=1
+
+marker=$(openssl rand -hex 16)
+email="proof-$(openssl rand -hex 6)@example.com"
+
+start first
+user=$(docker inspect -f '{{.Config.User}}' "$current")
+[[ "$user" == "1654:1654" ]] || fail "image must run as 1654:1654, runs as '$user'"
+request POST /auth/register 201 "" "$(jq -cn --arg e "$email" '{email: $e, password: "correct-horse-battery-staple", name: "proof"}')"
+field .token
+user_token=$value
+request POST /projects 201 "$user_token" '{"name":"proof"}'
+field .id
+project=$value
+request POST "/projects/$project/keys" 201 "$user_token" '{"name":"proof"}'
+field .secret
+key=$value
+request POST "/projects/$project/databases" 201 "$key" '{"name":"proof"}'
+db="/projects/$project/databases/proof"
+request POST "$db/collections" 201 "$key" '{"name":"notes","mode":"Schemaless"}'
+request POST "$db/collections/notes/documents" 201 "$key" "$(jq -cn --arg m "$marker" '{id: "n1", marker: $m}')"
+request GET "$db/collections/notes/documents/n1" 200 "$key"
+field .data.marker
+[[ "$value" == "$marker" ]] || fail "read-back before restart returned $value, expected $marker"
+stop
+
+start second
+request GET "$db/collections/notes/documents/n1" 200 "$key"
+field .data.marker
+[[ "$value" == "$marker" ]] || fail "read-back after restart returned $value, expected $marker"
+for path in /app.css /docs /docs/quickstart /docs.css /terms /privacy /security /_/landing/health; do
+  request GET "$path" 200
+done
+stop
+
+echo "PROVEN $image"
