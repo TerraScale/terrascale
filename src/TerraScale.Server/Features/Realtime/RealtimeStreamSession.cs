@@ -177,7 +177,7 @@ public sealed class RealtimeStreamSession(
     {
         var json = JsonSerializer.Serialize(payload, ServerJson.Options);
         var eventId = FormatId(payload.Seq, payload.Hlc);
-        if (scope.MaxEventBytes is { } limit && EventBytes(payload.EventType, eventId, json) > limit)
+        if (scope.MaxEventBytes is { } limit && EventBytes(payload.EventType, eventId, json) + sse.PendingRetryBytes > limit)
         {
             json = JsonSerializer.Serialize(payload with { Document = null, DocumentOmitted = RealtimeEndpointSupport.DocumentOmittedTooLarge }, ServerJson.Options);
         }

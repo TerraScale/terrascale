@@ -8,20 +8,20 @@ public sealed class LiveWriterMiddleware(RequestDelegate next)
 
     private const int MaxStreamIdLength = 64;
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        await next(context);
-        if (!HttpMethods.IsPost(context.Request.Method)
-            && !HttpMethods.IsPut(context.Request.Method)
-            && !HttpMethods.IsPatch(context.Request.Method)
-            && !HttpMethods.IsDelete(context.Request.Method))
-        {
-            return;
-        }
+        var method = context.Request.Method;
+        return (HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method))
+            && context.Request.Headers[StreamHeader].ToString() is { Length: > 0 and <= MaxStreamIdLength } streamId
+            ? InvokeWriterAsync(context, streamId)
+            : next(context);
+    }
 
+    private async Task InvokeWriterAsync(HttpContext context, string streamId)
+    {
+        await next(context);
         if (context.Response.StatusCode is < 200 or > 299
-            || context.Request.Headers[StreamHeader].ToString() is not { Length: > 0 and <= MaxStreamIdLength } streamId
             || context.RequestServices.GetService<LiveRegistry>() is not { } registry
             || context.RequestServices.GetService<RequestAuth>() is not { } auth)
         {

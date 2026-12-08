@@ -204,7 +204,7 @@ public sealed partial class LiveDatabase : IDisposable
                 var query = shared[i];
                 states[i] = query.Latest;
                 through[i] = query.CurrentThrough;
-                if (openedAt is { } seq && query.Dirty && query.MinDirtySeq <= seq && !Heavy(query) && query.Latest is { Outcome: LiveQuerySnapshot })
+                if (openedAt is { } seq && query.Dirty && query.MinDirtySeq <= seq && !Heavy(query) && !query.Failing && query.Latest is { Outcome: LiveQuerySnapshot })
                 {
                     settled = false;
                 }

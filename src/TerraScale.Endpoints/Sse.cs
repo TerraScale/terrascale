@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.IO.Pipelines;
 using Microsoft.Extensions.Hosting;
 
@@ -20,6 +21,8 @@ public sealed class SseClient : IDisposable
     private const int MaxRetainedBufferChars = 64 * 1024;
     private const int RetainedBufferChars = 1024;
 
+    private static readonly int DefaultRetryLineBytes = "retry: ".Length + ((long)DefaultRetry.TotalMilliseconds).ToString(CultureInfo.InvariantCulture).Length + 1;
+
     private readonly PipeWriter writer;
     private readonly StringBuilder buffer = new();
     private readonly Encoder encoder = Encoding.UTF8.GetEncoder();
@@ -29,6 +32,8 @@ public sealed class SseClient : IDisposable
     internal SseClient(HttpResponse response) => writer = response.BodyWriter;
 
     public bool IsClosed { get; private set; }
+
+    public int PendingRetryBytes => retrySent ? 0 : DefaultRetryLineBytes;
 
     public Task SendEventAsync(
         string eventType,

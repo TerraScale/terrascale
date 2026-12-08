@@ -14,7 +14,7 @@ public sealed partial class LiveStreamSession
         }
 
         var initial = !_initialSent;
-        var view = database.Read(_shared, initial ? _openedAt : null);
+        var view = database.Read(_shared, initial && _timeProvider.GetElapsedTime(_openedTime) < _config.MaxTickInterval ? _openedAt : null);
         var updates = Compute(view, initial);
         if (updates is null)
         {
@@ -79,7 +79,7 @@ public sealed partial class LiveStreamSession
         }
 
         var build = LiveWire.BuildFrame(fullWatermark, fullCuts, streamId, queries);
-        if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(fullWatermark), build.Buffer.WrittenCount) <= limit)
+        if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(fullWatermark), build.Buffer.WrittenCount) + sse.PendingRetryBytes <= limit)
         {
             Release(view, held, pending, 0, pending.Count);
             return await SendFrameAsync(sse, fullWatermark, fullCuts, build.Text, anyChange, cancellationToken);
@@ -94,7 +94,7 @@ public sealed partial class LiveStreamSession
             Release(view, alone, pending, k, k + 1, commit: false);
             var (watermark, cuts) = CutsOf(view, alone);
             var head = Math.Max(fullHead, LiveWire.EmptyFrameBytes(watermark, cuts, streamId));
-            if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(watermark), head + LiveWire.EntryBytes(build.Entries[k], first: true)) <= limit)
+            if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(watermark), head + LiveWire.EntryBytes(build.Entries[k], first: true)) + sse.PendingRetryBytes <= limit)
             {
                 fits.Add(pending[k]);
                 entries.Add(build.Entries[k]);
@@ -137,7 +137,7 @@ public sealed partial class LiveStreamSession
                 Release(view, trial, pending, next, end + 1, commit: false);
                 var (watermark, cuts) = CutsOf(view, trial);
                 var entryBytes = bytes + LiveWire.EntryBytes(entries[end], first: end == next);
-                var total = LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(watermark), LiveWire.EmptyFrameBytes(watermark, cuts, streamId) + entryBytes);
+                var total = LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(watermark), LiveWire.EmptyFrameBytes(watermark, cuts, streamId) + entryBytes) + sse.PendingRetryBytes;
                 if (total > limit)
                 {
                     break;

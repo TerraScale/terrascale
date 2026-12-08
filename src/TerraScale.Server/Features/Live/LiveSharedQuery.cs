@@ -52,6 +52,8 @@ public sealed class LiveSharedQuery
 
     public bool Deferred { get; set; }
 
+    public bool Failing { get; set; }
+
     public TimeSpan Backoff { get; set; }
 
     public long RetryAt { get; set; }

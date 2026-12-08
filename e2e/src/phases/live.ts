@@ -4,7 +4,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import { changedIds, delta, follow, hasOp, Mirror, nextFrame, parseFrame, type WireDelta, type WireFrame } from "../live-wire.ts";
 import type { Step } from "../runner.ts";
-import { SseStream } from "../sse.ts";
+import { SseStream, type SseEvent } from "../sse.ts";
 import { serverFeatures } from "../server.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
@@ -221,15 +221,22 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       const opened = await idle.json("idle stream initial", "live");
       const sid = opened["sid"];
       ok(typeof sid === "string" && sid.length > 0, `the first live frame must name the stream: ${JSON.stringify(opened).slice(0, 200)}`);
-      const write = await http.send("PATCH", `${docs("orders")}/o1`, { token, json: { amount: 11 }, headers: { "x-terrascale-live-stream": sid } });
-      expectStatus(write, 200, "PATCH orders/o1");
-      const mark = parseBookmark(write.headers.get("x-terrascale-bookmark"));
-      ok(mark !== null, "write to an unwatched collection returns a bookmark");
-      const covering = await nextFrame(idle, "prompt watermark frame for the writer's own stream after a write to an unwatched collection", 500);
-      ok(
-        Object.keys(covering.q).length === 0 && BigInt(covering.vv[mark.originNode] ?? 0) >= mark.seq,
-        `a stream that watches none of the written collections must still receive a covering watermark: ${JSON.stringify(covering)}`,
-      );
+      const covered = async (label: string, headers: Record<string, string>, timeoutMs: number): Promise<void> => {
+        const write = await http.send("PATCH", `${docs("orders")}/o1`, { token, json: { amount: Date.now() }, headers });
+        expectStatus(write, 200, "PATCH orders/o1");
+        const mark = parseBookmark(write.headers.get("x-terrascale-bookmark"));
+        ok(mark !== null, "write to an unwatched collection returns a bookmark");
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const frame = await nextFrame(idle, label, Math.max(1, deadline - Date.now()));
+          ok(Object.keys(frame.q).length === 0, `a write to an unwatched collection must not touch the watched query: ${JSON.stringify(frame)}`);
+          if (BigInt(frame.vv[mark.originNode] ?? 0) >= mark.seq) {
+            return;
+          }
+        }
+      };
+      await covered("throttled watermark broadcast after a write without the header", {}, 2 * serverFeatures.liveWatermarkIntervalMs);
+      await covered("prompt watermark for the writer's own stream, well inside one broadcast interval", { "x-terrascale-live-stream": sid }, serverFeatures.liveWatermarkIntervalMs / 2);
     } finally {
       idle.close();
     }
@@ -239,14 +246,27 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     const limit = 65_536;
     expectJson(await http.post(`/databases/${db}/collections`, { name: "blobs", mode: "Schemaless" }, { token }), 201, "POST blobs");
     const pad = "x".repeat(40_000);
-    expectJson(await http.post(`/databases/${db}/collections/blobs/bulk/insert`, { documents: [{ id: "b1", pad }, { id: "b2", pad }] }, { token }), 201, "bulk insert blobs");
+    expectJson(await http.post(`/databases/${db}/collections/blobs/bulk/insert`, { documents: [{ id: "b1", pad }, { id: "b2", pad }, { id: "e1", pad }] }, { token }), 201, "bulk insert blobs");
+    const wire = (events: readonly SseEvent[]) => {
+      for (const event of events) {
+        ok(event.bytes <= limit, `no event on the wire may exceed the announced ${limit} bytes: ${event.event} event of ${event.bytes} bytes`);
+      }
+    };
+    const firstEvent = async (body: unknown): Promise<SseEvent> => {
+      const probe = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: body });
+      try {
+        return await probe.next("first event");
+      } finally {
+        probe.close();
+      }
+    };
     const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, {
       token,
       json: { maxEventBytes: limit, queries: { small: { collection: "customers", id: "c1" }, big: { collection: "blobs" } } },
     });
     try {
-      const sized = (event: { data: string }) => {
-        ok(Buffer.byteLength(event.data) < limit, `no event may exceed the announced ${limit} bytes (got ${Buffer.byteLength(event.data)})`);
+      const sized = (event: SseEvent) => {
+        wire([event]);
         return true;
       };
       const error = await stream.json("over-limit query error", "error");
@@ -257,8 +277,19 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       await patch("customers", "c1", { name: "Ada Byron" });
       const update = await stream.next("small query keeps updating", (event) => event.event === "live" && sized(event) && (JSON.parse(event.data) as { q?: Record<string, unknown> }).q?.["small"] !== undefined);
       ok(update.data.includes("Ada Byron"), "small query delta delivered on the same stream");
+      wire(stream.seen);
     } finally {
       stream.close();
     }
+    const edge = { queries: { edge: { collection: "blobs", id: "e1" } } };
+    let size = 0;
+    for (let length = 60_000, round = 0; round < 4 && size !== limit + 1; round++, length += limit + 1 - size) {
+      await patch("blobs", "e1", { pad: "y".repeat(length) });
+      size = (await firstEvent(edge)).bytes;
+    }
+    equal(size, limit + 1, "an unlimited stream's first event for the edge document is one byte over the limit on the wire");
+    const bounded = await firstEvent({ ...edge, maxEventBytes: limit });
+    wire([bounded]);
+    ok(bounded.event === "error" && bounded.data.includes("event_too_large"), `a first event one byte over the limit must become event_too_large: ${bounded.event} ${bounded.data.slice(0, 200)}`);
   });
 }

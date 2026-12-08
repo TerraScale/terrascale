@@ -34,6 +34,8 @@ public sealed partial class LiveStreamSession : IDisposable
     private bool _pinned;
     private bool _initialSent;
     private long _openedAt;
+    private long _openedTime;
+    private ITimer? _openTimer;
     private LiveWatermark? _sentWatermark;
     private int _disposed;
 
@@ -77,6 +79,7 @@ public sealed partial class LiveStreamSession : IDisposable
 
         _pending.Writer.TryComplete();
         _reauthorize.Writer.TryComplete();
+        _openTimer?.Dispose();
         if (_database is { } database)
         {
             _registry.Detach(this, database, _shared);
@@ -137,6 +140,8 @@ public sealed partial class LiveStreamSession : IDisposable
 
         _lease = lease;
         _openedAt = openedAt;
+        _openedTime = _timeProvider.GetTimestamp();
+        _openTimer = _timeProvider.CreateTimer(static state => ((LiveStreamSession)state!).Signal(), this, _config.MaxTickInterval, Timeout.InfiniteTimeSpan);
         _database = database;
         _shared = shared;
         _slots = slots;

@@ -49,6 +49,8 @@ public sealed record LiveConfig
 
     public TimeSpan WatermarkWaitTimeout { get; init; } = TimeSpan.FromMilliseconds(5);
 
+    public TimeSpan PromptInterval { get; init; } = TimeSpan.FromMilliseconds(25);
+
     public TimeSpan SlowClientFlushTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(20);
@@ -88,6 +90,7 @@ public sealed record LiveConfig
             MaxTickInterval = Max(minTick, Millis("TS_LIVE_MAX_TICK_MS", defaults.MaxTickInterval, 1)),
             WatermarkInterval = Max(minTick, Millis("TS_LIVE_WATERMARK_INTERVAL_MS", defaults.WatermarkInterval, 1)),
             WatermarkWaitTimeout = Millis("TS_LIVE_WATERMARK_WAIT_MS", defaults.WatermarkWaitTimeout, 0),
+            PromptInterval = Max(minTick, Millis("TS_LIVE_PROMPT_INTERVAL_MS", defaults.PromptInterval, 1)),
             SlowClientFlushTimeout = Seconds("TS_LIVE_SLOW_CLIENT_FLUSH_SECONDS", defaults.SlowClientFlushTimeout, 1),
             HeartbeatInterval = Seconds("TS_LIVE_HEARTBEAT_SECONDS", defaults.HeartbeatInterval, 1),
             ReauthorizeInterval = Seconds("TS_LIVE_REAUTH_SECONDS", defaults.ReauthorizeInterval, 5),

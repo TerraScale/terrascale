@@ -81,7 +81,7 @@ public sealed class LiveGateway(
 
     private ApiServiceUnavailable? Unavailable() => config.Enabled ? null : DatabaseAccessResults.FeatureUnavailable("Live");
 
-    private async ValueTask<LiveResult> OpenAsync(HttpContext context, LivePlanOutcome planned, CancellationToken cancellationToken) => planned switch
+    private async ValueTask<LiveResult> OpenAsync(HttpContext context, LivePlanOutcome planned, CancellationToken cancellationToken) => WithQueryLimit(planned, context.Request.Query) switch
     {
         ApiBadRequest invalid => invalid,
         LivePlan { MaxEventBytes: not null } when LiveDatastarFormatter.Requested(context.Request.Query) =>
@@ -93,6 +93,18 @@ public sealed class LiveGateway(
                 LiveDatastarFormatter formatter => await AuthorizeAsync(context, plan, formatter, cancellationToken),
             },
         LivePlan plan => await AuthorizeAsync(context, plan, null, cancellationToken),
+    };
+
+    private static LivePlanOutcome WithQueryLimit(LivePlanOutcome planned, IQueryCollection query) => planned switch
+    {
+        ApiBadRequest invalid => invalid,
+        LivePlan plan => RealtimeEndpointSupport.ParseMaxEventBytes(query["maxEventBytes"].ToString()) switch
+        {
+            ApiBadRequest invalid => invalid,
+            RealtimeEventLimit { Bytes: null } => plan,
+            RealtimeEventLimit limit when plan.MaxEventBytes is null || plan.MaxEventBytes == limit.Bytes => plan with { MaxEventBytes = limit.Bytes },
+            RealtimeEventLimit => new ApiBadRequest("maxEventBytes is given both in the request and in the query string with different values; give it once.", LiveRequestParser.ValidationCode),
+        },
     };
 
     private async ValueTask<LiveResult> AuthorizeAsync(HttpContext context, LivePlan plan, LiveDatastarFormatter? datastar, CancellationToken cancellationToken)

@@ -94,14 +94,10 @@ public static class LiveRequestParser
         }
 
         var alias = Single(query, "alias") ?? DefaultAlias(Single(query, "signal"), collection);
-        return RealtimeEndpointSupport.ParseMaxEventBytes(Single(query, "maxEventBytes")) switch
+        return BuildQuery(query, collection) switch
         {
+            LiveQueryBody body => Plan(new LiveRequestBody(new Dictionary<string, LiveQueryBody?>(StringComparer.Ordinal) { [alias] = body }), config),
             ApiBadRequest invalid => invalid,
-            RealtimeEventLimit limit => BuildQuery(query, collection) switch
-            {
-                LiveQueryBody body => Plan(new LiveRequestBody(new Dictionary<string, LiveQueryBody?>(StringComparer.Ordinal) { [alias] = body }, MaxEventBytes: limit.Bytes), config),
-                ApiBadRequest invalid => invalid,
-            },
         };
     }
 

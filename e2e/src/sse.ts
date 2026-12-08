@@ -3,6 +3,7 @@ import { fail } from "./assert.ts";
 export type SseEvent = {
   readonly event: string;
   readonly data: string;
+  readonly bytes: number;
 };
 
 export type SseOpen = {
@@ -27,7 +28,7 @@ const parseBlock = (block: string): SseEvent | undefined => {
       data.push(value);
     }
   }
-  return data.length === 0 && event === "message" ? undefined : { event, data: data.join("\n") };
+  return data.length === 0 && event === "message" ? undefined : { event, data: data.join("\n"), bytes: Buffer.byteLength(block) + 2 };
 };
 
 export class SseStream {
@@ -113,6 +114,10 @@ export class SseStream {
     return parsed;
   }
 
+  get seen(): readonly SseEvent[] {
+    return this.#events;
+  }
+
   async closedByServer(timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (!this.#ended && Date.now() < deadline) {
@@ -151,7 +156,7 @@ export class SseStream {
       buffer = "";
     }
     if (buffer.trim().length > 0) {
-      this.#events.push({ event: "body", data: buffer });
+      this.#events.push({ event: "body", data: buffer, bytes: Buffer.byteLength(buffer) });
     }
     this.#finish();
   }
