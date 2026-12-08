@@ -199,13 +199,17 @@ public sealed partial class WebhookEventBridge
                 _retryAt.Remove(key);
             }
 
-            _ = await AdvanceSafelyAsync(key, cancellationToken) switch
+            var step = await AdvanceSafelyAsync(key, cancellationToken);
+            NoteProgress(key, step, time.GetUtcNow());
+            _ = step switch
             {
                 OutboxMore => Enqueue(key),
                 OutboxRetry => ScheduleRetry(key),
                 OutboxDone => Settle(key),
             };
         }
+
+        WarnIfBehind(time.GetUtcNow());
     }
 
     private async ValueTask<OutboxStep> AdvanceSafelyAsync(string databaseKey, CancellationToken cancellationToken)
@@ -255,7 +259,11 @@ public sealed partial class WebhookEventBridge
         OutboxProject project,
         CancellationToken cancellationToken)
     {
-        var start = await ResumeAfterAsync(position, RewindSince(position.Mark, project.OpLogHooks, project.State, ProjectOpLogEvents), cancellationToken);
+        var since = RewindSince(position.Mark, project.OpLogHooks, project.State, ProjectOpLogEvents);
+        var ahead = AheadOf(position, since is not null);
+        LocalOpLogStartOutcome start = ahead is { } aheadSeq
+            ? new OpLogStart(position.DatabaseKey, aheadSeq, position.RestoreEpoch)
+            : await ResumeAfterAsync(position, since, cancellationToken);
         var pulled = start switch
         {
             OpLogStart after => await engine.PullLocalOpLogBatchAsync(position.DatabaseKey, after.AfterSeq, OpLogPageSize, ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes), cancellationToken),
@@ -264,7 +272,7 @@ public sealed partial class WebhookEventBridge
         };
         return pulled switch
         {
-            OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, cancellationToken),
+            OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, ahead is not null, cancellationToken),
             DatabaseNotLocal => new OutboxDone(),
             TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
         };
@@ -292,45 +300,33 @@ public sealed partial class WebhookEventBridge
         string projectId,
         string database,
         OutboxProject project,
+        bool ahead,
         CancellationToken cancellationToken)
     {
         if (batch.RestoreEpoch != position.RestoreEpoch)
         {
+            _ahead.Remove(position.DatabaseKey);
             return new OutboxMore();
         }
 
         var now = time.GetUtcNow();
         var floor = ReplayFloor(now);
         var deliveries = new List<NewWebhookDelivery>();
+        var entryOf = new Dictionary<string, int>(StringComparer.Ordinal);
         var scanned = 0;
         while (scanned < batch.Entries.Count && deliveries.Count < MaxDeliveriesPerPage)
         {
             var entry = batch.Entries[scanned++];
             if (Admit(entry, floor) is { } occurredAt && MapProjectEntry(database, entry) is { } mapped)
             {
+                var from = deliveries.Count;
                 AddOpLogDeliveries(deliveries, project.OpLogHooks, projectId, entry, mapped, occurredAt);
+                Own(deliveries, entryOf, from, scanned - 1);
             }
         }
 
         IReadOnlyList<OpLogEntry> entries = scanned == batch.Entries.Count ? batch.Entries : [.. batch.Entries.Take(scanned)];
-        if (WaitsForSettle(deliveries))
-        {
-            return new OutboxRetry();
-        }
-
-        if (await DropRecordedAsync(deliveries, _bridgeStartedAt, cancellationToken) is { } dropFailure)
-        {
-            return RetryLater(dropFailure.Message);
-        }
-
-        var enqueued = await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
-        {
-            WebhookDeliveriesInserted => deliveries.Count == 0 ? null : store.SyncDeliveriesToDisk(),
-            WebhookStorageFailure failure => failure,
-        };
-        return enqueued is { } failed
-            ? RetryLater(failed.Message)
-            : await AdvanceCursorAsync(position, entries, project.State, batch.HasMore || scanned < batch.Entries.Count, cancellationToken);
+        return await QueueScannedAsync(position, entries, deliveries, entryOf, project.State, batch.HasMore || scanned < batch.Entries.Count, ahead, cancellationToken);
     }
 
     private async ValueTask<OutboxStep> AdvanceSystemAsync(CancellationToken cancellationToken)
@@ -346,7 +342,11 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask<OutboxStep> ScanSystemAsync(LocalConsumerPosition position, CancellationToken cancellationToken)
     {
-        var start = await ResumeAfterAsync(position, RewindSince(position.Mark, _databaseCreatedHooks, _systemState ?? string.Empty, DatabaseCreatedEvents), cancellationToken);
+        var since = RewindSince(position.Mark, _databaseCreatedHooks, _systemState ?? string.Empty, DatabaseCreatedEvents);
+        var ahead = AheadOf(position, since is not null);
+        LocalOpLogStartOutcome start = ahead is { } aheadSeq
+            ? new OpLogStart(position.DatabaseKey, aheadSeq, position.RestoreEpoch)
+            : await ResumeAfterAsync(position, since, cancellationToken);
         var read = start switch
         {
             OpLogStart after => await engine.ReadChangeFeedSinceAsync(SystemStore.SystemDb, DatabasesCollection, after.AfterSeq, OpLogPageSize, cancellationToken),
@@ -355,43 +355,33 @@ public sealed partial class WebhookEventBridge
         };
         return read switch
         {
-            IReadOnlyList<OpLogEntry> entries => await ApplyDatabaseEntriesAsync(position, entries, cancellationToken),
+            IReadOnlyList<OpLogEntry> entries => await ApplyDatabaseEntriesAsync(position, entries, ahead is not null, cancellationToken),
             TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
         };
     }
 
-    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, IReadOnlyList<OpLogEntry> entries, bool ahead, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
         var replayed = ReplayFloor(now);
         var floor = replayed > _databaseCreatedFloor ? replayed : _databaseCreatedFloor;
         var deliveries = new List<NewWebhookDelivery>();
-        foreach (var entry in entries)
+        var entryOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < entries.Count; i++)
         {
+            var entry = entries[i];
             if (string.Equals(entry.Kind, OpLogKinds.DocumentInsert, StringComparison.Ordinal)
                 && Admit(entry, floor) is { } occurredAt
                 && MapDatabaseCreated(entry) is { } created
                 && _projects.TryGetValue(created.ProjectId, out var project))
             {
+                var from = deliveries.Count;
                 AddOpLogDeliveries(deliveries, project.DatabaseCreatedHooks, created.ProjectId, entry, created.Event, occurredAt);
+                Own(deliveries, entryOf, from, i);
             }
         }
 
-        if (WaitsForSettle(deliveries))
-        {
-            return new OutboxRetry();
-        }
-
-        if (await DropRecordedAsync(deliveries, _bridgeStartedAt, cancellationToken) is { } dropFailure)
-        {
-            return RetryLater(dropFailure.Message);
-        }
-
-        return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
-        {
-            WebhookDeliveriesInserted => await AdvanceCursorAsync(position, entries, _systemState ?? string.Empty, entries.Count >= OpLogPageSize, cancellationToken),
-            WebhookStorageFailure failure => RetryLater(failure.Message),
-        };
+        return await QueueScannedAsync(position, entries, deliveries, entryOf, _systemState ?? string.Empty, entries.Count >= OpLogPageSize, ahead, cancellationToken);
     }
 
     private async ValueTask<OutboxStep> AdvanceCursorAsync(

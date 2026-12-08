@@ -245,6 +245,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private async Task PumpLoopAsync(CancellationToken stoppingToken)
     {
         Task<bool>? wake = null;
+        _takeover.Begin();
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -408,6 +409,15 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     [LoggerMessage(EventId = 7708, Level = LogLevel.Warning, Message = "Took over {Count} open webhook deliveries from node {Origin}, which has recorded no delivery since {SilentSince}")]
     private static partial void LogAdopted(ILogger logger, int count, string origin, DateTimeOffset silentSince);
+
+    [LoggerMessage(EventId = 7711, Level = LogLevel.Error, Message = "Webhook stamp loop failed")]
+    private static partial void LogStampLoopFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7712, Level = LogLevel.Error, Message = "Webhook settle loop failed")]
+    private static partial void LogSettleLoopFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7713, Level = LogLevel.Error, Message = "Webhook reconcile loop failed")]
+    private static partial void LogReconcileLoopFailed(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 7710, Level = LogLevel.Information, Message = "Stamped {Count} webhook deliveries queued by an older build with this node's lease in {ElapsedMs} ms")]
     private static partial void LogStamped(ILogger logger, int count, long elapsedMs);

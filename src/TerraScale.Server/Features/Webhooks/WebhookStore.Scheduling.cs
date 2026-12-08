@@ -85,10 +85,17 @@ public sealed partial class WebhookStore
         WebhookHookRef hook,
         string originNode,
         int limit,
+        DateTimeOffset? dueAfter,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(hook);
         var take = Math.Max(1, limit);
+        List<FilterNode> clauses = [Eq("webhook_id", hook.WebhookId), Eq("origin_node", originNode)];
+        if (dueAfter is { } after)
+        {
+            clauses.Add(new FilterNode(FilterOperator.Gt, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(after))));
+        }
+
         var open = new List<WebhookDueDelivery>(take * OpenStatuses.Count);
         foreach (var status in OpenStatuses)
         {
@@ -96,7 +103,7 @@ public sealed partial class WebhookStore
                 SystemStore.SystemDb,
                 DeliveriesCollection,
                 new QueryRequest(
-                    Where: new FilterNode(FilterOperator.And, Children: [Eq("webhook_id", hook.WebhookId), Eq("origin_node", originNode), Eq("status", status)]),
+                    Where: new FilterNode(FilterOperator.And, Children: [.. clauses, Eq("status", status)]),
                     Sort: [new SortSpec("next_attempt_at")],
                     Select: ["id", "next_attempt_at"],
                     Limit: take,

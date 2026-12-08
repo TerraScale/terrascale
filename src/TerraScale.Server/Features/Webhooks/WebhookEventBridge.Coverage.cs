@@ -19,10 +19,17 @@ public sealed partial class WebhookEventBridge
     private DateTimeOffset _nextCoverAt = DateTimeOffset.MinValue;
     private DateTimeOffset _olderLoggedAt = DateTimeOffset.MinValue;
     private long _olderRecorded;
+    private long _olderLogged;
+    private int _coverSoon;
 
     private async ValueTask CoverSilentOriginsSafelyAsync(CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
+        if (Interlocked.Exchange(ref _coverSoon, 0) == 1)
+        {
+            _nextCoverAt = now;
+        }
+
         if (now < _nextCoverAt)
         {
             return;
@@ -51,24 +58,54 @@ public sealed partial class WebhookEventBridge
             _covered.Remove(key);
         }
 
+        DateTimeOffset? earliest = null;
+        var more = false;
         foreach (var origin in silent.Order(StringComparer.Ordinal))
         {
-            var more = await CoverSystemAsync(origin, cancellationToken);
+            if (await CoverWindowAsync(origin, cancellationToken) is not { } window)
+            {
+                continue;
+            }
+
+            earliest = earliest is { } known && known < window ? known : window;
+            more |= await CoverSystemAsync(origin, window, cancellationToken);
             foreach (var key in engine.ListDatabaseKeys())
             {
                 if (TryParseDatabaseKey(key, out var projectId, out var database)
                     && _projects.TryGetValue(projectId, out var project)
                     && project.OpLogHooks.Length > 0)
                 {
-                    more |= await CoverProjectDatabaseAsync(key, projectId, database, project, origin, cancellationToken);
+                    more |= await CoverProjectDatabaseAsync(key, projectId, database, project, origin, window, cancellationToken);
                 }
             }
-
-            if (more)
-            {
-                _nextCoverAt = now;
-            }
         }
+
+        if (earliest is { } from)
+        {
+            await RequestColdAsync(from, cancellationToken);
+        }
+
+        if (more)
+        {
+            _nextCoverAt = now;
+        }
+    }
+
+    private async ValueTask<DateTimeOffset?> CoverWindowAsync(string origin, CancellationToken cancellationToken)
+    {
+        var read = await engine.GetOriginMaxHlcAsync(SystemStore.SystemDb, origin, cancellationToken);
+        DateTimeOffset? newest = read switch
+        {
+            long hlc => hlc > 0 ? WebhookListening.ToTime(hlc) : DateTimeOffset.MinValue,
+            TerraScale.Engine.StorageFailure failure => FailedWindow(failure.Detail),
+        };
+        if (newest is not { } recorded)
+        {
+            return null;
+        }
+
+        var anchor = takeover.HeardThisRun(origin) is { } heard && heard > recorded ? heard : recorded;
+        return anchor - DateTimeOffset.MinValue > ReplayMargin ? anchor - ReplayMargin : DateTimeOffset.MinValue;
     }
 
     private async ValueTask<bool> CoverProjectDatabaseAsync(
@@ -77,11 +114,12 @@ public sealed partial class WebhookEventBridge
         string database,
         OutboxProject project,
         string origin,
+        DateTimeOffset window,
         CancellationToken cancellationToken)
     {
         for (var page = 0; page < MaxCoverPagesPerPass; page++)
         {
-            if (await CoverStartAsync(databaseKey, origin, cancellationToken) is not { } start)
+            if (await CoverStartAsync(databaseKey, origin, window, cancellationToken) is not { } start)
             {
                 return false;
             }
@@ -91,7 +129,7 @@ public sealed partial class WebhookEventBridge
             {
                 OpLogBatch found => found,
                 DatabaseNotLocal => null,
-                TerraScale.Engine.StorageFailure failure => FailedBatch(failure.Detail),
+                TerraScale.Engine.StorageFailure failure => FailedBatch(databaseKey, failure.Detail),
             };
             if (batch is null)
             {
@@ -135,11 +173,11 @@ public sealed partial class WebhookEventBridge
         return true;
     }
 
-    private async ValueTask<bool> CoverSystemAsync(string origin, CancellationToken cancellationToken)
+    private async ValueTask<bool> CoverSystemAsync(string origin, DateTimeOffset window, CancellationToken cancellationToken)
     {
         for (var page = 0; page < MaxCoverPagesPerPass; page++)
         {
-            if (await CoverStartAsync(SystemStore.SystemDb, origin, cancellationToken) is not { } start)
+            if (await CoverStartAsync(SystemStore.SystemDb, origin, window, cancellationToken) is not { } start)
             {
                 return false;
             }
@@ -189,19 +227,19 @@ public sealed partial class WebhookEventBridge
         return true;
     }
 
-    private async ValueTask<OpLogStart?> CoverStartAsync(string databaseKey, string origin, CancellationToken cancellationToken)
+    private async ValueTask<OpLogStart?> CoverStartAsync(string databaseKey, string origin, DateTimeOffset window, CancellationToken cancellationToken)
     {
         if (_covered.TryGetValue((databaseKey, origin), out var known))
         {
             return known;
         }
 
-        var found = await engine.FindOriginOpLogStartAsync(databaseKey, origin, SeekFrom(takeover.LastHeard(origin) - ReplayMargin), cancellationToken);
+        var found = await engine.FindOriginOpLogStartAsync(databaseKey, origin, SeekFrom(window), cancellationToken);
         var start = found switch
         {
             OpLogStart located => located,
             DatabaseNotLocal => null,
-            TerraScale.Engine.StorageFailure failure => FailedStart(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => FailedStart(databaseKey, failure.Detail),
         };
         if (start is { } resolved)
         {
@@ -254,28 +292,33 @@ public sealed partial class WebhookEventBridge
             HashSet<string> eventIds = [.. group.Select(static pair => pair.Delivery.EventId)];
             var from = group.Min(static pair => pair.OccurredAt) - RecordedSkew;
             var listed = await store.ListEventRowsAsync(group.Key, eventIds, from, recordedBy + RecordedSkew, cancellationToken);
-            var rows = listed switch
+            var failure = listed switch
             {
-                IReadOnlyList<WebhookEventRow> found => found,
-                WebhookStorageFailure => null,
+                IReadOnlyList<WebhookEventRow> rows => DropListed(deliveries, group.Key, rows),
+                WebhookStorageFailure storageFailure => storageFailure,
             };
-            if (rows is null)
+            if (failure is { } failed)
             {
-                return listed is WebhookStorageFailure storageFailure ? storageFailure : null;
+                return failed;
             }
-
-            HashSet<string> recorded = [.. rows.Select(static row => row.EventId)];
-            _olderRecorded += rows.Count(row => !WebhookPayloads.IsDeterministic(row.Id, group.Key, row.EventId));
-            deliveries.RemoveAll(delivery => string.Equals(delivery.WebhookId, group.Key, StringComparison.Ordinal) && recorded.Contains(delivery.EventId));
         }
 
         var now = time.GetUtcNow();
-        if (_olderRecorded > 0 && now - _olderLoggedAt >= CoverInterval)
+        if (_olderRecorded != _olderLogged && now - _olderLoggedAt >= CoverInterval)
         {
             _olderLoggedAt = now;
+            _olderLogged = _olderRecorded;
             LogOlderBuildRows(logger, _olderRecorded);
         }
 
+        return null;
+    }
+
+    private WebhookStorageFailure? DropListed(List<NewWebhookDelivery> deliveries, string webhookId, IReadOnlyList<WebhookEventRow> rows)
+    {
+        HashSet<string> recorded = [.. rows.Select(static row => row.EventId)];
+        _olderRecorded += rows.Count(row => !WebhookPayloads.IsDeterministic(row.Id, webhookId, row.EventId));
+        deliveries.RemoveAll(delivery => string.Equals(delivery.WebhookId, webhookId, StringComparison.Ordinal) && recorded.Contains(delivery.EventId));
         return null;
     }
 
@@ -295,12 +338,6 @@ public sealed partial class WebhookEventBridge
         return entries;
     }
 
-    private bool WaitsForSettle(List<NewWebhookDelivery> deliveries)
-    {
-        var cutoff = time.GetUtcNow() - WebhookTakeover.Grace;
-        return deliveries.Exists(delivery => Ulid.Parse(delivery.Id).Time <= cutoff) && !takeover.IsSettled();
-    }
-
     private DateTimeOffset? AdmitFrom(OpLogEntry entry, string origin, DateTimeOffset floor)
     {
         if (!string.Equals(entry.OriginNode, origin, StringComparison.Ordinal))
@@ -312,21 +349,27 @@ public sealed partial class WebhookEventBridge
         return occurredAt >= floor ? occurredAt : null;
     }
 
-    private OpLogBatch? FailedBatch(string detail)
+    private OpLogBatch? FailedBatch(string databaseKey, string detail)
     {
-        LogStorageFailed(logger, detail);
+        Unreadable(databaseKey, detail);
         return null;
     }
 
     private IReadOnlyList<OpLogEntry>? FailedEntries(string detail)
     {
-        LogStorageFailed(logger, detail);
+        Unreadable(SystemStore.SystemDb, detail);
         return null;
     }
 
-    private OpLogStart? FailedStart(string detail)
+    private OpLogStart? FailedStart(string databaseKey, string detail)
     {
-        LogStorageFailed(logger, detail);
+        Unreadable(databaseKey, detail);
+        return null;
+    }
+
+    private DateTimeOffset? FailedWindow(string detail)
+    {
+        Unreadable(SystemStore.SystemDb, detail);
         return null;
     }
 

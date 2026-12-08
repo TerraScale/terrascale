@@ -14,6 +14,8 @@ public sealed partial class WebhookStore
 {
     public const int MaxEventRowsPerQuery = 1000;
 
+    private readonly record struct EventPage(IReadOnlyList<StoredDocument> Documents, string? Failure);
+
     public async ValueTask<WebhookEventRowsOutcome> ListEventRowsAsync(
         string webhookId,
         IReadOnlyCollection<string> eventIds,
@@ -38,19 +40,17 @@ public sealed partial class WebhookStore
                     Limit: MaxEventRowsPerQuery,
                     IncludeTotal: false),
                 cancellationToken);
-            var failure = listed switch
+            var (documents, failure) = listed switch
             {
-                QueryResponse => null,
-                CollectionNotFound => null,
-                EngineValidationFailure v => v.Message,
-                StorageFailure s => s.Detail,
+                QueryResponse response => new EventPage(response.Items, null),
+                CollectionNotFound => new EventPage([], null),
+                EngineValidationFailure v => new EventPage([], v.Message),
+                StorageFailure s => new EventPage([], s.Detail),
             };
             if (failure is not null)
             {
                 return new WebhookStorageFailure(failure);
             }
-
-            IReadOnlyList<StoredDocument> documents = listed is QueryResponse response ? response.Items : [];
 
             foreach (var document in documents)
             {

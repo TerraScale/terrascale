@@ -16,9 +16,13 @@ public sealed partial class WebhookDispatcher
 
     private long _servedSequence = FoundOpen;
 
+    public const int OldestPickEvery = 4;
+
+    private long _picks;
+
     private readonly record struct ScheduledHook(string ProjectId, DateTimeOffset DueAt, long Version, long Served);
 
-    private readonly record struct DueHook(WebhookHookRef Hook, long Version);
+    private readonly record struct DueHook(WebhookHookRef Hook, long Version, DateTimeOffset DueAt);
 
     public void Schedule(IEnumerable<NewWebhookDelivery> deliveries)
     {
@@ -62,7 +66,13 @@ public sealed partial class WebhookDispatcher
         }
 
         var now = _time.GetUtcNow();
-        foreach (var due in DueHooks(now))
+        DateTimeOffset? heldBy = _takeover.IsSettled() ? null : now - WebhookTakeover.Grace;
+        var fresh = DueHooks(now);
+        DueHook[] oldest = [.. fresh.OrderBy(static due => due.DueAt)];
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var freshAt = 0;
+        var oldestAt = 0;
+        while (NextDue(fresh, oldest, visited, ref freshAt, ref oldestAt) is { } due)
         {
             var (slots, hookFlights) = SlotsFor(due.Hook, now);
             if (slots < 0)
@@ -75,8 +85,9 @@ public sealed partial class WebhookDispatcher
                 continue;
             }
 
+            _picks++;
             var limit = slots + hookFlights;
-            var listed = await _store.ListOpenForHookAsync(due.Hook, NodeId, limit, stoppingToken);
+            var listed = await _store.ListOpenForHookAsync(due.Hook, NodeId, limit, heldBy, stoppingToken);
             var open = listed switch
             {
                 IReadOnlyList<WebhookDueDelivery> rows => rows,
@@ -100,7 +111,6 @@ public sealed partial class WebhookDispatcher
 
                 if (HeldForSettle(delivery.NextAttemptAt, _time.GetUtcNow()))
                 {
-                    blocked = true;
                     continue;
                 }
 
@@ -119,6 +129,31 @@ public sealed partial class WebhookDispatcher
         }
     }
 
+    private DueHook? NextDue(DueHook[] fresh, DueHook[] oldest, HashSet<string> visited, ref int freshAt, ref int oldestAt)
+    {
+        var oldestTurn = _picks % OldestPickEvery == OldestPickEvery - 1;
+        if (oldestTurn && Unvisited(oldest, visited, ref oldestAt) is { } old)
+        {
+            return old;
+        }
+
+        return Unvisited(fresh, visited, ref freshAt) ?? Unvisited(oldest, visited, ref oldestAt);
+    }
+
+    private static DueHook? Unvisited(DueHook[] hooks, HashSet<string> visited, ref int at)
+    {
+        while (at < hooks.Length)
+        {
+            var hook = hooks[at++];
+            if (visited.Add(hook.Hook.WebhookId))
+            {
+                return hook;
+            }
+        }
+
+        return null;
+    }
+
     private DueHook[] DueHooks(DateTimeOffset now)
     {
         lock (_inFlightGate)
@@ -127,7 +162,7 @@ public sealed partial class WebhookDispatcher
                 .Where(pair => pair.Value.DueAt <= now)
                 .OrderBy(static pair => pair.Value.Served)
                 .ThenBy(static pair => pair.Value.DueAt)
-                .Select(static pair => new DueHook(new WebhookHookRef(pair.Key, pair.Value.ProjectId), pair.Value.Version))];
+                .Select(static pair => new DueHook(new WebhookHookRef(pair.Key, pair.Value.ProjectId), pair.Value.Version, pair.Value.DueAt))];
         }
     }
 
@@ -229,7 +264,7 @@ public sealed partial class WebhookDispatcher
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                LogPumpFailed(_logger, ex);
+                LogReconcileLoopFailed(_logger, ex);
             }
 
             wake ??= _reconcileWakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();

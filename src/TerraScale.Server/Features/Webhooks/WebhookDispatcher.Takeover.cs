@@ -83,7 +83,11 @@ public sealed partial class WebhookDispatcher
         {
             try
             {
-                await _takeover.RefreshAsync(stoppingToken);
+                if (await _takeover.RefreshAsync(stoppingToken))
+                {
+                    Reconcile();
+                }
+
                 await Task.Delay(_config.PollInterval, _time, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -92,7 +96,7 @@ public sealed partial class WebhookDispatcher
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                LogPumpFailed(_logger, ex);
+                LogSettleLoopFailed(_logger, ex);
                 await DelayQuietlyAsync(StampMaxBackoff, stoppingToken);
             }
         }
@@ -127,7 +131,7 @@ public sealed partial class WebhookDispatcher
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                LogPumpFailed(_logger, ex);
+                LogStampLoopFailed(_logger, ex);
                 moved = null;
             }
 

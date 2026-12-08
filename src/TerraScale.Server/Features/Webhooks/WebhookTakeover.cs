@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Engine;
@@ -9,11 +10,15 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
+public sealed record WebhookSettleHold(bool Held, DateTimeOffset? Since, string? WaitingFor);
+
 public sealed partial class WebhookTakeover : IDisposable
 {
     public static readonly TimeSpan Grace = TimeSpan.FromMinutes(15);
 
     public static readonly TimeSpan SettleWait = TimeSpan.FromSeconds(15);
+
+    public static readonly TimeSpan SettleLogInterval = TimeSpan.FromMinutes(5);
 
     public static readonly TimeSpan StallThreshold = TimeSpan.FromMinutes(1);
 
@@ -27,13 +32,17 @@ public sealed partial class WebhookTakeover : IDisposable
     private readonly DateTimeOffset _startedAt;
     private readonly PeerHttpClient? _client;
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, long> _targets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PeerWait> _waits = new(StringComparer.Ordinal);
     private readonly HashSet<string> _caughtUp = new(StringComparer.Ordinal);
     private DateTimeOffset _resumedAt;
+    private DateTimeOffset _waitLoggedAt = DateTimeOffset.MinValue;
     private long _lastBeat;
     private long _resumeVersion;
+    private bool _beating;
     private bool _settled;
-    private bool _waitLogged;
+    private string? _waitingFor;
+
+    private readonly record struct PeerWait(long? Target, long? Pulled, DateTimeOffset ProgressAt);
 
     public WebhookTakeover(
         DocumentEngine engine,
@@ -51,7 +60,6 @@ public sealed partial class WebhookTakeover : IDisposable
         _logger = logger;
         _startedAt = time.GetUtcNow();
         _resumedAt = _startedAt;
-        _lastBeat = time.GetTimestamp();
         _listener = engine.AddRemoteApplyListener(OnRemoteApply);
     }
 
@@ -61,6 +69,9 @@ public sealed partial class WebhookTakeover : IDisposable
 
     public DateTimeOffset LastHeard(string origin) =>
         _heard.TryGetValue(origin, out var heard) && heard > _startedAt ? heard : _startedAt;
+
+    public DateTimeOffset? HeardThisRun(string origin) =>
+        _heardAny.TryGetValue(origin, out var any) && any > _startedAt ? any : null;
 
     public IReadOnlyList<string> KnownOrigins()
     {
@@ -101,8 +112,27 @@ public sealed partial class WebhookTakeover : IDisposable
         }
     }
 
+    public WebhookSettleHold Hold()
+    {
+        lock (_gate)
+        {
+            return _settled ? new WebhookSettleHold(false, null, null) : new WebhookSettleHold(true, _resumedAt, _waitingFor);
+        }
+    }
+
+    public void Begin()
+    {
+        Volatile.Write(ref _lastBeat, _time.GetTimestamp());
+        Volatile.Write(ref _beating, true);
+    }
+
     public void Beat()
     {
+        if (!Volatile.Read(ref _beating))
+        {
+            return;
+        }
+
         var now = _time.GetTimestamp();
         var previous = Interlocked.Exchange(ref _lastBeat, now);
         var gap = _time.GetElapsedTime(previous, now);
@@ -116,22 +146,23 @@ public sealed partial class WebhookTakeover : IDisposable
             _resumedAt = _time.GetUtcNow();
             _resumeVersion++;
             _settled = false;
-            _waitLogged = false;
-            _targets.Clear();
+            _waitLoggedAt = DateTimeOffset.MinValue;
+            _waitingFor = null;
+            _waits.Clear();
             _caughtUp.Clear();
         }
 
         LogStalled(_logger, (long)gap.TotalSeconds);
     }
 
-    public async ValueTask RefreshAsync(CancellationToken cancellationToken)
+    public async ValueTask<bool> RefreshAsync(CancellationToken cancellationToken)
     {
         long version;
         lock (_gate)
         {
             if (_settled)
             {
-                return;
+                return false;
             }
 
             version = _resumeVersion;
@@ -140,9 +171,9 @@ public sealed partial class WebhookTakeover : IDisposable
         var waiting = new List<string>();
         foreach (var peer in _peers?.GetPeers() ?? [])
         {
-            if (!await CaughtUpWithAsync(peer, version, cancellationToken))
+            if (await CaughtUpWithAsync(peer, version, cancellationToken) is { } waitingFor)
             {
-                waiting.Add(peer.Node);
+                waiting.Add(waitingFor);
             }
         }
 
@@ -152,14 +183,15 @@ public sealed partial class WebhookTakeover : IDisposable
         {
             if (version != _resumeVersion)
             {
-                return;
+                return false;
             }
 
             _settled = waiting.Count == 0;
-            if (!_settled && !_waitLogged && now - _resumedAt >= SettleWait)
+            _waitingFor = _settled ? null : string.Join(", ", waiting);
+            if (!_settled && now - _resumedAt >= SettleWait && now - _waitLoggedAt >= SettleLogInterval)
             {
-                _waitLogged = true;
-                logWaiting = string.Join(", ", waiting);
+                _waitLoggedAt = now;
+                logWaiting = _waitingFor;
             }
         }
 
@@ -167,70 +199,105 @@ public sealed partial class WebhookTakeover : IDisposable
         {
             LogSettleWaiting(_logger, logWaiting);
         }
+
+        return waiting.Count == 0;
     }
 
-    private async ValueTask<bool> CaughtUpWithAsync(PeerDescriptor peer, long version, CancellationToken cancellationToken)
+    private async ValueTask<string?> CaughtUpWithAsync(PeerDescriptor peer, long version, CancellationToken cancellationToken)
     {
-        long? target;
+        PeerWait wait;
         lock (_gate)
         {
             if (_caughtUp.Contains(peer.Node))
             {
-                return true;
+                return null;
             }
 
-            target = _targets.TryGetValue(peer.Node, out var known) ? known : null;
+            wait = _waits.TryGetValue(peer.Node, out var known) ? known : new PeerWait(null, null, _resumedAt);
         }
 
-        if (target is null)
+        if (_client is null)
         {
-            if (_client is null)
-            {
-                return Mark(peer.Node, version);
-            }
+            Mark(peer.Node, version);
+            return null;
+        }
 
+        if (wait.Target is null)
+        {
             var status = await _client.GetStatusAsync(peer, cancellationToken);
-            var lastSeq = status switch
+            long? answered = status switch
             {
                 ReplicationStatusResponse response => response.Databases.FirstOrDefault(static database => database.DatabaseKey == SystemStore.SystemDb)?.LastSeq ?? 0,
-                PeerUnreachable => -1,
-                PeerRejected => -1,
+                PeerUnreachable => null,
+                PeerRejected => null,
             };
-            if (lastSeq < 0)
+            if (answered is { } lastSeq)
             {
-                return Mark(peer.Node, version);
+                wait = new PeerWait(lastSeq, null, _time.GetUtcNow());
             }
-
-            lock (_gate)
-            {
-                if (version == _resumeVersion)
-                {
-                    _targets[peer.Node] = lastSeq;
-                }
-            }
-
-            target = lastSeq;
         }
 
-        var cursor = await _engine.GetPeerCursorAsync(SystemStore.SystemDb, peer.Node, cancellationToken);
-        return cursor switch
+        if (wait.Target is { } target)
         {
-            long pulled => pulled >= target && Mark(peer.Node, version),
-            TerraScale.Engine.StorageFailure => false,
-        };
+            var cursor = await _engine.GetPeerCursorAsync(SystemStore.SystemDb, peer.Node, cancellationToken);
+            long? pulled = cursor switch
+            {
+                long value => value,
+                TerraScale.Engine.StorageFailure => null,
+            };
+            if (pulled >= target)
+            {
+                Mark(peer.Node, version);
+                return null;
+            }
+
+            if (pulled is { } now && wait.Pulled is { } before && now > before)
+            {
+                wait = wait with { Pulled = now, ProgressAt = _time.GetUtcNow() };
+            }
+            else if (pulled is { } first && wait.Pulled is null)
+            {
+                wait = wait with { Pulled = first };
+            }
+        }
+
+        var stuck = _time.GetUtcNow() - wait.ProgressAt;
+        var described = Describe(peer.Node, wait);
+        if (stuck >= Grace)
+        {
+            Mark(peer.Node, version);
+            LogStoppedWaiting(_logger, described, (long)stuck.TotalMinutes);
+            return null;
+        }
+
+        lock (_gate)
+        {
+            if (version == _resumeVersion)
+            {
+                _waits[peer.Node] = wait;
+            }
+        }
+
+        return described;
     }
 
-    private bool Mark(string node, long version)
+    private static string Describe(string node, PeerWait wait) => wait switch
+    {
+        { Target: { } target, Pulled: { } pulled } => string.Create(CultureInfo.InvariantCulture, $"{node} (target {target}, pulled {pulled})"),
+        { Target: { } target } => string.Create(CultureInfo.InvariantCulture, $"{node} (target {target}, pulled unknown)"),
+        _ => $"{node} (no status answer)",
+    };
+
+    private void Mark(string node, long version)
     {
         lock (_gate)
         {
             if (version == _resumeVersion)
             {
                 _caughtUp.Add(node);
+                _waits.Remove(node);
             }
         }
-
-        return true;
     }
 
     public void Dispose() => _listener.Dispose();
@@ -286,8 +353,11 @@ public sealed partial class WebhookTakeover : IDisposable
     [LoggerMessage(EventId = 7720, Level = LogLevel.Warning, Message = "Webhook dispatcher was stalled for {Seconds}s; deliveries overdue past the takeover grace wait until this node has pulled the system database up to where every reachable peer stands")]
     private static partial void LogStalled(ILogger logger, long seconds);
 
-    [LoggerMessage(EventId = 7724, Level = LogLevel.Warning, Message = "Webhook deliveries overdue past the takeover grace still wait until this node has pulled the system database up to where {Peers} stood when it started or resumed")]
+    [LoggerMessage(EventId = 7724, Level = LogLevel.Warning, Message = "Webhook deliveries overdue past the takeover grace, and events older than it without a delivery, still wait until this node has pulled the system database up to where these peers stood when it started or resumed: {Peers}")]
     private static partial void LogSettleWaiting(ILogger logger, string peers);
+
+    [LoggerMessage(EventId = 7725, Level = LogLevel.Warning, Message = "Webhook deliveries stopped waiting for peer {Peer} after {Minutes} minutes without a status answer or pull progress from it; overdue deliveries and old events of this node go out now")]
+    private static partial void LogStoppedWaiting(ILogger logger, string peer, long minutes);
 
     [LoggerMessage(EventId = 7721, Level = LogLevel.Error, Message = "Webhook takeover listener failed")]
     private static partial void LogListenerFailed(ILogger logger, Exception exception);

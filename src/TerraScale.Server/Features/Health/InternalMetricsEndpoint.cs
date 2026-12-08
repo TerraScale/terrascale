@@ -106,12 +106,16 @@ public sealed class InternalMetricsEndpoint(
         }
 
         var bridge = services.GetService<WebhookEventBridge>();
+        var hold = services.GetService<WebhookTakeover>()?.Hold() ?? new WebhookSettleHold(false, null, null);
         return new WebhookSaturation(
             dispatcher.InFlightCount,
             dispatcher.OpenBreakerCount,
             dispatcher.PendingDispatchCount,
             bridge?.QueuedDeliveries ?? 0,
-            bridge?.DroppedCount ?? 0);
+            bridge?.DroppedCount ?? 0,
+            hold.Held,
+            hold.Since,
+            hold.WaitingFor);
     }
 
     private AnalyticsSaturation? AnalyticsStats()

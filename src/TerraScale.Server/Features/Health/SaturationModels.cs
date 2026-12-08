@@ -42,7 +42,10 @@ public sealed record WebhookSaturation(
     int OpenBreakers,
     int PendingDispatches,
     long BridgeQueued,
-    long BridgeDropped);
+    long BridgeDropped,
+    bool OverdueHeld,
+    DateTimeOffset? OverdueHeldSince,
+    string? OverdueHeldFor);
 
 public sealed record AnalyticsSaturation(
     long ActiveBuckets,

@@ -16,6 +16,7 @@ public sealed partial class WebhookEventBridge(
     WebhookTakeover takeover,
     WebhookConfig config,
     LiveDatabasePin pins,
+    TieredStorageStore tiers,
     TimeProvider time,
     ILogger<WebhookEventBridge> logger) : BackgroundService
 {
@@ -83,7 +84,7 @@ public sealed partial class WebhookEventBridge(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var outboxToken = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _outboxStop.Token);
-        await Task.WhenAll(RunPlatformAsync(stoppingToken), RunOutboxAsync(outboxToken.Token));
+        await Task.WhenAll(RunPlatformAsync(stoppingToken), RunOutboxAsync(outboxToken.Token), RunHydrationsAsync(outboxToken.Token));
     }
 
     private async Task RunPlatformAsync(CancellationToken stoppingToken)
