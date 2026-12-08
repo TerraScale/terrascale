@@ -74,6 +74,20 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     ctx.session = next;
   });
 
+  await step("unknown email answers and locks exactly like an account", async () => {
+    const ghost = `ghost-${randomUUID().slice(0, 8)}@example.com`;
+    const statuses: number[] = [];
+    for (let attempt = 1; attempt < 10; attempt++) {
+      statuses.push((await http.post("/auth/login", { email: ghost, password: `wrong-${attempt}` })).status);
+    }
+    equal(statuses, Array<number>(9).fill(401), "first nine wrong guesses on an unknown email");
+    const locked = await http.post("/auth/login", { email: ghost, password: "wrong-10" });
+    const body = expectJson(locked, 429, "tenth wrong guess on an unknown email");
+    equal(body["code"], "account_locked", "unknown email lock code");
+    equal(body["message"], "Too many failed sign-in attempts for this account. Retry after 900 seconds.", "unknown email lock message");
+    equal(locked.headers.get("retry-after"), "900", "unknown email Retry-After");
+  });
+
   await step("email verification, forgot and reset password via captured mail", async () => {
     const seen = new Set<string>();
     const email = `mail-${randomUUID().slice(0, 8)}@example.com`;

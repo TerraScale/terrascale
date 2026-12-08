@@ -8,14 +8,14 @@ public sealed partial class SystemStore
 {
     public const string RetiredPasswordMessage = "Invalid email or password. If you recently reset or changed your password, reset it again.";
 
-    private async ValueTask<AccountLoginOutcome> AdmitUnlessRetiredAsync(StoredDocument userDoc, string passwordHash, FailureTurn turn, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> AdmitUnlessRetiredAsync(StoredDocument userDoc, string email, string passwordHash, FailureTurn turn, CancellationToken cancellationToken)
     {
         var retired = await authLedger.IsCredentialRetiredAsync(userDoc.Id, authLedger.CredentialFingerprint(passwordHash), cancellationToken);
         return retired switch
         {
             bool stale when stale => new SystemValidation(RetiredPasswordMessage),
-            bool => await AdmitAsync(userDoc, turn, cancellationToken),
-            SystemStorageError s => s,
+            bool => await AdmitAsync(userDoc, email, turn, cancellationToken),
+            SystemStorageError => FailClosed(email),
         };
     }
 

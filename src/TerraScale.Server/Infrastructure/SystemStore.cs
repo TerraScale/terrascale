@@ -190,7 +190,7 @@ public sealed partial class SystemStore(
         var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
         return decision switch
         {
-            RateLimitAllowed => await VerifyUnlessLockedAsync(userDoc, password, cancellationToken),
+            RateLimitAllowed => await VerifyUnlessLockedAsync(userDoc, email, password, cancellationToken),
             RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
         };
     }
@@ -204,7 +204,7 @@ public sealed partial class SystemStore(
         var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
         return decision switch
         {
-            RateLimitAllowed => await RejectWithDummyVerifyAsync(password, cancellationToken),
+            RateLimitAllowed => await RejectUnknownAsync(email, password, cancellationToken),
             RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
         };
     }
@@ -214,7 +214,7 @@ public sealed partial class SystemStore(
         var verified = await crypto.VerifyPasswordAsync(string.Empty, password, cancellationToken);
         return verified switch
         {
-            bool => new SystemValidation("Invalid email or password."),
+            bool => new SystemValidation(InvalidLoginMessage),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }
@@ -381,14 +381,14 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, FailureTurn turn, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string email, string password, FailureTurn turn, CancellationToken cancellationToken)
     {
         var hash = GetOptionalString(userDoc, "password_hash") ?? string.Empty;
         var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
         return verified switch
         {
-            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, hash, turn, cancellationToken),
-            bool => await RegisterLoginFailureAsync(turn, cancellationToken),
+            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, email, hash, turn, cancellationToken),
+            bool => await RegisterLoginFailureAsync(turn, email, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }

@@ -236,17 +236,8 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
     {
         var index = (int)scope;
         var failures = rows.SelectMany(row => Live(row.Failures[index], reset)).Select(static failure => failure.WallMs).Order().ToArray();
-        DateTimeOffset? retryAt = null;
-        for (var rank = Threshold; rank <= failures.Length; rank++)
-        {
-            var until = DateTimeOffset.FromUnixTimeMilliseconds(failures[rank - 1]).Add(LockoutDelay(rank));
-            if (retryAt is not { } latest || until > latest)
-            {
-                retryAt = until;
-            }
-        }
-
-        return new FailureState(failures.Length, retryAt is { } at && at > timeProvider.GetUtcNow() ? at : null);
+        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        return new FailureState(failures.Length, LockedUntilMs(failures) is { } until && until > now ? DateTimeOffset.FromUnixTimeMilliseconds(until) : null);
     }
 
     private IEnumerable<Failure> Live(Failure[] failures, long reset)
@@ -310,7 +301,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
         }
 
         var written = await engine.UpsertDocumentAsync(SystemDb, Collection, row.Id, SystemDocuments.BuildJson(values), cancellationToken);
-        return written switch
+        SystemStorageError? failure = written switch
         {
             StoredDocument => null,
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
@@ -320,6 +311,8 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+        MarkRecorded(failure is null);
+        return failure;
     }
 
     private static Row Parse(StoredDocument doc) =>

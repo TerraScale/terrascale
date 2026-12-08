@@ -17,7 +17,7 @@ public sealed class LoginEndpoint(
         AllowAnonymous();
         Tags("Auth");
         Summary("Log in");
-        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. When two-factor authentication is enabled no session is issued; the response is { mfaRequired: true, challengeToken } and sign-in finishes at POST /auth/mfa/challenge. After 10 consecutive wrong passwords the account locks for 15 minutes, doubling per further failure up to 24 hours (429 account_locked). Rate limited per email address as well.");
+        Description("Signs in with email and password and returns a session token, also set as the ts_session cookie. When two-factor authentication is enabled no session is issued; the response is { mfaRequired: true, challengeToken } and sign-in finishes at POST /auth/mfa/challenge. After 10 consecutive wrong passwords the account locks for 15 minutes, doubling per further failure up to 24 hours (429 account_locked with Retry-After). An email address without an account answers exactly like an account with the same history, 401 invalid_credentials and then 429 account_locked on the same schedule; that limit is kept in memory on each node, so it is per node and ends when the node restarts. When the server cannot read or record failed attempts it answers 503 auth_busy with Retry-After whether or not the password was right, admits no sign-in until it can record again, and still counts the attempt toward the lock on that node. Rate limited per email address as well.");
         Produces<AuthResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
@@ -46,7 +46,7 @@ public sealed class LoginEndpoint(
         {
             bool required when required => await ChallengeAsync(user, cancellationToken),
             bool => await SignInAsync(user, cancellationToken),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
+            SystemStorageError => Unavailable(),
         };
     }
 
@@ -56,7 +56,7 @@ public sealed class LoginEndpoint(
         return challenge switch
         {
             IssuedMfaChallenge issued => Results.Json(new MfaRequiredResponse(true, issued.ChallengeToken), ServerJson.Options),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
+            SystemStorageError => Unavailable(),
         };
     }
 
@@ -67,7 +67,9 @@ public sealed class LoginEndpoint(
         return issued switch
         {
             AuthResponse auth => await AuthHttp.SignedInAsync(HttpContext, systemStore, auth, cancellationToken),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
+            SystemStorageError => Unavailable(),
         };
     }
+
+    private IResult Unavailable() => AuthHttp.Busy(HttpContext, AuthFailures.UnrecordedRetryAfter);
 }

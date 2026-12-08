@@ -16,7 +16,8 @@ public sealed record SaturationReport(
     ObjectStorageSaturation ObjectStorage,
     EngineSaturation Engine,
     MailSaturation? Mail,
-    StreamSaturation Streams);
+    StreamSaturation Streams,
+    AuthGuessSaturation? AuthGuesses);
 
 public sealed record ProcessSaturation(
     long WorkingSetBytes,
@@ -72,3 +73,5 @@ public sealed record MailSaturation(
     IReadOnlyList<MailProviderHealth> Providers);
 
 public sealed record StreamSaturation(int Realtime, int Live);
+
+public sealed record AuthGuessSaturation(int Tracked, int Capacity);

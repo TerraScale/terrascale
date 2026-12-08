@@ -32,8 +32,14 @@ public sealed class FailureTurn : IAsyncDisposable
     public ValueTask<FailureStateOutcome> RecordFailureAsync(CancellationToken cancellationToken) =>
         _owner.RecordInTurnAsync(UserId, Scope, cancellationToken);
 
-    public async ValueTask<SystemStorageError?> RecordSuccessAsync(CancellationToken cancellationToken) =>
-        State.Active == 0 ? null : await _owner.ClearInTurnAsync(UserId, Scope, cancellationToken);
+    public ValueTask<FailureStateOutcome> RecordGuessAsync(string email, CancellationToken cancellationToken) =>
+        _owner.RecordGuessInTurnAsync(UserId, email, cancellationToken);
+
+    public ValueTask<SystemStorageError?> RecordSuccessAsync(CancellationToken cancellationToken) =>
+        RecordSuccessAsync(prove: false, cancellationToken);
+
+    public async ValueTask<SystemStorageError?> RecordSuccessAsync(bool prove, CancellationToken cancellationToken) =>
+        State.Active == 0 && !prove ? null : await _owner.ClearInTurnAsync(UserId, Scope, cancellationToken);
 
     public ValueTask DisposeAsync()
     {
@@ -63,14 +69,17 @@ public sealed partial class AuthFailures
         public int Holders { get; set; }
     }
 
-    public async ValueTask<FailureTurnOutcome> EnterAsync(string userId, FailureScope scope, CancellationToken cancellationToken)
+    public ValueTask<FailureTurnOutcome> EnterAsync(string userId, FailureScope scope, CancellationToken cancellationToken) =>
+        EnterCoreAsync(userId, scope, null, cancellationToken);
+
+    private async ValueTask<FailureTurnOutcome> EnterCoreAsync(string userId, FailureScope scope, string? email, CancellationToken cancellationToken)
     {
         var before = await CheckAsync(userId, scope, cancellationToken);
         switch (before)
         {
             case SystemStorageError failure:
                 return failure;
-            case FailureState { RetryAt: { } retryAt }:
+            case FailureState state when Later(state.RetryAt, GuessLockedUntil(email)) is { } retryAt:
                 return new FailureLocked(retryAt);
         }
 
@@ -86,7 +95,7 @@ public sealed partial class AuthFailures
             var inside = await CheckAsync(userId, scope, cancellationToken);
             FailureTurnOutcome outcome = inside switch
             {
-                FailureState { RetryAt: { } retryAt } => new FailureLocked(retryAt),
+                FailureState state when Later(state.RetryAt, GuessLockedUntil(email)) is { } retryAt => new FailureLocked(retryAt),
                 FailureState open => new FailureTurn(this, gate, userId, scope, open),
                 SystemStorageError failure => failure,
             };
@@ -101,6 +110,9 @@ public sealed partial class AuthFailures
             }
         }
     }
+
+    private static DateTimeOffset? Later(DateTimeOffset? first, DateTimeOffset? second) =>
+        first is { } a && second is { } b ? (a >= b ? a : b) : first ?? second;
 
     public async ValueTask<FailureResetOutcome> ResetAsync(string userId, FailureScope scope, CancellationToken cancellationToken)
     {

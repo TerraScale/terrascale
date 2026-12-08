@@ -60,7 +60,8 @@ public sealed class InternalMetricsEndpoint(
             ObjectStorageStats(),
             EngineStats(),
             MailStats(),
-            StreamStats());
+            StreamStats(),
+            AuthGuessStats());
         return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }
 
@@ -180,6 +181,9 @@ public sealed class InternalMetricsEndpoint(
             outbox.FailedCount,
             router?.GetProviderHealth() ?? []);
     }
+
+    private AuthGuessSaturation? AuthGuessStats() =>
+        services.GetService<AuthFailures>()?.GuessLoad is { } load ? new AuthGuessSaturation(load.Tracked, load.Capacity) : null;
 
     private StreamSaturation StreamStats() =>
         new(
