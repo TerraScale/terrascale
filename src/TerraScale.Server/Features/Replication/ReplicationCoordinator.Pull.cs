@@ -106,7 +106,7 @@ public sealed partial class ReplicationCoordinator
             return new PullStep(since, Continue: false, CaughtUp: !response.HasMore, response.OriginMaxHlc ?? -1, authoritative);
         }
 
-        var applied = await ApplyIncomingBatchAsync(databaseKey, response.Entries, peer.Node, PeerCursorAdvance.ToLastProcessed, null, cancellationToken);
+        var applied = await ApplyIncomingBatchAsync(databaseKey, response.Entries, response.RestoreEpoch, peer.Node, PeerCursorAdvance.ToLastProcessed, null, cancellationToken);
         return applied switch
         {
             ApplyRemoteBatchResult { DeferredCount: > 0 } stalled => StopApplying(peer, databaseKey, stalled.StallReason ?? "The batch stalled.", PullStep.Stopped(since)),

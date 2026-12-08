@@ -6,6 +6,36 @@ public sealed partial class LiveDatabase
 {
     private long _stallSeq = -1;
     private long _stallAt;
+    private long _epoch = -1;
+
+    private void Invalidate(long restoreEpoch, long seq)
+    {
+        _epoch = restoreEpoch;
+        _restoreGen++;
+        _notifiedSeq = seq;
+        _broadcastSeq = -1;
+        _awaiting.Clear();
+        _dependenciesStale = true;
+        MarkAllDirty(0, force: true);
+        ReleaseSeqWaiter();
+    }
+
+    private bool Unannounced(LiveWatermark watermark)
+    {
+        if (_epoch < 0)
+        {
+            _epoch = watermark.RestoreEpoch;
+            return false;
+        }
+
+        if (watermark.RestoreEpoch == _epoch)
+        {
+            return false;
+        }
+
+        Invalidate(watermark.RestoreEpoch, watermark.Seq);
+        return true;
+    }
 
     private LiveWatermark? Synthetic(LiveTick tick)
     {

@@ -120,11 +120,11 @@ public sealed partial class DocumentEngine
         reader.GetString(7),
         reader.GetString(8));
 
-    private SqliteWriteOutcome RaiseLocalCommit(string databaseKey, List<OpLogEntry> entries, int rows)
+    private SqliteWriteOutcome RaiseLocalCommit(string databaseKey, List<OpLogEntry> entries, int rows, long restoreEpoch)
     {
         if (entries.Count > 0)
         {
-            Raise(Volatile.Read(ref _localCommitListeners), new CommittedOpBatch(databaseKey, entries));
+            Raise(Volatile.Read(ref _localCommitListeners), new CommittedOpBatch(databaseKey, entries) { RestoreEpoch = restoreEpoch });
         }
 
         return rows;

@@ -317,13 +317,7 @@ public sealed partial class LiveDatabase : IDisposable
                 return;
             }
 
-            _restoreGen++;
-            _notifiedSeq = restored.LastSeq;
-            _broadcastSeq = -1;
-            _awaiting.Clear();
-            _dependenciesStale = true;
-            MarkAllDirty(0, force: true);
-            ReleaseSeqWaiter();
+            Invalidate(restored.RestoreEpoch, restored.LastSeq);
         }
 
         Wake();

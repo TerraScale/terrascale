@@ -168,7 +168,7 @@ public sealed partial class DocumentEngine
             var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
             return commit switch
             {
-                int rows => RaiseLocalCommit(SystemDatabaseKey, [recorded], rows) switch
+                int rows => RaiseLocalCommit(SystemDatabaseKey, [recorded], rows, 0L) switch
                 {
                     int => recorded.Hlc,
                     SqliteUniqueViolation u => new StorageFailure(u.Detail),

@@ -39,6 +39,8 @@ public sealed record CommittedOpBatch(
     IReadOnlyList<OpLogEntry> Entries)
 {
     public IReadOnlySet<long> SeqsChangingOtherRows { get; init; } = FrozenSet<long>.Empty;
+
+    public long RestoreEpoch { get; init; }
 }
 
 public sealed record PeerCursor(

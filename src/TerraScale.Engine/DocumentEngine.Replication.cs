@@ -35,9 +35,10 @@ public sealed partial class DocumentEngine
     public async ValueTask<ApplyRemoteOpOutcome> ApplyRemoteOpAsync(
         string databaseKey,
         OpLogEntry entry,
+        long sourceRestoreEpoch,
         CancellationToken cancellationToken = default)
     {
-        var batch = await ApplyRemoteBatchAsync(databaseKey, [entry], cancellationToken: cancellationToken).ConfigureAwait(false);
+        var batch = await ApplyRemoteBatchAsync(databaseKey, [entry], sourceRestoreEpoch, cancellationToken: cancellationToken).ConfigureAwait(false);
         return batch switch
         {
             ApplyRemoteBatchResult result => result.LastOutcome ?? new RemoteOpDeferred(entry.OpId, "Op was not processed."),
@@ -49,6 +50,7 @@ public sealed partial class DocumentEngine
     public async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchAsync(
         string databaseKey,
         IReadOnlyList<OpLogEntry> entries,
+        long sourceRestoreEpoch,
         string? sourcePeerNode = null,
         PeerCursorAdvance cursorAdvance = PeerCursorAdvance.ToLastProcessed,
         IReadOnlyList<OpLogSkip>? skipped = null,
@@ -90,7 +92,7 @@ public sealed partial class DocumentEngine
             return TombstonedResult(entries, tombstoneHlc);
         }
 
-        var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, epoch, cancellationToken).ConfigureAwait(false);
+        var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, epoch, cancellationToken).ConfigureAwait(false);
         await SyncBacklogRegistryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (isSystem && outcome is not StorageFailure)
         {
@@ -103,6 +105,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<ApplyRemoteBatchOutcome> ApplyRemoteBatchGatedAsync(
         string databaseKey,
         IReadOnlyList<OpLogEntry> entries,
+        long sourceRestoreEpoch,
         string? sourcePeerNode,
         PeerCursorAdvance cursorAdvance,
         IReadOnlyList<OpLogSkip> skipped,
@@ -126,7 +129,7 @@ public sealed partial class DocumentEngine
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
-                SqliteConnection conn => await RunApplyRemoteBatchAsync(conn, tally, databaseKey, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await ApplyAtRestoreEpochAsync(conn, tally, databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
@@ -135,6 +138,34 @@ public sealed partial class DocumentEngine
         {
             tally.AnnouncePending();
         }
+    }
+
+    private async ValueTask<ApplyRemoteBatchOutcome> ApplyAtRestoreEpochAsync(
+        SqliteConnection conn,
+        RemoteBatchTally tally,
+        string databaseKey,
+        IReadOnlyList<OpLogEntry> entries,
+        long sourceRestoreEpoch,
+        string? sourcePeerNode,
+        PeerCursorAdvance cursorAdvance,
+        IReadOnlyList<OpLogSkip> skipped,
+        long tombstoneHlc,
+        CancellationToken cancellationToken)
+    {
+        var held = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        var refused = held switch
+        {
+            long epoch when epoch == sourceRestoreEpoch => (ApplyRemoteBatchOutcome?)null,
+            long epoch => StalledResult(entries, $"'{databaseKey}' is at restore epoch {epoch}; the batch belongs to restore epoch {sourceRestoreEpoch} and is not applied."),
+            StorageFailure failure => failure,
+        };
+        if (refused is { } outcome)
+        {
+            await conn.DisposeAsync().ConfigureAwait(false);
+            return outcome;
+        }
+
+        return await RunApplyRemoteBatchAsync(conn, tally, databaseKey, entries, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool AllTombstoned(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc)
@@ -451,10 +482,27 @@ public sealed partial class DocumentEngine
             }
         }
 
+        var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        var epochFailure = epochRead switch
+        {
+            long => (StorageFailure?)null,
+            StorageFailure f => f,
+        };
+        if (epochFailure is { } unreadEpoch)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return new SqliteStorageFailure(unreadEpoch.Detail);
+        }
+
+        var committedEpoch = epochRead switch
+        {
+            long epoch => epoch,
+            StorageFailure => 0L,
+        };
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int rows => RaiseLocalCommit(databaseKey, entries, rows),
+            int rows => RaiseLocalCommit(databaseKey, entries, rows, committedEpoch),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,

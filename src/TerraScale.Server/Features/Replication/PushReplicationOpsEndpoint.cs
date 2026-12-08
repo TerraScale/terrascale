@@ -96,6 +96,7 @@ public sealed partial class PushReplicationOpsEndpoint(
         var applied = await coordinator.ApplyIncomingBatchAsync(
             request.DatabaseKey,
             entries,
+            request.RestoreEpoch,
             request.SourceNode,
             PeerCursorAdvance.WhenContiguous,
             request.Skipped,

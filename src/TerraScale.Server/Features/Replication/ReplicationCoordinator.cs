@@ -141,29 +141,29 @@ public sealed partial class ReplicationCoordinator : IDisposable
         var reader = _outbound.Reader;
         while (await reader.WaitToReadAsync(cancellationToken))
         {
-            var pending = new Dictionary<string, List<OpLogEntry>>(StringComparer.Ordinal);
+            var pending = new Dictionary<(string DatabaseKey, long RestoreEpoch), List<OpLogEntry>>();
             var drained = 0;
             while (drained < MaxCoalescedEntries && reader.TryRead(out var batch))
             {
-                if (!pending.TryGetValue(batch.DatabaseKey, out var entries))
+                if (!pending.TryGetValue((batch.DatabaseKey, batch.RestoreEpoch), out var entries))
                 {
                     entries = [];
-                    pending[batch.DatabaseKey] = entries;
+                    pending[(batch.DatabaseKey, batch.RestoreEpoch)] = entries;
                 }
 
                 entries.AddRange(batch.Entries);
                 drained += batch.Entries.Count;
             }
 
-            var system = pending.Remove(SystemStore.SystemDb, out var systemEntries) ? systemEntries : null;
-            if (system is { Count: > 0 } && await BuildPushRequestAsync(SystemStore.SystemDb, system, cancellationToken) is { } systemRequest)
+            var system = pending.Remove((SystemStore.SystemDb, 0L), out var systemEntries) ? systemEntries : null;
+            if (system is { Count: > 0 } && await BuildPushRequestAsync(SystemStore.SystemDb, 0L, system, cancellationToken) is { } systemRequest)
             {
                 await PushToPeersAsync(systemRequest, cancellationToken);
             }
 
-            foreach (var (databaseKey, entries) in pending)
+            foreach (var ((databaseKey, restoreEpoch), entries) in pending)
             {
-                if (entries.Count > 0 && await BuildPushRequestAsync(databaseKey, entries, cancellationToken) is { } request)
+                if (entries.Count > 0 && await BuildPushRequestAsync(databaseKey, restoreEpoch, entries, cancellationToken) is { } request)
                 {
                     await PushToPeersAsync(request, cancellationToken);
                 }
@@ -218,6 +218,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     public async ValueTask<ApplyRemoteBatchOutcome> ApplyIncomingBatchAsync(
         string databaseKey,
         IReadOnlyList<OpLogEntry> entries,
+        long sourceRestoreEpoch,
         string? sourcePeerNode,
         PeerCursorAdvance cursorAdvance,
         IReadOnlyList<OpLogSkip>? skipped,
@@ -227,7 +228,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         var pendingDeletes = isSystem
             ? await _blobSync.CollectPendingDeletesAsync(entries, cancellationToken)
             : PendingBlobDeletes.None;
-        var outcome = await _engine.ApplyRemoteBatchAsync(databaseKey, entries, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
+        var outcome = await _engine.ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
         return outcome switch
         {
             ApplyRemoteBatchResult result => await CompleteApplyAsync(databaseKey, isSystem, result, pendingDeletes, sourcePeerNode, cancellationToken),
@@ -393,9 +394,21 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     private async ValueTask<ReplicationPushRequest?> BuildPushRequestAsync(
         string databaseKey,
+        long committedEpoch,
         List<OpLogEntry> entries,
         CancellationToken cancellationToken)
     {
+        var localEpoch = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
+        var appliedEpoch = localEpoch switch
+        {
+            long epoch => epoch,
+            StorageFailure => -1L,
+        };
+        if (appliedEpoch != committedEpoch)
+        {
+            return null;
+        }
+
         var minSeq = long.MaxValue;
         var maxSeq = 0L;
         for (var i = 0; i < entries.Count; i++)
@@ -411,20 +424,9 @@ public sealed partial class ReplicationCoordinator : IDisposable
             _lastPushedSeq[databaseKey] = Math.Max(last, maxSeq);
         }
 
-        var localEpoch = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        var appliedEpoch = localEpoch switch
-        {
-            long epoch => epoch,
-            StorageFailure => -1L,
-        };
-        if (appliedEpoch < 0)
-        {
-            return null;
-        }
-
         var request = new ReplicationPushRequest(_config.NodeId, databaseKey, entries)
         {
-            RestoreEpoch = appliedEpoch,
+            RestoreEpoch = committedEpoch,
         };
         if (afterSeq < 0 || maxSeq <= afterSeq)
         {

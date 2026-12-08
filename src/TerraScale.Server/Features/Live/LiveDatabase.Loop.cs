@@ -484,6 +484,13 @@ public sealed partial class LiveDatabase
                 return null;
             }
 
+            if (Unannounced(watermark))
+            {
+                Requeue(tick);
+                Wake();
+                return null;
+            }
+
             if (tick.Clamped)
             {
                 watermark = Clamp(watermark);
