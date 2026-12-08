@@ -59,6 +59,7 @@ public static class ProjectAccessPolicy
         new(Post, "/members/invite", Admin, SessionOnly),
         new(Patch, "/members/{userId}", Admin, SessionOnly),
         new(Delete, "/members/{userId}", Viewer, SessionOnly),
+        new(Get, "/members/{userId}/removal-preview", Viewer, SessionOnly),
         new(Delete, "/invites/{inviteId}", Admin, SessionOnly),
         new(Get, "/databases", Viewer, ReadKey),
         new(Post, "/databases", Member, AdminKey),
