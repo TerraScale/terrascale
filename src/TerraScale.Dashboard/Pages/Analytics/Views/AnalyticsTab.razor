@@ -1,5 +1,5 @@
 <div class="stack-lg" data-tab="analytics" data-range="@Model.Range">
-    <SectionHeader Title="Traffic & latency" Kicker="@($"Last {Model.Range}")" Subtitle="@($"Request metrics for {Model.ProjectId}. {Model.LiveLabel}.")">
+    <SectionHeader Title="Traffic & latency" Kicker="@($"Last {Model.Range}")" Subtitle="@($"Request metrics for {Model.ProjectId}. {(Model.CoverageLabel.Length > 0 ? Model.CoverageLabel + ". " : string.Empty)}{Model.LiveLabel}.")">
         <Actions>
             <div class="tabs" role="tablist" aria-label="Time range">
                 @foreach (var range in AnalyticsRoutes.Ranges)
@@ -20,6 +20,7 @@
     <ErrorBanner Error="@Model.DatabasesError" />
     <ErrorBanner Error="@Model.AnalyticsError" />
     <ErrorBanner Error="@Model.SummaryError" />
+    <ErrorBanner Title="Partial data" Message="@Model.CoverageWarning" Tone="@DashboardTones.Warn" Id="analytics-coverage" />
 
     <div class="grid-3">
         <StatCard Label="Total requests" Value="@DashboardFormat.Count(Model.Requests)" Subtitle="@($"{DashboardFormat.Count(Model.Errors)} errors")" Tone="@DashboardTones.Accent" Id="analytics-requests" />

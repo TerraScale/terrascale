@@ -23,7 +23,7 @@ public sealed record AnalyticsQueryRequest(
 public sealed record MetricsSummaryRequest(
     [property: Description(AnalyticsQuery.RangeDescription)] string? Range = null);
 
-public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsStore? store = null)
+public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsCluster? store = null)
     : Endpoint<AnalyticsQueryRequest, ProjectAnalyticsResult>
 {
     public override void Configure()
@@ -61,7 +61,7 @@ public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsStore
     }
 
     private static async ValueTask<ProjectAnalyticsResult> QueryAsync(
-        AnalyticsStore store,
+        AnalyticsCluster store,
         string projectId,
         string? range,
         string? database,

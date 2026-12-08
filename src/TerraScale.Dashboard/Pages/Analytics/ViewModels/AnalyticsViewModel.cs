@@ -3,6 +3,11 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Analytics.ViewModels;
 
+public sealed class AnalyticsDatabaseList
+{
+    public IReadOnlyList<DatabaseInfo>? Databases { get; set; }
+}
+
 public sealed class AnalyticsViewModel(TimeProvider timeProvider)
 {
     public async ValueTask<AnalyticsTabModel> LoadAsync(
@@ -10,6 +15,7 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
         string projectId,
         WorkspaceView view,
         DashboardLiveEvent? trigger,
+        AnalyticsDatabaseList? known,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
@@ -17,13 +23,19 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
         var range = AnalyticsRoutes.RangeOf(view);
         var database = AnalyticsRoutes.DatabaseOf(view);
         var analyticsRange = new AnalyticsRange(range);
-        var databasesTask = PagedListing.DatabasesAsync(sdk, projectId, cancellationToken);
+        var reuse = known?.Databases is { } cached && trigger is { Kind: not DashboardLiveKinds.DatabaseDeleted } ? cached : null;
+        var databasesTask = reuse is null ? PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) : null;
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken);
-        var summaryTask = sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken);
-        await Task.WhenAll(databasesTask, analyticsTask, summaryTask);
-        var (databases, databasesError) = DatabasesOf(await databasesTask);
+        var summaryTask = database is null ? sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken) : null;
+        await Task.WhenAll(new Task?[] { databasesTask, analyticsTask, summaryTask }.OfType<Task>());
+        var (databases, databasesError) = databasesTask is null ? (reuse!, null) : DatabasesOf(await databasesTask);
         var (analytics, analyticsError) = AnalyticsOf(await analyticsTask);
-        var (summary, summaryError) = SummaryOf(await summaryTask);
+        var (summary, summaryError) = summaryTask is null ? (null, null) : SummaryOf(await summaryTask);
+        if (known is not null && databasesError is null)
+        {
+            known.Databases = databases;
+        }
+
         return new AnalyticsTabModel(
             projectId,
             range,
@@ -31,7 +43,7 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
             databases,
             analytics,
             analyticsError,
-            database is null ? summary : null,
+            summary,
             summaryError,
             databasesError,
             ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));

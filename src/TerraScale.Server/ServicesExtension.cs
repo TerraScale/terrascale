@@ -516,6 +516,11 @@ public static class ServicesExtension
         services.TryAddSingleton<MetricsAggregator>();
         services.TryAddSingleton<StorageMeter>();
         services.TryAddSingleton<AnalyticsStore>();
+        services.TryAddSingleton<AnalyticsRollupStore>();
+        services.AddSingleton<IServerInitializer>(static sp => sp.GetRequiredService<AnalyticsRollupStore>());
+        services.TryAddSingleton<AnalyticsPeerClient>();
+        services.TryAddSingleton<AnalyticsCluster>();
+        services.TryAddSingleton<AnalyticsPublisher>();
         services.TryAddSingleton<MetricsFlushWorker>();
         services.AddHostedService(static sp => sp.GetRequiredService<MetricsFlushWorker>());
         return services;

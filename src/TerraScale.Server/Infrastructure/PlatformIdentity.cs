@@ -44,6 +44,8 @@ public static class PlatformIdentity
         "billing_events",
         "usage",
         "usage_requests",
+        "analytics_rollups",
+        "analytics_nodes",
         "backups",
         "db_restore_epochs",
         "pending_s3_purges",

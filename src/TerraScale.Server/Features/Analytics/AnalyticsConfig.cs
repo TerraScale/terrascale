@@ -4,6 +4,7 @@ namespace TerraScale.Server.Features.Analytics;
 
 public sealed record AnalyticsConfig(
     string DatabasePath,
+    string Node,
     string Region,
     TimeSpan FlushInterval,
     TimeSpan MinuteRetention,
@@ -24,6 +25,14 @@ public sealed record AnalyticsConfig(
 
     public const int MinInflightBuckets = 16;
 
+    public static readonly TimeSpan ClusterHourRetention = TimeSpan.FromDays(8);
+
+    public static readonly TimeSpan ClusterDayRetention = TimeSpan.FromDays(32);
+
+    public static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(2);
+
+    public TimeSpan PublishGrace => FlushInterval + FlushInterval + TimeSpan.FromSeconds(30);
+
     public static AnalyticsConfig FromEnvironment(ServerConfig server)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -33,6 +42,7 @@ public sealed record AnalyticsConfig(
         var maxBuckets = ParseInt(Read("TS_METRICS_MAX_INFLIGHT_BUCKETS"), DefaultMaxInflightBuckets, MinInflightBuckets);
         return new AnalyticsConfig(
             Path.Combine(server.DataDirectory, DatabaseFileName),
+            server.Node,
             server.Region,
             TimeSpan.FromSeconds(flush),
             TimeSpan.FromHours(minuteHours),

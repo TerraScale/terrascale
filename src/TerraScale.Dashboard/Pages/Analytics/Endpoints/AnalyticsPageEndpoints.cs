@@ -10,7 +10,7 @@ namespace TerraScale.Dashboard.Pages.Analytics.Endpoints;
 internal static class AnalyticsRenderer
 {
     public static DatastarResponse Fragment(AnalyticsViewModel viewModel, DashboardTabScope scope, WorkspaceView view) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, view, null, cancellationToken));
+        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, view, null, null, cancellationToken));
 
     public static async ValueTask RenderAsync(
         AnalyticsViewModel viewModel,
@@ -18,6 +18,7 @@ internal static class AnalyticsRenderer
         DashboardTabScope scope,
         WorkspaceView view,
         DashboardLiveEvent? trigger,
+        AnalyticsDatabaseList? known,
         CancellationToken cancellationToken)
     {
         if (scope.ProjectId is not { Length: > 0 } projectId)
@@ -26,7 +27,7 @@ internal static class AnalyticsRenderer
             return;
         }
 
-        var model = await viewModel.LoadAsync(scope.Client, projectId, view, trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope.Client, projectId, view, trigger, known, cancellationToken);
         await DashboardResponses.PatchTabAsync<AnalyticsTab>(writer, DashboardResponses.Parameters((nameof(AnalyticsTab.Model), model)), cancellationToken);
     }
 }
@@ -64,9 +65,10 @@ public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, Dashboard
         scopes.RespondStreamAsync(HttpContext, AnalyticsRoutes.Key, scope =>
         {
             var view = WorkspaceView.FromRequest(HttpContext, AnalyticsRoutes.Key);
+            var known = new AnalyticsDatabaseList();
             return ValueTask.FromResult(live.Stream(
                 scope,
-                (writer, trigger, ct) => AnalyticsRenderer.RenderAsync(viewModel, writer, scope, view, trigger, ct),
+                (writer, trigger, ct) => AnalyticsRenderer.RenderAsync(viewModel, writer, scope, view, trigger, known, ct),
                 AnalyticsRoutes.Relevant));
         }, cancellationToken);
 }

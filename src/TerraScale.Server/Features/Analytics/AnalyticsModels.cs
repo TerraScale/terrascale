@@ -36,7 +36,8 @@ public sealed record ProjectAnalyticsResponse(
     AnalyticsTotals Totals,
     IReadOnlyList<AnalyticsSeriesPoint> Series,
     IReadOnlyList<EndpointBreakdownItem> Endpoints,
-    StorageBreakdown Storage);
+    StorageBreakdown Storage,
+    AnalyticsCoverage Coverage);
 
 public sealed record MetricsSummaryResponse(
     string ProjectId,
@@ -51,7 +52,8 @@ public sealed record MetricsSummaryResponse(
     long BytesOut,
     long HotDbBytes,
     long ColdDbBytes,
-    long BlobBytes);
+    long BlobBytes,
+    AnalyticsCoverage Coverage);
 
 public readonly record struct AnalyticsInvalidRange(string Range, string Message);
 

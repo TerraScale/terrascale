@@ -39,7 +39,8 @@ public sealed partial class AnalyticsStore(
         try
         {
             var deltas = aggregator.DrainDeltas();
-            if (deltas.Count == 0)
+            var billable = aggregator.DrainBillable();
+            if (deltas.Count == 0 && billable.Count == 0)
             {
                 return new AnalyticsFlushed(0, 0, new Dictionary<string, long>(StringComparer.Ordinal));
             }
@@ -47,21 +48,23 @@ public sealed partial class AnalyticsStore(
             AnalyticsStorageFailure? failure;
             try
             {
-                failure = await WriteDeltasAsync(deltas, cancellationToken);
+                failure = await WriteDeltasAsync(deltas, billable, cancellationToken);
             }
             catch (OperationCanceledException)
             {
                 aggregator.Restore(deltas);
+                aggregator.RestoreBillable(billable);
                 throw;
             }
 
             if (failure is { } writeFailure)
             {
                 aggregator.Restore(deltas);
+                aggregator.RestoreBillable(billable);
                 return writeFailure;
             }
 
-            return Summarize(deltas);
+            return Summarize(deltas, billable);
         }
         finally
         {
@@ -94,6 +97,7 @@ public sealed partial class AnalyticsStore(
             }
         }
 
+        removed += await PruneDirtyAsync((now - AnalyticsConfig.ClusterDayRetention).ToUnixTimeSeconds(), cancellationToken);
         await MaintainAsync(removed > 0, cancellationToken);
         return new AnalyticsFlushed(removed, 0, new Dictionary<string, long>(StringComparer.Ordinal));
     }
@@ -175,7 +179,10 @@ public sealed partial class AnalyticsStore(
         _gate.Dispose();
     }
 
-    private async ValueTask<AnalyticsStorageFailure?> WriteDeltasAsync(IReadOnlyList<MetricDelta> deltas, CancellationToken cancellationToken)
+    private async ValueTask<AnalyticsStorageFailure?> WriteDeltasAsync(
+        IReadOnlyList<MetricDelta> deltas,
+        IReadOnlyList<BillableDelta> billable,
+        CancellationToken cancellationToken)
     {
         var outcome = await ExecuteAsync(
             async (conn, ct) =>
@@ -192,9 +199,10 @@ public sealed partial class AnalyticsStore(
                     await hour.ExecuteNonQueryAsync(ct);
                 }
 
+                await MarkDirtyAsync(conn, tx, deltas, ct);
                 if (BillingQueueEnabled)
                 {
-                    await QueueBillingAsync(conn, tx, deltas, ct);
+                    await QueueBillingAsync(conn, tx, billable, ct);
                 }
 
                 await tx.CommitAsync(ct);
@@ -290,18 +298,19 @@ public sealed partial class AnalyticsStore(
         return builder.ToString();
     }
 
-    private static AnalyticsFlushed Summarize(IReadOnlyList<MetricDelta> deltas)
+    private static AnalyticsFlushed Summarize(IReadOnlyList<MetricDelta> deltas, IReadOnlyList<BillableDelta> billable)
     {
         var perProject = new Dictionary<string, long>(StringComparer.Ordinal);
         long requests = 0;
         for (var i = 0; i < deltas.Count; i++)
         {
-            var delta = deltas[i];
-            requests += delta.Totals.Requests;
-            if (EndpointGroups.IsBillable(delta.Key.EndpointGroup))
-            {
-                perProject[delta.Key.ProjectId] = perProject.GetValueOrDefault(delta.Key.ProjectId) + delta.Totals.Requests;
-            }
+            requests += deltas[i].Totals.Requests;
+            perProject.TryAdd(deltas[i].Key.ProjectId, 0);
+        }
+
+        for (var i = 0; i < billable.Count; i++)
+        {
+            perProject[billable[i].ProjectId] = perProject.GetValueOrDefault(billable[i].ProjectId) + billable[i].Requests;
         }
 
         return new AnalyticsFlushed(deltas.Count, requests, perProject);
@@ -357,6 +366,12 @@ public sealed partial class AnalyticsStore(
             command.CommandText = SchemaSql();
             await command.ExecuteNonQueryAsync(cancellationToken);
             await MigrateColumnsAsync(conn, cancellationToken);
+            var startedAt = timeProvider.GetUtcNow();
+            await EnsureDirtyTableAsync(
+                conn,
+                AnalyticsWindow.Floor((startedAt - AnalyticsConfig.ClusterHourRetention).ToUnixTimeSeconds(), HourStep),
+                AnalyticsWindow.Floor((startedAt - AnalyticsConfig.ClusterDayRetention).ToUnixTimeSeconds(), DayStep),
+                cancellationToken);
         }
         catch
         {

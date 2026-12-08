@@ -133,21 +133,9 @@ public sealed partial class AnalyticsStore
         }
     }
 
-    private static async Task QueueBillingAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<MetricDelta> deltas, CancellationToken cancellationToken)
+    private static async Task QueueBillingAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<BillableDelta> billable, CancellationToken cancellationToken)
     {
-        var grouped = new Dictionary<(string Project, string Period), long>();
-        foreach (var delta in deltas)
-        {
-            if (delta.Totals.Requests <= 0 || !EndpointGroups.IsBillable(delta.Key.EndpointGroup))
-            {
-                continue;
-            }
-
-            var key = (delta.Key.ProjectId, BillingPeriod(delta.Key.MinuteEpoch));
-            grouped[key] = grouped.GetValueOrDefault(key) + delta.Totals.Requests;
-        }
-
-        if (grouped.Count == 0)
+        if (billable.Count == 0)
         {
             return;
         }
@@ -162,11 +150,11 @@ public sealed partial class AnalyticsStore
         var project = command.Parameters.Add(new SqliteParameter("@project", string.Empty));
         var period = command.Parameters.Add(new SqliteParameter("@period", string.Empty));
         var requests = command.Parameters.Add(new SqliteParameter("@requests", 0L));
-        foreach (var ((projectId, billingPeriod), count) in grouped)
+        foreach (var delta in billable)
         {
-            project.Value = projectId;
-            period.Value = billingPeriod;
-            requests.Value = count;
+            project.Value = delta.ProjectId;
+            period.Value = delta.Period;
+            requests.Value = delta.Requests;
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }

@@ -25,7 +25,7 @@ public sealed class LiveUsageMeter(TimeProvider timeProvider, MetricsAggregator?
             BytesOut = Math.Max(0, bytesOut),
         };
         var key = new MetricBucketKey(minute, projectId, database, EndpointGroups.Realtime, aggregator.Region);
-        aggregator.Restore([new MetricDelta(key, totals)]);
+        aggregator.Record(new MetricDelta(key, totals));
     }
 }
 

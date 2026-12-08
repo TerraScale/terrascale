@@ -145,6 +145,25 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
   });
 
+  await step("analytics answers the same numbers on gru-1 and fra-1 with every node covered", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const read = async (http: HttpClient, name: string): Promise<JsonObject> => {
+      const body = expectJson(await http.get(`${projectBase}/analytics?range=24h&database=main`, { token }), 200, `analytics on ${name}`);
+      const coverage = obj(body["coverage"], `${name} coverage`);
+      equal(coverage["complete"], true, `${name} covers every node`);
+      return { totals: body["totals"], series: body["series"], endpoints: body["endpoints"], nodes: coverage["nodes"] };
+    };
+    let pair = [await read(h1, "gru-1"), await read(h2, "fra-1")];
+    if (JSON.stringify(pair[0]?.["series"]) !== JSON.stringify(pair[1]?.["series"])) {
+      pair = [await read(h1, "gru-1"), await read(h2, "fra-1")];
+    }
+    const [onGru, onFra] = pair as [JsonObject, JsonObject];
+    equal(onFra, onGru, "fra-1 and gru-1 answer identical analytics");
+    equal(arr(onGru["nodes"], "coverage.nodes").map((node) => str(obj(node, "node")["node"], "node.node")), ["fra-1", "gru-1"], "both nodes contribute");
+    const documents = arr(onGru["endpoints"], "endpoints").map((entry, i) => obj(entry, `endpoints[${i}]`)).find((entry) => entry["endpointGroup"] === "documents");
+    equal(documents === undefined ? 0 : num(documents["requests"], "documents.requests"), 4, "document calls served by both nodes are all counted");
+  });
+
   await step("concurrent PATCHes of one document on gru-1 and fra-1 converge to byte-identical bodies", async () => {
     expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "lww", mode: "Schemaless" }, { token })), 201, "POST lww");
     expectJson(remember(await h1.post(`${dbBase}/collections/lww/documents`, { id: "contested", base: true }, { token })), 201, "insert contested");

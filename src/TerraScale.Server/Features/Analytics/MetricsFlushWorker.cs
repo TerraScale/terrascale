@@ -5,6 +5,7 @@ namespace TerraScale.Server.Features.Analytics;
 public sealed partial class MetricsFlushWorker(
     AnalyticsStore store,
     MetricsAggregator aggregator,
+    AnalyticsPublisher publisher,
     AnalyticsConfig config,
     TimeProvider timeProvider,
     ILogger<MetricsFlushWorker> logger,
@@ -58,6 +59,7 @@ public sealed partial class MetricsFlushWorker(
         Interlocked.Increment(ref _flushes);
         await FoldLegacyUsageAsync(cancellationToken);
         await MeterBillingAsync(cancellationToken);
+        await publisher.PublishAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
         if (flushed.ProjectRequests.Count > 0)
         {

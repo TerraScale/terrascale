@@ -14,7 +14,7 @@ public readonly union MetricsSummaryResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class GetMetricsSummaryEndpoint(RequestAuth auth, AnalyticsStore? store = null)
+public sealed class GetMetricsSummaryEndpoint(RequestAuth auth, AnalyticsCluster? store = null)
     : Endpoint<MetricsSummaryRequest, MetricsSummaryResult>
 {
     public override void Configure()
@@ -51,7 +51,7 @@ public sealed class GetMetricsSummaryEndpoint(RequestAuth auth, AnalyticsStore? 
     }
 
     private static async ValueTask<MetricsSummaryResult> SummarizeAsync(
-        AnalyticsStore store,
+        AnalyticsCluster store,
         string projectId,
         string? range,
         CancellationToken cancellationToken)

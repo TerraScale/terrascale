@@ -44,6 +44,15 @@ public sealed record AnalyticsEndpointStat(
 
 public sealed record AnalyticsStorage(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
 
+public sealed record AnalyticsNodeCoverage(string Node, string Region);
+
+public sealed record AnalyticsMissingNode(string Node, string Region, DateTimeOffset Since, string Reason);
+
+public sealed record AnalyticsCoverage(
+    bool Complete,
+    IReadOnlyList<AnalyticsNodeCoverage> Nodes,
+    IReadOnlyList<AnalyticsMissingNode> Missing);
+
 public sealed record ProjectAnalytics(
     string ProjectId,
     string Range,
@@ -51,7 +60,10 @@ public sealed record ProjectAnalytics(
     AnalyticsTotals Totals,
     IReadOnlyList<AnalyticsBucket> Series,
     IReadOnlyList<AnalyticsEndpointStat> Endpoints,
-    AnalyticsStorage Storage);
+    AnalyticsStorage Storage)
+{
+    public AnalyticsCoverage? Coverage { get; init; }
+}
 
 public sealed record MetricsSummary(
     string ProjectId,
@@ -66,4 +78,7 @@ public sealed record MetricsSummary(
     long BytesOut,
     long HotDbBytes,
     long ColdDbBytes,
-    long BlobBytes);
+    long BlobBytes)
+{
+    public AnalyticsCoverage? Coverage { get; init; }
+}

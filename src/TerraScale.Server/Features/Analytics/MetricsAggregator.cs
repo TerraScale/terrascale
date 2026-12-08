@@ -7,11 +7,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private const long StaleAfterSeconds = 120;
 
     private readonly ConcurrentDictionary<MetricBucketKey, MetricAccumulator> _buckets = new();
+    private readonly ConcurrentDictionary<BillableKey, BillableCounter> _billable = new();
     private readonly Lock _listenerLock = new();
     private Action<string>[] _listeners = [];
     private long _bucketCount;
     private long _droppedRecords;
     private long _recordedRequests;
+    private BillingMonth? _period;
 
     public int MaxInflightBuckets => config.MaxInflightBuckets;
 
@@ -35,6 +37,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     {
         var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
         var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region);
+        CountBillable(key, 1);
         if (Resolve(key) is not { } accumulator)
         {
             Interlocked.Increment(ref _droppedRecords);
@@ -44,6 +47,78 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         var timed = !string.Equals(endpointGroup, EndpointGroups.Realtime, StringComparison.Ordinal);
         accumulator.Add(statusCode, Math.Max(0, latencyUs), Math.Max(0, bytesIn), Math.Max(0, bytesOut), timed);
         Interlocked.Increment(ref _recordedRequests);
+    }
+
+    public void Record(MetricDelta delta)
+    {
+        ArgumentNullException.ThrowIfNull(delta.Totals);
+        CountBillable(delta.Key, delta.Totals.Requests);
+        if (Resolve(delta.Key) is { } accumulator)
+        {
+            accumulator.Merge(delta.Totals);
+            Interlocked.Add(ref _recordedRequests, delta.Totals.Requests);
+        }
+        else
+        {
+            Interlocked.Add(ref _droppedRecords, delta.Totals.Requests);
+        }
+    }
+
+    public IReadOnlyList<BillableDelta> DrainBillable()
+    {
+        var now = timeProvider.GetUtcNow();
+        var expired = AnalyticsStore.BillingPeriod(now.AddMonths(-1).ToUnixTimeSeconds());
+        var drained = new List<BillableDelta>();
+        foreach (var (key, counter) in _billable)
+        {
+            var count = Interlocked.Exchange(ref counter.Value, 0);
+            if (count > 0)
+            {
+                drained.Add(new BillableDelta(key.ProjectId, key.Period, count));
+            }
+            else if (string.CompareOrdinal(key.Period, expired) < 0)
+            {
+                _billable.TryRemove(new KeyValuePair<BillableKey, BillableCounter>(key, counter));
+            }
+        }
+
+        return drained;
+    }
+
+    public void RestoreBillable(IReadOnlyList<BillableDelta> deltas)
+    {
+        ArgumentNullException.ThrowIfNull(deltas);
+        for (var i = 0; i < deltas.Count; i++)
+        {
+            var counter = _billable.GetOrAdd(new BillableKey(deltas[i].ProjectId, deltas[i].Period), static _ => new BillableCounter());
+            Interlocked.Add(ref counter.Value, deltas[i].Requests);
+        }
+    }
+
+    private void CountBillable(MetricBucketKey key, long requests)
+    {
+        if (requests <= 0 || !EndpointGroups.IsBillable(key.EndpointGroup))
+        {
+            return;
+        }
+
+        var counter = _billable.GetOrAdd(new BillableKey(key.ProjectId, PeriodOf(key.MinuteEpoch)), static _ => new BillableCounter());
+        Interlocked.Add(ref counter.Value, requests);
+    }
+
+    private string PeriodOf(long minuteEpoch)
+    {
+        var cached = Volatile.Read(ref _period);
+        if (cached is not null && minuteEpoch >= cached.From && minuteEpoch < cached.To)
+        {
+            return cached.Period;
+        }
+
+        var instant = DateTimeOffset.FromUnixTimeSeconds(minuteEpoch);
+        var start = new DateTimeOffset(instant.Year, instant.Month, 1, 0, 0, 0, TimeSpan.Zero);
+        var fresh = new BillingMonth(start.ToUnixTimeSeconds(), start.AddMonths(1).ToUnixTimeSeconds(), AnalyticsStore.BillingPeriod(minuteEpoch));
+        Volatile.Write(ref _period, fresh);
+        return fresh.Period;
     }
 
     public IReadOnlyList<MetricDelta> DrainDeltas()
@@ -171,6 +246,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
     }
 
+    private sealed record BillingMonth(long From, long To, string Period);
+
+    private sealed class BillableCounter
+    {
+        public long Value;
+    }
+
     private sealed class ListenerSubscription(MetricsAggregator owner, Action<string> listener) : IDisposable
     {
         private int _disposed;
@@ -184,6 +266,10 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
     }
 }
+
+public readonly record struct BillableKey(string ProjectId, string Period);
+
+public readonly record struct BillableDelta(string ProjectId, string Period, long Requests);
 
 public sealed class MetricAccumulator
 {
