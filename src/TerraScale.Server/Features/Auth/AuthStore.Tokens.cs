@@ -29,7 +29,7 @@ public readonly record struct IssuedRefreshToken(string Token);
 
 public readonly union RefreshTokenIssueOutcome(IssuedRefreshToken, RefreshTokenInvalid, SystemStorageError);
 
-public readonly record struct RotatedRefreshToken(string UserId, string GrantedScope, string IssuedScope, string Token);
+public readonly record struct RotatedRefreshToken(string UserId, string GrantedScope, string IssuedScope, string Token, OAuthGrantOrigin Origin);
 
 public readonly record struct RefreshTokenInvalid(string Reason);
 
@@ -136,7 +136,7 @@ public sealed partial class AuthStore
         }
 
         var token = crypto.GenerateSecretToken("ts_rt");
-        var origin = new FamilyOrigin(grant.FamilyId, grant.FamilyHlc, grant.CredentialFingerprint);
+        var origin = new OAuthGrantOrigin(grant.FamilyId, grant.FamilyHlc, grant.CredentialFingerprint);
         var inserted = await InsertAsync(RefreshTokensCol, RefreshTokenPayload(token, clientId, userId, scope, origin, parentTokenId: null), cancellationToken);
         return inserted switch
         {
@@ -485,7 +485,7 @@ public sealed partial class AuthStore
     private async ValueTask<RefreshTokenRotateOutcome> ReplaceRefreshTokenAsync(
         StoredDocument doc,
         string tokenHash,
-        FamilyOrigin origin,
+        OAuthGrantOrigin origin,
         string clientId,
         string grantedScope,
         string issuedScope,
@@ -515,7 +515,7 @@ public sealed partial class AuthStore
         var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
         return committed switch
         {
-            TransactionResponse => await RejectIfReusedAsync(tokenHash, new RotatedRefreshToken(userId, grantedScope, issuedScope, token), cancellationToken),
+            TransactionResponse => await RejectIfReusedAsync(tokenHash, new RotatedRefreshToken(userId, grantedScope, issuedScope, token, origin), cancellationToken),
             DocumentNotFound => new RefreshTokenInvalid("Refresh token is invalid."),
             UniqueConstraintFailure => await RejectReplayedRefreshAsync(redemption, cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
@@ -525,9 +525,7 @@ public sealed partial class AuthStore
         };
     }
 
-    private readonly record struct FamilyOrigin(string FamilyKey, long FamilyHlc, string? CredentialFingerprint);
-
-    private static FamilyOrigin Origin(StoredDocument doc) =>
+    private static OAuthGrantOrigin Origin(StoredDocument doc) =>
         new(
             GetOptionalString(doc, FamilyIdField) is { Length: > 0 } familyId ? familyId : "legacy_" + doc.Id,
             AuthLedger.IssuedHlc(doc, FamilyHlcField),
@@ -555,7 +553,7 @@ public sealed partial class AuthStore
         };
     }
 
-    private JsonElement RefreshTokenPayload(string token, string clientId, string userId, string scope, FamilyOrigin origin, string? parentTokenId) =>
+    private JsonElement RefreshTokenPayload(string token, string clientId, string userId, string scope, OAuthGrantOrigin origin, string? parentTokenId) =>
         Payload(writer =>
         {
             writer.WriteNumber(FamilyHlcField, origin.FamilyHlc);

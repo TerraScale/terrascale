@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -9,9 +10,16 @@ public readonly record struct ValidatedOidcToken(string Subject, string ClientId
 
 public readonly record struct InvalidOidcToken(string Reason);
 
-public readonly union ValidateJwtOutcome(ValidatedOidcToken, InvalidOidcToken);
+public readonly record struct OAuthGrantOrigin(string FamilyKey, long FamilyHlc, string? CredentialFingerprint);
 
-public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, ServerConfig config, TimeProvider timeProvider) : IDisposable, IServerInitializer
+public readonly union ValidateJwtOutcome(ValidatedOidcToken, InvalidOidcToken, SystemStorageError);
+
+public sealed class OidcKeyService(
+    AuthStore authStore,
+    AuthLedger ledger,
+    CryptoService crypto,
+    ServerConfig config,
+    TimeProvider timeProvider) : IDisposable, IServerInitializer
 {
     int IServerInitializer.Order => 20;
 
@@ -26,6 +34,9 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
     public const string IdTokenType = "JWT";
 
     private const int RsaKeySize = 2048;
+    private const string FamilyClaim = "fid";
+    private const string FamilyHlcClaim = "fhlc";
+    private const string CredentialClaim = "cfp";
 
     private static readonly TimeSpan AllowedClockSkew = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan KeyReloadInterval = TimeSpan.FromSeconds(30);
@@ -64,7 +75,12 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
         return new JwksResponse(CurrentKeys().Select(key => key.Jwk).ToArray());
     }
 
-    public async ValueTask<string> CreateAccessTokenAsync(OidcUserClaims user, string clientId, string scope, CancellationToken cancellationToken)
+    public async ValueTask<string> CreateAccessTokenAsync(
+        OidcUserClaims user,
+        string clientId,
+        string scope,
+        OAuthGrantOrigin origin,
+        CancellationToken cancellationToken)
     {
         await ReloadIfStaleAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
@@ -74,7 +90,14 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
             ["scope"] = scope,
             ["client_id"] = clientId,
             ["jti"] = crypto.GenerateUrlSafeToken(16),
+            [FamilyClaim] = origin.FamilyKey,
+            [FamilyHlcClaim] = origin.FamilyHlc.ToString(CultureInfo.InvariantCulture),
         };
+        if (origin.CredentialFingerprint is { } fingerprint)
+        {
+            claims[CredentialClaim] = fingerprint;
+        }
+
         AddScopedClaims(claims, user, scope);
         return Sign(config.Oidc.Issuer, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
     }
@@ -136,11 +159,27 @@ public sealed class OidcKeyService(AuthStore authStore, CryptoService crypto, Se
             return new InvalidOidcToken("Access token is invalid or expired.");
         }
 
-        return result.Claims.TryGetValue("sub", out var subjectClaim) && subjectClaim is string subject
-            && result.Claims.TryGetValue("client_id", out var clientClaim) && clientClaim is string clientId
-            && result.Claims.TryGetValue("scope", out var scopeClaim) && scopeClaim is string scope
-            ? new ValidatedOidcToken(subject, clientId, scope)
-            : new InvalidOidcToken("Access token is missing required claims.");
+        if (!result.Claims.TryGetValue("sub", out var subjectClaim) || subjectClaim is not string subject
+            || !result.Claims.TryGetValue("client_id", out var clientClaim) || clientClaim is not string clientId
+            || !result.Claims.TryGetValue("scope", out var scopeClaim) || scopeClaim is not string scope)
+        {
+            return new InvalidOidcToken("Access token is missing required claims.");
+        }
+
+        var family = result.Claims.TryGetValue(FamilyClaim, out var familyClaim) && familyClaim is string { Length: > 0 } familyKey ? familyKey : null;
+        var grantHlc = result.Claims.TryGetValue(FamilyHlcClaim, out var hlcClaim)
+            && hlcClaim is string hlcText
+            && long.TryParse(hlcText, NumberStyles.None, CultureInfo.InvariantCulture, out var familyHlc)
+            ? familyHlc
+            : new DateTimeOffset(DateTime.SpecifyKind(result.SecurityToken.ValidFrom, DateTimeKind.Utc)).ToUnixTimeMilliseconds() << 16;
+        var fingerprint = result.Claims.TryGetValue(CredentialClaim, out var credentialClaim) && credentialClaim is string { Length: > 0 } credential ? credential : null;
+        var denied = await ledger.IsGrantDeniedAsync(family, clientId, subject, grantHlc, fingerprint, cancellationToken);
+        return denied switch
+        {
+            bool revoked when revoked => new InvalidOidcToken("Access token was revoked."),
+            bool => new ValidatedOidcToken(subject, clientId, scope),
+            SystemStorageError failure => failure,
+        };
     }
 
     public static void AddScopedClaims(Dictionary<string, object> claims, OidcUserClaims user, string scope)

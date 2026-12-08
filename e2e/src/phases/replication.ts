@@ -385,4 +385,18 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       equal(await contents(h1, "gru-1"), restored, "gru-1 documents and bodies equal fra-1 after the restore");
     }, 100);
   });
+
+  await step("logout on gru-1 ends the session's change stream on fra-1 at once, not at the re-check timer", async () => {
+    const stream = await SseStream.open(n2.url, `${dbBase}/events`, { token });
+    try {
+      const started = Date.now();
+      expectJson(await h1.send("POST", "/auth/logout", { token }), 200, "logout on gru-1");
+      const ended = await stream.json("revoked on fra-1", "revoked", () => true, 3_000);
+      equal(ended["reason"], "credentials_revoked", "revocation reason");
+      ok(await stream.closedByServer(1_000), "fra-1 closes the stream");
+      ok(Date.now() - started < 3_000, "ended within one replication round, far below the 60 s re-check");
+    } finally {
+      stream.close();
+    }
+  });
 }

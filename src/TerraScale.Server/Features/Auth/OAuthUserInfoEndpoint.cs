@@ -30,6 +30,7 @@ public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore,
                     await UserInfoAsync(token.Subject, token.Scope, cancellationToken),
                 ValidatedOidcToken => BearerError(StatusCodes.Status403Forbidden, "insufficient_scope", "The access token does not include the openid scope."),
                 InvalidOidcToken invalid => BearerError(StatusCodes.Status401Unauthorized, "invalid_token", invalid.Reason),
+                SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
             };
         }
 

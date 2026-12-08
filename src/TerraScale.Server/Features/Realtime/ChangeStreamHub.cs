@@ -309,7 +309,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         var isSystem = string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
         if (isSystem)
         {
-            _admission.HandleSystemDeletes(batch, () => _authCache.InvalidateFor(batch, item.Remote));
+            _admission.HandleSystemChanges(batch, () => _authCache.InvalidateFor(batch, item.Remote));
         }
 
         var databaseSubscribers = isSystem ? null : Lookup(DatabaseTopic(databaseKey));

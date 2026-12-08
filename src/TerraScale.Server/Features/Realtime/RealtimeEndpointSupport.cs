@@ -113,16 +113,16 @@ public static class RealtimeEndpointSupport
             watch.Add(ChangeStreamHub.WatchKey("databases", databaseId));
         }
 
-        var (callerKey, userSession) = caller switch
+        var (callerKey, userId) = caller switch
         {
-            AuthenticatedApiKey key => (AddKey(watch, key.KeyId), false),
-            AuthenticatedUser user => ($"u:{user.UserId}", true),
-            UnauthorizedCaller => ((string?)null, false),
+            AuthenticatedApiKey key => (AddKey(watch, key.KeyId), (string?)null),
+            AuthenticatedUser user => ($"u:{user.UserId}", user.UserId),
+            UnauthorizedCaller => ((string?)null, (string?)null),
         };
         return new RealtimeSubscriberIdentity(projectId, callerKey, Dashboard: false)
         {
             WatchKeys = watch,
-            UserSession = userSession,
+            UserId = userId,
         };
     }
 

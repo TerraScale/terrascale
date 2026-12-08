@@ -36,7 +36,9 @@ public sealed record RealtimeSubscriberIdentity(string? ProjectId, string? Calle
 
     public IReadOnlyList<string> WatchKeys { get; init; } = [];
 
-    public bool UserSession { get; init; }
+    public string? UserId { get; init; }
+
+    public bool UserSession => UserId is not null;
 }
 
 public sealed record RealtimeStreamFilter(IReadOnlySet<string>? EventTypes, string? DocumentId)

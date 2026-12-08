@@ -8,8 +8,6 @@ public sealed partial class RealtimeAdmission : IDisposable
 {
     public static readonly TimeSpan CapacityRetryAfter = TimeSpan.FromSeconds(5);
 
-    private const string RevokedKeyPrefix = "revoked_";
-
     private const char KeySeparator = '\u001f';
 
     private readonly RealtimeConfig _config;
@@ -18,7 +16,7 @@ public sealed partial class RealtimeAdmission : IDisposable
     private readonly Dictionary<string, int> _projectCounts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _callerCounts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<RealtimeLease>> _watchers = new(StringComparer.Ordinal);
-    private readonly HashSet<RealtimeLease> _userSessions = [];
+    private readonly Dictionary<string, HashSet<RealtimeLease>> _users = new(StringComparer.Ordinal);
     private readonly HashSet<RealtimeLease> _all = [];
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenRegistration _lifetimeRegistration;
@@ -113,80 +111,65 @@ public sealed partial class RealtimeAdmission : IDisposable
         LogShutdown(_logger, all.Length);
     }
 
-    public void HandleSystemDeletes(CommittedOpBatch batch, Action invalidateAuth)
+    public void HandleSystemChanges(CommittedOpBatch batch, Action invalidateAuth)
     {
         ArgumentNullException.ThrowIfNull(batch);
         ArgumentNullException.ThrowIfNull(invalidateAuth);
-        var invalidated = false;
         if (Volatile.Read(ref _activeSubscribers) == 0)
         {
             return;
         }
 
+        HashSet<RealtimeLease>? recheck = null;
         foreach (var entry in batch.Entries)
         {
-            var isDelete = string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
-            var isMemberUpdate = string.Equals(entry.Collection, "project_members", StringComparison.Ordinal)
-                && string.Equals(entry.Kind, OpLogKinds.DocumentUpdate, StringComparison.Ordinal);
-            var revokedKey = LedgerSubject(entry, "api_key_ledger", RevokedKeyPrefix);
-            var deniedMembership = LedgerSubject(entry, AuthLedger.Collection, AuthLedger.MembershipPrefix);
-            if ((!isDelete && !isMemberUpdate && revokedKey is null && deniedMembership is null) || entry.DocId is not { Length: > 0 } entryId)
+            var trigger = RealtimeRevocations.Classify(entry);
+            if (trigger is NoStreamEffect)
             {
                 continue;
             }
 
-            var docId = revokedKey ?? entryId;
-            (string? EventType, string? Reason) action = (revokedKey, deniedMembership, entry.Collection) switch
-            {
-                ({ }, _, _) => (RealtimeEventTypes.Revoked, "api_key_revoked"),
-                (_, { }, _) => (string.Empty, string.Empty),
-                (_, _, "api_keys") => (RealtimeEventTypes.Revoked, "api_key_revoked"),
-                (_, _, "projects") => (RealtimeEventTypes.Closed, "project_deleted"),
-                (_, _, "databases") => (RealtimeEventTypes.Closed, "database_deleted"),
-                (_, _, "sessions") => (string.Empty, string.Empty),
-                (_, _, "project_members") => (string.Empty, string.Empty),
-                _ => (null, null),
-            };
-            if (action.EventType is not { } eventType || action.Reason is not { } reason)
-            {
-                continue;
-            }
-
-            RealtimeLease[] affected;
+            RealtimeLease[] touched;
             lock (_lock)
             {
-                affected = eventType.Length == 0
-                    ? [.. _userSessions]
-                    : _watchers.TryGetValue(WatchKey(revokedKey is null ? entry.Collection : "api_keys", docId), out var list) ? [.. list] : [];
+                touched = trigger switch
+                {
+                    EndWatchers end => Copy(_watchers, end.WatchKey),
+                    RecheckKey key => Copy(_watchers, WatchKey("api_keys", key.KeyId)),
+                    RecheckUser user => Copy(_users, user.UserId),
+                    RecheckEveryUser => [.. _users.Values.SelectMany(static owned => owned)],
+                    NoStreamEffect => [],
+                };
             }
 
-            if (eventType.Length == 0 && !invalidated)
+            if (trigger is EndWatchers ending)
             {
-                invalidateAuth();
-                invalidated = true;
+                foreach (var lease in touched)
+                {
+                    lease.Terminate(ending.EventType, ending.Reason);
+                }
             }
+            else if (touched.Length > 0)
+            {
+                (recheck ??= []).UnionWith(touched);
+            }
+        }
 
-            foreach (var lease in affected)
-            {
-                if (eventType.Length == 0)
-                {
-                    lease.Reauthorize();
-                }
-                else
-                {
-                    lease.Terminate(eventType, reason);
-                }
-            }
+        if (recheck is not { Count: > 0 })
+        {
+            return;
+        }
+
+        invalidateAuth();
+        foreach (var lease in recheck)
+        {
+            lease.Reauthorize();
         }
     }
 
-    private static string? LedgerSubject(OpLogEntry entry, string collection, string prefix) =>
-        string.Equals(entry.Collection, collection, StringComparison.Ordinal)
-        && !string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)
-        && entry.DocId is { } id
-        && id.StartsWith(prefix, StringComparison.Ordinal)
-            ? id[prefix.Length..]
-            : null;
+    private static RealtimeLease[] Copy<TLeases>(Dictionary<string, TLeases> index, string key)
+        where TLeases : IEnumerable<RealtimeLease> =>
+        index.TryGetValue(key, out var leases) ? [.. leases] : [];
 
     public void Dispose()
     {
@@ -233,9 +216,15 @@ public sealed partial class RealtimeAdmission : IDisposable
             _callerCounts[caller] = _callerCounts.GetValueOrDefault(caller) + 1;
         }
 
-        if (identity.UserSession)
+        if (identity.UserId is { } userId)
         {
-            _userSessions.Add(lease);
+            if (!_users.TryGetValue(userId, out var owned))
+            {
+                owned = [];
+                _users[userId] = owned;
+            }
+
+            owned.Add(lease);
         }
 
         foreach (var key in identity.WatchKeys)
@@ -253,7 +242,11 @@ public sealed partial class RealtimeAdmission : IDisposable
     private void Untrack(RealtimeLease lease)
     {
         var identity = lease.Identity;
-        _userSessions.Remove(lease);
+        if (identity.UserId is { } userId && _users.TryGetValue(userId, out var owned) && owned.Remove(lease) && owned.Count == 0)
+        {
+            _users.Remove(userId);
+        }
+
         Decrement(_projectCounts, identity.ProjectId);
         Decrement(_callerCounts, identity.Caller);
         foreach (var key in identity.WatchKeys)

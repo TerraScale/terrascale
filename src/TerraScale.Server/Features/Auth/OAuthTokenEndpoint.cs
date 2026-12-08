@@ -96,7 +96,15 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         return consumed switch
         {
             AuthCodeGrant grant => await IssueTokensAsync(
-                new TokenGrant(client.ClientId, grant.UserId, grant.Scope, grant.Scope, grant.Nonce, grant, RefreshToken: null),
+                new TokenGrant(
+                    client.ClientId,
+                    grant.UserId,
+                    grant.Scope,
+                    grant.Scope,
+                    grant.Nonce,
+                    grant,
+                    RefreshToken: null,
+                    new OAuthGrantOrigin(grant.FamilyId, grant.FamilyHlc, grant.CredentialFingerprint)),
                 cancellationToken),
             AuthCodeInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", invalid.Reason),
             SystemStorageError s => ServerError(s.Message),
@@ -116,7 +124,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
             RotatedRefreshToken token when !OAuthScopes.Includes(token.GrantedScope, OAuthScopes.OfflineAccess) =>
                 AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", "The grant does not include the offline_access scope."),
             RotatedRefreshToken token => await IssueTokensAsync(
-                new TokenGrant(client.ClientId, token.UserId, token.GrantedScope, token.IssuedScope, Nonce: null, Code: null, token.Token),
+                new TokenGrant(client.ClientId, token.UserId, token.GrantedScope, token.IssuedScope, Nonce: null, Code: null, token.Token, token.Origin),
                 cancellationToken),
             RefreshTokenInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", invalid.Reason),
             RefreshScopeInvalid invalid => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_scope", invalid.Reason),
@@ -131,7 +139,8 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         string IssuedScope,
         string? Nonce,
         AuthCodeGrant? Code,
-        string? RefreshToken);
+        string? RefreshToken,
+        OAuthGrantOrigin Origin);
 
     private async ValueTask<IResult> IssueTokensAsync(TokenGrant grant, CancellationToken cancellationToken)
     {
@@ -164,7 +173,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
 
     private async ValueTask<IResult> TokenResultAsync(OidcUserClaims user, TokenGrant grant, string? refreshToken, CancellationToken cancellationToken)
     {
-        var accessToken = await keys.CreateAccessTokenAsync(user, grant.ClientId, grant.IssuedScope, cancellationToken);
+        var accessToken = await keys.CreateAccessTokenAsync(user, grant.ClientId, grant.IssuedScope, grant.Origin, cancellationToken);
         var idToken = OAuthScopes.Includes(grant.IssuedScope, OAuthScopes.OpenId)
             ? await keys.CreateIdTokenAsync(user, grant.ClientId, grant.IssuedScope, grant.Nonce, cancellationToken)
             : null;

@@ -47,20 +47,30 @@ public sealed partial class AuthLedger
         };
     }
 
-    public async ValueTask<LedgerDenyOutcome> IsFamilyDeniedAsync(
+    public ValueTask<LedgerDenyOutcome> IsFamilyDeniedAsync(
         string familyKey,
         string clientId,
         string userId,
         long familyHlc,
         string? credentialFingerprint,
+        CancellationToken cancellationToken) =>
+        IsGrantDeniedAsync(familyKey, clientId, userId, familyHlc, credentialFingerprint, cancellationToken);
+
+    public async ValueTask<LedgerDenyOutcome> IsGrantDeniedAsync(
+        string? familyKey,
+        string clientId,
+        string userId,
+        long grantHlc,
+        string? credentialFingerprint,
         CancellationToken cancellationToken)
     {
         FilterNode[] userMatches = credentialFingerprint is { } fingerprint
-            ? [AtLeast(CutoffField, familyHlc), Eq(RetiredField, fingerprint)]
-            : [AtLeast(CutoffField, familyHlc)];
-        var filter = Or(
-            IdIn([FamilyPrefix + familyKey, FamilyPrefix + ClientFamilyKey(clientId), DeletedPrefix + userId]),
-            And(Eq(SubjectField, userId), Eq(KindField, UserKind), Or(userMatches)));
+            ? [AtLeast(CutoffField, grantHlc), Eq(RetiredField, fingerprint)]
+            : [AtLeast(CutoffField, grantHlc)];
+        string[] ids = familyKey is { } family
+            ? [FamilyPrefix + family, FamilyPrefix + ClientFamilyKey(clientId), DeletedPrefix + userId]
+            : [FamilyPrefix + ClientFamilyKey(clientId), DeletedPrefix + userId];
+        var filter = Or(IdIn(ids), And(Eq(SubjectField, userId), Eq(KindField, UserKind), Or(userMatches)));
         var rows = await QueryAsync(filter, 1, cancellationToken);
         return rows switch
         {
