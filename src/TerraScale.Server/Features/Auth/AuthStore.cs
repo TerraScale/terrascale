@@ -31,7 +31,7 @@ public readonly record struct IssuedSocialState(string State, string CodeChallen
 
 public readonly union SocialStateCreateOutcome(IssuedSocialState, SystemStorageError);
 
-public readonly record struct SocialStateGrant(string Provider, string CodeVerifier, string? ReturnUrl, string SessionId);
+public readonly record struct SocialStateGrant(string Provider, string CodeVerifier, string? ReturnUrl, string StateKey, DateTimeOffset ExpiresAt);
 
 public readonly record struct SocialStateInvalid(string Reason);
 

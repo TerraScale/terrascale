@@ -62,8 +62,12 @@ public static class RealtimeRevocations
 
     private static StreamTrigger ClassifyAuthLedger(OpLogEntry entry, string docId)
     {
-        if (docId.StartsWith(AuthLedger.SessionPrefix, StringComparison.Ordinal)
-            || docId.StartsWith(AuthLedger.MembershipPrefix, StringComparison.Ordinal))
+        if (docId.StartsWith(AuthLedger.SessionPrefix, StringComparison.Ordinal))
+        {
+            return DataString(entry.Payload, "user_id") is { Length: > 0 } userId ? new RecheckUser(userId) : new NoStreamEffect();
+        }
+
+        if (docId.StartsWith(AuthLedger.MembershipPrefix, StringComparison.Ordinal))
         {
             return UserOrEveryone(DataString(entry.Payload, "user_id"));
         }

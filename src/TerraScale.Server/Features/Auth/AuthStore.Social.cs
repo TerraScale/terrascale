@@ -92,35 +92,13 @@ public sealed partial class AuthStore
         var removed = await RemoveAsync(SocialStatesCol, doc.Id, cancellationToken);
         return removed switch
         {
-            DocumentDeleted => await RecordSocialStateAsync(ValidateSocialState(doc, provider), stateKey, ParseExpiry(doc), cancellationToken),
+            DocumentDeleted => ValidateSocialState(doc, provider, stateKey),
             DocumentNotFound => new SocialStateInvalid("Sign-in state is invalid or was already used."),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<SocialStateConsumeOutcome> RecordSocialStateAsync(
-        SocialStateConsumeOutcome validated,
-        string stateKey,
-        DateTimeOffset expiresAt,
-        CancellationToken cancellationToken)
-    {
-        if (validated is not SocialStateGrant grant)
-        {
-            return validated;
-        }
-
-        var reuse = await ledger.RecordAndCheckAsync(
-            [new Redemption(RedemptionKind.SocialState, stateKey, string.Empty, grant.SessionId, null, expiresAt)],
-            cancellationToken);
-        return reuse switch
-        {
-            SingleRedemption => grant,
-            ReuseDetected => new SocialStateInvalid("Sign-in state was already used on another server; every sign-in made with it was revoked. Sign in again."),
-            SystemStorageError s => s,
-        };
-    }
-
-    private SocialStateConsumeOutcome ValidateSocialState(StoredDocument doc, string provider)
+    private SocialStateConsumeOutcome ValidateSocialState(StoredDocument doc, string provider, string stateKey)
     {
         if (!string.Equals(GetString(doc, "provider"), provider, StringComparison.Ordinal))
         {
@@ -134,7 +112,7 @@ public sealed partial class AuthStore
         var decrypted = crypto.DecryptSecret(GetString(doc, "code_verifier"));
         return decrypted switch
         {
-            string verifier => new SocialStateGrant(provider, verifier, GetOptionalString(doc, "return_url"), Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(13))),
+            string verifier => new SocialStateGrant(provider, verifier, GetOptionalString(doc, "return_url"), stateKey, ParseExpiry(doc)),
             SecretDecryptFailed failed => new SocialStateInvalid(failed.Reason),
         };
     }

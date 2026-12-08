@@ -33,6 +33,8 @@ public readonly union OAuthClientDeleteOutcome(OAuthClientDeleted, OAuthClientNo
 
 public readonly union OAuthClientUpdateOutcome(OAuthClientInfo, OAuthClientNotFound, SystemValidation, SystemStorageError);
 
+public readonly union ClientSecretCheckOutcome(bool, SystemStorageError);
+
 public readonly union OAuthClientRotateOutcome(CreatedOAuthClientResponse, OAuthClientNotFound, OAuthClientIsPublic, SystemStorageError);
 
 public sealed partial class AuthStore
@@ -273,24 +275,8 @@ public sealed partial class AuthStore
         var found = await FindOneAsync(OAuthClientsCol, Eq("client_id", clientId), cancellationToken);
         return found switch
         {
-            StoredDocument doc => await UnlessDeniedAsync(ToClientInfo(doc), GetString(doc, "client_secret_hash"), cancellationToken),
+            StoredDocument doc => await UnlessDeniedAsync(new OAuthClientRecord(ToClientInfo(doc), GetString(doc, "client_secret_hash")), cancellationToken),
             NoMatchingDocument => new OAuthClientNotFound(clientId),
-            SystemStorageError s => s,
-        };
-    }
-
-    private async ValueTask<OAuthClientLookupOutcome> UnlessDeniedAsync(OAuthClientInfo client, string storedSecretHash, CancellationToken cancellationToken)
-    {
-        if (client.IsPublic)
-        {
-            return await UnlessDeniedAsync(new OAuthClientRecord(client, storedSecretHash), cancellationToken);
-        }
-
-        var rotated = await ledger.CurrentClientSecretAsync(client.ClientId, cancellationToken);
-        return rotated switch
-        {
-            RotatedSecret current => await UnlessDeniedAsync(new OAuthClientRecord(client, current.SecretHash), cancellationToken),
-            NoRotatedSecret => await UnlessDeniedAsync(new OAuthClientRecord(client, storedSecretHash), cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -337,7 +323,7 @@ public sealed partial class AuthStore
         return lookup switch
         {
             OAuthClientRecord client when client.Info.IsPublic => new OAuthClientIsPublic(client.Info.ClientId),
-            OAuthClientRecord client => await StoreRotatedSecretAsync(client.Info, rotatedBy, cancellationToken),
+            OAuthClientRecord client => await StoreRotatedSecretAsync(client, rotatedBy, cancellationToken),
             OAuthClientNotFound nf => nf,
             SystemStorageError s => s,
         };
@@ -357,17 +343,28 @@ public sealed partial class AuthStore
         };
     }
 
-    public bool VerifyClientSecret(OAuthClientRecord client, string secret)
+    public async ValueTask<ClientSecretCheckOutcome> VerifyClientSecretAsync(OAuthClientRecord client, string secret, CancellationToken cancellationToken)
     {
         if (client.SecretHash.Length == 0 || secret.Length == 0)
         {
             return false;
         }
 
-        var stored = Encoding.ASCII.GetBytes(client.SecretHash);
-        var current = CryptographicOperations.FixedTimeEquals(stored, Encoding.ASCII.GetBytes(crypto.HashToken(secret)));
+        var current = await ledger.CurrentClientSecretAsync(client.Info.ClientId, client.SecretHash, cancellationToken);
+        return current switch
+        {
+            RotatedSecret rotated => SecretMatches(rotated.SecretHash, secret),
+            NoRotatedSecret => SecretMatches(client.SecretHash, secret),
+            SystemStorageError s => s,
+        };
+    }
+
+    private bool SecretMatches(string secretHash, string secret)
+    {
+        var stored = Encoding.ASCII.GetBytes(secretHash);
+        var matches = CryptographicOperations.FixedTimeEquals(stored, Encoding.ASCII.GetBytes(crypto.HashToken(secret)));
         var legacy = CryptographicOperations.FixedTimeEquals(stored, Encoding.ASCII.GetBytes(crypto.LegacyHashToken(secret)));
-        return current | legacy;
+        return matches | legacy;
     }
 
     private async ValueTask<OAuthClientLookupOutcome> GetOwnedClientAsync(string projectId, string clientId, CancellationToken cancellationToken)
@@ -408,7 +405,7 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<OAuthClientRotateOutcome> StoreRotatedSecretAsync(OAuthClientInfo client, string? rotatedBy, CancellationToken cancellationToken)
+    private async ValueTask<OAuthClientRotateOutcome> StoreRotatedSecretAsync(OAuthClientRecord client, string? rotatedBy, CancellationToken cancellationToken)
     {
         var secret = crypto.GenerateSecretToken("ts_cs");
         var secretHash = crypto.HashToken(secret);
@@ -419,7 +416,7 @@ public sealed partial class AuthStore
                 new TransactionOperation(
                     TransactionOpKind.Update,
                     OAuthClientsCol,
-                    client.Id,
+                    client.Info.Id,
                     Payload(writer =>
                     {
                         writer.WriteString("client_secret_hash", secretHash);
@@ -428,13 +425,13 @@ public sealed partial class AuthStore
                             writer.WriteString(CredentialAttribution.Field, rotatedBy);
                         }
                     })),
-                ledger.RotateClientSecret(client.ClientId, secretHash),
+                ledger.RotateClientSecret(client.Info.ClientId, secretHash, client.SecretHash),
             ]),
             cancellationToken);
         return committed switch
         {
-            TransactionResponse => new CreatedOAuthClientResponse(client, secret),
-            DocumentNotFound => new OAuthClientNotFound(client.ClientId),
+            TransactionResponse => new CreatedOAuthClientResponse(client.Info, secret),
+            DocumentNotFound => new OAuthClientNotFound(client.Info.ClientId),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),

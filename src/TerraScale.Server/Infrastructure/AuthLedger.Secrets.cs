@@ -17,7 +17,7 @@ public sealed partial class AuthLedger
 
     private const string ClientSecretKind = "client_secret";
 
-    public TransactionOperation RotateClientSecret(string clientId, string secretHash) =>
+    public TransactionOperation RotateClientSecret(string clientId, string secretHash, string replacedHash) =>
         Row(
             ClientSecretPrefix + ShortHash(clientId + "|" + secretHash, 40),
             ClientSecretKind,
@@ -27,16 +27,25 @@ public sealed partial class AuthLedger
             [
                 (CutoffField, NextHlc()),
                 (ResultField, secretHash),
+                (RetiredField, replacedHash),
             ]);
 
-    public async ValueTask<RotatedSecretOutcome> CurrentClientSecretAsync(string clientId, CancellationToken cancellationToken)
+    public async ValueTask<RotatedSecretOutcome> CurrentClientSecretAsync(string clientId, string documentHash, CancellationToken cancellationToken)
     {
-        var rows = await QueryAsync(
-            And(Eq(SubjectField, ClientFamilyKey(clientId)), Eq(KindField, ClientSecretKind)),
-            1,
-            [new SortSpec(CutoffField, SortDirection.Desc), new SortSpec("id", SortDirection.Desc)],
-            cancellationToken);
-        return rows switch
+        var rotations = And(Eq(SubjectField, ClientFamilyKey(clientId)), Eq(KindField, ClientSecretKind));
+        var known = await QueryAsync(And(rotations, Or(Eq(ResultField, documentHash), Eq(RetiredField, documentHash))), 1, cancellationToken);
+        return known switch
+        {
+            IReadOnlyList<StoredDocument> { Count: > 0 } => await NewestClientSecretAsync(rotations, cancellationToken),
+            IReadOnlyList<StoredDocument> => new NoRotatedSecret(),
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<RotatedSecretOutcome> NewestClientSecretAsync(FilterNode rotations, CancellationToken cancellationToken)
+    {
+        var newest = await QueryAsync(rotations, 1, [new SortSpec(CutoffField, SortDirection.Desc), new SortSpec("id", SortDirection.Desc)], cancellationToken);
+        return newest switch
         {
             IReadOnlyList<StoredDocument> { Count: > 0 } found when SystemDocuments.ReadString(found[0], ResultField) is { Length: > 0 } hash => new RotatedSecret(hash),
             IReadOnlyList<StoredDocument> => new NoRotatedSecret(),

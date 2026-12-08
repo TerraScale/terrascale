@@ -94,17 +94,13 @@ public sealed partial class MfaStore
         }
 
         var hash = HashRecoveryCode(normalized);
-        if (!RecoveryHashes(doc).Any(candidate => CryptoEquals(candidate, hash)))
-        {
-            return await RegisterFailureAsync(turn, cancellationToken);
-        }
-
+        var listed = RecoveryHashes(doc).Aggregate(false, (found, candidate) => found | CryptoEquals(candidate, hash));
         var factor = RecoveryFactor(turn.UserId, hash);
         var redeemed = await ledger.RedeemedAsync(RedemptionKind.MfaFactor, [FactorKey(factor)], cancellationToken);
         return redeemed switch
         {
-            IReadOnlySet<string> { Count: > 0 } => await RegisterFailureAsync(turn, cancellationToken),
-            IReadOnlySet<string> => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, true, factor), cancellationToken),
+            IReadOnlySet<string> { Count: 0 } when listed => await VerifiedAfterClearingAsync(turn, new MfaVerified(turn.UserId, true, factor), cancellationToken),
+            IReadOnlySet<string> => await RegisterFailureAsync(turn, cancellationToken),
             SystemStorageError s => s,
         };
     }

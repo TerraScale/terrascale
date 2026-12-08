@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using TerraScale.Ui.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth.Mfa;
@@ -135,8 +136,25 @@ public sealed class SocialCallbackEndpoint(
         var enabled = await mfaStore.IsEnabledAsync(user.Id, cancellationToken);
         return enabled switch
         {
-            bool required when required => await ChallengeAsync(user, grant.ReturnUrl, cancellationToken),
-            bool => await IssueSessionAsync(user.Id, grant.SessionId, grant.ReturnUrl, cancellationToken),
+            bool required => await RedeemStateAsync(user, grant, required, cancellationToken),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+
+    private async ValueTask<IResult> RedeemStateAsync(UserInfo user, SocialStateGrant grant, bool mfaRequired, CancellationToken cancellationToken)
+    {
+        var sessionId = mfaRequired ? string.Empty : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(13));
+        var reuse = await ledger.RecordAndCheckAsync(
+            [new Redemption(RedemptionKind.SocialState, grant.StateKey, user.Id, sessionId, null, grant.ExpiresAt)],
+            cancellationToken);
+        return reuse switch
+        {
+            SingleRedemption when mfaRequired => await ChallengeAsync(user, grant.ReturnUrl, cancellationToken),
+            SingleRedemption => await IssueSessionAsync(user.Id, sessionId, grant.ReturnUrl, cancellationToken),
+            ReuseDetected => RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "invalid_state",
+                "Sign-in state was already used on another server; every sign-in made with it was revoked. Sign in again."),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

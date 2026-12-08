@@ -81,10 +81,25 @@ public static class OAuthClientAuth
         return lookup switch
         {
             OAuthClientRecord client when client.Info.IsPublic => new OAuthClientAuthenticated(client.Info),
-            OAuthClientRecord client when credentials.ClientSecret is { Length: > 0 } secret && authStore.VerifyClientSecret(client, secret) =>
-                new OAuthClientAuthenticated(client.Info),
+            OAuthClientRecord client when credentials.ClientSecret is { Length: > 0 } secret => await VerifySecretAsync(authStore, client, secret, credentials.FromBasic, cancellationToken),
             OAuthClientRecord => new OAuthClientRejected(credentials.FromBasic),
             OAuthClientNotFound => new OAuthClientRejected(credentials.FromBasic),
+            SystemStorageError s => s,
+        };
+    }
+
+    private static async ValueTask<OAuthClientAuthOutcome> VerifySecretAsync(
+        AuthStore authStore,
+        OAuthClientRecord client,
+        string secret,
+        bool fromBasic,
+        CancellationToken cancellationToken)
+    {
+        var verified = await authStore.VerifyClientSecretAsync(client, secret, cancellationToken);
+        return verified switch
+        {
+            bool matched when matched => new OAuthClientAuthenticated(client.Info),
+            bool => new OAuthClientRejected(fromBasic),
             SystemStorageError s => s,
         };
     }
