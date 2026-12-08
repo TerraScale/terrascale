@@ -197,6 +197,6 @@ public sealed partial class DeleteMeEndpoint(
     [LoggerMessage(EventId = 7639, Level = LogLevel.Error, Message = "Account {UserId} is being deleted while Stripe subscription {SubscriptionId} on customer {CustomerId} stays open: its status is not one this release knows and it does not carry this account's userId, so it was not cancelled. Cancel or attribute it in Stripe")]
     private static partial void LogUnrecognizedLeft(ILogger logger, string userId, string subscriptionId, string customerId);
 
-    [LoggerMessage(EventId = 7640, Level = LogLevel.Error, Message = "Deletion of account {UserId} was refused and the account is kept: {Reason}")]
+    [LoggerMessage(EventId = 7690, Level = LogLevel.Error, Message = "Deletion of account {UserId} was refused and the account is kept: {Reason}")]
     private static partial void LogDeletionRefused(ILogger logger, string userId, string reason);
 }

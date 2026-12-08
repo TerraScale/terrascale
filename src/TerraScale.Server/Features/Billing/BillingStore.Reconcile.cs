@@ -12,7 +12,9 @@ public readonly union ReconcileOwnersOutcome(IReadOnlyList<ReconcileOwner>, Bill
 
 public readonly union ReconcileOwnerOutcome(ReconcileOwner, BillingNotFound, BillingStorageError);
 
-public readonly record struct ReconcileRecorded(int Written);
+public sealed record UnattributedSubscription(string SubscriptionId, string? CustomerId);
+
+public readonly record struct ReconcileRecorded(int Written, IReadOnlyList<UnattributedSubscription> Unattributed);
 
 public readonly union ReconcileRecordOutcome(ReconcileRecorded, BillingStorageError);
 
@@ -21,6 +23,10 @@ public readonly record struct CustomerSoleCarrier;
 public readonly record struct CustomerShared;
 
 public readonly union CustomerCarriersOutcome(CustomerSoleCarrier, CustomerShared, BillingStorageError);
+
+public readonly record struct SharedCustomers(IReadOnlySet<string> CustomerIds);
+
+public readonly union SharedCustomersOutcome(SharedCustomers, BillingStorageError);
 
 public sealed partial class BillingStore
 {
@@ -112,15 +118,78 @@ public sealed partial class BillingStore
         };
         return sources switch
         {
-            AccountSources { Account: not null } found => await InsertAnswersAsync(AnswerRows(userId, found, answers), 0, 0, cancellationToken),
-            AccountSources => new ReconcileRecorded(0),
+            AccountSources { Account: not null } found => await AttributeThenInsertAsync(userId, found, answers, cancellationToken),
+            AccountSources => new ReconcileRecorded(0, []),
+            BillingStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ReconcileRecordOutcome> AttributeThenInsertAsync(
+        string userId,
+        AccountSources sources,
+        IReadOnlyList<StripeSubscriptionAnswer> answers,
+        CancellationToken cancellationToken)
+    {
+        var held = HeldSubscriptions(userId, sources);
+        var unlabelled = answers
+            .Where(answer => answer.UserId is null && !IsTerminalStatus(answer.Status) && !held.Contains(answer.SubscriptionId))
+            .ToArray();
+        var customers = unlabelled.Select(static answer => answer.CustomerId).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        var shared = await SharedCustomersAsync(userId, customers, 0, new HashSet<string>(StringComparer.Ordinal), cancellationToken);
+        return shared switch
+        {
+            SharedCustomers found => await InsertAttributedAsync(
+                userId,
+                sources,
+                answers,
+                [.. unlabelled.Where(answer => answer.CustomerId is not { } customer || found.CustomerIds.Contains(customer))],
+                cancellationToken),
+            BillingStorageError s => s,
+        };
+    }
+
+    private static HashSet<string> HeldSubscriptions(string userId, AccountSources sources) =>
+        Derive(userId, sources, null).All
+            .Select(static state => state.SubscriptionId)
+            .Append(sources.Account is { } account && DocumentState(account) is { } legacy ? legacy.SubscriptionId : null)
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
+    private async ValueTask<SharedCustomersOutcome> SharedCustomersAsync(
+        string userId,
+        string[] customers,
+        int next,
+        HashSet<string> shared,
+        CancellationToken cancellationToken) =>
+        next >= customers.Length
+            ? new SharedCustomers(shared)
+            : (await CustomerCarriersAsync(userId, customers[next], cancellationToken)) switch
+            {
+                CustomerSoleCarrier => await SharedCustomersAsync(userId, customers, next + 1, shared, cancellationToken),
+                CustomerShared => await SharedCustomersAsync(userId, customers, next + 1, [.. shared, customers[next]], cancellationToken),
+                BillingStorageError s => s,
+            };
+
+    private async ValueTask<ReconcileRecordOutcome> InsertAttributedAsync(
+        string userId,
+        AccountSources sources,
+        IReadOnlyList<StripeSubscriptionAnswer> answers,
+        StripeSubscriptionAnswer[] unattributed,
+        CancellationToken cancellationToken)
+    {
+        var skipped = unattributed.Select(static answer => answer.SubscriptionId).ToHashSet(StringComparer.Ordinal);
+        var attributed = answers.Where(answer => !skipped.Contains(answer.SubscriptionId)).ToArray();
+        var inserted = await InsertAnswersAsync(AnswerRows(userId, sources, attributed), 0, 0, cancellationToken);
+        return inserted switch
+        {
+            ReconcileRecorded done => done with { Unattributed = [.. unattributed.Select(static answer => new UnattributedSubscription(answer.SubscriptionId, answer.CustomerId))] },
             BillingStorageError s => s,
         };
     }
 
     private async ValueTask<ReconcileRecordOutcome> InsertAnswersAsync(List<EventRow> rows, int next, int written, CancellationToken cancellationToken) =>
         next >= rows.Count
-            ? new ReconcileRecorded(written)
+            ? new ReconcileRecorded(written, [])
             : (await InsertAnswerAsync(rows[next], written, cancellationToken)) switch
             {
                 ReconcileRecorded added => await InsertAnswersAsync(rows, next + 1, added.Written, cancellationToken),
@@ -132,8 +201,8 @@ public sealed partial class BillingStore
         var inserted = await engine.InsertDocumentAsync(Db, BillingEventsCol, EventDocument(row, RowPayload("stripe_subscription", row)), row.EventId, cancellationToken);
         return inserted switch
         {
-            StoredDocument => new ReconcileRecorded(written + 1),
-            UniqueConstraintFailure => new ReconcileRecorded(written),
+            StoredDocument => new ReconcileRecorded(written + 1, []),
+            UniqueConstraintFailure => new ReconcileRecorded(written, []),
             ForeignKeyFailure fk => Failed(fk),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound dnf => Failed(dnf),

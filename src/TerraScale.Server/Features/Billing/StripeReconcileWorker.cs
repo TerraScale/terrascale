@@ -15,6 +15,7 @@ public sealed partial class StripeReconcileWorker(
 
     private readonly Dictionary<string, DateTimeOffset> _asked = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _unrecognizedLogged = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _unattributedLogged = new(StringComparer.Ordinal);
     private long _lastAsk;
     private string? _resumeAfter;
     private int _haltingFailures;
@@ -129,6 +130,7 @@ public sealed partial class StripeReconcileWorker(
         var now = timeProvider.GetUtcNow();
         Expire(_asked, now, AskEvery);
         Expire(_unrecognizedLogged, now, ReportEvery);
+        Expire(_unattributedLogged, now, ReportEvery);
 
         var found = await billingStore.FindReconcileOwnersAsync(cancellationToken);
         return found switch
@@ -266,18 +268,29 @@ public sealed partial class StripeReconcileWorker(
             AskHalted halted => Unmark([.. due.Select(static target => target.SubscriptionId)], halted.Answers),
         };
         var recorded = answers.Count == 0
-            ? new ReconcileRecorded(0)
+            ? new ReconcileRecorded(0, [])
             : await billingStore.RecordReconcileAnswersAsync(owner.UserId, answers, cancellationToken);
         return recorded switch
         {
             BillingStorageError s => new OwnerStorageFailed(due.Length, s.Message),
             ReconcileRecorded done => asked switch
             {
-                AskAnswered => new OwnerAnswered(due.Length, done.Written),
-                AskRefused refused => new OwnerRefused(due.Length, done.Written, refused.Reason, [.. due.Select(static target => target.SubscriptionId)]),
-                AskHalted halted => new OwnerHalted(due.Length, done.Written, halted.Reason),
+                AskAnswered => new OwnerAnswered(due.Length, Written(done, owner.UserId)),
+                AskRefused refused => new OwnerRefused(due.Length, Written(done, owner.UserId), refused.Reason, [.. due.Select(static target => target.SubscriptionId)]),
+                AskHalted halted => new OwnerHalted(due.Length, Written(done, owner.UserId), halted.Reason),
             },
         };
+    }
+
+    private int Written(ReconcileRecorded done, string userId)
+    {
+        var now = timeProvider.GetUtcNow();
+        foreach (var skipped in done.Unattributed.Where(skipped => _unattributedLogged.TryAdd(skipped.SubscriptionId, now)))
+        {
+            LogUnattributed(logger, skipped.SubscriptionId, skipped.CustomerId ?? "none", userId);
+        }
+
+        return done.Written;
     }
 
     private IReadOnlyList<StripeSubscriptionAnswer> Unmark(IReadOnlyList<string> subscriptionIds, IReadOnlyList<StripeSubscriptionAnswer> answers)
@@ -424,6 +437,9 @@ public sealed partial class StripeReconcileWorker(
 
     [LoggerMessage(EventId = 7638, Level = LogLevel.Error, Message = "Stripe shows subscription {SubscriptionId} of customer {CustomerId} with a status this release does not know; nothing is stored for it, the account keeps its current state and the other subscriptions of the customer are reconciled")]
     private static partial void LogUnrecognized(ILogger logger, string subscriptionId, string customerId);
+
+    [LoggerMessage(EventId = 7691, Level = LogLevel.Error, Message = "Stripe subscription {SubscriptionId} on customer {CustomerId} carries no userId metadata and that customer is carried by account {UserId} and at least one other account, so the subscription is stored for none of them. Set the userId metadata of the subscription in Stripe to the account it belongs to")]
+    private static partial void LogUnattributed(ILogger logger, string subscriptionId, string customerId, string userId);
 
     [LoggerMessage(EventId = 7636, Level = LogLevel.Error, Message = "Stripe reconciliation since {Since}: {StoppedPasses} of {Passes} passes stopped early and the last one {LastPass}; {FailedOwners} account reconciliations failed on their own (Stripe refused the request, gave an unusable answer, or the step failed unexpectedly) and the pass went on; {HaltingFailures} Stripe failures stopped a pass; {UnverifiedMissing} subscriptions Stripe called missing while their customer was not visible to the key either; {ConfirmedMissing} missing with the customer visible. Last reason: {LastFailure}. No plan changed because of these; stored entitlements stay until Stripe answers")]
     private static partial void LogProblems(ILogger logger, DateTimeOffset since, int passes, int stoppedPasses, string lastPass, int failedOwners, int haltingFailures, int unverifiedMissing, int confirmedMissing, string lastFailure);
