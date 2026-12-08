@@ -75,6 +75,11 @@ public sealed class PullReplicationOpsEndpoint(
         }
 
         var pulled = await engine.PullOpLogBatchAsync(databaseKey, since, limit, ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes), cancellationToken);
+        if (pulled is OpLogBatch served)
+        {
+            coordinator.NotePeerPulled(databaseKey, HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString(), since, served.RestoreEpoch);
+        }
+
         return pulled switch
         {
             OpLogBatch batch => Respond(new ReplicationPullResponse(

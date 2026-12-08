@@ -46,7 +46,8 @@ public sealed partial class WebhookEventBridge
         string state,
         bool hasMore,
         bool ahead,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long tailSeq = 0)
     {
         if (await DropRecordedAsync(deliveries, _bridgeStartedAt, cancellationToken) is { } dropFailure)
         {
@@ -68,8 +69,13 @@ public sealed partial class WebhookEventBridge
 
         if (held is null && !ahead)
         {
-            return await EnqueueScannedAsync(deliveries, cancellationToken) is { } failed
-                ? RetryLater(failed.Message)
+            if (await EnqueueScannedAsync(deliveries, cancellationToken) is { } failed)
+            {
+                return RetryLater(failed.Message);
+            }
+
+            return !hasMore && tailSeq > (entries.Count > 0 ? entries[^1].Seq : position.Mark?.Seq ?? 0)
+                ? await AdvanceToAsync(position, tailSeq, null, state, false, cancellationToken)
                 : await AdvanceCursorAsync(position, entries, state, hasMore, cancellationToken);
         }
 
@@ -93,9 +99,10 @@ public sealed partial class WebhookEventBridge
             }
         }
 
-        if (entries.Count > 0)
+        var reached = entries.Count > 0 ? entries[^1].Seq : tailSeq;
+        if (reached > (position.Mark?.Seq ?? 0))
         {
-            _ahead[position.DatabaseKey] = (position.RestoreEpoch, entries[^1].Seq);
+            _ahead[position.DatabaseKey] = (position.RestoreEpoch, reached);
         }
 
         return hasMore ? new OutboxMore() : new OutboxRetry();

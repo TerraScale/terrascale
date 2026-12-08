@@ -285,13 +285,12 @@ public sealed record OpLogBatch(
     long LastSeq,
     long MaxHlc,
     long OriginMaxHlc,
-    long RestoreEpoch);
+    long RestoreEpoch)
+{
+    public long CompactedThrough { get; init; }
+}
 
 public readonly union PullOpLogBatchOutcome(OpLogBatch, StorageFailure);
-
-public readonly record struct OpLogCompacted(string DatabaseKey, long RemovedOps);
-
-public readonly union CompactOpLogOutcome(OpLogCompacted, StorageFailure);
 
 public sealed record DeferredOpInfo(
     string OpId,

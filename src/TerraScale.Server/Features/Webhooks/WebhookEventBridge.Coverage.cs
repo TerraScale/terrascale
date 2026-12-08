@@ -185,7 +185,7 @@ public sealed partial class WebhookEventBridge
             var read = await engine.ReadChangeFeedSinceAsync(SystemStore.SystemDb, DatabasesCollection, start.AfterSeq, OpLogPageSize, cancellationToken);
             var entries = read switch
             {
-                IReadOnlyList<OpLogEntry> found => found,
+                ChangeFeedPage found => found.Entries,
                 TerraScale.Engine.StorageFailure failure => FailedEntries(failure.Detail),
             };
             if (entries is null)

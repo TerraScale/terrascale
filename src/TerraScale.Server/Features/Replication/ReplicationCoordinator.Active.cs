@@ -152,6 +152,7 @@ public sealed partial class ReplicationCoordinator
         _refusedPushes.TryRemove(deleted.DatabaseKey, out _);
         ForgetDatabase(deleted.DatabaseKey);
         _index.Remove(deleted.DatabaseKey);
+        OpLogHolds.Forget(deleted.DatabaseKey);
         ForgetPendingTie(deleted.DatabaseKey);
         ForgetAwaitingAdoption(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
@@ -159,6 +160,7 @@ public sealed partial class ReplicationCoordinator
 
     private void OnDatabaseRestored(DatabaseRestoredEvent restored)
     {
+        OpLogHolds.Forget(restored.DatabaseKey);
         if (IsTenantKey(restored.DatabaseKey))
         {
             _index.NoteRestored(restored.DatabaseKey, restored.RestoreEpoch, restored.LastSeq);

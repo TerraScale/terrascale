@@ -45,6 +45,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly PeerHttpClient _client;
     private readonly ReplicatedBlobSync _blobSync;
     private readonly TimeProvider _timeProvider;
+    private readonly OpLogCompactionReport _opLogReport;
     private readonly ILogger<ReplicationCoordinator> _logger;
     private readonly Dictionary<string, long> _lastPushedSeq = new(StringComparer.Ordinal);
     private readonly AsyncLocal<CommitBookmarkSlot?> _currentSlot = new();
@@ -79,10 +80,12 @@ public sealed partial class ReplicationCoordinator : IDisposable
         PeerDiscovery discovery,
         PeerHttpClient client,
         ReplicatedBlobSync blobSync,
+        OpLogCompactionReport opLogReport,
         TimeProvider timeProvider,
         ILogger<ReplicationCoordinator> logger)
     {
         _engine = engine;
+        _opLogReport = opLogReport;
         _config = config;
         _discovery = discovery;
         _client = client;
@@ -93,6 +96,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _index = new ReplicationChangeIndex(config.StateDirectory, config.TempDirectory, logger);
         _uncleanStart = EnterUnverified(engine);
         _unfinished = new UnfinishedCopies(config.StateDirectory, timeProvider.GetUtcNow());
+        OpLogHolds = new OpLogHolds(config.StateDirectory, timeProvider);
         AccountForLedger();
         _index.OnBehindCleared(databaseKey => _failing.TryRemove(databaseKey, out _));
         _index.OnOriginsWanted(RequestOrigins);
@@ -106,6 +110,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
             engine.AddDatabaseRestoredListener(OnDatabaseRestored),
         ];
     }
+
+    public OpLogHolds OpLogHolds { get; }
 
     public long DroppedOutboundBatches => Interlocked.Read(ref _droppedOutboundBatches);
 
@@ -604,6 +610,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         var databases = OrderDatabases(response.Databases);
         for (var i = 0; i < databases.Count; i++)
         {
+            NoteOpLogHold(peer.Node, databases[i]);
             if (IsTenantKey(databases[i].DatabaseKey) && SkipsStatusPull(peer.Node, databases[i]))
             {
                 continue;

@@ -99,10 +99,10 @@ public sealed partial class FileCatalogStore
         return true;
     }
 
-    private static ChangeFeedOutcome UnwrapChangeFeed(ReadOpLogOutcome read, string collection) =>
+    private static ChangeFeedOutcome UnwrapChangeFeed(TerraScale.Engine.Replication.ChangeFeedOutcome read, string collection) =>
         read switch
         {
-            IReadOnlyList<OpLogEntry> page => page,
+            ChangeFeedPage page => (IReadOnlyList<OpLogEntry>)page.Entries,
             StorageFailure failure => new FileCatalogStorageError($"Failed to read legacy {collection} delete records: {failure.Detail}"),
         };
 

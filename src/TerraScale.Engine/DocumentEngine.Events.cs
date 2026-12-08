@@ -58,7 +58,7 @@ public sealed partial class DocumentEngine
         LIMIT @limit;
         """;
 
-    public async ValueTask<ReadOpLogOutcome> ReadChangeFeedSinceAsync(
+    public async ValueTask<ChangeFeedOutcome> ReadChangeFeedSinceAsync(
         string databaseKey,
         string? collection,
         long afterSeq,
@@ -67,13 +67,13 @@ public sealed partial class DocumentEngine
     {
         if (limit <= 0 || (collection is not null && !Identifiers.IsValidName(collection)) || !DatabaseExists(databaseKey))
         {
-            return Array.Empty<OpLogEntry>();
+            return new ChangeFeedPage([], 0, 0);
         }
 
         var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunReadOpLogQueryAsync(
+            SqliteConnection conn => await RunChangeFeedQueryAsync(
                 conn,
                 collection is null ? DatabaseChangeFeedSql : CollectionChangeFeedSql,
                 [
@@ -89,6 +89,33 @@ public sealed partial class DocumentEngine
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private static async ValueTask<ChangeFeedOutcome> RunChangeFeedQueryAsync(
+        SqliteConnection conn,
+        string sql,
+        IReadOnlyList<(string Name, object? Value)> parameters,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction(deferred: true);
+            var rows = await SqliteAdapter.QueryAsync(conn, tx, sql, parameters, ReadOpLogEntry, cancellationToken).ConfigureAwait(false);
+            var floor = await ReadMetaLongAsync(conn, tx, CompactedThroughMetaKey, cancellationToken).ConfigureAwait(false);
+            var stats = await ReadOpLogStatsAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return rows switch
+            {
+                IReadOnlyList<OpLogEntry> entries => (floor, stats) switch
+                {
+                    (long compactedThrough, OpLogStats current) => new ChangeFeedPage(entries, compactedThrough, current.LastSeq),
+                    (StorageFailure failure, _) => failure,
+                    (_, StorageFailure failure) => failure,
+                },
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
     }
 
     private static async ValueTask<ReadOpLogOutcome> RunReadOpLogQueryAsync(

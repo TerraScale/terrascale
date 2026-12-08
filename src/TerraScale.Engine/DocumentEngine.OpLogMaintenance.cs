@@ -15,10 +15,6 @@ public readonly union LocalOpLogStartOutcome(OpLogStart, DatabaseNotLocal, Stora
 
 public sealed partial class DocumentEngine
 {
-    private const int CompactBatchSize = 2000;
-
-    private const int CompactMaxBatches = 500;
-
     private const int HlcLogicalBits = 16;
 
     private readonly union TombstoneCheckOutcome(bool, StorageFailure);
@@ -156,32 +152,6 @@ public sealed partial class DocumentEngine
         };
     }
 
-    public async ValueTask<CompactOpLogOutcome> CompactOpLogAsync(
-        string databaseKey,
-        long minPeerSeq,
-        DateTimeOffset retentionCutoff,
-        CancellationToken cancellationToken = default)
-    {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey))
-        {
-            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
-        }
-
-        if (minPeerSeq <= 0 || !DatabaseExists(databaseKey))
-        {
-            return new OpLogCompacted(databaseKey, 0);
-        }
-
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            SqliteConnection conn => await RunCompactOpLogAsync(conn, databaseKey, minPeerSeq, QueryCompiler.FormatTimestamp(retentionCutoff), cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
     private async ValueTask<PullOpLogBatchOutcome> RunPullOpLogBatchAsync(
         SqliteConnection conn,
         string databaseKey,
@@ -248,6 +218,7 @@ public sealed partial class DocumentEngine
         var stats = await ReadOpLogStatsAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         var origin = await ReadOriginMaxHlcAsync(conn, tx, nodeId, cancellationToken).ConfigureAwait(false);
         var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        var floor = await ReadMetaLongAsync(conn, tx, CompactedThroughMetaKey, cancellationToken).ConfigureAwait(false);
         return stats switch
         {
             StorageFailure f => f,
@@ -257,14 +228,18 @@ public sealed partial class DocumentEngine
                 long originMax => epoch switch
                 {
                     StorageFailure f => f,
-                    long restoreEpoch => new OpLogBatch(
-                        databaseKey,
-                        entries,
-                        entries.Count > 0 && entries[^1].Seq < s.LastSeq,
-                        s.LastSeq,
-                        s.MaxHlc,
-                        originMax,
-                        restoreEpoch),
+                    long restoreEpoch => floor switch
+                    {
+                        StorageFailure f => f,
+                        long compactedThrough => new OpLogBatch(
+                            databaseKey,
+                            entries,
+                            entries.Count > 0 && entries[^1].Seq < s.LastSeq,
+                            s.LastSeq,
+                            s.MaxHlc,
+                            originMax,
+                            restoreEpoch) { CompactedThrough = compactedThrough },
+                    },
                 },
             },
         };
@@ -290,59 +265,6 @@ public sealed partial class DocumentEngine
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
-    }
-
-    private static async ValueTask<CompactOpLogOutcome> RunCompactOpLogAsync(
-        SqliteConnection conn,
-        string databaseKey,
-        long minPeerSeq,
-        string cutoff,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            long removed = 0;
-            for (var batch = 0; batch < CompactMaxBatches; batch++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var deleted = await SqliteAdapter.ExecuteAsync(
-                    conn,
-                    transaction: null,
-                    ReplicationSchema.CompactOpLogSql,
-                    [
-                        ("@minSeq", minPeerSeq),
-                        ("@cutoff", cutoff),
-                        ("@insert", OpLogKinds.DocumentInsert),
-                        ("@update", OpLogKinds.DocumentUpdate),
-                        ("@upsert", OpLogKinds.DocumentUpsert),
-                        ("@delete", OpLogKinds.DocumentDelete),
-                        ("@batch", CompactBatchSize),
-                    ],
-                    cancellationToken).ConfigureAwait(false);
-                if (MapReplicationWriteFailure(deleted) is { } failure)
-                {
-                    return failure;
-                }
-
-                var count = deleted switch
-                {
-                    int rows => rows,
-                    SqliteUniqueViolation => 0,
-                    SqliteForeignKeyViolation => 0,
-                    SqliteConstraintViolation => 0,
-                    SqliteBusy => 0,
-                    SqliteStorageFailure => 0,
-                };
-                removed += count;
-                if (count < CompactBatchSize)
-                {
-                    break;
-                }
-            }
-
-            await SqliteAdapter.ExecuteAsync(conn, transaction: null, "PRAGMA incremental_vacuum(4096);", [], cancellationToken).ConfigureAwait(false);
-            return new OpLogCompacted(databaseKey, removed);
-        }
     }
 
     private async ValueTask<TombstoneCheckOutcome> SnapshotPredatesTombstoneAsync(string databaseKey, string snapshotPath, CancellationToken cancellationToken)

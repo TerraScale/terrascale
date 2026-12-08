@@ -259,17 +259,22 @@ public sealed partial class WebhookEventBridge
         OutboxProject project,
         CancellationToken cancellationToken)
     {
-        var since = RewindSince(position.Mark, project.OpLogHooks, project.State, ProjectOpLogEvents);
-        var ahead = AheadOf(position, since is not null);
+        var rewind = RewindSince(position.Mark, project.OpLogHooks, project.State, ProjectOpLogEvents);
+        var ahead = AheadOf(position, rewind is not null);
         LocalOpLogStartOutcome start = ahead is { } aheadSeq
             ? new OpLogStart(position.DatabaseKey, aheadSeq, position.RestoreEpoch)
-            : await ResumeAfterAsync(position, since, cancellationToken);
+            : await ResumeAfterAsync(position, rewind, cancellationToken);
         var pulled = start switch
         {
             OpLogStart after => await engine.PullLocalOpLogBatchAsync(position.DatabaseKey, after.AfterSeq, OpLogPageSize, ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes), cancellationToken),
             DatabaseNotLocal notLocal => notLocal,
             TerraScale.Engine.StorageFailure failure => failure,
         };
+        if (rewind is not null && start is OpLogStart from && pulled is OpLogBatch compacted && compacted.CompactedThrough > from.AfterSeq)
+        {
+            LogRewindCompacted(logger, position.DatabaseKey, from.AfterSeq, compacted.CompactedThrough);
+        }
+
         return pulled switch
         {
             OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, ahead is not null, cancellationToken),
@@ -342,26 +347,32 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask<OutboxStep> ScanSystemAsync(LocalConsumerPosition position, CancellationToken cancellationToken)
     {
-        var since = RewindSince(position.Mark, _databaseCreatedHooks, _systemState ?? string.Empty, DatabaseCreatedEvents);
-        var ahead = AheadOf(position, since is not null);
+        var rewind = RewindSince(position.Mark, _databaseCreatedHooks, _systemState ?? string.Empty, DatabaseCreatedEvents);
+        var ahead = AheadOf(position, rewind is not null);
         LocalOpLogStartOutcome start = ahead is { } aheadSeq
             ? new OpLogStart(position.DatabaseKey, aheadSeq, position.RestoreEpoch)
-            : await ResumeAfterAsync(position, since, cancellationToken);
+            : await ResumeAfterAsync(position, rewind, cancellationToken);
         var read = start switch
         {
             OpLogStart after => await engine.ReadChangeFeedSinceAsync(SystemStore.SystemDb, DatabasesCollection, after.AfterSeq, OpLogPageSize, cancellationToken),
             DatabaseNotLocal => new TerraScale.Engine.StorageFailure(SystemNotLocal),
             TerraScale.Engine.StorageFailure failure => failure,
         };
+        if (rewind is not null && start is OpLogStart from && read is ChangeFeedPage compacted && compacted.CompactedThrough > from.AfterSeq)
+        {
+            LogRewindCompacted(logger, SystemStore.SystemDb, from.AfterSeq, compacted.CompactedThrough);
+        }
+
         return read switch
         {
-            IReadOnlyList<OpLogEntry> entries => await ApplyDatabaseEntriesAsync(position, entries, ahead is not null, cancellationToken),
+            ChangeFeedPage page => await ApplyDatabaseEntriesAsync(position, page, ahead is not null, cancellationToken),
             TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
         };
     }
 
-    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, IReadOnlyList<OpLogEntry> entries, bool ahead, CancellationToken cancellationToken)
+    private async ValueTask<OutboxStep> ApplyDatabaseEntriesAsync(LocalConsumerPosition position, ChangeFeedPage page, bool ahead, CancellationToken cancellationToken)
     {
+        var entries = page.Entries;
         var now = time.GetUtcNow();
         var replayed = ReplayFloor(now);
         var floor = replayed > _databaseCreatedFloor ? replayed : _databaseCreatedFloor;
@@ -381,7 +392,7 @@ public sealed partial class WebhookEventBridge
             }
         }
 
-        return await QueueScannedAsync(position, entries, deliveries, entryOf, _systemState ?? string.Empty, entries.Count >= OpLogPageSize, ahead, cancellationToken);
+        return await QueueScannedAsync(position, entries, deliveries, entryOf, _systemState ?? string.Empty, entries.Count >= OpLogPageSize, ahead, cancellationToken, page.LastSeq);
     }
 
     private async ValueTask<OutboxStep> AdvanceCursorAsync(
@@ -397,8 +408,19 @@ public sealed partial class WebhookEventBridge
         }
 
         var last = entries[^1];
+        return await AdvanceToAsync(position, last.Seq, last.OpId, state, hasMore, cancellationToken);
+    }
+
+    private async ValueTask<OutboxStep> AdvanceToAsync(
+        LocalConsumerPosition position,
+        long seq,
+        string? opId,
+        string state,
+        bool hasMore,
+        CancellationToken cancellationToken)
+    {
         var advanced = await engine.AdvanceLocalConsumerAsync(
-            new LocalConsumerAdvance(position.DatabaseKey, OutboxConsumer, position.Mark, position.RestoreEpoch, last.Seq, last.OpId, state, _outboxStartedAt),
+            new LocalConsumerAdvance(position.DatabaseKey, OutboxConsumer, position.Mark, position.RestoreEpoch, seq, opId, state, _outboxStartedAt),
             cancellationToken);
         return advanced switch
         {
@@ -482,6 +504,9 @@ public sealed partial class WebhookEventBridge
 
         return keys;
     }
+
+    [LoggerMessage(EventId = 7632, Level = LogLevel.Warning, Message = "Webhook replay for a new or changed hook on database {DatabaseKey} starts after op-log seq {AfterSeq}, but compaction already removed superseded ops through seq {CompactedThrough}; intermediate versions of documents written in that range are not replayed, only their latest state")]
+    private static partial void LogRewindCompacted(ILogger logger, string databaseKey, long afterSeq, long compactedThrough);
 
     [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Webhook outbox could not start; tiered eviction stays paused on every database and webhook events wait until it starts; retrying in {Delay}")]
     private static partial void LogOutboxStartFailed(ILogger logger, TimeSpan delay);

@@ -59,6 +59,7 @@ public sealed partial class ReplicationCoordinator
             FileReconcileHeldBuckets = _blobSync.FileReconcileHeldBuckets,
             FileOpLogHold = _blobSync.FileOpLogHold,
             Restores = await ReadRestoreStatusAsync(summaries, cancellationToken),
+            OpLog = _opLogReport.Snapshot(),
         };
     }
 

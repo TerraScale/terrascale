@@ -33,7 +33,10 @@ public sealed partial class WebhookEventBridge(
     });
     private readonly Lock _subscriptionGate = new();
     private readonly List<IDisposable> _subscriptions = [];
+    private static readonly TimeSpan SystemScanNudge = TimeSpan.FromMinutes(1);
+
     private long _dropped;
+    private long _systemScanNudgedAt;
     private long _queued;
 
     public long DroppedCount => Interlocked.Read(ref _dropped);
@@ -119,7 +122,7 @@ public sealed partial class WebhookEventBridge(
             if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 InvalidateOnSystemChange(batch);
-                if (batch.Entries.Any(static entry => string.Equals(entry.Collection, DatabasesCollection, StringComparison.Ordinal)))
+                if (batch.Entries.Any(static entry => string.Equals(entry.Collection, DatabasesCollection, StringComparison.Ordinal)) || SystemScanDue())
                 {
                     MarkDirty(batch.DatabaseKey);
                 }
@@ -135,6 +138,13 @@ public sealed partial class WebhookEventBridge(
         }
     }
 
+    private bool SystemScanDue()
+    {
+        var now = time.GetUtcNow().UtcTicks;
+        var last = Interlocked.Read(ref _systemScanNudgedAt);
+        return now - last >= SystemScanNudge.Ticks && Interlocked.CompareExchange(ref _systemScanNudgedAt, now, last) == last;
+    }
+
     private void OnRemoteApply(CommittedOpBatch batch)
     {
         try
@@ -142,6 +152,10 @@ public sealed partial class WebhookEventBridge(
             if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 InvalidateOnSystemChange(batch);
+                if (SystemScanDue())
+                {
+                    MarkDirty(batch.DatabaseKey);
+                }
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

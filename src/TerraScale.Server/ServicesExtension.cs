@@ -307,9 +307,12 @@ public static class ServicesExtension
             services.AddSingleton<UnreplicatedWaitLimiter>();
             services.AddSingleton<PeerHttpClient>();
             services.AddSingleton<ReplicatedBlobSync>();
+            services.AddSingleton(OpLogCompactionConfig.Load());
+            services.AddSingleton<OpLogCompactionReport>();
             services.AddSingleton<ReplicationCoordinator>();
             services.AddHostedService<ReplicationBackgroundService>();
             services.AddHostedService<ReplicationBacklogWorker>();
+            services.AddHostedService<OpLogCompactionWorker>();
             return services;
         }
 

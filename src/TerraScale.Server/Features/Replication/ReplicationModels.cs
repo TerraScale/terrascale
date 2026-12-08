@@ -35,6 +35,8 @@ public sealed record ReplicationStatusResponse(
     public string? FileOpLogHold { get; init; }
 
     public IReadOnlyList<RestoreEpochStatus>? Restores { get; init; }
+
+    public OpLogCompactionSummary? OpLog { get; init; }
 }
 
 public sealed record RestoreEpochStatus(string DatabaseKey, long LocalEpoch, long AuthoritativeEpoch, bool AwaitingAdoption);

@@ -102,7 +102,8 @@ public sealed class RealtimeStreamSession(
         var read = await engine.ReadChangeFeedSinceAsync(databaseKey, scope.Collection, resume.AfterSeq, probe, cancellationToken);
         return read switch
         {
-            IReadOnlyList<OpLogEntry> entries => await ReplayAsync(sse, databaseKey, entries, limit, cancellationToken),
+            ChangeFeedPage page when page.CompactedThrough > resume.AfterSeq => await OverflowAsync(sse, "catchup_unavailable", cancellationToken),
+            ChangeFeedPage page => await ReplayAsync(sse, databaseKey, page.Entries, limit, cancellationToken),
             StorageFailure => await OverflowAsync(sse, "catchup_unavailable", cancellationToken),
         };
     }

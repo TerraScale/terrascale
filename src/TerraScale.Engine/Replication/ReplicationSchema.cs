@@ -202,20 +202,22 @@ internal static class ReplicationSchema
 
     public const string MarkSupersededSql = "UPDATE _ts_oplog SET superseded = 1 WHERE seq = @seq;";
 
-    public const string CompactOpLogSql = """
-        DELETE FROM _ts_oplog WHERE seq IN (
-            SELECT o.seq FROM _ts_oplog o
-            WHERE o.seq <= @minSeq
-              AND o.created_at < @cutoff
-              AND o.seq < (SELECT MAX(m.seq) FROM _ts_oplog m)
-              AND o.kind IN (@insert, @update, @upsert, @delete)
-              AND o.doc_id IS NOT NULL
-              AND (o.superseded = 1 OR EXISTS (
-                  SELECT 1 FROM _ts_oplog n
-                  WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND n.superseded = 0
-                    AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))))
-            ORDER BY o.seq ASC
-            LIMIT @batch);
+    public const string CompactionDominatedSql = """
+        o.kind IN (@insert, @update, @upsert)
+        AND EXISTS (
+            SELECT 1 FROM _ts_oplog n
+            WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND n.superseded = 0
+              AND COALESCE(n.epoch_hlc, -1) = COALESCE(o.epoch_hlc, -1)
+              AND COALESCE(n.epoch_origin, '') = COALESCE(o.epoch_origin, '')
+              AND n.kind IN (@insert, @update, @upsert)
+              AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))
+              AND NOT EXISTS (
+                  SELECT 1 FROM _ts_oplog del
+                  WHERE del.collection = o.collection AND del.doc_id = o.doc_id AND del.kind = @delete
+                    AND (del.hlc > o.hlc OR (del.hlc = o.hlc AND del.origin_node > o.origin_node)))
+              AND NOT EXISTS (
+                  SELECT 1 FROM _ts_oplog d
+                  WHERE d.collection = o.collection AND d.kind = @drop AND d.seq > n.seq))
         """;
 
     public const string CollectionVersionColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_collections') WHERE name = 'hlc';";

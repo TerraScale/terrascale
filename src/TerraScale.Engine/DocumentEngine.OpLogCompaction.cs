@@ -1,0 +1,445 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+public sealed partial class DocumentEngine
+{
+    internal const string CompactedThroughMetaKey = "oplog_compacted_through";
+
+    private const string CompactionTotalsSql = """
+        SELECT COALESCE((SELECT MAX(seq) FROM _ts_oplog), 0),
+               (SELECT COUNT(*) FROM _ts_oplog),
+               COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @epochKey), 0),
+               COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @floorKey), 0);
+        """;
+
+    private const string CompactionConsumerSql =
+        "SELECT consumer, seq, updated_at FROM _ts_local_consumers WHERE node_id = @node ORDER BY seq ASC LIMIT 1;";
+
+    private const string OldestRetainedSql =
+        "SELECT seq, created_at FROM _ts_oplog WHERE seq > @scanned AND created_at >= @cutoff ORDER BY seq ASC LIMIT 1;";
+
+    private const string RaiseCompactedThroughSql = """
+        INSERT INTO _ts_meta (key, value) VALUES (@key, CAST(@seq AS TEXT))
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER);
+        """;
+
+    private static readonly string CompactionCandidatesSql = $"""
+        SELECT o.seq FROM _ts_oplog o
+        WHERE o.seq IN (
+                SELECT w.seq FROM _ts_oplog w WHERE w.seq > @scanned AND w.seq <= @horizon
+                UNION
+                SELECT p.seq FROM _ts_oplog r JOIN _ts_oplog p ON p.collection = r.collection AND p.doc_id = r.doc_id
+                WHERE r.seq > @scanned AND r.doc_id IS NOT NULL AND p.seq <= @scanned)
+          AND o.seq <= @horizon
+          AND o.created_at < @cutoff
+          AND o.doc_id IS NOT NULL
+          AND {ReplicationSchema.CompactionDominatedSql}
+        ORDER BY o.seq ASC
+        LIMIT @limit;
+        """;
+
+    private static readonly string CompactionDeleteSql = $"""
+        DELETE FROM _ts_oplog WHERE seq IN (
+            SELECT o.seq FROM _ts_oplog o
+            WHERE o.seq IN (SELECT value FROM json_each(@seqs))
+              AND o.seq <= @horizon
+              AND o.seq < (SELECT MAX(m.seq) FROM _ts_oplog m)
+              AND o.seq <= COALESCE((SELECT MIN(c.seq) FROM _ts_local_consumers c WHERE c.node_id = @node), o.seq)
+              AND o.created_at < @cutoff
+              AND o.doc_id IS NOT NULL
+              AND {ReplicationSchema.CompactionDominatedSql})
+        RETURNING seq;
+        """;
+
+    private readonly record struct CompactionState(long LastSeq, long Rows, long RestoreEpoch, long CompactedThrough, OpLogConsumerHold? Consumer);
+
+    private readonly union CompactionStateOutcome(CompactionState, StorageFailure);
+
+    private readonly record struct RetainedRow(long Seq, DateTimeOffset CreatedAt);
+
+    private readonly record struct NothingRetained;
+
+    private readonly union RetainedRowOutcome(RetainedRow, NothingRetained, StorageFailure);
+
+    private readonly record struct CompactionSurvey(CompactionState State, CompactionWindow Window, IReadOnlyList<long> Candidates, RetainedRow? OldestRetained);
+
+    private readonly union CompactionSurveyOutcome(CompactionSurvey, StorageFailure);
+
+    private readonly record struct CompactionBatch(long Removed, long MaxRemovedSeq, TimeSpan GateHold);
+
+    private readonly union CompactionBatchOutcome(CompactionBatch, OpLogCompactionCold, OpLogEpochMoved, StorageFailure);
+
+    private readonly record struct CompactionWindow(long Horizon, OpLogHolder HeldBy);
+
+    public async ValueTask<OpLogCompactionOutcome> CompactOpLogAsync(string databaseKey, OpLogCompactionPlan plan, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!Identifiers.IsValidDatabaseKey(databaseKey) || _hot.TryEnterReader(databaseKey) is not { } slot)
+        {
+            return new OpLogCompactionCold(databaseKey);
+        }
+
+        var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        var surveyed = opened switch
+        {
+            SqliteConnection conn => await SurveyCompactionAsync(conn, plan, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+        return surveyed switch
+        {
+            CompactionSurvey survey when survey.State.RestoreEpoch != plan.RestoreEpoch => new OpLogEpochMoved(databaseKey, survey.State.RestoreEpoch),
+            CompactionSurvey survey => await RemoveCandidatesAsync(databaseKey, plan, survey, cancellationToken).ConfigureAwait(false),
+            StorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<CompactionSurveyOutcome> SurveyCompactionAsync(SqliteConnection conn, OpLogCompactionPlan plan, CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction(deferred: true);
+            var state = await ReadCompactionStateAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            var survey = state switch
+            {
+                CompactionState current => await SurveyStateAsync(conn, tx, plan, current, cancellationToken).ConfigureAwait(false),
+                StorageFailure failure => failure,
+            };
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return survey;
+        }
+    }
+
+    private static async ValueTask<CompactionSurveyOutcome> SurveyStateAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogCompactionPlan plan,
+        CompactionState state,
+        CancellationToken cancellationToken)
+    {
+        var cutoff = QueryCompiler.FormatTimestamp(plan.RetentionCutoff);
+        var limitless = ResolveWindow(state, plan, null);
+        var scanned = Math.Min(plan.ScannedThrough, limitless.Horizon);
+        var retained = await QueryOldestRetainedAsync(conn, tx, scanned, cutoff, cancellationToken).ConfigureAwait(false);
+        var oldest = retained switch
+        {
+            RetainedRow row => row,
+            NothingRetained => (RetainedRow?)null,
+            StorageFailure => null,
+        };
+        if (retained is StorageFailure retainedFailure)
+        {
+            return retainedFailure;
+        }
+
+        var window = ResolveWindow(state, plan, oldest);
+        if (window.Horizon <= 0 || state.RestoreEpoch != plan.RestoreEpoch)
+        {
+            return new CompactionSurvey(state, window, [], oldest);
+        }
+
+        var found = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            CompactionCandidatesSql,
+            CompactionParameters(window.Horizon, cutoff, [("@scanned", scanned), ("@limit", (long)plan.BatchSize * plan.MaxBatches)]),
+            static reader => reader.GetInt64(0),
+            cancellationToken).ConfigureAwait(false);
+        return found switch
+        {
+            IReadOnlyList<long> rows => new CompactionSurvey(state, window, rows, oldest),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static CompactionWindow ResolveWindow(CompactionState state, OpLogCompactionPlan plan, RetainedRow? oldest)
+    {
+        var horizon = state.LastSeq - 1;
+        OpLogHolder holder = new OpLogNotHeld();
+        for (var i = 0; i < plan.PeerHolds.Count; i++)
+        {
+            var hold = plan.PeerHolds[i];
+            var held = hold.Seq <= state.LastSeq ? Math.Max(0, hold.Seq) : 0;
+            if (held < horizon)
+            {
+                horizon = held;
+                holder = new OpLogHeldByPeer(hold.PeerNode, held);
+            }
+        }
+
+        if (state.Consumer is { } consumer && consumer.Seq < horizon)
+        {
+            horizon = Math.Max(0, consumer.Seq);
+            holder = new OpLogHeldByConsumer(consumer);
+        }
+
+        if (holder is OpLogHeldByPeer or OpLogHeldByConsumer)
+        {
+            return new CompactionWindow(horizon, holder);
+        }
+
+        return oldest is { } row && row.Seq <= horizon
+            ? new CompactionWindow(horizon, new OpLogHeldByRetention(plan.RetentionCutoff))
+            : new CompactionWindow(horizon, holder);
+    }
+
+    private static List<(string Name, object? Value)> CompactionParameters(long horizon, string cutoff, IEnumerable<(string Name, object? Value)> extra)
+    {
+        List<(string Name, object? Value)> parameters =
+        [
+            ("@horizon", horizon),
+            ("@cutoff", cutoff),
+            ("@insert", OpLogKinds.DocumentInsert),
+            ("@update", OpLogKinds.DocumentUpdate),
+            ("@upsert", OpLogKinds.DocumentUpsert),
+            ("@delete", OpLogKinds.DocumentDelete),
+            ("@drop", OpLogKinds.CollectionDrop),
+        ];
+        parameters.AddRange(extra);
+        return parameters;
+    }
+
+    private async ValueTask<CompactionStateOutcome> ReadCompactionStateAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken cancellationToken)
+    {
+        var totals = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            CompactionTotalsSql,
+            [("@epochKey", RestoreEpochMetaKey), ("@floorKey", CompactedThroughMetaKey)],
+            static reader => new CompactionState(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), null),
+            cancellationToken).ConfigureAwait(false);
+        if (totals is not IReadOnlyList<CompactionState> { Count: > 0 } found)
+        {
+            return totals switch
+            {
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<CompactionState> => new StorageFailure("Op-log totals returned no row."),
+            };
+        }
+
+        var consumers = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            CompactionConsumerSql,
+            [("@node", nodeId)],
+            static reader => new OpLogConsumerHold(reader.GetString(0), reader.GetInt64(1), QueryCompiler.ParseTimestamp(reader.GetString(2))),
+            cancellationToken).ConfigureAwait(false);
+        return consumers switch
+        {
+            IReadOnlyList<OpLogConsumerHold> rows => found[0] with { Consumer = rows.Count > 0 ? rows[0] : null },
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<RetainedRowOutcome> QueryOldestRetainedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long scanned,
+        string cutoff,
+        CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            OldestRetainedSql,
+            [("@scanned", scanned), ("@cutoff", cutoff)],
+            static reader => new RetainedRow(reader.GetInt64(0), QueryCompiler.ParseTimestamp(reader.GetString(1))),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<RetainedRow> found when found.Count > 0 => found[0],
+            IReadOnlyList<RetainedRow> => new NothingRetained(),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<OpLogCompactionOutcome> RemoveCandidatesAsync(
+        string databaseKey,
+        OpLogCompactionPlan plan,
+        CompactionSurvey survey,
+        CancellationToken cancellationToken)
+    {
+        var cutoff = QueryCompiler.FormatTimestamp(plan.RetentionCutoff);
+        var removed = 0L;
+        var floor = survey.State.CompactedThrough;
+        var longest = TimeSpan.Zero;
+        var batches = 0;
+        var batchSize = Math.Max(1, plan.BatchSize);
+        for (var start = 0; start < survey.Candidates.Count; start += batchSize)
+        {
+            if (batches > 0 && plan.BatchPause > TimeSpan.Zero)
+            {
+                await Task.Delay(plan.BatchPause, timeProvider, cancellationToken).ConfigureAwait(false);
+            }
+
+            var count = Math.Min(batchSize, survey.Candidates.Count - start);
+            var seqs = new long[count];
+            for (var i = 0; i < count; i++)
+            {
+                seqs[i] = survey.Candidates[start + i];
+            }
+
+            var batch = await RemoveBatchAsync(databaseKey, plan, survey.Window.Horizon, cutoff, seqs, cancellationToken).ConfigureAwait(false);
+            if (batch is not CompactionBatch done)
+            {
+                return MapBatchStop(batch);
+            }
+
+            batches++;
+            removed += done.Removed;
+            floor = Math.Max(floor, done.MaxRemovedSeq);
+            longest = done.GateHold > longest ? done.GateHold : longest;
+        }
+
+        var more = survey.Candidates.Count >= (long)batchSize * plan.MaxBatches;
+        var frontier = survey.OldestRetained is { } retained && retained.Seq <= survey.Window.Horizon ? retained.Seq - 1 : survey.Window.Horizon;
+        return new OpLogCompactionPass(
+            databaseKey,
+            survey.State.RestoreEpoch,
+            survey.State.LastSeq,
+            survey.State.Rows - removed,
+            survey.Window.Horizon,
+            survey.Window.HeldBy,
+            removed,
+            floor,
+            more ? Math.Min(plan.ScannedThrough, survey.Window.Horizon) : Math.Max(0, frontier),
+            survey.OldestRetained?.CreatedAt,
+            more,
+            batches,
+            longest);
+    }
+
+    private async ValueTask<CompactionBatchOutcome> RemoveBatchAsync(
+        string databaseKey,
+        OpLogCompactionPlan plan,
+        long horizon,
+        string cutoff,
+        long[] seqs,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var started = timeProvider.GetTimestamp();
+        if (!_hot.IsHot(databaseKey))
+        {
+            return new OpLogCompactionCold(databaseKey);
+        }
+
+        var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var outcome = opened switch
+        {
+            SqliteConnection conn => await RunRemoveBatchAsync(conn, databaseKey, plan.RestoreEpoch, horizon, cutoff, seqs, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+        return outcome switch
+        {
+            CompactionBatch done => done with { GateHold = timeProvider.GetElapsedTime(started) },
+            OpLogCompactionCold cold => cold,
+            OpLogEpochMoved moved => moved,
+            StorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<CompactionBatchOutcome> RunRemoveBatchAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        long restoreEpoch,
+        long horizon,
+        string cutoff,
+        long[] seqs,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction();
+            var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            var outcome = epoch switch
+            {
+                long current when current == restoreEpoch => await DeleteCandidatesAsync(conn, tx, horizon, cutoff, seqs, cancellationToken).ConfigureAwait(false),
+                long current => new OpLogEpochMoved(databaseKey, current),
+                StorageFailure failure => failure,
+            };
+            if (outcome is not CompactionBatch done)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return outcome;
+            }
+
+            var committed = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+            return MapReplicationWriteFailure(committed) is { } commitFailure ? commitFailure : done;
+        }
+    }
+
+    private async ValueTask<CompactionBatchOutcome> DeleteCandidatesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long horizon,
+        string cutoff,
+        long[] seqs,
+        CancellationToken cancellationToken)
+    {
+        var list = string.Join(',', Array.ConvertAll(seqs, static seq => seq.ToString(CultureInfo.InvariantCulture)));
+        var deleted = await SqliteAdapter.ReturningAsync(
+            conn,
+            tx,
+            CompactionDeleteSql,
+            CompactionParameters(horizon, cutoff, [("@seqs", $"[{list}]"), ("@node", nodeId)]),
+            static reader => reader.GetInt64(0),
+            cancellationToken).ConfigureAwait(false);
+        var removed = deleted switch
+        {
+            IReadOnlyList<long> rows => rows,
+            SqliteUniqueViolation => null,
+            SqliteForeignKeyViolation => null,
+            SqliteConstraintViolation => null,
+            SqliteBusy => null,
+            SqliteStorageFailure => null,
+        };
+        if (removed is null)
+        {
+            return deleted switch
+            {
+                SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+                SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<long> => new StorageFailure("Op-log compaction returned no rows."),
+            };
+        }
+
+        var max = 0L;
+        for (var i = 0; i < removed.Count; i++)
+        {
+            max = Math.Max(max, removed[i]);
+        }
+
+        if (max > 0)
+        {
+            var raised = await SqliteAdapter.ExecuteAsync(conn, tx, RaiseCompactedThroughSql, [("@key", CompactedThroughMetaKey), ("@seq", max)], cancellationToken).ConfigureAwait(false);
+            if (MapReplicationWriteFailure(raised) is { } failure)
+            {
+                return failure;
+            }
+        }
+
+        return new CompactionBatch(removed.Count, max, TimeSpan.Zero);
+    }
+
+    private static OpLogCompactionOutcome MapBatchStop(CompactionBatchOutcome outcome) => outcome switch
+    {
+        OpLogCompactionCold cold => cold,
+        OpLogEpochMoved moved => moved,
+        StorageFailure failure => failure,
+        CompactionBatch => new StorageFailure("Unexpected compaction batch outcome."),
+    };
+}

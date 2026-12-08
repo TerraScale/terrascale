@@ -622,38 +622,11 @@ internal static partial class OpLogApplier
         };
     }
 
-    private static async ValueTask<ApplyRemoteOpOutcome> RecordSupersededAsync(
-        SqliteConnection conn, SqliteTransaction tx, OpLogEntry entry, long existingHlc, string existingOrigin, string now, CancellationToken cancellationToken)
-    {
-        var appended = await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
-        return appended switch
-        {
-            OpLogEntry recorded => await MarkSupersededAsync(conn, tx, entry.OpId, recorded.Seq, existingHlc, existingOrigin, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation => new RemoteOpDuplicate(entry.OpId),
-            SqliteForeignKeyViolation fk => new RemoteOpDeferred(entry.OpId, fk.Detail),
-            SqliteConstraintViolation c => Invalid(entry, c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    private static async ValueTask<ApplyRemoteOpOutcome> MarkSupersededAsync(
-        SqliteConnection conn, SqliteTransaction tx, string opId, long seq, long existingHlc, string existingOrigin, CancellationToken cancellationToken)
-    {
-        var marked = await SqliteAdapter.ExecuteAsync(conn, tx, ReplicationSchema.MarkSupersededSql, [("@seq", seq)], cancellationToken).ConfigureAwait(false);
-        return marked switch
-        {
-            int => new RemoteOpSuperseded(opId, seq, existingHlc, existingOrigin),
-            SqliteUniqueViolation u => new StorageFailure(u.Detail),
-            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
-            SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
     public static async ValueTask<OpPresenceOutcome> OpExistsAsync(
-        SqliteConnection conn, SqliteTransaction tx, string opId, CancellationToken cancellationToken)
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string opId,
+        CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn, tx, "SELECT 1 FROM _ts_oplog WHERE op_id = @opId LIMIT 1;", [("@opId", opId)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
