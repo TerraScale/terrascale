@@ -16,7 +16,6 @@ public sealed partial class CloudflareMailTransport(
     public const string HttpClientName = "TerraScale.Mail.Cloudflare";
 
     private const int MaxResponseBodyBytes = 64 * 1024;
-    private const int MaxErrorSnippetLength = 256;
     private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromHours(1);
 
     private const int CodeNotFound = 10000;
@@ -93,8 +92,9 @@ public sealed partial class CloudflareMailTransport(
         }
         catch (HttpRequestException exception)
         {
-            LogRequestFailed(logger, exception.Message);
-            return new MailTransientFailure($"Cloudflare Email API request failed: {exception.Message}");
+            var reason = $"cloudflare request failed {exception.HttpRequestError}";
+            LogRequestFailed(logger, reason);
+            return new MailTransientFailure(reason);
         }
     }
 
@@ -111,7 +111,7 @@ public sealed partial class CloudflareMailTransport(
             return ClassifyAccepted(statusCode, envelope, recipient);
         }
 
-        return ClassifyError(statusCode, envelope, recipient, ParseRetryAfter(response));
+        return ClassifyError(statusCode, envelope, ParseRetryAfter(response));
     }
 
     private MailSendOutcome ClassifyAccepted(int statusCode, CloudflareEnvelope? envelope, string recipient)
@@ -130,15 +130,14 @@ public sealed partial class CloudflareMailTransport(
 
     private const int HttpStatusTooEarly = 425;
 
-    private MailSendOutcome ClassifyError(int statusCode, CloudflareEnvelope? envelope, string recipient, TimeSpan? retryAfter)
+    private MailSendOutcome ClassifyError(int statusCode, CloudflareEnvelope? envelope, TimeSpan? retryAfter)
     {
         var codes = envelope is { } parsedCodes ? parsedCodes.Codes : [];
-        var detail = envelope is { } parsedDetail ? BuildDetail(parsedDetail, recipient) : string.Empty;
-        var suffix = detail.Length > 0 ? $": {detail}" : string.Empty;
+        var suffix = codes.Count > 0 ? $" codes {string.Join(',', codes.Select(static code => code.ToString(CultureInfo.InvariantCulture)))}" : string.Empty;
         if (statusCode == (int)HttpStatusCode.TooManyRequests)
         {
             LogRateLimited(logger, statusCode);
-            return new MailTransientFailure($"Cloudflare Email API rate limited ({statusCode}){suffix}.", retryAfter);
+            return new MailTransientFailure($"Cloudflare Email API rate limited ({statusCode}){suffix}", retryAfter);
         }
 
         var transientStatus = statusCode is (int)HttpStatusCode.Conflict
@@ -148,13 +147,13 @@ public sealed partial class CloudflareMailTransport(
         if (transientStatus || codes.Any(IsTransientCode))
         {
             LogTransientStatus(logger, statusCode);
-            return new MailTransientFailure($"Cloudflare Email API transient failure ({statusCode}){suffix}.", retryAfter);
+            return new MailTransientFailure($"Cloudflare Email API transient failure ({statusCode}){suffix}", retryAfter);
         }
 
         if (codes.Contains(CodeRecipientSuppressed))
         {
             LogMessageRejected(logger, statusCode);
-            return new MailRejected($"Cloudflare Email API suppressed recipient ({statusCode}){suffix}.", ProviderSide: false);
+            return new MailRejected($"Cloudflare Email API suppressed recipient ({statusCode}){suffix}", ProviderSide: false);
         }
 
         var providerStatus = statusCode is (int)HttpStatusCode.Unauthorized
@@ -165,24 +164,24 @@ public sealed partial class CloudflareMailTransport(
         if (providerStatus || codes.Any(IsProviderSideCode))
         {
             LogProviderRejected(logger, statusCode);
-            return new MailRejected($"Cloudflare Email API authentication, permission or routing error ({statusCode}){suffix}.", ProviderSide: true);
+            return new MailRejected($"Cloudflare Email API authentication, permission or routing error ({statusCode}){suffix}", ProviderSide: true);
         }
 
         var messageStatus = statusCode is (int)HttpStatusCode.BadRequest or (int)HttpStatusCode.UnprocessableEntity;
         if (messageStatus || codes.Any(IsMessageLevelCode))
         {
             LogMessageRejected(logger, statusCode);
-            return new MailRejected($"Cloudflare Email API rejected message ({statusCode}){suffix}.", ProviderSide: false);
+            return new MailRejected($"Cloudflare Email API rejected message ({statusCode}){suffix}", ProviderSide: false);
         }
 
         if (statusCode is >= 400 and < 500)
         {
             LogProviderRejected(logger, statusCode);
-            return new MailRejected($"Cloudflare Email API rejected request ({statusCode}){suffix}.", ProviderSide: true);
+            return new MailRejected($"Cloudflare Email API rejected request ({statusCode}){suffix}", ProviderSide: true);
         }
 
         LogTransientStatus(logger, statusCode);
-        return new MailTransientFailure($"Cloudflare Email API returned {statusCode}{suffix}.", retryAfter);
+        return new MailTransientFailure($"Cloudflare Email API returned {statusCode}{suffix}", retryAfter);
     }
 
     private static bool IsTransientCode(int code) => code is CodeSendingNotReady or CodeAuthenticationUpstream;
@@ -271,20 +270,10 @@ public sealed partial class CloudflareMailTransport(
             var success = root.TryGetProperty("success", out var successElement) && successElement.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? successElement.GetBoolean()
                 : (bool?)null;
-            var errors = ReadErrors(root);
-            var codes = new List<int>(errors.Count);
-            foreach (var error in errors)
-            {
-                if (error.Code is { } code)
-                {
-                    codes.Add(code);
-                }
-            }
-
+            var codes = ReadErrorCodes(root);
             var hasResult = root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object;
             return new CloudflareEnvelope(
                 success,
-                errors,
                 codes,
                 hasResult ? ReadRecipients(result, "permanent_bounces") : [],
                 hasResult ? ReadRecipients(result, "suppressed_recipients") : []);
@@ -295,31 +284,26 @@ public sealed partial class CloudflareMailTransport(
         }
     }
 
-    private static List<CloudflareError> ReadErrors(JsonElement root)
+    private static List<int> ReadErrorCodes(JsonElement root)
     {
         if (!root.TryGetProperty("errors", out var errors) || errors.ValueKind != JsonValueKind.Array)
         {
             return [];
         }
 
-        List<CloudflareError> list = [];
+        List<int> codes = [];
         foreach (var error in errors.EnumerateArray())
         {
-            if (error.ValueKind != JsonValueKind.Object)
+            if (error.ValueKind == JsonValueKind.Object
+                && error.TryGetProperty("code", out var codeElement)
+                && codeElement.ValueKind == JsonValueKind.Number
+                && codeElement.TryGetInt32(out var code))
             {
-                continue;
+                codes.Add(code);
             }
-
-            var code = error.TryGetProperty("code", out var codeElement) && codeElement.ValueKind == JsonValueKind.Number && codeElement.TryGetInt32(out var parsed)
-                ? parsed
-                : (int?)null;
-            var message = error.TryGetProperty("message", out var messageElement) && messageElement.ValueKind == JsonValueKind.String
-                ? messageElement.GetString() ?? string.Empty
-                : string.Empty;
-            list.Add(new CloudflareError(code, message));
         }
 
-        return list;
+        return codes;
     }
 
     private static List<string> ReadRecipients(JsonElement result, string property)
@@ -341,15 +325,6 @@ public sealed partial class CloudflareMailTransport(
         return recipients;
     }
 
-    private static string BuildDetail(CloudflareEnvelope envelope, string recipient)
-    {
-        var parts = envelope.Errors.Select(static error => error.Code is { } code
-            ? $"{code.ToString(CultureInfo.InvariantCulture)} {error.Message}".Trim()
-            : error.Message);
-        var detail = MailHeaders.Sanitize(string.Join("; ", parts), recipient);
-        return detail.Length > MaxErrorSnippetLength ? detail[..MaxErrorSnippetLength] : detail;
-    }
-
     private sealed record CloudflareAddress(
         [property: JsonPropertyName("address")] string Address,
         [property: JsonPropertyName("name")] string Name);
@@ -364,11 +339,8 @@ public sealed partial class CloudflareMailTransport(
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         string? ReplyTo);
 
-    private readonly record struct CloudflareError(int? Code, string Message);
-
     private readonly record struct CloudflareEnvelope(
         bool? Success,
-        IReadOnlyList<CloudflareError> Errors,
         IReadOnlyList<int> Codes,
         IReadOnlyList<string> PermanentBounces,
         IReadOnlyList<string> SuppressedRecipients);

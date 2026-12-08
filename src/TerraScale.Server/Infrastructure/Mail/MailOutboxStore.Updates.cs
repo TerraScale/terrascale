@@ -100,19 +100,17 @@ public sealed partial class MailOutboxStore
         DateTimeOffset cutoff,
         int limit,
         CancellationToken cancellationToken) =>
-        _seal.KeyId is not { } keyId
-            ? ValueTask.FromResult<MailOutboxPruneOutcome>(0)
-            : PruneAsync(
-                new FilterNode(
-                    FilterOperator.And,
-                    Children:
-                    [
-                        new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(OpenStatuses, ServerJson.Options)),
-                        new FilterNode(FilterOperator.Neq, "seal_key", SystemDocuments.ToElement(keyId)),
-                        new FilterNode(FilterOperator.Lt, "created_at", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
-                    ]),
-                limit,
-                cancellationToken);
+        PruneAsync(
+            new FilterNode(
+                FilterOperator.And,
+                Children:
+                [
+                    new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(OpenStatuses, ServerJson.Options)),
+                    new FilterNode(FilterOperator.Neq, "seal_key", SystemDocuments.ToElement(_seal.KeyId)),
+                    new FilterNode(FilterOperator.Lt, "created_at", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
+                ]),
+            limit,
+            cancellationToken);
 
     private async ValueTask<MailOutboxPruneOutcome> PruneAsync(FilterNode filter, int limit, CancellationToken cancellationToken)
     {

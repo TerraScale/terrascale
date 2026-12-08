@@ -12,11 +12,9 @@ public readonly union MailOutboxBody(SealedMailBody, LegacyMailBody);
 
 public readonly record struct OpenedMailBody(string Text, string Html);
 
-public readonly record struct MailSealUnavailable(string Reason);
+public readonly record struct MailUnopenable(string Reason);
 
-public readonly union MailSealOutcome(SealedMailBody, MailSealUnavailable);
-
-public readonly union MailOpenOutcome(OpenedMailBody, MailSealUnavailable);
+public readonly union MailOpenOutcome(OpenedMailBody, MailUnopenable);
 
 public sealed class MailSeal
 {
@@ -24,37 +22,31 @@ public sealed class MailSeal
 
     public const string KeyIdContext = "terrascale:mail-seal-id:v1";
 
+    public const string ExtractSalt = "terrascale:mail-seal:hkdf-extract-salt:v1";
+
+    private const int KeySize = 32;
+
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int KeyIdBytes = 8;
 
-    private static readonly MailSealUnavailable NoKey =
-        new("This node has no master key, so it cannot seal or open queued email. Set TS_MASTER_KEY or TS_MASTER_KEY_FILE.");
-
     private readonly byte[] _key;
 
-    public MailSeal(ServerConfig config)
+    public MailSeal(byte[] masterKey)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        if (config.MasterKey is not { Length: > 0 } masterKey)
-        {
-            _key = [];
-            return;
-        }
-
-        _key = HMACSHA256.HashData(masterKey, Encoding.UTF8.GetBytes(KeyContext));
-        KeyId = Convert.ToHexStringLower(HMACSHA256.HashData(masterKey, Encoding.UTF8.GetBytes(KeyIdContext)).AsSpan(0, KeyIdBytes));
+        ArgumentNullException.ThrowIfNull(masterKey);
+        ArgumentOutOfRangeException.ThrowIfZero(masterKey.Length);
+        var pseudoRandomKey = HKDF.Extract(HashAlgorithmName.SHA256, masterKey, Encoding.UTF8.GetBytes(ExtractSalt));
+        _key = HKDF.Expand(HashAlgorithmName.SHA256, pseudoRandomKey, KeySize, Encoding.UTF8.GetBytes(KeyContext));
+        KeyId = Convert.ToHexStringLower(HKDF.Expand(HashAlgorithmName.SHA256, pseudoRandomKey, KeyIdBytes, Encoding.UTF8.GetBytes(KeyIdContext)));
+        CryptographicOperations.ZeroMemory(pseudoRandomKey);
     }
 
-    public string? KeyId { get; }
+    public string KeyId { get; }
 
-    public MailSealOutcome Seal(string entryId, string text, string html)
+    public SealedMailBody Seal(string entryId, string text, string html)
     {
         ArgumentNullException.ThrowIfNull(entryId);
-        if (KeyId is not { } keyId)
-        {
-            return NoKey;
-        }
 
         var plain = JsonSerializer.SerializeToUtf8Bytes(new SealedContent(text, html), ServerJson.Options);
         var buffer = new byte[NonceSize + TagSize + plain.Length];
@@ -66,25 +58,20 @@ public sealed class MailSeal
         }
 
         CryptographicOperations.ZeroMemory(plain);
-        return new SealedMailBody(keyId, CryptoService.Base64UrlEncode(buffer));
+        return new SealedMailBody(KeyId, CryptoService.Base64UrlEncode(buffer));
     }
 
     public MailOpenOutcome Open(string entryId, SealedMailBody body)
     {
         ArgumentNullException.ThrowIfNull(entryId);
-        if (KeyId is not { } keyId)
+        if (!string.Equals(body.KeyId, KeyId, StringComparison.Ordinal))
         {
-            return NoKey;
-        }
-
-        if (!string.Equals(body.KeyId, keyId, StringComparison.Ordinal))
-        {
-            return new MailSealUnavailable($"Queued email was sealed under master key '{body.KeyId}', not this node's key '{keyId}'.");
+            return new MailUnopenable($"Queued email was sealed under master key '{body.KeyId}', not this node's key '{KeyId}'.");
         }
 
         if (!CryptoService.TryBase64UrlDecode(body.Envelope, out var buffer) || buffer.Length < NonceSize + TagSize)
         {
-            return new MailSealUnavailable("Queued email has no sealed body.");
+            return new MailUnopenable("Queued email has no sealed body.");
         }
 
         var plain = new byte[buffer.Length - NonceSize - TagSize];
@@ -95,15 +82,15 @@ public sealed class MailSeal
             var content = JsonSerializer.Deserialize<SealedContent>(plain, ServerJson.Options);
             return content is { Text: not null, Html: not null }
                 ? new OpenedMailBody(content.Text, content.Html)
-                : new MailSealUnavailable("Queued email body is malformed.");
+                : new MailUnopenable("Queued email body is malformed.");
         }
         catch (CryptographicException)
         {
-            return new MailSealUnavailable("Queued email failed authentication; it was altered or sealed for another entry.");
+            return new MailUnopenable("Queued email failed authentication; it was altered or sealed for another entry.");
         }
         catch (JsonException)
         {
-            return new MailSealUnavailable("Queued email body is malformed.");
+            return new MailUnopenable("Queued email body is malformed.");
         }
         finally
         {

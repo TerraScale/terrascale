@@ -7,20 +7,41 @@ namespace TerraScale.Server.Infrastructure.Mail;
 
 public sealed partial class MailOutbox
 {
-    private const string SealUnavailableReason = "Email cannot be queued because this node has no master key to seal it.";
+    private int _settled;
 
     private bool IsReadableHere(MailOutboxRecord record) =>
         record.Body switch
         {
             SealedMailBody sealedBody => string.Equals(sealedBody.KeyId, _store.SealKeyId, StringComparison.Ordinal),
-            LegacyMailBody => _store.SealKeyId is not null,
+            LegacyMailBody => true,
         };
+
+    private bool HasSettledSinceStart(DateTimeOffset now)
+    {
+        if (Volatile.Read(ref _settled) != 0)
+        {
+            return true;
+        }
+
+        if (now - _startedAt < StartupSyncWait && !_peers.HasFinishedSystemSyncWithEveryPeer())
+        {
+            return false;
+        }
+
+        Volatile.Write(ref _settled, 1);
+        return true;
+    }
 
     private bool MayTakeOver(MailOutboxRecord record, DateTimeOffset due, DateTimeOffset now)
     {
         if (due > now - TakeoverGrace)
         {
             return false;
+        }
+
+        if (due <= now - TakeoverGrace - TakeoverGrace)
+        {
+            return true;
         }
 
         var peers = _peers.GetSyncStates();
@@ -30,11 +51,6 @@ public sealed partial class MailOutbox
             {
                 return false;
             }
-        }
-
-        if (due <= now - TakeoverGrace - TakeoverGrace)
-        {
-            return true;
         }
 
         var self = _engine.NodeId;
@@ -66,12 +82,6 @@ public sealed partial class MailOutbox
     private static ulong TakeoverScore(string entryId, string node) =>
         BinaryPrimitives.ReadUInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes($"{entryId}\n{node}")));
 
-    private MailEnqueueOutcome OnSealUnavailable(MailSealUnavailable unavailable)
-    {
-        LogSealUnavailable(_logger, unavailable.Reason);
-        return new MailQueueUnavailable(SealUnavailableReason);
-    }
-
     private async ValueTask FailUnopenableAsync(MailOutboxRecord record, string reason)
     {
         LogUnopenable(_logger, record.Id, reason);
@@ -87,9 +97,6 @@ public sealed partial class MailOutbox
             LogStorageFailed(_logger, failure);
         }
     }
-
-    [LoggerMessage(Level = LogLevel.Error, Message = "Mail outbox cannot seal or open queued email: {Reason}")]
-    private static partial void LogSealUnavailable(ILogger logger, string reason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Mail {MailId} failed because its sealed body could not be opened: {Reason}")]
     private static partial void LogUnopenable(ILogger logger, string mailId, string reason);

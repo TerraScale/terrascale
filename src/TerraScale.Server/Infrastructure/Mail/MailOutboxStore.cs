@@ -53,7 +53,7 @@ public readonly record struct MailOutboxStorageFailure(string Message);
 
 public readonly union MailOutboxInitOutcome(MailOutboxStoreReady, MailOutboxStorageFailure);
 
-public readonly union MailOutboxInsertOutcome(MailOutboxRecord, MailSealUnavailable, MailOutboxStorageFailure);
+public readonly union MailOutboxInsertOutcome(MailOutboxRecord, MailOutboxStorageFailure);
 
 public readonly union MailOutboxRecordOutcome(MailOutboxRecord, MailOutboxNotFound, MailOutboxStorageFailure);
 
@@ -63,7 +63,6 @@ public readonly union MailOutboxLeaseOutcome(
     MailOutboxRecord,
     MailOutboxLeaseConflict,
     MailOutboxNotFound,
-    MailSealUnavailable,
     MailOutboxStorageFailure);
 
 public readonly union MailOutboxCountsOutcome(MailOutboxCounts, MailOutboxStorageFailure);
@@ -84,11 +83,11 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
 
     private static readonly string[] OpenStatuses = [MailOutboxStatus.Pending, MailOutboxStatus.Retrying];
 
-    private readonly MailSeal _seal = new(config);
+    private readonly MailSeal _seal = new(config.MasterKey);
 
     int IServerInitializer.Order => 10;
 
-    public string? SealKeyId => _seal.KeyId;
+    public string SealKeyId => _seal.KeyId;
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch
@@ -142,22 +141,7 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
         ArgumentNullException.ThrowIfNull(mail);
         var now = timeProvider.GetUtcNow();
         var id = Ulid.NewUlid(now).ToString();
-        return _seal.Seal(id, mail.Text, mail.Html) switch
-        {
-            SealedMailBody body => await InsertSealedAsync(id, now, mail, body, originNode, maxAttempts, cancellationToken),
-            MailSealUnavailable unavailable => unavailable,
-        };
-    }
-
-    private async ValueTask<MailOutboxInsertOutcome> InsertSealedAsync(
-        string id,
-        DateTimeOffset now,
-        OutgoingMail mail,
-        SealedMailBody body,
-        string originNode,
-        int maxAttempts,
-        CancellationToken cancellationToken)
-    {
+        var body = _seal.Seal(id, mail.Text, mail.Html);
         var values = new Dictionary<string, object?>
         {
             ["origin_node"] = originNode,
@@ -197,34 +181,60 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
         };
     }
 
-    public async ValueTask<MailOutboxRecordsOutcome> ListDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken)
+    public async ValueTask<MailOutboxRecordsOutcome> ListDueAsync(
+        DateTimeOffset now,
+        string selfNode,
+        DateTimeOffset takeoverBefore,
+        int limit,
+        CancellationToken cancellationToken)
     {
-        if (_seal.KeyId is not { } keyId)
-        {
-            return Array.Empty<MailOutboxRecord>();
-        }
-
-        var dueSealed = await QueryOpenAsync(
+        var self = SystemDocuments.ToElement(selfNode);
+        var sealKey = new FilterNode(FilterOperator.Eq, "seal_key", SystemDocuments.ToElement(_seal.KeyId));
+        var own = await QueryOpenAsync(
             [
+                new FilterNode(FilterOperator.Eq, "origin_node", self),
                 new FilterNode(FilterOperator.Lte, "due_at", SystemDocuments.ToElement(FormatTimestamp(now))),
-                new FilterNode(FilterOperator.Eq, "seal_key", SystemDocuments.ToElement(keyId)),
+                sealKey,
             ],
             "due_at",
             limit,
             cancellationToken);
-        if (dueSealed is not IReadOnlyList<MailOutboxRecord> sealedRecords)
+        if (own is not IReadOnlyList<MailOutboxRecord> ownRecords)
         {
-            return dueSealed;
+            return own;
         }
 
-        var dueLegacy = await QueryOpenAsync(
-            [new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now)))],
+        var foreign = await QueryOpenAsync(
+            [
+                new FilterNode(FilterOperator.Neq, "origin_node", self),
+                new FilterNode(FilterOperator.Lte, "due_at", SystemDocuments.ToElement(FormatTimestamp(takeoverBefore))),
+                sealKey,
+            ],
+            "due_at",
+            limit,
+            cancellationToken);
+        if (foreign is not IReadOnlyList<MailOutboxRecord> foreignRecords)
+        {
+            return foreign;
+        }
+
+        var legacy = await QueryOpenAsync(
+            [
+                new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now))),
+                new FilterNode(
+                    FilterOperator.Or,
+                    Children:
+                    [
+                        new FilterNode(FilterOperator.Eq, "origin_node", self),
+                        new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(takeoverBefore))),
+                    ]),
+            ],
             "next_attempt_at",
             limit,
             cancellationToken);
-        return dueLegacy switch
+        return legacy switch
         {
-            IReadOnlyList<MailOutboxRecord> legacyRecords => legacyRecords.Count == 0 ? dueSealed : sealedRecords.Concat(legacyRecords).ToArray(),
+            IReadOnlyList<MailOutboxRecord> legacyRecords => ownRecords.Concat(foreignRecords).Concat(legacyRecords).ToArray(),
             MailOutboxStorageFailure failure => failure,
         };
     }
@@ -320,11 +330,10 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
         return record.Body switch
         {
             SealedMailBody => await ClaimAsync(current, values, cancellationToken),
-            LegacyMailBody legacy => _seal.Seal(record.Id, legacy.Text, legacy.Html) switch
-            {
-                SealedMailBody body => await ClaimAsync(current, Adopt(values, body, nodeId, record.DueAt ?? now), cancellationToken),
-                MailSealUnavailable unavailable => unavailable,
-            },
+            LegacyMailBody legacy => await ClaimAsync(
+                current,
+                Adopt(values, _seal.Seal(record.Id, legacy.Text, legacy.Html), nodeId, record.DueAt ?? now),
+                cancellationToken),
         };
     }
 

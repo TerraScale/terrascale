@@ -547,6 +547,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
         if (databases is null)
         {
+            _discovery.RecordSystemSyncFinished(peer.Node);
             return;
         }
 
@@ -559,7 +560,13 @@ public sealed partial class ReplicationCoordinator : IDisposable
         for (var i = 0; i < databases.Count; i++)
         {
             await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
+            if (databases[i].DatabaseKey == SystemStore.SystemDb)
+            {
+                _discovery.RecordSystemSyncFinished(peer.Node);
+            }
         }
+
+        _discovery.RecordSystemSyncFinished(peer.Node);
 
         if (!await _blobSync.SyncPeerFilesAsync(peer, cancellationToken))
         {

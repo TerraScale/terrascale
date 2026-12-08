@@ -24,6 +24,8 @@ public sealed partial class MailOutbox : BackgroundService
 
     public static readonly TimeSpan TakeoverGrace = TimeSpan.FromMinutes(2);
 
+    public static readonly TimeSpan StartupSyncWait = TimeSpan.FromSeconds(15);
+
     public static readonly TimeSpan RetryAfterCap = TimeSpan.FromHours(1);
 
     public static readonly TimeSpan DrainBudget = TimeSpan.FromSeconds(5);
@@ -150,7 +152,6 @@ public sealed partial class MailOutbox : BackgroundService
         return inserted switch
         {
             MailOutboxRecord record => OnEnqueued(record.Id),
-            MailSealUnavailable unavailable => OnSealUnavailable(unavailable),
             MailOutboxStorageFailure failure => OnEnqueueFailed(failure),
         };
     }
@@ -164,7 +165,7 @@ public sealed partial class MailOutbox : BackgroundService
         }
 
         var due = record.DueAt ?? record.CreatedAt;
-        if (due > now || !IsReadableHere(record))
+        if (due > now || !IsReadableHere(record) || (due <= now - TakeoverGrace && !HasSettledSinceStart(now)))
         {
             return false;
         }
@@ -288,10 +289,6 @@ public sealed partial class MailOutbox : BackgroundService
         }
 
         LogStarted(_logger, _engine.NodeId, _config.MaxConcurrency, _transport.Name);
-        if (_store.SealKeyId is null)
-        {
-            LogSealUnavailable(_logger, SealUnavailableReason);
-        }
 
         Task<bool>? wake = null;
         while (!stoppingToken.IsCancellationRequested)
@@ -330,7 +327,7 @@ public sealed partial class MailOutbox : BackgroundService
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
         var now = _time.GetUtcNow();
-        var due = await _store.ListDueAsync(now, MaxBatch, stoppingToken);
+        var due = await _store.ListDueAsync(now, _engine.NodeId, now - TakeoverGrace, MaxBatch, stoppingToken);
         var records = due switch
         {
             IReadOnlyList<MailOutboxRecord> list => list,
@@ -398,9 +395,6 @@ public sealed partial class MailOutbox : BackgroundService
                 break;
             case MailOutboxNotFound:
                 break;
-            case MailSealUnavailable unavailable:
-                LogSealUnavailable(_logger, unavailable.Reason);
-                break;
             case MailOutboxStorageFailure failure:
                 LogStorageFailed(_logger, failure.Message);
                 break;
@@ -414,8 +408,8 @@ public sealed partial class MailOutbox : BackgroundService
             case OpenedMailBody opened:
                 await SendOpenedAsync(record, opened, cancellationToken);
                 break;
-            case MailSealUnavailable unavailable:
-                await FailUnopenableAsync(record, unavailable.Reason);
+            case MailUnopenable unopenable:
+                await FailUnopenableAsync(record, unopenable.Reason);
                 break;
         }
     }
@@ -442,7 +436,7 @@ public sealed partial class MailOutbox : BackgroundService
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LogCrashed(_logger, ex, record.Id);
-            outcome = new MailTransientFailure(ex.Message);
+            outcome = new MailTransientFailure($"{_transport.Name} crashed {ex.GetType().Name}");
         }
 
         var now = _time.GetUtcNow();

@@ -11,6 +11,7 @@ public sealed partial class PeerDiscovery : IDisposable
     private readonly List<PeerDescriptor> _envPeers;
     private readonly FileSystemWatcher? _watcher;
     private readonly Dictionary<string, PeerHealth> _health = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _systemSynced = new(StringComparer.Ordinal);
     private IReadOnlyList<PeerDescriptor> _merged;
     private DateTime _fileStamp = DateTime.MinValue;
     private long _fileLength = -1;
@@ -111,6 +112,31 @@ public sealed partial class PeerDiscovery : IDisposable
                 error,
                 known && previous.FailingSince is { } failingSince ? failingSince : now);
         }
+    }
+
+    public void RecordSystemSyncFinished(string node)
+    {
+        lock (_gate)
+        {
+            _systemSynced.Add(node);
+        }
+    }
+
+    public bool HasFinishedSystemSyncWithEveryPeer()
+    {
+        var peers = GetPeers();
+        lock (_gate)
+        {
+            for (var i = 0; i < peers.Count; i++)
+            {
+                if (!_systemSynced.Contains(peers[i].Node))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     public IReadOnlyList<PeerSyncState> GetSyncStates()

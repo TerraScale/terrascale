@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text;
@@ -58,8 +59,14 @@ public sealed partial class SmtpMailTransport(
         }
         catch (Exception exception) when (exception is SocketException or IOException or AuthenticationException)
         {
-            LogDeliveryFailed(logger, Name, exception.Message);
-            return new MailTransientFailure($"SMTP delivery failed: {exception.Message}");
+            var reason = exception switch
+            {
+                SocketException socket => $"smtp socket {socket.SocketErrorCode}",
+                AuthenticationException => "smtp tls handshake failed",
+                _ => "smtp connection lost",
+            };
+            LogDeliveryFailed(logger, Name, reason);
+            return new MailTransientFailure(reason);
         }
     }
 
@@ -168,19 +175,19 @@ public sealed partial class SmtpMailTransport(
         var recipient = await session.CommandAsync($"RCPT TO:<{mail.To}>", cancellationToken);
         if (recipient.Code is not (250 or 251))
         {
-            return ClassifyReply("RCPT TO", recipient, providerSide: false, mail.To);
+            return ClassifyReply("RCPT TO", recipient, providerSide: false);
         }
 
         var data = await session.CommandAsync("DATA", cancellationToken);
         if (data.Code != 354)
         {
-            return ClassifyReply("DATA", data, providerSide: false, mail.To, dataStage: true);
+            return ClassifyReply("DATA", data, providerSide: false, dataStage: true);
         }
 
         var accepted = await session.SendDataAsync(MailMime.Compose(mail, config, timeProvider.GetUtcNow()), cancellationToken);
         if (accepted.Code != 250)
         {
-            return ClassifyReply("DATA", accepted, providerSide: false, mail.To, dataStage: true);
+            return ClassifyReply("DATA", accepted, providerSide: false, dataStage: true);
         }
 
         await QuitQuietlyAsync(session, cancellationToken);
@@ -191,14 +198,13 @@ public sealed partial class SmtpMailTransport(
         string stage,
         SmtpReply reply,
         bool providerSide,
-        string? recipientToRedact = null,
         bool dataStage = false)
     {
-        var summary = MailHeaders.Sanitize(reply.Summary, recipientToRedact);
+        var summary = Describe(stage, reply);
         if (reply.Code == 0 || reply.Code is >= 400 and < 500)
         {
             LogTransientReply(logger, Name, stage, reply.Code);
-            return new MailTransientFailure($"SMTP {stage} temporary failure: {summary}");
+            return new MailTransientFailure(summary);
         }
 
         if (reply.Code is >= 500 and < 600)
@@ -213,11 +219,11 @@ public sealed partial class SmtpMailTransport(
                 LogMessageRejected(logger, Name, stage, reply.Code);
             }
 
-            return new MailRejected($"SMTP {stage} rejected: {summary}", ProviderSide: isProviderSide);
+            return new MailRejected(summary, ProviderSide: isProviderSide);
         }
 
         LogTransientReply(logger, Name, stage, reply.Code);
-        return new MailTransientFailure($"SMTP {stage} unexpected reply: {summary}");
+        return new MailTransientFailure(summary);
     }
 
     private static async Task QuitQuietlyAsync(SmtpSession session, CancellationToken cancellationToken)
@@ -229,6 +235,36 @@ public sealed partial class SmtpMailTransport(
         catch (Exception exception) when (exception is SocketException or IOException or OperationCanceledException)
         {
         }
+    }
+
+    private static string Describe(string stage, SmtpReply reply)
+    {
+        if (reply.Code == 0)
+        {
+            return $"smtp {stage} no valid reply";
+        }
+
+        var code = reply.Code.ToString(CultureInfo.InvariantCulture);
+        return EnhancedStatus(reply) is { } enhanced ? $"smtp {stage} {code} {enhanced}" : $"smtp {stage} {code}";
+    }
+
+    private static string? EnhancedStatus(SmtpReply reply)
+    {
+        if (reply.Lines.Count == 0)
+        {
+            return null;
+        }
+
+        var line = reply.Lines[0];
+        var end = line.IndexOf(' ', StringComparison.Ordinal);
+        var candidate = end < 0 ? line : line[..end];
+        var parts = candidate.Split('.');
+        return parts.Length == 3
+            && parts[0] is "2" or "4" or "5"
+            && parts[1] is { Length: >= 1 and <= 3 } && parts[1].All(char.IsAsciiDigit)
+            && parts[2] is { Length: >= 1 and <= 3 } && parts[2].All(char.IsAsciiDigit)
+                ? candidate
+                : null;
     }
 
     private static string Base64(string value) => Convert.ToBase64String(Encoding.UTF8.GetBytes(value));

@@ -7,9 +7,7 @@ namespace TerraScale.Server.Infrastructure.Mail;
 
 public sealed record SmtpReply(int Code, IReadOnlyList<string> Lines)
 {
-    public static readonly SmtpReply Closed = new(0, ["connection closed by server"]);
-
-    public string Summary => $"{Code.ToString(CultureInfo.InvariantCulture)} {string.Join(" ", Lines)}".Trim();
+    public static readonly SmtpReply Invalid = new(0, []);
 
     public bool Advertises(string keyword) =>
         Lines.Skip(1).Any(line => Keyword(line).Equals(keyword, StringComparison.OrdinalIgnoreCase));
@@ -122,17 +120,17 @@ public sealed class SmtpSession : IAsyncDisposable
         {
             if (await ReadLineAsync(cancellationToken) is not { } line)
             {
-                return SmtpReply.Closed;
+                return SmtpReply.Invalid;
             }
 
             if (line.Length < 3 || !int.TryParse(line.AsSpan(0, 3), NumberStyles.None, CultureInfo.InvariantCulture, out var lineCode))
             {
-                return new SmtpReply(0, [$"malformed reply: {Truncate(line)}"]);
+                return SmtpReply.Invalid;
             }
 
             if (code != 0 && lineCode != code)
             {
-                return new SmtpReply(0, ["inconsistent multiline reply"]);
+                return SmtpReply.Invalid;
             }
 
             code = lineCode;
@@ -144,11 +142,11 @@ public sealed class SmtpSession : IAsyncDisposable
 
             if (line[3] != '-')
             {
-                return new SmtpReply(0, [$"malformed reply: {Truncate(line)}"]);
+                return SmtpReply.Invalid;
             }
         }
 
-        return new SmtpReply(0, ["reply has too many lines"]);
+        return SmtpReply.Invalid;
     }
 
     public async ValueTask DisposeAsync()
@@ -202,11 +200,5 @@ public sealed class SmtpSession : IAsyncDisposable
 
             _end += read;
         }
-    }
-
-    private static string Truncate(string line)
-    {
-        var sanitized = MailHeaders.Sanitize(line, null);
-        return sanitized.Length > 120 ? sanitized[..120] : sanitized;
     }
 }
