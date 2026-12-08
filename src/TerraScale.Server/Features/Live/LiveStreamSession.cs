@@ -141,7 +141,7 @@ public sealed partial class LiveStreamSession : IDisposable
         _lease = lease;
         _openedAt = openedAt;
         _openedTime = _timeProvider.GetTimestamp();
-        _openTimer = _timeProvider.CreateTimer(static state => ((LiveStreamSession)state!).Signal(), this, _config.MaxTickInterval, Timeout.InfiniteTimeSpan);
+        _openTimer = _timeProvider.CreateTimer(static state => ((LiveStreamSession)state!).Signal(), this, _config.FirstFrameWait, Timeout.InfiniteTimeSpan);
         _database = database;
         _shared = shared;
         _slots = slots;

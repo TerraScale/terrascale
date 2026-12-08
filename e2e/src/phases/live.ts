@@ -282,14 +282,12 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
       stream.close();
     }
     const edge = { queries: { edge: { collection: "blobs", id: "e1" } } };
-    let size = 0;
-    for (let length = 60_000, round = 0; round < 4 && size !== limit + 1; round++, length += limit + 1 - size) {
-      await patch("blobs", "e1", { pad: "y".repeat(length) });
-      size = (await firstEvent(edge)).bytes;
-    }
-    equal(size, limit + 1, "an unlimited stream's first event for the edge document is one byte over the limit on the wire");
-    const bounded = await firstEvent({ ...edge, maxEventBytes: limit });
-    wire([bounded]);
-    ok(bounded.event === "error" && bounded.data.includes("event_too_large"), `a first event one byte over the limit must become event_too_large: ${bounded.event} ${bounded.data.slice(0, 200)}`);
+    await patch("blobs", "e1", { pad: "y".repeat(limit) });
+    const size = (await firstEvent(edge)).bytes;
+    ok(size > limit, `the unlimited first event for the edge document must exceed ${limit} bytes on the wire: ${size}`);
+    const over = await firstEvent({ ...edge, maxEventBytes: size - 1 });
+    ok(over.bytes <= size - 1 && over.event === "error" && over.data.includes("event_too_large"), `a first event one byte over maxEventBytes must become event_too_large within the limit: ${over.event} of ${over.bytes} bytes`);
+    const exact = await firstEvent({ ...edge, maxEventBytes: size });
+    ok(exact.event === "live" && exact.bytes === size, `a first event of exactly maxEventBytes must be delivered: ${exact.event} of ${exact.bytes} bytes, expected ${size}`);
   });
 }
