@@ -300,7 +300,7 @@ public sealed partial class DocumentEngine
                 };
             }
 
-            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, done.Id, deleteHlc)], cancellationToken).ConfigureAwait(false);
+            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, done, deleteHlc)], cancellationToken).ConfigureAwait(false);
             return commit switch
             {
                 int => done,

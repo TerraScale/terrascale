@@ -63,7 +63,10 @@ public readonly record struct CollectionDeleted(string Name);
 
 public readonly record struct IndexDeleted(string Collection, string Name);
 
-public readonly record struct DocumentDeleted(string Collection, string Id);
+public readonly record struct DocumentDeleted(string Collection, string Id)
+{
+    internal IReadOnlyDictionary<string, string>? Refs { get; init; }
+}
 
 public readonly union ListCollectionsOutcome(
     IReadOnlyList<CollectionDefinition>,

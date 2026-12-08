@@ -393,7 +393,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
         if (deleteOutcome is DocumentDeleted deleted)
         {
-            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, deleted.Id, deleteHlc)], cancellationToken).ConfigureAwait(false);
+            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, deleted, deleteHlc)], cancellationToken).ConfigureAwait(false);
             return commitOutcome switch
             {
                 int => deleted,
@@ -546,7 +546,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         DeleteDocumentOutcome outcome,
         long deleteHlc) => outcome switch
         {
-            DocumentDeleted d => AppendTxItem(results, pendingOps, DocumentDeleteOp(op.Collection, d.Id, deleteHlc), op.Op, op.Collection, d.Id, doc: null),
+            DocumentDeleted d => AppendTxItem(results, pendingOps, DocumentDeleteOp(op.Collection, d, deleteHlc), op.Op, op.Collection, d.Id, doc: null),
             CollectionNotFound nf => nf,
             DocumentNotFound dnf => dnf,
             ForeignKeyFailure fk => fk,

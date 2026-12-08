@@ -413,8 +413,8 @@ public sealed partial class DocumentEngine
             : new PendingOp(kind, collection, doc.Id, snapshot.Json);
     }
 
-    private static PendingOp DocumentDeleteOp(string collection, string id, long hlc) =>
-        new(OpLogKinds.DocumentDelete, collection, id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(id)), hlc);
+    private static PendingOp DocumentDeleteOp(string collection, DocumentDeleted deleted, long hlc) =>
+        new(OpLogKinds.DocumentDelete, collection, deleted.Id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(deleted.Id, deleted.Refs)), hlc);
 
     private async ValueTask<SqliteWriteOutcome> CommitWithOpLogAsync(
         SqliteConnection conn,

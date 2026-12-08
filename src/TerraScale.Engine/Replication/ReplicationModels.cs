@@ -75,7 +75,7 @@ public sealed record CollectionDropFieldPayload(string Collection, string FieldN
 
 public sealed record CollectionDropRelationPayload(string Collection, string RelationName);
 
-public sealed record DocumentDeletePayload(string Id);
+public sealed record DocumentDeletePayload(string Id, IReadOnlyDictionary<string, string>? Refs = null);
 
 public sealed record DatabaseDeletePayload(string DatabaseKey);
 

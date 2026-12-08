@@ -338,7 +338,7 @@ public sealed partial class DocumentEngine
             switch (outcome)
             {
                 case DocumentDeleted done:
-                    pending.Add(DocumentDeleteOp(schema.Name, done.Id, deleteHlc));
+                    pending.Add(DocumentDeleteOp(schema.Name, done, deleteHlc));
                     deleted.Add(done.Id);
                     break;
                 case DocumentNotFound:

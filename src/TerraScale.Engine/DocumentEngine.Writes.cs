@@ -15,6 +15,10 @@ public sealed partial class DocumentEngine
 
     private readonly union FetchExistingOutcome(ExistingRow, DocumentNotFound, StorageFailure);
 
+    private readonly record struct DeletedRefs(IReadOnlyDictionary<string, string>? Values);
+
+    private readonly union DeletedRefsOutcome(DeletedRefs, StorageFailure);
+
     private static EngineValidationFailure? CheckPayloadText(JsonElement payload)
     {
         if (payload.ValueKind != JsonValueKind.Object)
@@ -444,6 +448,25 @@ public sealed partial class DocumentEngine
             return captureFailure;
         }
 
+        return await ReadDeletedRefsAsync(conn, tx, schema, liveRowid, cancellationToken).ConfigureAwait(false) switch
+        {
+            DeletedRefs refs => await RemoveRowAsync(conn, tx, schemas, schema, id, liveRowid, deleteHlc, released, refs, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
+        };
+    }
+
+    private async ValueTask<DeleteDocumentOutcome> RemoveRowAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        string id,
+        long liveRowid,
+        long deleteHlc,
+        UniqueCapture released,
+        DeletedRefs refs,
+        CancellationToken cancellationToken)
+    {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var removed = await RunWriteStepsAsync(
             [
@@ -467,7 +490,51 @@ public sealed partial class DocumentEngine
             }
         }
 
-        return new DocumentDeleted(schema.Name, id);
+        return new DocumentDeleted(schema.Name, id) { Refs = refs.Values };
+    }
+
+    private static async ValueTask<DeletedRefsOutcome> ReadDeletedRefsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        long rowid,
+        CancellationToken cancellationToken)
+    {
+        var refFields = schema.Fields.Where(static f => f.Type == FieldType.Ref).ToArray();
+        if (refFields.Length == 0)
+        {
+            return new DeletedRefs(null);
+        }
+
+        var columns = string.Join(", ", refFields.Select(static f => Identifiers.Quote(Identifiers.FieldColumn(f.Name))));
+        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"SELECT {columns} FROM {table} WHERE rowid = @rowid;",
+            [("@rowid", rowid)],
+            reader => ReadRefValues(reader, refFields),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<Dictionary<string, string>> found => new DeletedRefs(found.Count > 0 ? found[0] : null),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static Dictionary<string, string> ReadRefValues(SqliteDataReader reader, FieldDefinition[] refFields)
+    {
+        var values = new Dictionary<string, string>(refFields.Length, StringComparer.Ordinal);
+        for (var i = 0; i < refFields.Length; i++)
+        {
+            if (!reader.IsDBNull(i))
+            {
+                values[refFields[i].Name] = reader.GetString(i);
+            }
+        }
+
+        return values;
     }
 
     private static DeleteDocumentOutcome? MapDeleteFailure(SqliteWriteOutcome outcome) => outcome switch
