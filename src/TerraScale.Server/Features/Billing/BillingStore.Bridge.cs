@@ -48,9 +48,9 @@ public sealed partial class BillingStore
             return null;
         }
 
-        var keys = PlanKeys(sources.Plans);
+        var plans = PlansById(sources.Plans);
         var needsStatus = !own.Any(static row => IsStatusRow(row.EventType));
-        var needsPlan = legacy.Plan is not null && !own.Any(row => row.PlanKey is { } key && keys.ContainsKey(key));
+        var needsPlan = legacy.Plan is not null && !own.Any(row => row.PlanId is { } planId && plans.ContainsKey(planId));
         return needsStatus || needsPlan
             ? new EventRow(
                 $"tsbridge_{RowHash(userId, legacy.SubscriptionId)}",
@@ -61,7 +61,7 @@ public sealed partial class BillingStore
                 userId,
                 legacy.Status,
                 legacy.PeriodEnd,
-                legacy.Plan?.Slug,
+                legacy.Plan?.Id,
                 legacy.CancelAtPeriodEnd,
                 null,
                 false)
@@ -86,7 +86,7 @@ public sealed partial class BillingStore
             WriteOptional(writer, RowSubscriptionField, row.SubscriptionId);
             WriteOptional(writer, RowCustomerField, row.CustomerId);
             WriteOptional(writer, RowStatusField, row.Status);
-            WriteOptional(writer, "plan_slug", row.PlanKey);
+            WriteOptional(writer, RowPlanField, row.PlanId);
             WriteOptional(writer, RowPeriodEndField, row.PeriodEnd);
             WriteOptional(writer, RowCancelField, row.CancelAtPeriodEnd);
             if (row.Created > 0)

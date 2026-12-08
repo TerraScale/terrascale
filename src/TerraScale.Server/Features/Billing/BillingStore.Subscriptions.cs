@@ -340,7 +340,7 @@ public sealed partial class BillingStore
     private static Derived Derive(string userId, AccountSources sources, string? excludedEventId)
     {
         var customer = AccountCustomer(sources.Account);
-        var plans = PlanKeys(sources.Plans);
+        var plans = PlansById(sources.Plans);
         var ordered = sources.Rows
             .Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId)
             .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
@@ -355,20 +355,8 @@ public sealed partial class BillingStore
         return new Derived(granting.FirstOrDefault(), shown, granting, ordered);
     }
 
-    private static Dictionary<string, PlanInfo> PlanKeys(IReadOnlyList<PlanInfo> plans)
-    {
-        var keys = new Dictionary<string, PlanInfo>(StringComparer.Ordinal);
-        foreach (var plan in plans)
-        {
-            keys[plan.Id] = plan;
-            if (plan.Slug != FreePlanSlug)
-            {
-                keys[plan.Slug] = plan;
-            }
-        }
-
-        return keys;
-    }
+    private static Dictionary<string, PlanInfo> PlansById(IReadOnlyList<PlanInfo> plans) =>
+        plans.ToDictionary(static plan => plan.Id, StringComparer.Ordinal);
 
     private static bool Belongs(IEnumerable<EventRow> rows, string userId, string? customer) =>
         rows.Any(row => row.UserId == userId)
@@ -381,11 +369,12 @@ public sealed partial class BillingStore
             .Where(static row => IsStatusRow(row.EventType))
             .OrderByDescending(static row => row.Created)
             .ThenByDescending(static row => EventRank(row.EventType))
+            .ThenBy(static row => IsReconcileRow(row))
             .ThenByDescending(static row => GrantsPaidPlan(MapStripeStatus(row.Status)))
             .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
             .ToArray();
         var latest = statusRows.FirstOrDefault();
-        var planned = Latest(rows.Where(row => row.PlanKey is { } key && plans.ContainsKey(key)));
+        var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
         var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
         var status = final
             ? CanceledStatus
@@ -396,7 +385,7 @@ public sealed partial class BillingStore
             subscriptionId,
             status,
             !final && latest?.CancelAtPeriodEnd == true,
-            planned is { PlanKey: { } key } ? plans[key] : null,
+            planned is { PlanId: { } resolved } ? plans[resolved] : null,
             rows.Max(static row => row.PeriodEnd),
             heard.Length > 0 ? heard.Min(static row => row.SubscriptionCreated ?? row.Created) : 0,
             rows.Select(static row => row.CustomerId).FirstOrDefault(static id => id is not null),
@@ -412,13 +401,16 @@ public sealed partial class BillingStore
         return heard is [var newest, ..]
             && heard
                 .TakeWhile(row => row.Created == newest.Created && EventRank(row.EventType) == EventRank(newest.EventType))
-                .Select(static row => row.Status)
-                .Distinct(StringComparer.Ordinal)
-                .Skip(1)
-                .Any()
+                .Any(row => !SameFacts(row, newest))
                 ? newest.Created
                 : null;
     }
+
+    private static bool SameFacts(EventRow row, EventRow other) =>
+        row.Status == other.Status
+        && row.PlanId == other.PlanId
+        && row.CancelAtPeriodEnd == other.CancelAtPeriodEnd
+        && row.PeriodEnd == other.PeriodEnd;
 
     private static EventRow? Latest(IEnumerable<EventRow> rows) =>
         rows

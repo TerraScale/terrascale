@@ -557,6 +557,11 @@ public static class ProductionConfigValidator
             problems.Add("TS_TRUSTED_PROXIES='*' is not allowed in production; list the edge proxy addresses or CIDR networks.");
         }
 
+        if (!string.Equals(config.Stripe.ApiBase, StripeConfig.DefaultApiBase, StringComparison.Ordinal))
+        {
+            problems.Add($"TS_STRIPE_API_BASE must be unset or exactly {StripeConfig.DefaultApiBase} in production; another Stripe API base is only for local development with {ServerConfig.LocalDevVariable}=true.");
+        }
+
         return problems.Count == 0 ? new ProductionConfigValid(warnings) : new ProductionConfigInvalid(problems);
     }
 

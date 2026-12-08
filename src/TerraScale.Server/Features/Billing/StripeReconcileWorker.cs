@@ -14,18 +14,47 @@ public sealed partial class StripeReconcileWorker(
 
     private readonly Dictionary<string, DateTimeOffset> _asked = new(StringComparer.Ordinal);
     private long _lastAsk;
-    private int _failures;
+    private string? _lastStart;
+    private int _haltingFailures;
+    private int _ownerFailures;
     private int _unverifiedMissing;
     private int _confirmedMissing;
-    private string _lastFailure = string.Empty;
+    private int _passes;
+    private int _stoppedPasses;
+    private string _lastPass = "not run";
+    private string _lastFailure = "none";
     private DateTimeOffset _countingSince;
     private DateTimeOffset? _lastReport;
 
-    private readonly record struct Asked(IReadOnlyList<StripeSubscriptionAnswer> Answers, bool StripeFailed);
+    private readonly record struct Tally(int Owners, int Asked, int Written, int FailedOwners);
 
-    private readonly record struct PassResult(int Owners, int Asked, int Written, string? StorageFailure);
+    private readonly record struct PassRunning(Tally Tally);
 
-    private readonly record struct OwnerStep(int Asked, int Written, bool StripeFailed, string? StorageFailure);
+    private readonly record struct PassHalted(Tally Tally, string Reason);
+
+    private readonly record struct PassStorageFailed(Tally Tally, string Reason);
+
+    private readonly union PassOutcome(PassRunning, PassHalted, PassStorageFailed);
+
+    private readonly record struct OwnerSkipped;
+
+    private readonly record struct OwnerAnswered(int Asked, int Written);
+
+    private readonly record struct OwnerRefused(int Asked, int Written, string Reason);
+
+    private readonly record struct OwnerHalted(int Asked, int Written, string Reason);
+
+    private readonly record struct OwnerStorageFailed(int Asked, string Reason);
+
+    private readonly union OwnerStep(OwnerSkipped, OwnerAnswered, OwnerRefused, OwnerHalted, OwnerStorageFailed);
+
+    private readonly record struct AskAnswered(IReadOnlyList<StripeSubscriptionAnswer> Answers);
+
+    private readonly record struct AskRefused(IReadOnlyList<StripeSubscriptionAnswer> Answers, string Reason);
+
+    private readonly record struct AskHalted(IReadOnlyList<StripeSubscriptionAnswer> Answers, string Reason);
+
+    private readonly union AskOutcome(AskAnswered, AskRefused, AskHalted);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -34,24 +63,14 @@ public sealed partial class StripeReconcileWorker(
             return;
         }
 
+        using var tracking = billingStore.TrackReconcileChanges();
         try
         {
             _countingSince = timeProvider.GetUtcNow();
             await Task.Delay(InitialDelay, timeProvider, stoppingToken);
             while (true)
             {
-                var started = timeProvider.GetTimestamp();
-                var pass = await RunPassAsync(stoppingToken);
-                if (pass.StorageFailure is { } reason)
-                {
-                    LogPassFailed(logger, reason);
-                }
-                else if (pass.Asked > 0)
-                {
-                    var elapsedMs = (long)timeProvider.GetElapsedTime(started).TotalMilliseconds;
-                    LogPass(logger, pass.Owners, pass.Asked, pass.Written, elapsedMs);
-                }
-
+                await RunGuardedPassAsync(stoppingToken);
                 ReportProblems();
                 await Task.Delay(PassInterval, timeProvider, stoppingToken);
             }
@@ -61,7 +80,47 @@ public sealed partial class StripeReconcileWorker(
         }
     }
 
-    private async ValueTask<PassResult> RunPassAsync(CancellationToken cancellationToken)
+    private async ValueTask RunGuardedPassAsync(CancellationToken stoppingToken)
+    {
+        var started = timeProvider.GetTimestamp();
+        try
+        {
+            var pass = await RunPassAsync(stoppingToken);
+            var elapsedMs = (long)timeProvider.GetElapsedTime(started).TotalMilliseconds;
+            Record(pass, elapsedMs);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            var reason = Unexpected(ex);
+            CountHaltingFailure(reason);
+            Record(new PassHalted(default, reason), (long)timeProvider.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    private void Record(PassOutcome pass, long elapsedMs)
+    {
+        var (tally, ended, stopped) = pass switch
+        {
+            PassRunning running => (running.Tally, "completed", 0),
+            PassHalted halted => (halted.Tally, "stopped early", 1),
+            PassStorageFailed failed => (failed.Tally, StorageStopped(failed.Reason), 1),
+        };
+        _passes++;
+        _stoppedPasses += stopped;
+        _lastPass = ended;
+        if (tally.Asked > 0)
+        {
+            LogPass(logger, tally.Owners, tally.Asked, tally.Written, tally.FailedOwners, ended, elapsedMs);
+        }
+    }
+
+    private string StorageStopped(string reason)
+    {
+        LogPassFailed(logger, reason);
+        return "stopped early on a storage failure";
+    }
+
+    private async ValueTask<PassOutcome> RunPassAsync(CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
         foreach (var expired in _asked.Where(entry => now - entry.Value >= AskEvery).Select(static entry => entry.Key).ToArray())
@@ -72,77 +131,134 @@ public sealed partial class StripeReconcileWorker(
         var found = await billingStore.FindReconcileOwnersAsync(cancellationToken);
         return found switch
         {
-            IReadOnlyList<ReconcileOwner> owners => await ReconcileOwnersAsync(owners, cancellationToken),
-            BillingStorageError s => new PassResult(0, 0, 0, s.Message),
+            IReadOnlyList<ReconcileOwner> owners => await ReconcileOwnersAsync(Rotate(owners), cancellationToken),
+            BillingStorageError s => new PassStorageFailed(default, s.Message),
         };
     }
 
-    private async ValueTask<PassResult> ReconcileOwnersAsync(IReadOnlyList<ReconcileOwner> owners, CancellationToken cancellationToken)
+    private List<ReconcileOwner> Rotate(IReadOnlyList<ReconcileOwner> owners)
     {
-        var result = new PassResult(0, 0, 0, null);
-        foreach (var candidate in owners)
+        var start = owners.TakeWhile(owner => _lastStart is { } last && string.CompareOrdinal(owner.UserId, last) <= 0).Count();
+        var rotated = owners.Skip(start).Concat(owners.Take(start)).ToList();
+        _lastStart = rotated.Count > 0 ? rotated[0].UserId : null;
+        return rotated;
+    }
+
+    private async ValueTask<PassOutcome> ReconcileOwnersAsync(List<ReconcileOwner> owners, CancellationToken cancellationToken)
+    {
+        var tally = default(Tally);
+        foreach (var candidate in owners.Where(owner => owner.Targets.Any(Askable)))
         {
-            if (!candidate.Targets.Any(Askable))
+            var pass = Fold(tally, await GuardedOwnerStepAsync(candidate, cancellationToken));
+            if (pass is PassHalted or PassStorageFailed)
             {
-                continue;
+                return pass;
             }
 
-            var planned = await billingStore.PlanReconcileAsync(candidate.UserId, cancellationToken);
-            var step = planned switch
+            tally = pass switch
             {
-                ReconcileOwner owner => await ReconcileOwnerAsync(owner, cancellationToken),
-                BillingNotFound => new OwnerStep(0, 0, false, null),
-                BillingStorageError s => new OwnerStep(0, 0, false, s.Message),
+                PassRunning running => running.Tally,
+                PassHalted halted => halted.Tally,
+                PassStorageFailed failed => failed.Tally,
             };
-            result = new PassResult(
-                result.Owners + (step.Asked > 0 ? 1 : 0),
-                result.Asked + step.Asked,
-                result.Written + step.Written,
-                step.StorageFailure);
-            if (step.StorageFailure is not null || step.StripeFailed)
-            {
-                return result;
-            }
         }
 
-        return result;
+        return new PassRunning(tally);
     }
+
+    private async ValueTask<OwnerStep> GuardedOwnerStepAsync(ReconcileOwner candidate, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var planned = await billingStore.PlanReconcileAsync(candidate.UserId, cancellationToken);
+            return planned switch
+            {
+                ReconcileOwner owner => await ReconcileOwnerAsync(owner, cancellationToken),
+                BillingNotFound => new OwnerSkipped(),
+                BillingStorageError s => new OwnerStorageFailed(0, s.Message),
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return new OwnerRefused(0, 0, Unexpected(ex));
+        }
+    }
+
+    private PassOutcome Fold(Tally tally, OwnerStep step) =>
+        step switch
+        {
+            OwnerSkipped => new PassRunning(tally),
+            OwnerAnswered answered => new PassRunning(Add(tally, answered.Asked, answered.Written, 0)),
+            OwnerRefused refused => new PassRunning(Add(tally, refused.Asked, refused.Written, CountOwnerFailure(refused.Reason))),
+            OwnerHalted halted => new PassHalted(Add(tally, halted.Asked, halted.Written, CountHaltingFailure(halted.Reason)), halted.Reason),
+            OwnerStorageFailed failed => new PassStorageFailed(Add(tally, failed.Asked, 0, 0), failed.Reason),
+        };
+
+    private static Tally Add(Tally tally, int asked, int written, int failedOwners) =>
+        new(tally.Owners + (asked > 0 ? 1 : 0), tally.Asked + asked, tally.Written + written, tally.FailedOwners + failedOwners);
+
+    private int CountOwnerFailure(string reason)
+    {
+        _ownerFailures++;
+        _lastFailure = reason;
+        return 1;
+    }
+
+    private int CountHaltingFailure(string reason)
+    {
+        _haltingFailures++;
+        _lastFailure = reason;
+        return 1;
+    }
+
+    private static string Unexpected(Exception ex) =>
+        $"unexpected {ex.GetType().FullName} while reconciling; this step stored nothing further";
 
     private async ValueTask<OwnerStep> ReconcileOwnerAsync(ReconcileOwner owner, CancellationToken cancellationToken)
     {
         var due = owner.Targets.Where(Askable).ToArray();
         if (due.Length == 0)
         {
-            return new OwnerStep(0, 0, false, null);
+            return new OwnerSkipped();
         }
 
         var asked = await AskAsync(owner.CustomerId, due, cancellationToken);
-        if (asked.StripeFailed)
+        var answers = asked switch
         {
-            foreach (var target in due)
-            {
-                _asked.Remove(target.SubscriptionId);
-            }
-        }
-
-        if (asked.Answers.Count == 0)
-        {
-            return new OwnerStep(due.Length, 0, asked.StripeFailed, null);
-        }
-
-        var recorded = await billingStore.RecordReconcileAnswersAsync(owner.UserId, asked.Answers, cancellationToken);
+            AskAnswered answered => answered.Answers,
+            AskRefused refused => refused.Answers,
+            AskHalted halted => Unmark(due, halted.Answers),
+        };
+        var recorded = answers.Count == 0
+            ? new ReconcileRecorded(0)
+            : await billingStore.RecordReconcileAnswersAsync(owner.UserId, answers, cancellationToken);
         return recorded switch
         {
-            ReconcileRecorded done => new OwnerStep(due.Length, done.Written, asked.StripeFailed, null),
-            BillingStorageError s => new OwnerStep(due.Length, 0, asked.StripeFailed, s.Message),
+            BillingStorageError s => new OwnerStorageFailed(due.Length, s.Message),
+            ReconcileRecorded done => asked switch
+            {
+                AskAnswered => new OwnerAnswered(due.Length, done.Written),
+                AskRefused refused => new OwnerRefused(due.Length, done.Written, refused.Reason),
+                AskHalted halted => new OwnerHalted(due.Length, done.Written, halted.Reason),
+            },
         };
+    }
+
+    private IReadOnlyList<StripeSubscriptionAnswer> Unmark(ReconcileTarget[] due, IReadOnlyList<StripeSubscriptionAnswer> answers)
+    {
+        foreach (var target in due)
+        {
+            _asked.Remove(target.SubscriptionId);
+        }
+
+        return answers;
     }
 
     private bool Askable(ReconcileTarget target) =>
         !_asked.TryGetValue(target.SubscriptionId, out var last)
-        || (target.TieAt is { } tie && last.ToUnixTimeSeconds() < tie);
+        || (target.TieAt is { } tie && last.ToUnixTimeSeconds() <= tie);
 
-    private async ValueTask<Asked> AskAsync(string? customerId, ReconcileTarget[] due, CancellationToken cancellationToken)
+    private async ValueTask<AskOutcome> AskAsync(string? customerId, ReconcileTarget[] due, CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
         foreach (var target in due)
@@ -151,58 +267,60 @@ public sealed partial class StripeReconcileWorker(
         }
 
         var answers = new List<StripeSubscriptionAnswer>();
-        var remaining = due;
         if (customerId is { } customer)
         {
             await PaceAsync(cancellationToken);
             var listed = await stripe.ListCustomerSubscriptionsAsync(customer, cancellationToken);
-            var failed = listed switch
+            var first = listed switch
             {
-                StripeSubscriptionsListed page => Listed(page, answers),
-                StripeNotConfigured nc => Failure(nc.Message),
-                StripeApiFailure f => Failure(f.Message),
+                StripeSubscriptionsListed page => Collect(answers, page.Items),
+                StripeOwnerFailure refused => new AskRefused(answers, refused.Reason),
+                StripeNotConfigured nc => new AskHalted(answers, nc.Message),
+                StripeApiFailure f => new AskHalted(answers, f.Message),
             };
-            if (failed)
+            if (first is AskRefused or AskHalted)
             {
-                return new Asked(answers, true);
+                return first;
             }
-
-            remaining = [.. due.Where(target => !answers.Any(answer => answer.SubscriptionId == target.SubscriptionId))];
         }
 
-        foreach (var target in remaining)
+        foreach (var target in due.Where(target => !answers.Any(answer => answer.SubscriptionId == target.SubscriptionId)))
         {
-            await PaceAsync(cancellationToken);
-            var fetched = await stripe.GetSubscriptionAsync(target.SubscriptionId, target.CustomerId ?? customerId, cancellationToken);
-            var failed = fetched switch
+            var fetched = await RetrieveAsync(answers, target, customerId, cancellationToken);
+            if (fetched is AskRefused or AskHalted)
             {
-                StripeSubscriptionAnswer answer => Answered(answer, answers),
-                StripeSubscriptionMissing missing => Missing(missing),
-                StripeNotConfigured nc => Failure(nc.Message),
-                StripeApiFailure f => Failure(f.Message),
-            };
-            if (failed)
-            {
-                return new Asked(answers, true);
+                return fetched;
             }
         }
 
-        return new Asked(answers, false);
+        return new AskAnswered(answers);
     }
 
-    private static bool Listed(StripeSubscriptionsListed page, List<StripeSubscriptionAnswer> answers)
+    private static AskOutcome Collect(List<StripeSubscriptionAnswer> answers, IReadOnlyList<StripeSubscriptionAnswer> listed)
     {
-        answers.AddRange(page.Items);
-        return false;
+        answers.AddRange(listed);
+        return new AskAnswered(answers);
     }
 
-    private static bool Answered(StripeSubscriptionAnswer answer, List<StripeSubscriptionAnswer> answers)
+    private async ValueTask<AskOutcome> RetrieveAsync(
+        List<StripeSubscriptionAnswer> answers,
+        ReconcileTarget target,
+        string? customerId,
+        CancellationToken cancellationToken)
     {
-        answers.Add(answer);
-        return false;
+        await PaceAsync(cancellationToken);
+        var fetched = await stripe.GetSubscriptionAsync(target.SubscriptionId, target.CustomerId ?? customerId, cancellationToken);
+        return fetched switch
+        {
+            StripeSubscriptionAnswer answer => Collect(answers, [answer]),
+            StripeSubscriptionMissing missing => CountMissing(missing, answers),
+            StripeOwnerFailure refused => new AskRefused(answers, refused.Reason),
+            StripeNotConfigured nc => new AskHalted(answers, nc.Message),
+            StripeApiFailure f => new AskHalted(answers, f.Message),
+        };
     }
 
-    private bool Missing(StripeSubscriptionMissing missing)
+    private AskAnswered CountMissing(StripeSubscriptionMissing missing, List<StripeSubscriptionAnswer> answers)
     {
         if (missing.CustomerVisible)
         {
@@ -213,14 +331,7 @@ public sealed partial class StripeReconcileWorker(
             _unverifiedMissing++;
         }
 
-        return false;
-    }
-
-    private bool Failure(string reason)
-    {
-        _failures++;
-        _lastFailure = reason;
-        return true;
+        return new AskAnswered(answers);
     }
 
     private async ValueTask PaceAsync(CancellationToken cancellationToken)
@@ -237,26 +348,30 @@ public sealed partial class StripeReconcileWorker(
     private void ReportProblems()
     {
         var now = timeProvider.GetUtcNow();
-        if ((_failures == 0 && _unverifiedMissing == 0 && _confirmedMissing == 0) || (_lastReport is { } last && now - last < ReportEvery))
+        var problems = _haltingFailures + _ownerFailures + _unverifiedMissing + _confirmedMissing + _stoppedPasses;
+        if (problems == 0 || (_lastReport is { } last && now - last < ReportEvery))
         {
             return;
         }
 
-        LogProblems(logger, _failures, _unverifiedMissing, _confirmedMissing, _countingSince, _lastFailure);
+        LogProblems(logger, _countingSince, _passes, _stoppedPasses, _lastPass, _ownerFailures, _haltingFailures, _unverifiedMissing, _confirmedMissing, _lastFailure);
         _lastReport = now;
         _countingSince = now;
-        _failures = 0;
+        _passes = 0;
+        _stoppedPasses = 0;
+        _haltingFailures = 0;
+        _ownerFailures = 0;
         _unverifiedMissing = 0;
         _confirmedMissing = 0;
-        _lastFailure = string.Empty;
+        _lastFailure = "none";
     }
 
-    [LoggerMessage(EventId = 7634, Level = LogLevel.Information, Message = "Stripe reconciliation asked Stripe about {Asked} subscriptions of {Owners} accounts and stored {Written} changed answers in {ElapsedMs} ms")]
-    private static partial void LogPass(ILogger logger, int owners, int asked, int written, long elapsedMs);
+    [LoggerMessage(EventId = 7634, Level = LogLevel.Information, Message = "Stripe reconciliation asked Stripe about {Asked} subscriptions of {Owners} accounts, stored {Written} changed answers, could not reconcile {FailedOwners} accounts, and {Ended} in {ElapsedMs} ms")]
+    private static partial void LogPass(ILogger logger, int owners, int asked, int written, int failedOwners, string ended, long elapsedMs);
 
     [LoggerMessage(EventId = 7635, Level = LogLevel.Warning, Message = "Stripe reconciliation stopped a pass on a storage failure and retries in the next pass: {Reason}")]
     private static partial void LogPassFailed(ILogger logger, string reason);
 
-    [LoggerMessage(EventId = 7636, Level = LogLevel.Error, Message = "Stripe reconciliation since {Since}: {Failures} Stripe requests failed (last: {LastFailure}), {UnverifiedMissing} subscriptions Stripe called missing while their customer was not visible to the key either, {ConfirmedMissing} missing with the customer visible. No plan changed because of these; stored entitlements stay until Stripe answers")]
-    private static partial void LogProblems(ILogger logger, int failures, int unverifiedMissing, int confirmedMissing, DateTimeOffset since, string lastFailure);
+    [LoggerMessage(EventId = 7636, Level = LogLevel.Error, Message = "Stripe reconciliation since {Since}: {StoppedPasses} of {Passes} passes stopped early and the last one {LastPass}; {FailedOwners} account reconciliations failed on their own (Stripe refused the request, gave an unusable answer, or the step failed unexpectedly) and the pass went on; {HaltingFailures} Stripe failures stopped a pass; {UnverifiedMissing} subscriptions Stripe called missing while their customer was not visible to the key either; {ConfirmedMissing} missing with the customer visible. Last reason: {LastFailure}. No plan changed because of these; stored entitlements stay until Stripe answers")]
+    private static partial void LogProblems(ILogger logger, DateTimeOffset since, int passes, int stoppedPasses, string lastPass, int failedOwners, int haltingFailures, int unverifiedMissing, int confirmedMissing, string lastFailure);
 }

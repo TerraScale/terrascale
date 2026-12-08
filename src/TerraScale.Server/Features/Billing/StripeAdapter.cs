@@ -48,6 +48,8 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
 
     private const long CheckoutIdempotencyWindowSeconds = 600;
 
+    private const string UnreadableBody = "Stripe answered with a body Stripe.net could not read as the requested object.";
+
     private readonly StripeClient? _client = config.Stripe is { SecretKey.Length: > 0, WebhookSecret.Length: > 0 }
         ? new StripeClient(apiKey: config.Stripe.SecretKey, apiBase: config.Stripe.ApiBase)
         : null;
@@ -87,7 +89,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
                 options,
                 new RequestOptions { IdempotencyKey = $"ts-customer-{userId}" },
                 cancellationToken);
-            return new StripeCustomerReady(customer.Id);
+            return customer is { Id: { Length: > 0 } id }
+                ? new StripeCustomerReady(id)
+                : new StripeApiFailure("Stripe answered the customer creation without a customer id.");
         }
         catch (StripeException ex)
         {
@@ -95,11 +99,15 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
         catch (HttpRequestException ex)
         {
-            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+            return TransportFailure(ex);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new StripeApiFailure("Stripe request timed out.");
+        }
+        catch (NullReferenceException)
+        {
+            return new StripeApiFailure(UnreadableBody);
         }
     }
 
@@ -123,7 +131,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         try
         {
             var customer = await service.UpdateAsync(customerId, options, cancellationToken: cancellationToken);
-            return new StripeCustomerReady(customer.Id);
+            return customer is { Id: { Length: > 0 } id }
+                ? new StripeCustomerReady(id)
+                : new StripeApiFailure("Stripe answered the customer update without a customer id.");
         }
         catch (StripeException ex)
         {
@@ -131,11 +141,15 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
         catch (HttpRequestException ex)
         {
-            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+            return TransportFailure(ex);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new StripeApiFailure("Stripe request timed out.");
+        }
+        catch (NullReferenceException)
+        {
+            return new StripeApiFailure(UnreadableBody);
         }
     }
 
@@ -171,9 +185,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
                 options,
                 new RequestOptions { IdempotencyKey = CheckoutIdempotencyKey(customerId, userId, stripePriceId, successUrl, cancelUrl) },
                 cancellationToken);
-            return session.Url is { Length: > 0 } url
-                ? new CheckoutSessionResponse(session.Id, url)
-                : new StripeApiFailure("Stripe returned a checkout session without a URL.");
+            return session is { Id: { Length: > 0 } id, Url: { Length: > 0 } url }
+                ? new CheckoutSessionResponse(id, url)
+                : new StripeApiFailure("Stripe returned a checkout session without an id or a URL.");
         }
         catch (StripeException ex)
         {
@@ -181,11 +195,15 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
         catch (HttpRequestException ex)
         {
-            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+            return TransportFailure(ex);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new StripeApiFailure("Stripe request timed out.");
+        }
+        catch (NullReferenceException)
+        {
+            return new StripeApiFailure(UnreadableBody);
         }
     }
 
@@ -208,7 +226,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         try
         {
             var session = await service.CreateAsync(options, cancellationToken: cancellationToken);
-            return session.Url is { Length: > 0 } url
+            return session is { Url: { Length: > 0 } url }
                 ? new PortalSessionResponse(url)
                 : new StripeApiFailure("Stripe returned a portal session without a URL.");
         }
@@ -218,11 +236,15 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
         catch (HttpRequestException ex)
         {
-            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+            return TransportFailure(ex);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new StripeApiFailure("Stripe request timed out.");
+        }
+        catch (NullReferenceException)
+        {
+            return new StripeApiFailure(UnreadableBody);
         }
     }
 
@@ -245,7 +267,11 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
                 new SubscriptionCancelOptions(),
                 new RequestOptions { IdempotencyKey = $"ts-cancel-{subscriptionId}-{attemptId}" },
                 cancellationToken);
-            return new SubscriptionCancelled(cancelled.Id, cancelled.Status ?? "canceled");
+            return Ended(cancelled, subscriptionId) is { } ended
+                ? ended
+                : await EndedSubscriptionAsync(service, subscriptionId, cancellationToken) is { } confirmed
+                    ? confirmed
+                    : new StripeApiFailure("Stripe answered the cancellation without a canceled subscription, and a retrieve did not show it ended.");
         }
         catch (StripeException ex) when (IsMissing(ex))
         {
@@ -264,11 +290,15 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
         catch (HttpRequestException ex)
         {
-            return new StripeApiFailure($"Stripe request failed: {ex.Message}");
+            return TransportFailure(ex);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new StripeApiFailure("Stripe request timed out.");
+        }
+        catch (NullReferenceException)
+        {
+            return new StripeApiFailure(UnreadableBody);
         }
     }
 
@@ -276,8 +306,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
     {
         try
         {
-            var current = await service.GetAsync(subscriptionId, cancellationToken: cancellationToken);
-            return current.Status is "canceled" or "incomplete_expired" ? new SubscriptionCancelled(current.Id, current.Status) : null;
+            return Ended(await service.GetAsync(subscriptionId, cancellationToken: cancellationToken), subscriptionId);
         }
         catch (StripeException)
         {
@@ -291,7 +320,16 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         {
             return null;
         }
+        catch (NullReferenceException)
+        {
+            return null;
+        }
     }
+
+    private static SubscriptionCancelled? Ended(Subscription? subscription, string subscriptionId) =>
+        subscription is { Id: { } id, Status: "canceled" or "incomplete_expired" } && id == subscriptionId
+            ? new SubscriptionCancelled(id, subscription.Status)
+            : null;
 
     public VerifyWebhookOutcome VerifyWebhook(string rawBody, string signatureHeader)
     {
@@ -346,11 +384,6 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             [UserIdMetadataKey] = userId,
             [PlanSlugMetadataKey] = planSlug,
         };
-
-    private static StripeApiFailure ToApiFailure(StripeException ex) =>
-        ex.StripeError is { Message: { Length: > 0 } message }
-            ? new StripeApiFailure(message)
-            : new StripeApiFailure(ex.Message);
 
     public static StoredEventOutcome ParseStoredEvent(JsonElement payload)
     {
