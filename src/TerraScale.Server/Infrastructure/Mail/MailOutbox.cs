@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Infrastructure.Mail;
 
@@ -37,7 +38,9 @@ public sealed partial class MailOutbox : BackgroundService
     private readonly IMailTransport _transport;
     private readonly MailConfig _config;
     private readonly DocumentEngine _engine;
+    private readonly PeerDiscovery _peers;
     private readonly TimeProvider _time;
+    private readonly DateTimeOffset _startedAt;
     private readonly ILogger<MailOutbox> _logger;
     private readonly SemaphoreSlim _concurrency;
     private readonly CancellationTokenSource _deliveryCancellation = new();
@@ -59,6 +62,7 @@ public sealed partial class MailOutbox : BackgroundService
         IMailTransport transport,
         MailConfig config,
         DocumentEngine engine,
+        PeerDiscovery peers,
         TimeProvider timeProvider,
         ILogger<MailOutbox> logger)
     {
@@ -66,13 +70,16 @@ public sealed partial class MailOutbox : BackgroundService
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(peers);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
         _store = store;
         _transport = transport;
         _config = config;
         _engine = engine;
+        _peers = peers;
         _time = timeProvider;
+        _startedAt = timeProvider.GetUtcNow();
         _logger = logger;
         _concurrency = new SemaphoreSlim(config.MaxConcurrency, config.MaxConcurrency);
     }
@@ -143,7 +150,7 @@ public sealed partial class MailOutbox : BackgroundService
         return inserted switch
         {
             MailOutboxRecord record => OnEnqueued(record.Id),
-            MailOutboxNotFound missing => OnEnqueueFailed(new MailOutboxStorageFailure($"Mail outbox entry '{missing.Id}' vanished during insert.")),
+            MailSealUnavailable unavailable => OnSealUnavailable(unavailable),
             MailOutboxStorageFailure failure => OnEnqueueFailed(failure),
         };
     }
@@ -151,7 +158,13 @@ public sealed partial class MailOutbox : BackgroundService
     public bool CanTake(MailOutboxRecord record, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
-        if (!IsConfigured || !MailOutboxStatus.IsOpen(record.Status) || record.NextAttemptAt is { } next && next > now)
+        if (!IsConfigured || !MailOutboxStatus.IsOpen(record.Status))
+        {
+            return false;
+        }
+
+        var due = record.DueAt ?? record.CreatedAt;
+        if (due > now || !IsReadableHere(record))
         {
             return false;
         }
@@ -165,8 +178,7 @@ public sealed partial class MailOutbox : BackgroundService
             return false;
         }
 
-        return string.Equals(record.OriginNode, self, StringComparison.Ordinal)
-            || (record.NextAttemptAt ?? record.CreatedAt) <= now - TakeoverGrace;
+        return string.Equals(record.OriginNode, self, StringComparison.Ordinal) || MayTakeOver(record, due, now);
     }
 
     public TimeSpan BackoffFor(int attempt)
@@ -180,6 +192,17 @@ public sealed partial class MailOutbox : BackgroundService
     public async ValueTask<MailOutboxPruneOutcome> PruneExpiredAsync(CancellationToken cancellationToken)
     {
         var cutoff = _time.GetUtcNow() - RetentionPeriod;
+        switch (await _store.PruneForeignSealedAsync(cutoff, PruneBatch, cancellationToken))
+        {
+            case int dropped when dropped > 0:
+                LogForeignSealedDropped(_logger, dropped);
+                break;
+            case int:
+                break;
+            case MailOutboxStorageFailure failure:
+                return failure;
+        }
+
         var total = 0;
         for (var batch = 0; batch < MaxPruneBatchesPerPass; batch++)
         {
@@ -265,6 +288,11 @@ public sealed partial class MailOutbox : BackgroundService
         }
 
         LogStarted(_logger, _engine.NodeId, _config.MaxConcurrency, _transport.Name);
+        if (_store.SealKeyId is null)
+        {
+            LogSealUnavailable(_logger, SealUnavailableReason);
+        }
+
         Task<bool>? wake = null;
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -302,7 +330,7 @@ public sealed partial class MailOutbox : BackgroundService
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
         var now = _time.GetUtcNow();
-        var due = await _store.ListDueAsync(now, _engine.NodeId, now - TakeoverGrace, MaxBatch, stoppingToken);
+        var due = await _store.ListDueAsync(now, MaxBatch, stoppingToken);
         var records = due switch
         {
             IReadOnlyList<MailOutboxRecord> list => list,
@@ -370,6 +398,9 @@ public sealed partial class MailOutbox : BackgroundService
                 break;
             case MailOutboxNotFound:
                 break;
+            case MailSealUnavailable unavailable:
+                LogSealUnavailable(_logger, unavailable.Reason);
+                break;
             case MailOutboxStorageFailure failure:
                 LogStorageFailed(_logger, failure.Message);
                 break;
@@ -378,11 +409,24 @@ public sealed partial class MailOutbox : BackgroundService
 
     private async ValueTask AttemptAsync(MailOutboxRecord record, CancellationToken cancellationToken)
     {
+        switch (_store.Open(record))
+        {
+            case OpenedMailBody opened:
+                await SendOpenedAsync(record, opened, cancellationToken);
+                break;
+            case MailSealUnavailable unavailable:
+                await FailUnopenableAsync(record, unavailable.Reason);
+                break;
+        }
+    }
+
+    private async ValueTask SendOpenedAsync(MailOutboxRecord record, OpenedMailBody opened, CancellationToken cancellationToken)
+    {
         var mail = new OutgoingMail(
             record.Recipient,
             record.Subject,
-            record.TextBody,
-            record.HtmlBody,
+            opened.Text,
+            opened.Html,
             record.Priority,
             record.IdempotencyKey ?? record.Id);
         var attempt = record.AttemptCount + 1;
@@ -404,9 +448,9 @@ public sealed partial class MailOutbox : BackgroundService
         var now = _time.GetUtcNow();
         var updated = outcome switch
         {
-            MailSent sent => await HandleSentAsync(record.Id, attempt, sent, now),
+            MailSent sent => await HandleSentAsync(record, attempt, sent, now),
             MailDisabled disabled => await HandleDisabledAsync(record, attempt, disabled, now),
-            MailRejected rejected => await HandleRejectedAsync(record.Id, attempt, rejected),
+            MailRejected rejected => await HandleRejectedAsync(record, attempt, rejected),
             MailTransientFailure transient => await HandleTransientFailureAsync(record, attempt, transient, now),
         };
         var failure = updated switch
@@ -422,13 +466,13 @@ public sealed partial class MailOutbox : BackgroundService
     }
 
     private async ValueTask<MailOutboxRecordOutcome> HandleSentAsync(
-        string id,
+        MailOutboxRecord record,
         int attempt,
         MailSent sent,
         DateTimeOffset now)
     {
-        var updated = await _store.MarkSentAsync(id, attempt, sent.Provider, now, CancellationToken.None);
-        LogSent(_logger, id, sent.Provider, attempt);
+        var updated = await _store.MarkSentAsync(record.Id, record.Status, attempt, sent.Provider, now, CancellationToken.None);
+        LogSent(_logger, record.Id, sent.Provider, attempt);
         return updated;
     }
 
@@ -439,18 +483,18 @@ public sealed partial class MailOutbox : BackgroundService
         DateTimeOffset now)
     {
         var delay = BackoffFor(attempt);
-        var released = await _store.MarkRetryAsync(record.Id, record.AttemptCount, now + delay, disabled.Reason, CancellationToken.None);
+        var released = await _store.MarkRetryAsync(record.Id, record.Status, record.AttemptCount, now + delay, disabled.Reason, CancellationToken.None);
         LogDisabled(_logger, record.Id, Math.Round(delay.TotalSeconds, 1));
         return released;
     }
 
     private async ValueTask<MailOutboxRecordOutcome> HandleRejectedAsync(
-        string id,
+        MailOutboxRecord record,
         int attempt,
         MailRejected rejected)
     {
-        var updated = await _store.MarkFailedAsync(id, attempt, rejected.Reason, CancellationToken.None);
-        LogRejected(_logger, id, rejected.ProviderSide, rejected.Reason);
+        var updated = await _store.MarkFailedAsync(record.Id, record.Status, attempt, rejected.Reason, CancellationToken.None);
+        LogRejected(_logger, record.Id, rejected.ProviderSide, rejected.Reason);
         return updated;
     }
 
@@ -463,7 +507,7 @@ public sealed partial class MailOutbox : BackgroundService
         var maxAttempts = record.MaxAttempts > 0 ? record.MaxAttempts : _config.MaxAttempts;
         if (attempt >= maxAttempts)
         {
-            var failed = await _store.MarkFailedAsync(record.Id, attempt, transient.Reason, CancellationToken.None);
+            var failed = await _store.MarkFailedAsync(record.Id, record.Status, attempt, transient.Reason, CancellationToken.None);
             LogExhausted(_logger, record.Id, attempt, maxAttempts, transient.Reason);
             return failed;
         }
@@ -472,7 +516,7 @@ public sealed partial class MailOutbox : BackgroundService
             ? TimeSpan.FromTicks(Math.Min(hinted.Ticks, RetryAfterCap.Ticks))
             : BackoffFor(attempt);
         var nextAttemptAt = now + delay;
-        var retried = await _store.MarkRetryAsync(record.Id, attempt, nextAttemptAt, transient.Reason, CancellationToken.None);
+        var retried = await _store.MarkRetryAsync(record.Id, record.Status, attempt, nextAttemptAt, transient.Reason, CancellationToken.None);
         LogRetryScheduled(_logger, record.Id, attempt, maxAttempts, Math.Round(delay.TotalSeconds, 1), transient.Reason);
         return retried;
     }

@@ -29,7 +29,7 @@ public sealed record OutgoingMail(
     MailPriority Priority = MailPriority.Normal,
     string? IdempotencyKey = null);
 
-public sealed record CapturedMail(string To, string Subject, string Text, string Html, DateTimeOffset SentAt);
+public sealed record CapturedMail(string To, string Subject, string Text, string Html, string? IdempotencyKey, DateTimeOffset SentAt);
 
 public readonly record struct MailSent(string To, string Provider);
 

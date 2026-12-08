@@ -48,6 +48,22 @@ export async function waitForMail(dir: string, to: string, subject: string, seen
   fail(`no captured email to ${to} with subject containing "${subject}" within ${timeoutMs}ms`);
 }
 
+const systemFiles = (dir: string): string[] =>
+  fs.readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && entry.name.startsWith("_system"))
+    .map((entry) => path.join(entry.parentPath, entry.name));
+
+export function assertNotStored(dataDir: string, secrets: readonly string[]): void {
+  const files = systemFiles(dataDir);
+  ok(files.length > 0, `system database files under ${dataDir}`);
+  for (const file of files) {
+    const bytes = fs.readFileSync(file);
+    for (const secret of secrets) {
+      ok(!bytes.includes(secret), `${path.basename(file)} must not hold a mail link token in readable form`);
+    }
+  }
+}
+
 export function linkToken(mail: CapturedMail, route: string): string {
   const match = new RegExp(`${route}\\?token=([A-Za-z0-9_-]{43})`).exec(mail.text);
   if (match?.[1] === undefined) {

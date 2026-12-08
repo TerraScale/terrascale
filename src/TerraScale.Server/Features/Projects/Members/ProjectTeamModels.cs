@@ -24,7 +24,7 @@ public sealed record ProjectMembersResponse(IReadOnlyList<ProjectMemberInfo> Mem
 
 public sealed record InviteProjectMemberRequest(string? Email, string? Role);
 
-public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, string Token, string AcceptUrl);
+public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, string Token, string AcceptUrl, bool EmailQueued);
 
 public sealed record AcceptProjectInviteRequest(string? Token);
 

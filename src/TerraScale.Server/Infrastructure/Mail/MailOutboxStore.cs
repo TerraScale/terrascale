@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Schema;
 using TerraScale.Server.Features.Tiering;
 
 namespace TerraScale.Server.Infrastructure.Mail;
@@ -29,12 +28,11 @@ public sealed record MailOutboxRecord(
     MailPriority Priority,
     string Recipient,
     string Subject,
-    string TextBody,
-    string HtmlBody,
+    MailOutboxBody Body,
     string? IdempotencyKey,
     int AttemptCount,
     int MaxAttempts,
-    DateTimeOffset? NextAttemptAt,
+    DateTimeOffset? DueAt,
     string? LeaseOwner,
     DateTimeOffset? LeaseUntil,
     string? Provider,
@@ -55,6 +53,8 @@ public readonly record struct MailOutboxStorageFailure(string Message);
 
 public readonly union MailOutboxInitOutcome(MailOutboxStoreReady, MailOutboxStorageFailure);
 
+public readonly union MailOutboxInsertOutcome(MailOutboxRecord, MailSealUnavailable, MailOutboxStorageFailure);
+
 public readonly union MailOutboxRecordOutcome(MailOutboxRecord, MailOutboxNotFound, MailOutboxStorageFailure);
 
 public readonly union MailOutboxRecordsOutcome(IReadOnlyList<MailOutboxRecord>, MailOutboxStorageFailure);
@@ -63,13 +63,14 @@ public readonly union MailOutboxLeaseOutcome(
     MailOutboxRecord,
     MailOutboxLeaseConflict,
     MailOutboxNotFound,
+    MailSealUnavailable,
     MailOutboxStorageFailure);
 
 public readonly union MailOutboxCountsOutcome(MailOutboxCounts, MailOutboxStorageFailure);
 
 public readonly union MailOutboxPruneOutcome(int, MailOutboxStorageFailure);
 
-public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProvider) : IServerInitializer
+public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider timeProvider, ServerConfig config) : IServerInitializer
 {
     public const string CollectionName = "mail_outbox";
 
@@ -77,23 +78,17 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
 
     public const string StatusCreatedIndex = "status_created";
 
+    public const string StatusDueIndex = "status_due";
+
     public const int MaxErrorLength = 1024;
 
-    private readonly Lock _countsGate = new();
-    private MailOutboxCounts _cachedCounts;
+    private static readonly string[] OpenStatuses = [MailOutboxStatus.Pending, MailOutboxStatus.Retrying];
+
+    private readonly MailSeal _seal = new(config);
 
     int IServerInitializer.Order => 10;
 
-    public MailOutboxCounts CachedCounts
-    {
-        get
-        {
-            lock (_countsGate)
-            {
-                return _cachedCounts;
-            }
-        }
-    }
+    public string? SealKeyId => _seal.KeyId;
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch
@@ -128,7 +123,17 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
         };
     }
 
-    public async ValueTask<MailOutboxRecordOutcome> InsertAsync(
+    public MailOpenOutcome Open(MailOutboxRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return record.Body switch
+        {
+            SealedMailBody sealedBody => _seal.Open(record.Id, sealedBody),
+            LegacyMailBody legacy => new OpenedMailBody(legacy.Text, legacy.Html),
+        };
+    }
+
+    public async ValueTask<MailOutboxInsertOutcome> InsertAsync(
         OutgoingMail mail,
         string originNode,
         int maxAttempts,
@@ -137,6 +142,22 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
         ArgumentNullException.ThrowIfNull(mail);
         var now = timeProvider.GetUtcNow();
         var id = Ulid.NewUlid(now).ToString();
+        return _seal.Seal(id, mail.Text, mail.Html) switch
+        {
+            SealedMailBody body => await InsertSealedAsync(id, now, mail, body, originNode, maxAttempts, cancellationToken),
+            MailSealUnavailable unavailable => unavailable,
+        };
+    }
+
+    private async ValueTask<MailOutboxInsertOutcome> InsertSealedAsync(
+        string id,
+        DateTimeOffset now,
+        OutgoingMail mail,
+        SealedMailBody body,
+        string originNode,
+        int maxAttempts,
+        CancellationToken cancellationToken)
+    {
         var values = new Dictionary<string, object?>
         {
             ["origin_node"] = originNode,
@@ -144,11 +165,13 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
             ["priority"] = (int)mail.Priority,
             ["recipient"] = mail.To,
             ["subject"] = mail.Subject,
-            ["text_body"] = mail.Text,
-            ["html_body"] = mail.Html,
+            ["text_body"] = string.Empty,
+            ["html_body"] = string.Empty,
+            ["sealed_body"] = body.Envelope,
+            ["seal_key"] = body.KeyId,
+            ["due_at"] = FormatTimestamp(now),
             ["attempt_count"] = 0,
             ["max_attempts"] = Math.Max(1, maxAttempts),
-            ["next_attempt_at"] = FormatTimestamp(now),
             ["created_at"] = FormatTimestamp(now),
         };
         if (!string.IsNullOrEmpty(mail.IdempotencyKey))
@@ -174,51 +197,35 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
         };
     }
 
-    public async ValueTask<MailOutboxRecordsOutcome> ListDueAsync(
-        DateTimeOffset now,
-        string nodeId,
-        DateTimeOffset graceCutoff,
-        int limit,
-        CancellationToken cancellationToken)
+    public async ValueTask<MailOutboxRecordsOutcome> ListDueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken)
     {
-        var filter = new FilterNode(
-            FilterOperator.And,
-            Children:
-            [
-                new FilterNode(
-                    FilterOperator.In,
-                    "status",
-                    JsonSerializer.SerializeToElement(
-                        new[] { MailOutboxStatus.Pending, MailOutboxStatus.Retrying },
-                        ServerJson.Options)),
-                new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now))),
-                new FilterNode(
-                    FilterOperator.Or,
-                    Children:
-                    [
-                        new FilterNode(FilterOperator.Eq, "origin_node", SystemDocuments.ToElement(nodeId)),
-                        new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(graceCutoff))),
-                    ]),
-            ]);
-        var listed = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            CollectionName,
-            new QueryRequest(
-                Where: filter,
-                Sort:
-                [
-                    new SortSpec("priority", SortDirection.Asc),
-                    new SortSpec("next_attempt_at", SortDirection.Asc),
-                ],
-                Limit: Math.Max(1, limit),
-                IncludeTotal: false),
-            cancellationToken);
-        return listed switch
+        if (_seal.KeyId is not { } keyId)
         {
-            QueryResponse response => response.Items.Select(ToRecord).ToArray(),
-            CollectionNotFound => Array.Empty<MailOutboxRecord>(),
-            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
+            return Array.Empty<MailOutboxRecord>();
+        }
+
+        var dueSealed = await QueryOpenAsync(
+            [
+                new FilterNode(FilterOperator.Lte, "due_at", SystemDocuments.ToElement(FormatTimestamp(now))),
+                new FilterNode(FilterOperator.Eq, "seal_key", SystemDocuments.ToElement(keyId)),
+            ],
+            "due_at",
+            limit,
+            cancellationToken);
+        if (dueSealed is not IReadOnlyList<MailOutboxRecord> sealedRecords)
+        {
+            return dueSealed;
+        }
+
+        var dueLegacy = await QueryOpenAsync(
+            [new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now)))],
+            "next_attempt_at",
+            limit,
+            cancellationToken);
+        return dueLegacy switch
+        {
+            IReadOnlyList<MailOutboxRecord> legacyRecords => legacyRecords.Count == 0 ? dueSealed : sealedRecords.Concat(legacyRecords).ToArray(),
+            MailOutboxStorageFailure failure => failure,
         };
     }
 
@@ -249,88 +256,12 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
         };
     }
 
-    public ValueTask<MailOutboxRecordOutcome> MarkSentAsync(
-        string id,
-        int attemptCount,
-        string provider,
-        DateTimeOffset sentAt,
-        CancellationToken cancellationToken) =>
-        UpdateStatusAsync(
-            id,
-            new Dictionary<string, object?>
-            {
-                ["status"] = MailOutboxStatus.Sent,
-                ["attempt_count"] = attemptCount,
-                ["provider"] = provider,
-                ["sent_at"] = FormatTimestamp(sentAt),
-                ["next_attempt_at"] = null,
-                ["lease_owner"] = null,
-                ["lease_until"] = null,
-                ["last_error"] = null,
-                ["text_body"] = string.Empty,
-                ["html_body"] = string.Empty,
-            },
-            cancellationToken);
+    public static string FormatTimestamp(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);
 
-    public ValueTask<MailOutboxRecordOutcome> MarkRetryAsync(
-        string id,
-        int attemptCount,
-        DateTimeOffset nextAttemptAt,
-        string error,
-        CancellationToken cancellationToken) =>
-        UpdateStatusAsync(
-            id,
-            new Dictionary<string, object?>
-            {
-                ["status"] = MailOutboxStatus.Retrying,
-                ["attempt_count"] = attemptCount,
-                ["next_attempt_at"] = FormatTimestamp(nextAttemptAt),
-                ["last_error"] = TruncateError(error),
-                ["lease_owner"] = null,
-                ["lease_until"] = null,
-            },
-            cancellationToken);
-
-    public ValueTask<MailOutboxRecordOutcome> MarkFailedAsync(
-        string id,
-        int attemptCount,
-        string error,
-        CancellationToken cancellationToken) =>
-        UpdateStatusAsync(
-            id,
-            new Dictionary<string, object?>
-            {
-                ["status"] = MailOutboxStatus.Failed,
-                ["attempt_count"] = attemptCount,
-                ["next_attempt_at"] = null,
-                ["last_error"] = TruncateError(error),
-                ["lease_owner"] = null,
-                ["lease_until"] = null,
-                ["text_body"] = string.Empty,
-                ["html_body"] = string.Empty,
-            },
-            cancellationToken);
-
-    public async ValueTask<MailOutboxCountsOutcome> GetCountsAsync(CancellationToken cancellationToken)
-    {
-        var aggregated = await engine.AggregateAsync(
-            SystemStore.SystemDb,
-            CollectionName,
-            new AggregateRequest(
-                GroupBy: ["status"],
-                Metrics: [new AggregateMetric("count", AggregateFunction.Count)]),
-            cancellationToken);
-        return aggregated switch
-        {
-            AggregateResponse response => CacheCounts(ParseCounts(response)),
-            CollectionNotFound => CacheCounts(new MailOutboxCounts(0, 0, 0)),
-            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
-    }
-
-    public async ValueTask<MailOutboxPruneOutcome> PruneExpiredAsync(
-        DateTimeOffset cutoff,
+    private async ValueTask<MailOutboxRecordsOutcome> QueryOpenAsync(
+        FilterNode[] conditions,
+        string dueField,
         int limit,
         CancellationToken cancellationToken)
     {
@@ -338,30 +269,30 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
             FilterOperator.And,
             Children:
             [
-                new FilterNode(
-                    FilterOperator.In,
-                    "status",
-                    JsonSerializer.SerializeToElement(
-                        new[] { MailOutboxStatus.Sent, MailOutboxStatus.Failed },
-                        ServerJson.Options)),
-                new FilterNode(FilterOperator.Lt, "created_at", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
+                new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(OpenStatuses, ServerJson.Options)),
+                .. conditions,
             ]);
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             CollectionName,
-            new QueryRequest(Where: filter, Select: ["id"], Limit: Math.Max(1, limit), IncludeTotal: false),
+            new QueryRequest(
+                Where: filter,
+                Sort:
+                [
+                    new SortSpec("priority", SortDirection.Asc),
+                    new SortSpec(dueField, SortDirection.Asc),
+                ],
+                Limit: Math.Max(1, limit),
+                IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
-            QueryResponse response => await DeleteEntriesAsync(response.Items, cancellationToken),
-            CollectionNotFound => 0,
+            QueryResponse response => response.Items.Select(ToRecord).ToArray(),
+            CollectionNotFound => Array.Empty<MailOutboxRecord>(),
             EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
             StorageFailure s => new MailOutboxStorageFailure(s.Detail),
         };
     }
-
-    public static string FormatTimestamp(DateTimeOffset value) =>
-        value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);
 
     private async ValueTask<MailOutboxLeaseOutcome> ClaimWithPreconditionAsync(
         StoredDocument current,
@@ -372,7 +303,7 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
     {
         var record = ToRecord(current);
         if (!MailOutboxStatus.IsOpen(record.Status)
-            || (record.NextAttemptAt is { } next && next > now)
+            || (record.DueAt is { } due && due > now)
             || (record.LeaseOwner is { Length: > 0 } owner
                 && !string.Equals(owner, nodeId, StringComparison.Ordinal)
                 && record.LeaseUntil is { } currentLease
@@ -386,6 +317,34 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
             ["lease_owner"] = nodeId,
             ["lease_until"] = FormatTimestamp(leaseUntil),
         };
+        return record.Body switch
+        {
+            SealedMailBody => await ClaimAsync(current, values, cancellationToken),
+            LegacyMailBody legacy => _seal.Seal(record.Id, legacy.Text, legacy.Html) switch
+            {
+                SealedMailBody body => await ClaimAsync(current, Adopt(values, body, nodeId, record.DueAt ?? now), cancellationToken),
+                MailSealUnavailable unavailable => unavailable,
+            },
+        };
+    }
+
+    private static Dictionary<string, object?> Adopt(Dictionary<string, object?> values, SealedMailBody body, string nodeId, DateTimeOffset dueAt)
+    {
+        values["origin_node"] = nodeId;
+        values["text_body"] = string.Empty;
+        values["html_body"] = string.Empty;
+        values["sealed_body"] = body.Envelope;
+        values["seal_key"] = body.KeyId;
+        values["due_at"] = FormatTimestamp(dueAt);
+        values["next_attempt_at"] = null;
+        return values;
+    }
+
+    private async ValueTask<MailOutboxLeaseOutcome> ClaimAsync(
+        StoredDocument current,
+        Dictionary<string, object?> values,
+        CancellationToken cancellationToken)
+    {
         var updated = await engine.UpdateDocumentConditionalAsync(
             SystemStore.SystemDb,
             CollectionName,
@@ -406,304 +365,4 @@ public sealed class MailOutboxStore(DocumentEngine engine, TimeProvider timeProv
             StorageFailure s => new MailOutboxStorageFailure(s.Detail),
         };
     }
-
-    private async ValueTask<MailOutboxRecordOutcome> UpdateStatusAsync(
-        string id,
-        Dictionary<string, object?> values,
-        CancellationToken cancellationToken)
-    {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new MailOutboxNotFound(id ?? string.Empty);
-        }
-
-        var updated = await engine.UpdateDocumentAsync(
-            SystemStore.SystemDb,
-            CollectionName,
-            id,
-            SystemDocuments.BuildJson(values),
-            partial: true,
-            cancellationToken: cancellationToken);
-        return updated switch
-        {
-            StoredDocument document => await OnUpdatedAsync(document, cancellationToken),
-            DocumentNotFound => new MailOutboxNotFound(id),
-            CollectionNotFound => new MailOutboxNotFound(id),
-            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
-            UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
-            ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
-    }
-
-    private async ValueTask<MailOutboxRecord> OnUpdatedAsync(StoredDocument document, CancellationToken cancellationToken)
-    {
-        await RefreshCountsQuietlyAsync(cancellationToken);
-        return ToRecord(document);
-    }
-
-    private async ValueTask<MailOutboxPruneOutcome> DeleteEntriesAsync(
-        IReadOnlyList<StoredDocument> documents,
-        CancellationToken cancellationToken)
-    {
-        var deleted = 0;
-        foreach (var document in documents)
-        {
-            var removed = await engine.DeleteDocumentAsync(
-                SystemStore.SystemDb,
-                CollectionName,
-                document.Id,
-                cancellationToken);
-            MailOutboxStorageFailure? failure = removed switch
-            {
-                DocumentDeleted => null,
-                DocumentNotFound => null,
-                CollectionNotFound => null,
-                ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
-                StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-            };
-            if (failure is { } failed)
-            {
-                if (deleted > 0)
-                {
-                    await RefreshCountsQuietlyAsync(cancellationToken);
-                }
-
-                return failed;
-            }
-
-            deleted += removed switch
-            {
-                DocumentDeleted => 1,
-                DocumentNotFound => 0,
-                CollectionNotFound => 0,
-                ForeignKeyFailure => 0,
-                StorageFailure => 0,
-            };
-        }
-
-        if (deleted > 0)
-        {
-            await RefreshCountsQuietlyAsync(cancellationToken);
-        }
-
-        return deleted;
-    }
-
-    private MailOutboxRecord OnInserted(StoredDocument document)
-    {
-        lock (_countsGate)
-        {
-            _cachedCounts = _cachedCounts with { Pending = _cachedCounts.Pending + 1 };
-        }
-
-        return ToRecord(document);
-    }
-
-    private MailOutboxCounts CacheCounts(MailOutboxCounts counts)
-    {
-        lock (_countsGate)
-        {
-            _cachedCounts = counts;
-        }
-
-        return counts;
-    }
-
-    private async ValueTask RefreshCountsQuietlyAsync(CancellationToken cancellationToken)
-    {
-        _ = await GetCountsAsync(cancellationToken);
-    }
-
-    private async ValueTask<MailOutboxStorageFailure?> EnsureCollectionAsync(
-        CreateCollectionRequest request,
-        CancellationToken cancellationToken)
-    {
-        var created = await engine.CreateCollectionAsync(SystemStore.SystemDb, request, cancellationToken);
-        return created switch
-        {
-            CollectionDefinition => null,
-            CollectionAlreadyExists => null,
-            EngineValidationFailure v => new MailOutboxStorageFailure($"Invalid {request.Name} schema: {v.Message}"),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
-    }
-
-    private async ValueTask<MailOutboxStorageFailure?> EnsureFieldsAsync(
-        CreateCollectionRequest request,
-        CancellationToken cancellationToken)
-    {
-        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, request.Name, cancellationToken);
-        return existing switch
-        {
-            CollectionDefinition definition => await EnsureMissingFieldsAsync(request, definition, cancellationToken),
-            CollectionNotFound => null,
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
-    }
-
-    private async ValueTask<MailOutboxStorageFailure?> EnsureMissingFieldsAsync(
-        CreateCollectionRequest request,
-        CollectionDefinition definition,
-        CancellationToken cancellationToken)
-    {
-        foreach (var field in request.Fields ?? [])
-        {
-            if (definition.Fields.Any(candidate => string.Equals(candidate.Name, field.Name, StringComparison.Ordinal)))
-            {
-                continue;
-            }
-
-            var added = await engine.AddFieldAsync(
-                SystemStore.SystemDb,
-                request.Name,
-                field with { Required = false },
-                cancellationToken);
-            MailOutboxStorageFailure? failure = added switch
-            {
-                CollectionDefinition => null,
-                CollectionNotFound nf => new MailOutboxStorageFailure($"Collection '{nf.Name}' is missing."),
-                EngineValidationFailure v => new MailOutboxStorageFailure($"Adding {request.Name}.{field.Name} failed: {v.Message}"),
-                UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
-                ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
-                StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-            };
-            if (failure is not null)
-            {
-                return failure;
-            }
-        }
-
-        return null;
-    }
-
-    private async ValueTask<MailOutboxStorageFailure?> EnsureIndexAsync(
-        IndexDefinition index,
-        CancellationToken cancellationToken)
-    {
-        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, CollectionName, cancellationToken);
-        var present = existing switch
-        {
-            CollectionDefinition definition => definition.Indexes.Any(candidate => string.Equals(candidate.Name, index.Name, StringComparison.Ordinal)),
-            CollectionNotFound => false,
-            StorageFailure => false,
-        };
-        if (present)
-        {
-            return null;
-        }
-
-        var created = await engine.CreateIndexAsync(
-            SystemStore.SystemDb,
-            CollectionName,
-            new CreateIndexRequest(index.Name, index.Fields, index.Unique),
-            cancellationToken);
-        return created switch
-        {
-            CollectionDefinition => null,
-            CollectionNotFound nf => new MailOutboxStorageFailure($"Collection '{nf.Name}' is missing."),
-            EngineValidationFailure v => new MailOutboxStorageFailure($"Invalid {index.Name} index: {v.Message}"),
-            UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
-            ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
-    }
-
-    private static CreateCollectionRequest OutboxDefinition() => new(
-        CollectionName,
-        CollectionMode.Schema,
-        [
-            new FieldDefinition("origin_node", FieldType.Text, Required: true),
-            new FieldDefinition(
-                "status",
-                FieldType.Text,
-                Required: true,
-                AllowedValues:
-                [
-                    MailOutboxStatus.Pending,
-                    MailOutboxStatus.Retrying,
-                    MailOutboxStatus.Sent,
-                    MailOutboxStatus.Failed,
-                ]),
-            new FieldDefinition("priority", FieldType.Whole, Required: true),
-            new FieldDefinition("recipient", FieldType.Text, Required: true),
-            new FieldDefinition("subject", FieldType.Text, Required: true),
-            new FieldDefinition("text_body", FieldType.Text, Required: true),
-            new FieldDefinition("html_body", FieldType.Text, Required: true),
-            new FieldDefinition("idempotency_key", FieldType.Text),
-            new FieldDefinition("attempt_count", FieldType.Whole, Required: true),
-            new FieldDefinition("max_attempts", FieldType.Whole, Required: true),
-            new FieldDefinition("next_attempt_at", FieldType.DateTime),
-            new FieldDefinition("lease_owner", FieldType.Text),
-            new FieldDefinition("lease_until", FieldType.DateTime),
-            new FieldDefinition("provider", FieldType.Text),
-            new FieldDefinition("last_error", FieldType.Text),
-            new FieldDefinition("created_at", FieldType.DateTime, Required: true),
-            new FieldDefinition("sent_at", FieldType.DateTime),
-        ],
-        [
-            new IndexDefinition(StatusNextIndex, ["status", "next_attempt_at"]),
-            new IndexDefinition(StatusCreatedIndex, ["status", "created_at"]),
-        ]);
-
-    private static MailOutboxCounts ParseCounts(AggregateResponse response)
-    {
-        var pending = 0;
-        var retrying = 0;
-        var failed = 0;
-        foreach (var row in response.Rows)
-        {
-            if (!row.TryGetValue("status", out var statusElement)
-                || statusElement.ValueKind != JsonValueKind.String
-                || statusElement.GetString() is not { Length: > 0 } status
-                || !row.TryGetValue("count", out var countElement)
-                || countElement.ValueKind != JsonValueKind.Number
-                || !countElement.TryGetInt64(out var rawCount))
-            {
-                continue;
-            }
-
-            var count = (int)Math.Clamp(rawCount, 0L, int.MaxValue);
-            if (string.Equals(status, MailOutboxStatus.Pending, StringComparison.Ordinal))
-            {
-                pending = count;
-            }
-            else if (string.Equals(status, MailOutboxStatus.Retrying, StringComparison.Ordinal))
-            {
-                retrying = count;
-            }
-            else if (string.Equals(status, MailOutboxStatus.Failed, StringComparison.Ordinal))
-            {
-                failed = count;
-            }
-        }
-
-        return new MailOutboxCounts(pending, retrying, failed);
-    }
-
-    private static MailOutboxRecord ToRecord(StoredDocument document) => new(
-        document.Id,
-        SystemDocuments.ReadRequiredString(document, "origin_node"),
-        SystemDocuments.ReadRequiredString(document, "status"),
-        (MailPriority)Math.Clamp((int)SystemDocuments.ReadLong(document, "priority"), (int)MailPriority.High, (int)MailPriority.Bulk),
-        SystemDocuments.ReadRequiredString(document, "recipient"),
-        SystemDocuments.ReadRequiredString(document, "subject"),
-        SystemDocuments.ReadRequiredString(document, "text_body"),
-        SystemDocuments.ReadRequiredString(document, "html_body"),
-        SystemDocuments.ReadString(document, "idempotency_key"),
-        (int)SystemDocuments.ReadLong(document, "attempt_count"),
-        (int)SystemDocuments.ReadLong(document, "max_attempts"),
-        SystemDocuments.ReadTimestamp(document, "next_attempt_at"),
-        SystemDocuments.ReadString(document, "lease_owner"),
-        SystemDocuments.ReadTimestamp(document, "lease_until"),
-        SystemDocuments.ReadString(document, "provider"),
-        SystemDocuments.ReadString(document, "last_error"),
-        SystemDocuments.ReadTimestamp(document, "created_at") ?? document.CreatedAt,
-        SystemDocuments.ReadTimestamp(document, "sent_at"),
-        document.UpdatedAt);
-
-    private static string TruncateError(string value) =>
-        string.IsNullOrEmpty(value)
-            ? string.Empty
-            : value.Length <= MaxErrorLength ? value : value[..MaxErrorLength];
 }

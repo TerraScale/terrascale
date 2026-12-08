@@ -28,7 +28,7 @@ public sealed class InviteProjectMemberEndpoint(
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Invite project member");
-        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. Requires the user session of the project owner or an admin; only the owner can invite admins. When transactional email is enabled, the inviter must have a verified email address. Re-inviting an email replaces its pending invite. Members plus pending invites are capped by the project owner's plan (maxMembersPerProject); a full project returns 402 plan_limit_exceeded.");
+        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. emailQueued is true only when the invite email was queued for delivery; when it is false, share the accept URL yourself. Requires the user session of the project owner or an admin; only the owner can invite admins. When transactional email is enabled, the inviter must have a verified email address. Re-inviting an email replaces its pending invite. Members plus pending invites are capped by the project owner's plan (maxMembersPerProject); a full project returns 402 plan_limit_exceeded.");
         Produces<CreatedProjectInviteResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -135,6 +135,7 @@ public sealed class InviteProjectMemberEndpoint(
             created.Invite.Id,
             AuditStore.Details(("email", created.Invite.Email), ("role", created.Invite.Role)));
         var acceptUrl = $"{config.PublicUrl.TrimEnd('/')}/invites/accept?token={Uri.EscapeDataString(created.Token)}";
+        var emailQueued = false;
         if (mailOutbox.IsConfigured)
         {
             var mail = await mailContent.ProjectInviteAsync(
@@ -144,9 +145,13 @@ public sealed class InviteProjectMemberEndpoint(
                 created.Invite.Role,
                 acceptUrl,
                 cancellationToken);
-            _ = await mailOutbox.EnqueueAsync(mail, cancellationToken);
+            emailQueued = await mailOutbox.EnqueueAsync(mail, cancellationToken) switch
+            {
+                MailEnqueued => true,
+                MailQueueUnavailable => false,
+            };
         }
 
-        return ProjectTeamHttp.Json(new CreatedProjectInviteResponse(created.Invite, created.Token, acceptUrl), StatusCodes.Status201Created);
+        return ProjectTeamHttp.Json(new CreatedProjectInviteResponse(created.Invite, created.Token, acceptUrl, emailQueued), StatusCodes.Status201Created);
     }
 }

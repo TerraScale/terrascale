@@ -38,7 +38,7 @@ public sealed partial class CaptureMailTransport(
             Directory.CreateDirectory(directory);
             await File.WriteAllBytesAsync(
                 temporary,
-                JsonSerializer.SerializeToUtf8Bytes(new CapturedMail(mail.To, mail.Subject, mail.Text, mail.Html, now), ServerJson.Options),
+                JsonSerializer.SerializeToUtf8Bytes(new CapturedMail(mail.To, mail.Subject, mail.Text, mail.Html, mail.IdempotencyKey, now), ServerJson.Options),
                 cancellationToken);
             File.Move(temporary, final, overwrite: false);
             return new MailSent(mail.To, Name);

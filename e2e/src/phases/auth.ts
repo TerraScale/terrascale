@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
-import { linkToken, waitForMail } from "../mail.ts";
+import { assertNotStored, linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 
 const ForgotAccepted = "If an account exists for that email, a password reset link has been sent.";
@@ -102,6 +102,7 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const resetMail = await waitForMail(ctx.mailDir, email, "Reset", seen);
     ok(resetMail.html.includes("Reset password"), `${resetMail.subject}: html includes Reset password CTA`);
     const resetToken = linkToken(resetMail, "/reset-password");
+    assertNotStored(ctx.dataDir, [verifyToken, resetToken]);
     expectStatus(await http.get(`/reset-password?token=${resetToken}`), 200, "GET /reset-password?token");
     equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: "short" }), 400, "reset weak password")["code"], "validation_error", "weak password code");
     equal(expectJson(await http.post("/auth/reset-password", { token: resetToken, newPassword: nextPassword }), 200, "POST /auth/reset-password")["reset"], true, "reset");
