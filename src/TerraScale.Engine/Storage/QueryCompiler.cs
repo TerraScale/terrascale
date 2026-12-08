@@ -19,6 +19,7 @@ public static class QueryLimits
     public const int MaxIncludeLimit = 1000;
     public const long MaxIncludedBytes = 64L * 1024 * 1024;
     public const int IncludedDocumentChargeBytes = 128;
+    public const int IncludedFieldChargeBytes = 8;
     public const int MaxGroupBy = 16;
     public const int MaxMetrics = 16;
     public const int MaxAggregateRows = 10_000;

@@ -22,7 +22,9 @@ public sealed partial class DocumentEngine
         string OrderBy,
         string TargetExpression,
         string PropertyName,
-        int PerParentLimit);
+        int PerParentLimit,
+        long DocumentCharge,
+        long RelationCharge);
 
     private readonly union IncludePlanOutcome(IncludePlan, QueryCompileError);
 
@@ -43,11 +45,8 @@ public sealed partial class DocumentEngine
         new(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"Includes would embed {(atLeast ? "at least " : string.Empty)}{FormatMebibytes(measuredBytes)} of related documents in this response, above the per-request include budget of {FormatMebibytes(QueryLimits.MaxIncludedBytes)}. Each embedded document counts its stored size plus {QueryLimits.IncludedDocumentChargeBytes} bytes, once for every place it appears. Lower the page limit or the include limits, or filter the included relations."),
+                $"Includes would embed {(atLeast ? "at least " : string.Empty)}{measuredBytes / (1024.0 * 1024.0):0.00} MiB ({measuredBytes} bytes) of related documents in this response, above the per-request include budget of {QueryLimits.MaxIncludedBytes / (1024 * 1024)} MiB ({QueryLimits.MaxIncludedBytes} bytes). Each embedded document counts its stored size, the names of its declared fields and {QueryLimits.IncludedDocumentChargeBytes} bytes, once for every place it appears. Lower the page limit or the include limits, or filter the included relations."),
             new ResponseBudgetExceeded(measuredBytes, atLeast, QueryLimits.MaxIncludedBytes));
-
-    private static string FormatMebibytes(long bytes) =>
-        (bytes / (1024.0 * 1024.0)).ToString(bytes % (1024 * 1024) == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " MiB";
 
     private readonly record struct IncludeKey(string Text, object Value);
 
@@ -141,6 +140,7 @@ public sealed partial class DocumentEngine
             var stepOutcome = planOutcome switch
             {
                 QueryCompileError err => (LevelOutcome?)new EngineValidationFailure(err.Message),
+                IncludePlan plan when IsShadowed(includes, incIdx) => ShadowInclude(plan, include, working, schemas),
                 IncludePlan plan => await ApplyIncludeAsync(scope, plan, include, documents, working, costs, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
             };
             if (stepOutcome is { } failed)
@@ -166,6 +166,64 @@ public sealed partial class DocumentEngine
             finalDocs[i] = documents[i] with { Data = new IncludedDataDictionary(documents[i].Data, working[i]) };
         }
         return new HydratedLevel(finalDocs, costs);
+    }
+
+    private static bool IsShadowed(IReadOnlyList<IncludeSpec> includes, int index)
+    {
+        var name = IncludePropertyName(includes[index]);
+        for (var later = index + 1; later < includes.Count; later++)
+        {
+            if (string.Equals(IncludePropertyName(includes[later]), name, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static LevelOutcome? ShadowInclude(
+        IncludePlan plan,
+        IncludeSpec include,
+        List<IncludedRelation>[] working,
+        Dictionary<string, CollectionDefinition> schemas)
+    {
+        if (ValidateNestedPlans(plan.TargetSchema, include.Include, schemas) is { } invalid)
+        {
+            return invalid;
+        }
+
+        var hidden = new IncludedRelation(plan.PropertyName, plan.Relation.Many, []);
+        for (var i = 0; i < working.Length; i++)
+        {
+            working[i].Add(hidden);
+        }
+
+        return null;
+    }
+
+    private static EngineValidationFailure? ValidateNestedPlans(
+        CollectionDefinition schema,
+        IReadOnlyList<IncludeSpec>? includes,
+        Dictionary<string, CollectionDefinition> schemas)
+    {
+        if (includes is null)
+        {
+            return null;
+        }
+
+        for (var i = 0; i < includes.Count; i++)
+        {
+            switch (PlanInclude(schema, includes[i], schemas))
+            {
+                case QueryCompileError err:
+                    return new EngineValidationFailure(err.Message);
+                case IncludePlan plan when ValidateNestedPlans(plan.TargetSchema, includes[i].Include, schemas) is { } nested:
+                    return nested;
+            }
+        }
+
+        return null;
     }
 
     private static IncludePlanOutcome PlanInclude(
@@ -218,7 +276,16 @@ public sealed partial class DocumentEngine
                 FieldExpression => targetOutcome switch
                 {
                     FieldPathError targetErr => (IncludePlanOutcome)new QueryCompileError($"Include '{include.Relation}' targetField: {targetErr.Message}"),
-                    FieldExpression targetExpr => new IncludePlan(rel, targetSchema, where, orderBy.Sql, targetExpr.Sql, IncludePropertyName(include), perParent),
+                    FieldExpression targetExpr => new IncludePlan(
+                        rel,
+                        targetSchema,
+                        where,
+                        orderBy.Sql,
+                        targetExpr.Sql,
+                        IncludePropertyName(include),
+                        perParent,
+                        QueryLimits.IncludedDocumentChargeBytes + DocumentCodec.DeclaredFieldBytes(targetSchema),
+                        System.Text.Encoding.UTF8.GetByteCount(IncludePropertyName(include)) + QueryLimits.IncludedFieldChargeBytes),
                 },
             },
         };
@@ -252,6 +319,7 @@ public sealed partial class DocumentEngine
             for (var i = 0; i < working.Length; i++)
             {
                 working[i].Add(none);
+                costs[i] += plan.RelationCharge;
             }
             return null;
         }
@@ -311,7 +379,7 @@ public sealed partial class DocumentEngine
                 reader => new FetchedRow(DocumentCodec.ReadRow(plan.TargetSchema, reader), reader.GetInt64(rankOrdinal), reader.GetInt64(rankOrdinal + 1)),
                 row =>
                 {
-                    budget.Fetched += row.Bytes + QueryLimits.IncludedDocumentChargeBytes;
+                    budget.Fetched += row.Bytes + plan.DocumentCharge;
                     return budget.Fetched <= QueryLimits.MaxIncludedBytes;
                 },
                 cancellationToken).ConfigureAwait(false);
@@ -355,7 +423,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < rows.Count; i++)
         {
             relatedDocs[i] = rows[i].Document;
-            units[i] = rows[i].Bytes + QueryLimits.IncludedDocumentChargeBytes;
+            units[i] = rows[i].Bytes + plan.DocumentCharge;
         }
 
         if (include.Include is { Count: > 0 } nested && relatedDocs.Length > 0)
@@ -398,6 +466,7 @@ public sealed partial class DocumentEngine
         var none = new IncludedRelation(plan.PropertyName, rel.Many, []);
         for (var i = 0; i < documents.Count; i++)
         {
+            costs[i] += plan.RelationCharge;
             if (ExtractKey(documents[i], rel.LocalField) is not { } key || !grouped.TryGetValue(key.Text, out var matches) || matches.Documents.Count == 0)
             {
                 working[i].Add(none);

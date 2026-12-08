@@ -251,6 +251,22 @@ internal static class DocumentCodec
         return sb.ToString();
     }
 
+    public static long DeclaredFieldBytes(CollectionDefinition schema)
+    {
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            return 0;
+        }
+
+        var total = 0L;
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            total += Encoding.UTF8.GetByteCount(schema.Fields[i].Name) + QueryLimits.IncludedFieldChargeBytes;
+        }
+
+        return total;
+    }
+
     public static string BuildStoredSizeExpression(CollectionDefinition schema, string alias)
     {
         var sb = new StringBuilder();
