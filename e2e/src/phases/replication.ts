@@ -343,6 +343,36 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }
   });
 
+  await step("file uploaded on gru-1 reads back byte-identical on fra-1", async () => {
+    const bucket = `${dbBase.slice(0, dbBase.indexOf("/databases/"))}/buckets/replicated`;
+    const payload = randomBytes(64 * 1024);
+    expectJson(await h1.post(bucket.slice(0, bucket.lastIndexOf("/")), { name: "replicated" }, { token }), 201, "POST bucket on gru-1");
+    expectJson(await h1.send("PUT", `${bucket}/objects/docs/a.bin`, { token, body: payload }), 200, "PUT object on gru-1");
+    await eventually("fra-1 serves the gru-1 object", 5_000, async () => {
+      const got = await h2.binary(`${bucket}/objects/docs/a.bin`, token);
+      equal(got.status, 200, "GET object on fra-1");
+      ok(got.bytes.equals(payload), "fra-1 bytes match the gru-1 upload");
+    });
+  });
+
+  await step("bucket deleted and recreated on fra-1 converges on gru-1 without old objects", async () => {
+    const projectBase = dbBase.slice(0, dbBase.indexOf("/databases/"));
+    const bucket = `${projectBase}/buckets/replicated`;
+    const payload = randomBytes(4 * 1024);
+    expectJson(await h2.delete(bucket, { token }), 200, "DELETE bucket on fra-1");
+    expectJson(await h2.post(`${projectBase}/buckets`, { name: "replicated" }, { token }), 201, "recreate bucket on fra-1");
+    expectJson(await h2.send("PUT", `${bucket}/objects/docs/b.bin`, { token, body: payload }), 200, "PUT object in recreated bucket on fra-1");
+    await eventually("gru-1 converges on the recreated bucket", 3_000, async () => {
+      const listed = expectJson(await h1.get(`${bucket}/objects`, { token }), 200, "list objects on gru-1");
+      const keys = arr(listed["items"], "items").map((item, i) => str(obj(item, `items[${i}]`)["key"], `items[${i}].key`));
+      equal(keys, ["docs/b.bin"], "gru-1 objects after delete and recreate");
+      const got = await h1.binary(`${bucket}/objects/docs/b.bin`, token);
+      equal(got.status, 200, "GET recreated object on gru-1");
+      ok(got.bytes.equals(payload), "gru-1 bytes match the fra-1 upload");
+    });
+    equal((await h1.binary(`${bucket}/objects/docs/a.bin`, token)).status, 404, "deleted object stays gone on gru-1");
+  });
+
   await step("restarted peer serves writes it missed on its first read (change index walk + read gate)", async () => {
     await n2.stop();
     await write(h1, { id: "o_offline", from: "gru-while-fra-down" });

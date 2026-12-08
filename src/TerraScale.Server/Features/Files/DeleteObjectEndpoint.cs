@@ -18,6 +18,7 @@ public sealed class DeleteObjectEndpoint(
         Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
+        Metadata(FileRouteMetadata.Instance);
         Summary("Delete object");
         Description("Deletes an object by key. Requires the write scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);

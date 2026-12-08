@@ -421,6 +421,7 @@ public static class ServicesExtension
             app.UseMiddleware<RequestQuotaGuard>();
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
+            app.UseMiddleware<FileRouteGate>();
             app.UseMiddleware<ThresholdCompressionMiddleware>();
             return app;
         }

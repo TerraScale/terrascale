@@ -14,13 +14,12 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private const int BlobStateLocal = 0;
     private const int BlobStateRemote = 1;
     private const int BlobStatePendingDelete = 3;
+    private const int BlobStateDeleting = 4;
     private const int StatsChunkSize = 500;
-    private const int DefaultOpLogKeepMinRows = 10_000;
     private const int MaxCachedProjectStats = 16_384;
     private const int MaxCachedBuckets = 8_192;
     private const int MaxCachedObjects = 65_536;
     private const int MaxTrackedTombstones = 4_096;
-    private static readonly TimeSpan DefaultOpLogRetention = TimeSpan.FromDays(7);
 
     private readonly record struct ObjectNameKey(string ProjectId, string BucketName, string Key) : IEquatable<ObjectNameKey>
     {
@@ -36,7 +35,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                 StringComparer.Ordinal.GetHashCode(Key));
     }
 
-    private sealed record CachedBucketState(FileBucketRecord Identity, bool ObjectsComplete);
+    private sealed record CachedBucketState(FileBucketRecord Identity, bool ObjectsComplete, long GenHlc, string GenOrigin);
 
     private readonly ServerConfig _serverConfig;
     private readonly FileCatalogDb _db;
@@ -90,7 +89,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         _events = events;
         _timeProvider = timeProvider;
         _logger = logger;
-        _clock = new HybridLogicalClock(timeProvider);
+        _clock = engine.Clock;
         _nodeId = serverConfig.Node;
     }
 
@@ -110,8 +109,33 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         {
             await _db.InitializeAsync(cancellationToken);
             await SeedClockAsync(cancellationToken);
-            var migrated = await MigrateFromSystemStoreAsync(cancellationToken);
+            var ensured = await EnsureCatalogIdAsync(cancellationToken);
+            if (ensured is FileCatalogStorageError idFailure)
+            {
+                return new StartupFailed(nameof(FileCatalogStore), idFailure.Message);
+            }
+
+            Volatile.Write(ref _catalogId, ensured switch
+            {
+                string catalogId => catalogId,
+                FileCatalogStorageError => string.Empty,
+            });
+            if (await AdoptBaseFormatAsync(cancellationToken) is FileCatalogStorageError adoptFailure)
+            {
+                return new StartupFailed(nameof(FileCatalogStore), adoptFailure.Message);
+            }
+
+            if (await OpenRoutesIfPopulatedAsync(cancellationToken) is FileCatalogStorageError routesFailure)
+            {
+                return new StartupFailed(nameof(FileCatalogStore), routesFailure.Message);
+            }
+
+            var migrated = await StartLegacyImportAsync(cancellationToken);
             var migrationFailure = migrated switch
+            {
+                bool => null,
+                FileCatalogStorageError err => err.Message,
+            } ?? await LoadReconcileHoldsAsync(cancellationToken) switch
             {
                 bool => null,
                 FileCatalogStorageError err => err.Message,
@@ -138,14 +162,17 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         }
     }
 
-    public async ValueTask<CatalogUnitOutcome> CheckpointAsync(CancellationToken cancellationToken, bool truncate = false)
+    public async ValueTask<CatalogUnitOutcome> CheckpointAsync(
+        IReadOnlyList<string>? configuredPeers,
+        CancellationToken cancellationToken,
+        bool truncate = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
             return true;
         }
 
-        var pruned = await PruneOpLogAsync(DefaultOpLogRetention, DefaultOpLogKeepMinRows, cancellationToken);
+        var pruned = await PruneReplicationStateAsync(configuredPeers, cancellationToken);
         var pruneError = pruned switch
         {
             bool => null,
@@ -153,7 +180,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         };
         if (pruneError is not null)
         {
-            LogCatalogReadWarning(_logger, nameof(PruneOpLogAsync), pruneError);
+            LogCatalogReadWarning(_logger, nameof(PruneReplicationStateAsync), pruneError);
         }
 
         return await _db.CheckpointAsync(cancellationToken, truncate);
@@ -323,48 +350,6 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         _shutdownCts.Dispose();
     }
 
-    private async ValueTask SeedClockAsync(CancellationToken cancellationToken)
-    {
-        var (maxHlc, hasTombstones) = await _db.ReadAsync<(long, bool)>(
-            async (conn, ct) =>
-            {
-                long hlc;
-                await using (var cmd = conn.CreateCommand())
-                {
-                    cmd.CommandText =
-                        """
-                        SELECT MAX(hlc) FROM (
-                            SELECT COALESCE(MAX(hlc), 0) AS hlc FROM file_oplog
-                            UNION ALL
-                            SELECT COALESCE(MAX(hlc), 0) AS hlc FROM objects
-                            UNION ALL
-                            SELECT COALESCE(MAX(hlc), 0) AS hlc FROM object_tombstones
-                        );
-                        """;
-                    var scalar = await cmd.ExecuteScalarAsync(ct);
-                    hlc = scalar is null or DBNull ? 0L : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
-                }
-
-                var tombstonesPresent = true;
-                await using (var tombCmd = conn.CreateCommand())
-                {
-                    tombCmd.CommandText = "SELECT EXISTS(SELECT 1 FROM object_tombstones LIMIT 1);";
-                    var tombScalar = await tombCmd.ExecuteScalarAsync(ct);
-                    tombstonesPresent = tombScalar is not null and not DBNull && Convert.ToInt64(tombScalar, CultureInfo.InvariantCulture) != 0;
-                }
-
-                return (hlc, tombstonesPresent);
-            },
-            static _ => (0L, true),
-            cancellationToken);
-        if (maxHlc > 0)
-        {
-            _clock.SeedFrom(maxHlc);
-        }
-
-        _tombstonesTracked = !hasTombstones;
-    }
-
     private void NotifyJobsEnqueued()
     {
         Volatile.Read(ref _jobSignal)?.Invoke();
@@ -454,7 +439,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             state = reader.GetInt32(2);
         }
 
-        if (remaining > 0 || state == BlobStatePendingDelete)
+        if (remaining > 0 || state is BlobStatePendingDelete or BlobStateDeleting)
         {
             return false;
         }
@@ -515,8 +500,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         cmd.Transaction = tx;
         cmd.CommandText =
             """
-            INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json)
-            VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson);
+            INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json, catalog_format)
+            VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson, @catalogFormat);
             """;
         cmd.Parameters.AddWithValue("@hlc", hlc);
         cmd.Parameters.AddWithValue("@originNode", originNode);
@@ -527,6 +512,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         cmd.Parameters.AddWithValue("@blobId", blobId is null ? DBNull.Value : blobId);
         cmd.Parameters.AddWithValue("@storageKey", storageKey is null ? DBNull.Value : storageKey);
         cmd.Parameters.AddWithValue("@payloadJson", payloadJson is null ? DBNull.Value : payloadJson);
+        cmd.Parameters.AddWithValue("@catalogFormat", CurrentCatalogFormat);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -535,9 +521,6 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
 
     [LoggerMessage(EventId = 4152, Level = LogLevel.Warning, Message = "Failed to flush pending local cache access timestamps during shutdown")]
     private static partial void LogTouchFlushFailed(ILogger logger, Exception exception);
-
-    [LoggerMessage(EventId = 4153, Level = LogLevel.Information, Message = "Migrated {Buckets} buckets and {Objects} objects from legacy system store into file catalog")]
-    private static partial void LogLegacyMigrationCompleted(ILogger logger, int buckets, int objects);
 
     [LoggerMessage(EventId = 4154, Level = LogLevel.Warning, Message = "File catalog metric query {Operation} failed: {Reason}")]
     private static partial void LogCatalogReadWarning(ILogger logger, string operation, string reason);

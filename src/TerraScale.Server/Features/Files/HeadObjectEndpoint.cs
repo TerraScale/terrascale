@@ -14,6 +14,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
         Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
+        Metadata(FileRouteMetadata.Instance);
         Summary("Get object metadata");
         Description("Returns an object's headers (size, content type, ETag) without the body. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces(StatusCodes.Status200OK);

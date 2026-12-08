@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -241,9 +242,20 @@ public sealed partial class ReplicationCoordinator : IDisposable
         CancellationToken cancellationToken)
     {
         var isSystem = databaseKey == SystemStore.SystemDb;
-        var pendingDeletes = isSystem
+        var collected = isSystem
             ? await _blobSync.CollectPendingDeletesAsync(entries, cancellationToken)
             : PendingBlobDeletes.None;
+        if (collected is FileCatalogStorageError bridgeError)
+        {
+            return new StorageFailure(bridgeError.Message);
+        }
+
+        var pendingDeletes = collected switch
+        {
+            PendingBlobDeletes pending => pending,
+            FileCatalogStorageError => PendingBlobDeletes.None,
+        };
+
         var outcome = await _engine.ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
         return outcome switch
         {
@@ -467,12 +479,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 appliedOpIds.Add(result.AppliedEntries[i].OpId);
             }
 
-            _blobSync.ApplyDeletes(pendingDeletes, appliedOpIds);
-            var fetched = await _blobSync.FetchAppliedObjectsAsync(result.AppliedEntries, sourcePeerNode, cancellationToken);
-            if (!fetched)
-            {
-                Volatile.Write(ref _blobHealRequested, 1);
-            }
+            await _blobSync.ApplyDeletesAsync(pendingDeletes, appliedOpIds, cancellationToken);
         }
 
         Pulse(databaseKey);

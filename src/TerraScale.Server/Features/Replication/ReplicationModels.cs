@@ -29,6 +29,10 @@ public sealed record ReplicationStatusResponse(
     public ChangeIndexMark? Index { get; init; }
 
     public ConvergenceSummary? Convergence { get; init; }
+
+    public long FileReconcileHeldBuckets { get; init; }
+
+    public string? FileOpLogHold { get; init; }
 }
 
 public sealed record ReplicationWaiterSummary(int Pulses, int PushCursors);
@@ -82,8 +86,21 @@ public sealed record PeersFileDocument(IReadOnlyList<PeerDescriptor>? Peers);
 
 public sealed record FileOpLogPageResponse(
     IReadOnlyList<FileOpLogRecord> Items,
-    long LastHlc,
+    string CatalogId,
+    long HeadSeq,
+    long HeadHlc,
+    long OldestSeq,
+    long? AfterSeqHlc,
+    long ClockHlc,
     long LastSeq,
     bool HasMore);
+
+public sealed record FileSnapshotPageResponse(
+    IReadOnlyList<FileOpLogRecord> Items,
+    string CatalogId,
+    long Horizon,
+    FileSnapshotPhase NextPhase,
+    string NextAfterBucketId,
+    string NextAfterKey);
 
 public sealed record ReplicationError(string Code, string Message);

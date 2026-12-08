@@ -37,6 +37,8 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
             object_count INTEGER NOT NULL DEFAULT 0,
             total_bytes INTEGER NOT NULL DEFAULT 0,
             created_at_ms INTEGER NOT NULL,
+            hlc INTEGER NOT NULL DEFAULT 0,
+            origin_node TEXT NOT NULL DEFAULT '',
             UNIQUE(project_id, name)
         ) STRICT;
 
@@ -79,6 +81,8 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
             updated_at_ms INTEGER NOT NULL,
             hlc INTEGER NOT NULL DEFAULT 0,
             origin_node TEXT NOT NULL DEFAULT '',
+            gen_hlc INTEGER NOT NULL DEFAULT 0,
+            gen_origin TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(bucket_id, object_key)
         ) STRICT, WITHOUT ROWID;
 
@@ -86,11 +90,32 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
 
         CREATE TABLE IF NOT EXISTS object_tombstones (
             bucket_id TEXT NOT NULL,
+            project_id TEXT NOT NULL DEFAULT '',
             object_key TEXT NOT NULL,
             hlc INTEGER NOT NULL,
             origin_node TEXT NOT NULL,
             deleted_at_ms INTEGER NOT NULL,
             PRIMARY KEY (bucket_id, object_key)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS idx_object_tombstones_hlc ON object_tombstones(hlc);
+
+        CREATE TABLE IF NOT EXISTS bucket_tombstones (
+            bucket_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            hlc INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            deleted_at_ms INTEGER NOT NULL,
+            bucket_name TEXT NOT NULL DEFAULT ''
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS idx_bucket_tombstones_hlc ON bucket_tombstones(hlc);
+
+        CREATE TABLE IF NOT EXISTS project_tombstones (
+            project_id TEXT PRIMARY KEY,
+            hlc INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            deleted_at_ms INTEGER NOT NULL
         ) STRICT, WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS multipart_uploads (
@@ -135,6 +160,7 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
         ) STRICT, WITHOUT ROWID;
 
         CREATE INDEX IF NOT EXISTS idx_storage_jobs_due ON storage_jobs(kind, next_attempt_ms);
+        CREATE INDEX IF NOT EXISTS idx_storage_jobs_payload ON storage_jobs(kind, payload);
 
         CREATE INDEX IF NOT EXISTS idx_storage_jobs_kind_payload ON storage_jobs(kind, payload);
 
@@ -148,10 +174,39 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
             object_key TEXT,
             blob_id TEXT,
             storage_key TEXT,
-            payload_json TEXT
+            payload_json TEXT,
+            catalog_format INTEGER NOT NULL DEFAULT 0
         ) STRICT;
 
-        CREATE INDEX IF NOT EXISTS idx_file_oplog_hlc ON file_oplog(hlc, seq);
+        CREATE INDEX IF NOT EXISTS idx_file_oplog_origin ON file_oplog(origin_node, hlc);
+
+        CREATE TABLE IF NOT EXISTS file_peer_cursors (
+            peer_node TEXT PRIMARY KEY,
+            catalog_id TEXT NOT NULL,
+            last_seq INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            last_hlc INTEGER NOT NULL DEFAULT 0,
+            caught_up_hlc INTEGER NOT NULL DEFAULT 0,
+            caught_up_at_ms INTEGER NOT NULL DEFAULT 0
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS file_reconcile_holds (
+            peer_node TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            bucket_name TEXT NOT NULL,
+            catalog_id TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            row_count INTEGER NOT NULL,
+            held_at_ms INTEGER NOT NULL,
+            seen_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (peer_node, project_id, bucket_name)
+        ) STRICT, WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS file_peer_acks (
+            peer_node TEXT PRIMARY KEY,
+            acked_seq INTEGER NOT NULL,
+            advanced_at_ms INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
 
         CREATE TRIGGER IF NOT EXISTS trg_buckets_ai AFTER INSERT ON buckets
         BEGIN
@@ -162,16 +217,6 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
                 object_count = object_count + NEW.object_count,
                 total_bytes = total_bytes + NEW.total_bytes,
                 updated_at_ms = MAX(updated_at_ms, NEW.created_at_ms);
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS trg_buckets_ad AFTER DELETE ON buckets
-        BEGIN
-            UPDATE project_storage_stats
-            SET bucket_count = MAX(0, bucket_count - 1),
-                object_count = MAX(0, object_count - OLD.object_count),
-                total_bytes = MAX(0, total_bytes - OLD.total_bytes),
-                updated_at_ms = MAX(updated_at_ms, OLD.created_at_ms)
-            WHERE project_id = OLD.project_id;
         END;
 
         CREATE TRIGGER IF NOT EXISTS trg_objects_ai AFTER INSERT ON objects
@@ -199,8 +244,52 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
                 updated_at_ms = MAX(updated_at_ms, NEW.updated_at_ms)
             WHERE project_id = (SELECT project_id FROM buckets WHERE id = NEW.bucket_id);
         END;
+        """;
 
-        CREATE TRIGGER IF NOT EXISTS trg_objects_ad AFTER DELETE ON objects
+    private const string IndexSql = """
+        CREATE INDEX IF NOT EXISTS idx_objects_legacy_origin ON objects(origin_node) WHERE origin_node LIKE 'legacy:%';
+        CREATE INDEX IF NOT EXISTS idx_buckets_legacy_origin ON buckets(origin_node) WHERE origin_node LIKE 'legacy:%';
+        CREATE INDEX IF NOT EXISTS idx_file_oplog_older_format ON file_oplog(seq) WHERE catalog_format = 0;
+        CREATE INDEX IF NOT EXISTS idx_objects_unversioned ON objects(bucket_id) WHERE hlc = 0 OR origin_node = '' OR gen_hlc = 0 OR gen_origin = '';
+        CREATE INDEX IF NOT EXISTS idx_bucket_tombstones_name ON bucket_tombstones(project_id, bucket_name) WHERE bucket_name <> '';
+
+        DROP TRIGGER IF EXISTS trg_buckets_ad;
+        CREATE TRIGGER trg_buckets_ad AFTER DELETE ON buckets
+        WHEN NOT EXISTS (
+            SELECT 1 FROM bucket_tombstones bt
+            WHERE (bt.bucket_id = OLD.id OR (bt.bucket_name <> '' AND bt.project_id = OLD.project_id AND bt.bucket_name = OLD.name))
+              AND (OLD.hlc < bt.hlc OR (OLD.hlc = bt.hlc AND OLD.origin_node <= bt.origin_node)))
+        BEGIN
+            UPDATE project_storage_stats
+            SET bucket_count = MAX(0, bucket_count - 1),
+                object_count = MAX(0, object_count - OLD.object_count),
+                total_bytes = MAX(0, total_bytes - OLD.total_bytes),
+                updated_at_ms = MAX(updated_at_ms, OLD.created_at_ms)
+            WHERE project_id = OLD.project_id;
+        END;
+
+        DROP TRIGGER IF EXISTS trg_buckets_revive;
+        CREATE TRIGGER trg_buckets_revive AFTER UPDATE OF hlc, origin_node ON buckets
+        WHEN EXISTS (
+            SELECT 1 FROM bucket_tombstones bt
+            WHERE (bt.bucket_id = OLD.id OR (bt.bucket_name <> '' AND bt.project_id = OLD.project_id AND bt.bucket_name = OLD.name))
+              AND (OLD.hlc < bt.hlc OR (OLD.hlc = bt.hlc AND OLD.origin_node <= bt.origin_node)))
+          AND NOT EXISTS (
+            SELECT 1 FROM bucket_tombstones bt
+            WHERE (bt.bucket_id = NEW.id OR (bt.bucket_name <> '' AND bt.project_id = NEW.project_id AND bt.bucket_name = NEW.name))
+              AND (NEW.hlc < bt.hlc OR (NEW.hlc = bt.hlc AND NEW.origin_node <= bt.origin_node)))
+        BEGIN
+            UPDATE project_storage_stats SET bucket_count = bucket_count + 1 WHERE project_id = NEW.project_id;
+        END;
+
+        DROP TRIGGER IF EXISTS trg_objects_ad;
+        CREATE TRIGGER trg_objects_ad AFTER DELETE ON objects
+        WHEN NOT EXISTS (
+            SELECT 1 FROM bucket_tombstones bt
+            WHERE bt.bucket_id = OLD.bucket_id AND (OLD.gen_hlc < bt.hlc OR (OLD.gen_hlc = bt.hlc AND OLD.gen_origin <= bt.origin_node)))
+          AND NOT EXISTS (
+            SELECT 1 FROM buckets ob JOIN bucket_tombstones bt ON bt.project_id = ob.project_id AND bt.bucket_name = ob.name
+            WHERE ob.id = OLD.bucket_id AND bt.bucket_name <> '' AND (OLD.gen_hlc < bt.hlc OR (OLD.gen_hlc = bt.hlc AND OLD.gen_origin <= bt.origin_node)))
         BEGIN
             UPDATE buckets
             SET object_count = MAX(0, object_count - 1),
@@ -215,6 +304,22 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
         """;
 
     private static readonly ConditionalWeakTable<sqlite3, StrongBox<int>> ConfiguredReadHandles = new();
+
+    private static readonly (string Table, string Column, string Definition)[] AddedColumns =
+    [
+        ("objects", "hlc", "INTEGER NOT NULL DEFAULT 0"),
+        ("objects", "origin_node", "TEXT NOT NULL DEFAULT ''"),
+        ("objects", "gen_hlc", "INTEGER NOT NULL DEFAULT 0"),
+        ("objects", "gen_origin", "TEXT NOT NULL DEFAULT ''"),
+        ("object_tombstones", "project_id", "TEXT NOT NULL DEFAULT ''"),
+        ("buckets", "hlc", "INTEGER NOT NULL DEFAULT 0"),
+        ("buckets", "origin_node", "TEXT NOT NULL DEFAULT ''"),
+        ("file_peer_cursors", "last_hlc", "INTEGER NOT NULL DEFAULT 0"),
+        ("file_peer_cursors", "caught_up_hlc", "INTEGER NOT NULL DEFAULT 0"),
+        ("file_peer_cursors", "caught_up_at_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ("file_oplog", "catalog_format", "INTEGER NOT NULL DEFAULT 0"),
+        ("bucket_tombstones", "bucket_name", "TEXT NOT NULL DEFAULT ''"),
+    ];
 
     private readonly string _writeConnectionString;
     private readonly string _readConnectionString;
@@ -480,7 +585,8 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
             await ExecuteNonQueryAsync(conn, null, ConnectionPragmas, cancellationToken);
             await ExecuteNonQueryAsync(conn, null, WriteOnlyPragmas, cancellationToken);
             await ExecuteNonQueryAsync(conn, null, SchemaSql, cancellationToken);
-            await EnsureObjectVersionColumnsAsync(conn, cancellationToken);
+            await EnsureColumnsAsync(conn, cancellationToken);
+            await ExecuteNonQueryAsync(conn, null, IndexSql, cancellationToken);
         }
         catch
         {
@@ -493,29 +599,33 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
         return conn;
     }
 
-    private static async ValueTask EnsureObjectVersionColumnsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static async ValueTask EnsureColumnsAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        await using (var cmd = conn.CreateCommand())
+        for (var i = 0; i < AddedColumns.Length; i++)
         {
-            cmd.CommandText = "PRAGMA table_info(objects);";
-            cmd.CommandTimeout = CommandTimeoutSeconds;
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            var (table, column, definition) = AddedColumns[i];
+            if (!await HasColumnAsync(conn, table, column, cancellationToken))
             {
-                columns.Add(reader.GetString(1));
+                await ExecuteNonQueryAsync(conn, null, $"ALTER TABLE {table} ADD COLUMN {column} {definition};", cancellationToken);
+            }
+        }
+    }
+
+    private static async ValueTask<bool> HasColumnAsync(SqliteConnection conn, string table, string column, CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"PRAGMA table_info({table});";
+        cmd.CommandTimeout = CommandTimeoutSeconds;
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
             }
         }
 
-        if (!columns.Contains("hlc"))
-        {
-            await ExecuteNonQueryAsync(conn, null, "ALTER TABLE objects ADD COLUMN hlc INTEGER NOT NULL DEFAULT 0;", cancellationToken);
-        }
-
-        if (!columns.Contains("origin_node"))
-        {
-            await ExecuteNonQueryAsync(conn, null, "ALTER TABLE objects ADD COLUMN origin_node TEXT NOT NULL DEFAULT '';", cancellationToken);
-        }
+        return false;
     }
 
     private async ValueTask ResetWriteConnectionLockedAsync()

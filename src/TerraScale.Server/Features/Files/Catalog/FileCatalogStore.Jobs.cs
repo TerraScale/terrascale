@@ -210,6 +210,91 @@ public sealed partial class FileCatalogStore
             cancellationToken);
     }
 
+    public ValueTask<CatalogJobsOutcome> ClaimDeleteJobsAsync(
+        IReadOnlyList<StorageJobRecord> jobs,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(jobs);
+        return _db.WriteAsync<CatalogJobsOutcome>(
+            async (conn, tx, ct) =>
+            {
+                var claimed = new List<StorageJobRecord>(jobs.Count);
+                await using var jobCmd = conn.CreateCommand();
+                jobCmd.Transaction = tx;
+                jobCmd.CommandText = "SELECT 1 FROM storage_jobs WHERE job_id = @jobId LIMIT 1;";
+                var jobId = jobCmd.Parameters.Add(new SqliteParameter("@jobId", string.Empty));
+                await using var blobCmd = conn.CreateCommand();
+                blobCmd.Transaction = tx;
+                blobCmd.CommandText = "SELECT ref_count, state FROM blobs WHERE blob_id = @blobId OR storage_key = @storageKey;";
+                var blobId = blobCmd.Parameters.Add(new SqliteParameter("@blobId", string.Empty));
+                var storageKey = blobCmd.Parameters.Add(new SqliteParameter("@storageKey", string.Empty));
+                await using var dropCmd = conn.CreateCommand();
+                dropCmd.Transaction = tx;
+                dropCmd.CommandText = "DELETE FROM storage_jobs WHERE job_id = @jobId;";
+                var dropId = dropCmd.Parameters.Add(new SqliteParameter("@jobId", string.Empty));
+                await using var forgetCmd = conn.CreateCommand();
+                forgetCmd.Transaction = tx;
+                forgetCmd.CommandText = "DELETE FROM blobs WHERE storage_key = @storageKey AND ref_count <= 0;";
+                var forgetKey = forgetCmd.Parameters.Add(new SqliteParameter("@storageKey", string.Empty));
+                await using var markCmd = conn.CreateCommand();
+                markCmd.Transaction = tx;
+                markCmd.CommandText = "UPDATE blobs SET state = @deleting WHERE storage_key = @storageKey;";
+                markCmd.Parameters.AddWithValue("@deleting", BlobStateDeleting);
+                var markKey = markCmd.Parameters.Add(new SqliteParameter("@storageKey", string.Empty));
+                for (var i = 0; i < jobs.Count; i++)
+                {
+                    var job = jobs[i];
+                    jobId.Value = job.JobId;
+                    if (await jobCmd.ExecuteScalarAsync(ct) is null)
+                    {
+                        continue;
+                    }
+
+                    dropId.Value = job.JobId;
+                    if (!IsCatalogOwnedStorageKey(job.TargetKey))
+                    {
+                        forgetKey.Value = job.TargetKey;
+                        await forgetCmd.ExecuteNonQueryAsync(ct);
+                        await dropCmd.ExecuteNonQueryAsync(ct);
+                        continue;
+                    }
+
+                    blobId.Value = job.Payload ?? string.Empty;
+                    storageKey.Value = job.TargetKey;
+                    var referenced = false;
+                    await using (var reader = await blobCmd.ExecuteReaderAsync(ct))
+                    {
+                        while (await reader.ReadAsync(ct))
+                        {
+                            referenced |= reader.GetInt64(0) > 0 || reader.GetInt32(1) is not (BlobStatePendingDelete or BlobStateDeleting);
+                        }
+                    }
+
+                    if (referenced)
+                    {
+                        await dropCmd.ExecuteNonQueryAsync(ct);
+                        continue;
+                    }
+
+                    markKey.Value = job.TargetKey;
+                    await markCmd.ExecuteNonQueryAsync(ct);
+                    claimed.Add(job);
+                }
+
+                await tx.CommitAsync(ct);
+                return claimed;
+            },
+            ex => new FileCatalogStorageError($"Failed to claim blob delete jobs: {ex.Message}"),
+            msg => new FileCatalogStorageError(msg),
+            cancellationToken);
+    }
+
+    private static bool IsCatalogOwnedStorageKey(string storageKey)
+    {
+        var parts = storageKey.Split('/');
+        return parts.Length == 3 && string.Equals(parts[0], "blobs", StringComparison.Ordinal) && parts[1].Length > 0 && parts[2].Length > 0;
+    }
+
     public ValueTask<CatalogUnitOutcome> CompleteDeleteJobsAndCleanupBlobsAsync(
         IReadOnlyList<string> jobIds,
         IReadOnlyList<string> storageKeys,
@@ -245,9 +330,9 @@ public sealed partial class FileCatalogStore
                     blobCmd.CommandText =
                         """
                         DELETE FROM blobs
-                        WHERE storage_key = @storageKey AND state = @pending AND ref_count <= 0;
+                        WHERE storage_key = @storageKey AND state = @deleting AND ref_count <= 0;
                         """;
-                    blobCmd.Parameters.AddWithValue("@pending", BlobStatePendingDelete);
+                    blobCmd.Parameters.AddWithValue("@deleting", BlobStateDeleting);
                     var keyParam = blobCmd.Parameters.Add(new SqliteParameter("@storageKey", string.Empty));
                     for (var i = 0; i < storageKeys.Count; i++)
                     {

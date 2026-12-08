@@ -293,7 +293,7 @@ public sealed partial class FileCatalogStore
         }
     }
 
-    private void CacheBucketOnRead(FileBucketRecord bucket, bool objectsComplete, long epoch)
+    private void CacheBucketOnRead(FileBucketRecord bucket, bool objectsComplete, long genHlc, string genOrigin, long epoch)
     {
         if (Volatile.Read(ref _catalogCacheEpoch) != epoch)
         {
@@ -307,7 +307,7 @@ public sealed partial class FileCatalogStore
             return;
         }
 
-        _bucketsByName.TryAdd(nameKey, new CachedBucketState(bucket, objectsComplete));
+        _bucketsByName.TryAdd(nameKey, new CachedBucketState(bucket, objectsComplete, genHlc, genOrigin));
         _bucketKeyById[bucket.Id] = nameKey;
         Thread.MemoryBarrier();
         if (Volatile.Read(ref _catalogCacheEpoch) != epoch)
@@ -351,7 +351,7 @@ public sealed partial class FileCatalogStore
         }
     }
 
-    private void OnBucketCreatedLocked(FileBucketRecord bucket)
+    private void OnBucketCreatedLocked(FileBucketRecord bucket, long genHlc, string genOrigin)
     {
         Interlocked.Increment(ref _projectStatsEpoch);
         Interlocked.Increment(ref _catalogCacheEpoch);
@@ -366,7 +366,7 @@ public sealed partial class FileCatalogStore
             ClearMetadataCachesOnly();
         }
 
-        _bucketsByName[nameKey] = new CachedBucketState(bucket, ObjectsComplete: true);
+        _bucketsByName[nameKey] = new CachedBucketState(bucket, ObjectsComplete: true, genHlc, genOrigin);
         _bucketKeyById[bucket.Id] = nameKey;
     }
 

@@ -21,7 +21,7 @@ public sealed record FileObjectRecord(
     DateTimeOffset UpdatedAt)
 {
     public ObjectInfo ToObjectInfo() =>
-        new(Id, BucketId, Key, ContentType, SizeBytes, Sha256, UpdatedAt);
+        new(Id, FileCatalogStore.BucketIdFor(ProjectId, BucketName), Key, ContentType, SizeBytes, Sha256, UpdatedAt);
 }
 
 public sealed record FileBucketRecord(
@@ -33,7 +33,7 @@ public sealed record FileBucketRecord(
     DateTimeOffset CreatedAt)
 {
     public BucketInfo ToBucketInfo() =>
-        new(Id, ProjectId, Name, CreatedAt);
+        new(FileCatalogStore.BucketIdFor(ProjectId, Name), ProjectId, Name, CreatedAt);
 }
 
 public sealed record ProjectFileStats(
@@ -111,8 +111,10 @@ public enum StorageJobKind
 {
     DeleteBlob = 1,
     AbortMultipart = 2,
-    MirrorBlob = 3,
+    FetchBlob = 3,
     PurgePrefix = 4,
+    PurgeBucket = 5,
+    LegacyBridge = 6,
 }
 
 public sealed record StorageJobRecord(
@@ -220,6 +222,144 @@ public readonly union CatalogCacheLookupOutcome(
     FileCatalogNotFound,
     FileCatalogStorageError);
 
-public readonly union CatalogOpLogOutcome(
-    IReadOnlyList<FileOpLogRecord>,
+public sealed record FileOpLogPage(
+    string CatalogId,
+    long HeadSeq,
+    long HeadHlc,
+    long OldestSeq,
+    long? AfterSeqHlc,
+    long ClockHlc,
+    IReadOnlyList<FileOpLogRecord> Items);
+
+public readonly record struct FileOpRejected(string Reason);
+
+public readonly record struct FileOpOlderFormat(string Reason);
+
+public sealed record FileReconcileHold(
+    string PeerNode,
+    string CatalogId,
+    string ProjectId,
+    string BucketName,
+    string Phase,
+    int Rows,
+    long HeldAtMs,
+    long SeenAtMs);
+
+public readonly union CatalogRemoteApplyOutcome(
+    bool,
+    FileOpOlderFormat,
+    FileOpRejected,
     FileCatalogStorageError);
+
+public readonly union CatalogPopulatedOutcome(
+    bool,
+    FileCatalogStorageError);
+
+public readonly record struct BaseFormatAbsent;
+
+public readonly record struct BaseFormatAdopted(
+    int Buckets,
+    int Objects,
+    int Generations,
+    int Tombstones,
+    int Deletes,
+    int FailedDeletes,
+    long Watermark,
+    string CatalogId);
+
+public readonly union BaseFormatAdoptOutcome(
+    BaseFormatAdopted,
+    BaseFormatAbsent,
+    FileCatalogStorageError);
+
+public readonly union CatalogOpLogPageOutcome(
+    FileOpLogPage,
+    FileCatalogStorageError);
+
+public readonly record struct FileRoutesOpen;
+
+public readonly record struct FileRoutesImporting;
+
+public readonly record struct FileRoutesSyncing;
+
+public readonly union FileRouteReadiness(
+    FileRoutesOpen,
+    FileRoutesImporting,
+    FileRoutesSyncing);
+
+public enum FileSnapshotPhase
+{
+    ProjectTombstones = 0,
+    BucketTombstones = 1,
+    ObjectTombstones = 2,
+    Buckets = 3,
+    Objects = 4,
+    Done = 5,
+}
+
+public sealed record FileSnapshotCursor(FileSnapshotPhase Phase, string AfterBucketId, string AfterKey)
+{
+    public static FileSnapshotCursor Start { get; } = new(FileSnapshotPhase.ProjectTombstones, string.Empty, string.Empty);
+}
+
+public sealed record FileSnapshotPage(
+    string CatalogId,
+    long Horizon,
+    IReadOnlyList<FileOpLogRecord> Items,
+    FileSnapshotCursor Next);
+
+public readonly union CatalogSnapshotPageOutcome(
+    FileSnapshotPage,
+    FileCatalogStorageError);
+
+public sealed record FileSnapshotPageApply(
+    string PeerNode,
+    string CatalogId,
+    FileSnapshotCursor From,
+    FileSnapshotCursor Next,
+    long Horizon,
+    IReadOnlyList<FileOpLogRecord> Items);
+
+public sealed record FilePeerCursor(string CatalogId, long LastSeq, long LastHlc, long CaughtUpAtMs);
+
+public readonly union CatalogPeerCursorOutcome(
+    FilePeerCursor,
+    FileCatalogNotFound,
+    FileCatalogStorageError);
+
+public readonly record struct FilePeerCursorAdvance(string PeerNode, string CatalogId, long Seq, long LastHlc, long? CaughtUpHlc);
+
+public readonly record struct LegacyFileDelete(string ProjectId, string BucketName, string? ObjectKey, long Hlc, string OriginNode);
+
+public readonly record struct LegacyBridgeOp(string OpId, string Collection, string DocId, bool IsDelete, LegacyFileDelete? Resolved);
+
+public readonly union CatalogLegacyDeleteOutcome(
+    LegacyFileDelete,
+    FileCatalogNotFound,
+    FileCatalogStorageError);
+
+public readonly record struct FileJobRetry(string Reason);
+
+public readonly union CatalogJobRunOutcome(
+    bool,
+    FileJobRetry);
+
+public readonly record struct PurgeBatchProgress(bool More);
+
+public readonly union CatalogPurgeBatchOutcome(
+    PurgeBatchProgress,
+    FileCatalogStorageError);
+
+public readonly record struct RemoteApplied;
+
+public readonly record struct RemoteSkipped;
+
+public readonly record struct RemoteApplyFailed(string Reason);
+
+public readonly record struct RemoteOlderFormat(string Reason);
+
+public readonly union RemoteApplyOutcome(
+    RemoteApplied,
+    RemoteSkipped,
+    RemoteOlderFormat,
+    RemoteApplyFailed);

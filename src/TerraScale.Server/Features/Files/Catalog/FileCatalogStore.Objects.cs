@@ -32,38 +32,47 @@ public sealed partial class FileCatalogStore
         ArgumentNullException.ThrowIfNull(input);
         var now = _timeProvider.GetUtcNow();
         var nowMs = now.ToUnixTimeMilliseconds();
-        var hlc = _clock.Next();
         var sha256Bytes = input.Sha256Bytes.Length > 0
             ? input.Sha256Bytes
             : Convert.FromHexString(input.Sha256Hex);
         var sha256Hex = input.Sha256Hex.Length > 0
             ? input.Sha256Hex.ToLowerInvariant()
             : Convert.ToHexStringLower(sha256Bytes);
-        var customMetaBytes = input.CustomMetaJson is { } meta ? Encoding.UTF8.GetBytes(meta) : null;
+        var customMetaBytes = input.CustomMetaJson is null ? null : Encoding.UTF8.GetBytes(input.CustomMetaJson);
         var blobState = input.StoredRemotely ? BlobStateRemote : BlobStateLocal;
         var versionId = Ulid.NewUlid(now).ToString();
 
         return _db.WriteAsync<CatalogObjectCommitOutcome>(
             async (conn, tx, ct) =>
             {
+                var hlc = _clock.Next();
                 string? resolvedProjectId = null;
                 string? resolvedBucketName = null;
-                if (_bucketKeyById.TryGetValue(input.BucketId, out var cachedBucketKey))
+                long genHlc = 0;
+                var genOrigin = string.Empty;
+                CachedBucketState? cachedBucket = null;
+                if (_bucketKeyById.TryGetValue(input.BucketId, out var cachedBucketKey)
+                    && _bucketsByName.TryGetValue(cachedBucketKey, out var hitBucket))
                 {
+                    cachedBucket = hitBucket;
                     resolvedProjectId = cachedBucketKey.ProjectId;
                     resolvedBucketName = cachedBucketKey.BucketName;
+                    genHlc = hitBucket.GenHlc;
+                    genOrigin = hitBucket.GenOrigin;
                 }
                 else
                 {
                     await using var bucketCmd = conn.CreateCommand();
                     bucketCmd.Transaction = tx;
-                    bucketCmd.CommandText = "SELECT project_id, name FROM buckets WHERE id = @bucketId LIMIT 1;";
+                    bucketCmd.CommandText = $"SELECT b.project_id, b.name, b.hlc, b.origin_node FROM buckets b WHERE b.id = @bucketId AND NOT {BucketCoveredSql} LIMIT 1;";
                     bucketCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
                     await using var reader = await bucketCmd.ExecuteReaderAsync(ct);
                     if (await reader.ReadAsync(ct))
                     {
                         resolvedProjectId = reader.GetString(0);
                         resolvedBucketName = reader.GetString(1);
+                        genHlc = reader.GetInt64(2);
+                        genOrigin = reader.GetString(3);
                     }
                 }
 
@@ -73,6 +82,11 @@ public sealed partial class FileCatalogStore
                     return new FileCatalogNotFound($"Bucket '{input.BucketId}' not found.");
                 }
 
+                var needsTombstoneDelete = !_tombstonesTracked || _tombstones.Contains((input.BucketId, input.Key));
+                if (needsTombstoneDelete || cachedBucket is not { ObjectsComplete: true })
+                {
+                    await PurgeCoveredObjectLockedAsync(conn, tx, input.BucketId, input.Key, nowMs, ct);
+                }
                 string? existingId = null;
                 string? existingBlobId = null;
                 string? existingStorageKey = null;
@@ -124,7 +138,6 @@ public sealed partial class FileCatalogStore
                 var objectId = existingId ?? Ulid.NewUlid(now).ToString();
                 var createdAtMs = existingId is not null ? existingCreatedAtMs : nowMs;
                 var sameBlob = existingBlobId is not null && string.Equals(existingBlobId, input.BlobId, StringComparison.Ordinal);
-                var needsTombstoneDelete = !_tombstonesTracked || _tombstones.Contains((input.BucketId, input.Key));
                 var payloadJson = SerializeObjectPutPayload(
                     objectId,
                     versionId,
@@ -136,7 +149,10 @@ public sealed partial class FileCatalogStore
                     input.StoredRemotely,
                     input.CustomMetaJson,
                     createdAtMs,
-                    nowMs);
+                    nowMs,
+                    resolvedBucketName,
+                    genHlc,
+                    genOrigin);
 
                 string? replacedBlobId = null;
                 string? replacedStorageKey = null;
@@ -149,10 +165,10 @@ public sealed partial class FileCatalogStore
                         """
                         INSERT INTO blobs (blob_id, project_id, storage_key, sha256, crc32c, size_bytes, state, ref_count, created_at_ms)
                         VALUES (@blobId, @projectId, @storageKey, @sha256, @crc32c, @sizeBytes, @state, 1, @nowMs);
-                        INSERT INTO objects (bucket_id, object_key, id, version_id, blob_id, content_type, size_bytes, sha256, etag, custom_meta, created_at_ms, updated_at_ms, hlc, origin_node)
-                        VALUES (@bucketId, @objectKey, @id, @versionId, @blobId, @contentType, @sizeBytes, @sha256, @etag, @customMeta, @createdAtMs, @updatedAtMs, @hlc, @originNode);
-                        INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json)
-                        VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson);
+                        INSERT INTO objects (bucket_id, object_key, id, version_id, blob_id, content_type, size_bytes, sha256, etag, custom_meta, created_at_ms, updated_at_ms, hlc, origin_node, gen_hlc, gen_origin)
+                        VALUES (@bucketId, @objectKey, @id, @versionId, @blobId, @contentType, @sizeBytes, @sha256, @etag, @customMeta, @createdAtMs, @updatedAtMs, @hlc, @originNode, @genHlc, @genOrigin);
+                        INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json, catalog_format)
+                        VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson, @catalogFormat);
                         """;
                     batchCmd.Parameters.AddWithValue("@blobId", input.BlobId);
                     batchCmd.Parameters.AddWithValue("@projectId", resolvedProjectId);
@@ -173,89 +189,46 @@ public sealed partial class FileCatalogStore
                     batchCmd.Parameters.AddWithValue("@updatedAtMs", nowMs);
                     batchCmd.Parameters.AddWithValue("@hlc", hlc);
                     batchCmd.Parameters.AddWithValue("@originNode", _nodeId);
+                    batchCmd.Parameters.AddWithValue("@genHlc", genHlc);
+                    batchCmd.Parameters.AddWithValue("@genOrigin", genOrigin);
                     batchCmd.Parameters.AddWithValue("@opKind", (int)FileOpKind.ObjectPut);
                     batchCmd.Parameters.AddWithValue("@payloadJson", payloadJson);
+                    batchCmd.Parameters.AddWithValue("@catalogFormat", CurrentCatalogFormat);
                     batchCmd.ExecuteNonQuery();
                     tx.Commit();
                 }
                 else
                 {
-                    await using (var blobCmd = conn.CreateCommand())
-                    {
-                        blobCmd.Transaction = tx;
-                        blobCmd.CommandText =
-                            """
-                            INSERT INTO blobs (blob_id, project_id, storage_key, sha256, crc32c, size_bytes, state, ref_count, created_at_ms)
-                            VALUES (@blobId, @projectId, @storageKey, @sha256, @crc32c, @sizeBytes, @state, 1, @nowMs)
-                            ON CONFLICT(blob_id) DO UPDATE SET
-                                ref_count = ref_count + @refDelta,
-                                state = excluded.state;
-                            """;
-                        blobCmd.Parameters.AddWithValue("@blobId", input.BlobId);
-                        blobCmd.Parameters.AddWithValue("@projectId", resolvedProjectId);
-                        blobCmd.Parameters.AddWithValue("@storageKey", input.StorageKey);
-                        blobCmd.Parameters.AddWithValue("@sha256", sha256Bytes);
-                        blobCmd.Parameters.AddWithValue("@crc32c", input.Crc32C is { } crc ? (long)crc : DBNull.Value);
-                        blobCmd.Parameters.AddWithValue("@sizeBytes", input.SizeBytes);
-                        blobCmd.Parameters.AddWithValue("@state", blobState);
-                        blobCmd.Parameters.AddWithValue("@nowMs", nowMs);
-                        blobCmd.Parameters.AddWithValue("@refDelta", sameBlob ? 0 : 1);
-                        await blobCmd.ExecuteNonQueryAsync(ct);
-                    }
-
-                    if (!isFreshBlob)
-                    {
-                        await using var cancelDeleteCmd = conn.CreateCommand();
-                        cancelDeleteCmd.Transaction = tx;
-                        cancelDeleteCmd.CommandText = "DELETE FROM storage_jobs WHERE kind = 1 AND payload = @blobId;";
-                        cancelDeleteCmd.Parameters.AddWithValue("@blobId", input.BlobId);
-                        await cancelDeleteCmd.ExecuteNonQueryAsync(ct);
-                    }
-
-                    await using (var objCmd = conn.CreateCommand())
-                    {
-                        objCmd.Transaction = tx;
-                        objCmd.CommandText =
-                            """
-                            INSERT INTO objects (bucket_id, object_key, id, version_id, blob_id, content_type, size_bytes, sha256, etag, custom_meta, created_at_ms, updated_at_ms, hlc, origin_node)
-                            VALUES (@bucketId, @objectKey, @id, @versionId, @blobId, @contentType, @sizeBytes, @sha256, @etag, @customMeta, @createdAtMs, @updatedAtMs, @hlc, @originNode)
-                            ON CONFLICT(bucket_id, object_key) DO UPDATE SET
-                                version_id = excluded.version_id,
-                                blob_id = excluded.blob_id,
-                                content_type = excluded.content_type,
-                                size_bytes = excluded.size_bytes,
-                                sha256 = excluded.sha256,
-                                etag = excluded.etag,
-                                custom_meta = excluded.custom_meta,
-                                updated_at_ms = excluded.updated_at_ms,
-                                hlc = excluded.hlc,
-                                origin_node = excluded.origin_node;
-                            """;
-                        objCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
-                        objCmd.Parameters.AddWithValue("@objectKey", input.Key);
-                        objCmd.Parameters.AddWithValue("@id", objectId);
-                        objCmd.Parameters.AddWithValue("@versionId", versionId);
-                        objCmd.Parameters.AddWithValue("@blobId", input.BlobId);
-                        objCmd.Parameters.AddWithValue("@contentType", input.ContentType);
-                        objCmd.Parameters.AddWithValue("@sizeBytes", input.SizeBytes);
-                        objCmd.Parameters.AddWithValue("@sha256", sha256Bytes);
-                        objCmd.Parameters.AddWithValue("@etag", input.ETag);
-                        objCmd.Parameters.AddWithValue("@customMeta", customMetaBytes is null ? DBNull.Value : customMetaBytes);
-                        objCmd.Parameters.AddWithValue("@createdAtMs", createdAtMs);
-                        objCmd.Parameters.AddWithValue("@updatedAtMs", nowMs);
-                        objCmd.Parameters.AddWithValue("@hlc", hlc);
-                        objCmd.Parameters.AddWithValue("@originNode", _nodeId);
-                        await objCmd.ExecuteNonQueryAsync(ct);
-                    }
-
+                    _ = await UpsertBlobLockedAsync(
+                        conn,
+                        tx,
+                        new BlobRow(input.BlobId, resolvedProjectId, input.StorageKey, sha256Bytes, input.Crc32C, input.SizeBytes, blobState, nowMs),
+                        sameBlob ? 0 : 1,
+                        ct);
+                    await UpsertObjectLockedAsync(
+                        conn,
+                        tx,
+                        new ObjectRow(
+                            input.BucketId,
+                            input.Key,
+                            objectId,
+                            versionId,
+                            input.BlobId,
+                            input.ContentType,
+                            input.SizeBytes,
+                            sha256Bytes,
+                            input.ETag,
+                            input.CustomMetaJson,
+                            createdAtMs,
+                            nowMs,
+                            hlc,
+                            _nodeId,
+                            genHlc,
+                            genOrigin),
+                        ct);
                     if (needsTombstoneDelete)
                     {
-                        await using var clearTombstoneCmd = conn.CreateCommand();
-                        clearTombstoneCmd.Transaction = tx;
-                        clearTombstoneCmd.CommandText = "DELETE FROM object_tombstones WHERE bucket_id = @bucketId AND object_key = @objectKey;";
-                        clearTombstoneCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
-                        clearTombstoneCmd.Parameters.AddWithValue("@objectKey", input.Key);
-                        await clearTombstoneCmd.ExecuteNonQueryAsync(ct);
+                        await DeleteObjectTombstoneLockedAsync(conn, tx, input.BucketId, input.Key, ct);
                     }
 
                     if (existingBlobId is not null && !sameBlob)
@@ -278,7 +251,7 @@ public sealed partial class FileCatalogStore
                         input.StorageKey,
                         payloadJson,
                         ct);
-                    tx.Commit();
+                    await tx.CommitAsync(ct);
                 }
 
                 var record = new FileObjectRecord(
@@ -340,7 +313,7 @@ public sealed partial class FileCatalogStore
                     FROM objects o
                     JOIN buckets b ON b.id = o.bucket_id
                     JOIN blobs bl ON bl.blob_id = o.blob_id
-                    WHERE o.bucket_id = @bucketId AND o.object_key = @key
+                    WHERE o.bucket_id = @bucketId AND o.object_key = @key AND NOT {ObjectCoveredSql}
                     LIMIT 1;
                     """;
                 cmd.Parameters.AddWithValue("@bucketId", bucketId);
@@ -384,11 +357,11 @@ public sealed partial class FileCatalogStore
             {
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandText =
-                    """
-                    SELECT b.id, b.project_id, b.name, b.object_count, b.total_bytes, b.created_at_ms, o.size_bytes
+                    $"""
+                    SELECT b.id, b.project_id, b.name, b.object_count, b.total_bytes, b.created_at_ms, o.size_bytes, b.hlc, b.origin_node
                     FROM buckets b
-                    LEFT JOIN objects o ON o.bucket_id = b.id AND o.object_key = @key
-                    WHERE b.project_id = @projectId AND b.name = @bucketName
+                    LEFT JOIN objects o ON o.bucket_id = b.id AND o.object_key = @key AND NOT {ObjectCoveredSql}
+                    WHERE b.project_id = @projectId AND b.name = @bucketName AND NOT {BucketCoveredSql}
                     LIMIT 1;
                     """;
                 cmd.Parameters.AddWithValue("@projectId", projectId);
@@ -408,7 +381,9 @@ public sealed partial class FileCatalogStore
                     reader.GetInt64(4),
                     DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(5)));
                 long? existingSize = reader.IsDBNull(6) ? null : reader.GetInt64(6);
-                CacheBucketOnRead(bucket, bucket.ObjectCount == 0, epoch);
+                var genHlc = reader.GetInt64(7);
+                var genOrigin = reader.GetString(8);
+                CacheBucketOnRead(bucket, bucket.ObjectCount == 0, genHlc, genOrigin, epoch);
                 return new CatalogUploadTarget(bucket, existingSize);
             },
             msg => new FileCatalogStorageError(msg),
@@ -443,7 +418,7 @@ public sealed partial class FileCatalogStore
                     FROM buckets b
                     JOIN objects o ON o.bucket_id = b.id
                     JOIN blobs bl ON bl.blob_id = o.blob_id
-                    WHERE b.project_id = @projectId AND b.name = @bucketName AND o.object_key = @key
+                    WHERE b.project_id = @projectId AND b.name = @bucketName AND o.object_key = @key AND NOT {ObjectCoveredSql}
                     LIMIT 1;
                     """;
                 cmd.Parameters.AddWithValue("@projectId", projectId);
@@ -463,16 +438,17 @@ public sealed partial class FileCatalogStore
             cancellationToken);
     }
 
-    public ValueTask<CatalogObjectDeleteOutcome> DeleteObjectAsync(
+    public async ValueTask<CatalogObjectDeleteOutcome> DeleteObjectAsync(
         string bucketId,
         string key,
         CancellationToken cancellationToken)
     {
         var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var hlc = _clock.Next();
-        return _db.WriteAsync<CatalogObjectDeleteOutcome>(
+        string? objectId = null;
+        var outcome = await _db.WriteAsync<CatalogObjectDeleteOutcome>(
             async (conn, tx, ct) =>
             {
+                var hlc = _clock.Next();
                 string? blobId = null;
                 string? storageKey = null;
                 long sizeBytes = 0;
@@ -482,12 +458,12 @@ public sealed partial class FileCatalogStore
                 {
                     findCmd.Transaction = tx;
                     findCmd.CommandText =
-                        """
-                        SELECT o.blob_id, bl.storage_key, o.size_bytes, b.project_id, b.name
+                        $"""
+                        SELECT o.blob_id, bl.storage_key, o.size_bytes, b.project_id, o.id, b.name
                         FROM objects o
                         JOIN blobs bl ON bl.blob_id = o.blob_id
                         JOIN buckets b ON b.id = o.bucket_id
-                        WHERE o.bucket_id = @bucketId AND o.object_key = @key
+                        WHERE o.bucket_id = @bucketId AND o.object_key = @key AND NOT {ObjectCoveredSql}
                         LIMIT 1;
                         """;
                     findCmd.Parameters.AddWithValue("@bucketId", bucketId);
@@ -499,7 +475,8 @@ public sealed partial class FileCatalogStore
                         storageKey = reader.GetString(1);
                         sizeBytes = reader.GetInt64(2);
                         projectId = reader.GetString(3);
-                        bucketName = reader.GetString(4);
+                        objectId = reader.GetString(4);
+                        bucketName = reader.GetString(5);
                     }
                 }
 
@@ -518,28 +495,9 @@ public sealed partial class FileCatalogStore
                     await delCmd.ExecuteNonQueryAsync(ct);
                 }
 
-                await using (var tombstoneCmd = conn.CreateCommand())
-                {
-                    tombstoneCmd.Transaction = tx;
-                    tombstoneCmd.CommandText =
-                        """
-                        INSERT INTO object_tombstones (bucket_id, object_key, hlc, origin_node, deleted_at_ms)
-                        VALUES (@bucketId, @objectKey, @hlc, @originNode, @deletedAtMs)
-                        ON CONFLICT(bucket_id, object_key) DO UPDATE SET
-                            hlc = excluded.hlc,
-                            origin_node = excluded.origin_node,
-                            deleted_at_ms = excluded.deleted_at_ms;
-                        """;
-                    tombstoneCmd.Parameters.AddWithValue("@bucketId", bucketId);
-                    tombstoneCmd.Parameters.AddWithValue("@objectKey", key);
-                    tombstoneCmd.Parameters.AddWithValue("@hlc", hlc);
-                    tombstoneCmd.Parameters.AddWithValue("@originNode", _nodeId);
-                    tombstoneCmd.Parameters.AddWithValue("@deletedAtMs", nowMs);
-                    await tombstoneCmd.ExecuteNonQueryAsync(ct);
-                }
-
+                await UpsertObjectTombstoneLockedAsync(conn, tx, bucketId, projectId, key, hlc, _nodeId, nowMs, ct);
                 _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, blobId, 1, nowMs, ct);
-                await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.ObjectDelete, projectId, bucketId, key, blobId, storageKey, null, ct);
+                await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.ObjectDelete, projectId, bucketId, key, blobId, storageKey, SerializeBucketNamePayload(bucketName), ct);
                 await tx.CommitAsync(ct);
                 OnObjectDeletedLocked(projectId, bucketId, bucketName, key, sizeBytes);
                 return new DeletedObjectResult(key, blobId, storageKey, sizeBytes);
@@ -547,6 +505,18 @@ public sealed partial class FileCatalogStore
             ex => new FileCatalogStorageError($"Failed to delete object '{key}': {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
+        var retired = outcome switch
+        {
+            DeletedObjectResult => objectId,
+            FileCatalogNotFound => null,
+            FileCatalogStorageError => null,
+        };
+        if (retired is not null)
+        {
+            await RetireLegacyDocumentAfterDeleteAsync(LegacyObjectsCollection, retired, cancellationToken);
+        }
+
+        return outcome;
     }
 
     private static FileObjectRecord ReadObject(SqliteDataReader reader)
@@ -589,7 +559,10 @@ public sealed partial class FileCatalogStore
         bool storedRemotely,
         string? customMetaJson,
         long createdAtMs,
-        long updatedAtMs)
+        long updatedAtMs,
+        string bucketName,
+        long genHlc,
+        string genOrigin)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using var writer = new Utf8JsonWriter(buffer);
@@ -613,6 +586,9 @@ public sealed partial class FileCatalogStore
 
         writer.WriteNumber("createdAtMs", createdAtMs);
         writer.WriteNumber("updatedAtMs", updatedAtMs);
+        writer.WriteString("bucketName", bucketName);
+        writer.WriteNumber("genHlc", genHlc);
+        writer.WriteString("genOrigin", genOrigin);
         writer.WriteEndObject();
         writer.Flush();
         return Encoding.UTF8.GetString(buffer.WrittenSpan);

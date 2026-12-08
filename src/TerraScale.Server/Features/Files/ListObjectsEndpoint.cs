@@ -22,6 +22,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
         Alias("/buckets/{bucket}/objects");
         AuthenticateInHandler();
         Tags("Files");
+        Metadata(FileRouteMetadata.Instance);
         Summary("List objects");
         Description("Lists objects in a bucket, optionally under a key prefix, with limit/cursor paging. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ObjectListResponse>(StatusCodes.Status200OK);

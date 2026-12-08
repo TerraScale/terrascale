@@ -13,6 +13,7 @@ public sealed class ListBucketsEndpoint(RequestAuth auth, FileCatalogStore catal
         Alias("/buckets");
         AuthenticateInHandler();
         Tags("Files");
+        Metadata(FileRouteMetadata.Instance);
         Summary("List buckets");
         Description("Lists the project's buckets with limit/cursor paging. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<BucketListResponse>(StatusCodes.Status200OK);

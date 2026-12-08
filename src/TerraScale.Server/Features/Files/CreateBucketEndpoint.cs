@@ -14,6 +14,7 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, FileCatalogStore cata
         Alias("/buckets");
         AuthenticateInHandler();
         Tags("Files");
+        Metadata(FileRouteMetadata.Instance);
         Summary("Create bucket");
         Description("Creates an object storage bucket in the project. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

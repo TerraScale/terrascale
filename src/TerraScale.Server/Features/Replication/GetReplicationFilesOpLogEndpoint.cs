@@ -5,9 +5,9 @@ using TerraScale.Server.Features.Files.Catalog;
 namespace TerraScale.Server.Features.Replication;
 
 public sealed record GetReplicationFilesOpLogRequest(
-    long? AfterHlc = null,
     long? AfterSeq = null,
-    int? Limit = null);
+    int? Limit = null,
+    string? Node = null);
 
 public sealed class GetReplicationFilesOpLogEndpoint(
     PeerAuth peerAuth,
@@ -42,26 +42,33 @@ public sealed class GetReplicationFilesOpLogEndpoint(
 
     private async ValueTask<IResult> ListAsync(GetReplicationFilesOpLogRequest request, CancellationToken cancellationToken)
     {
-        var afterHlc = Math.Max(0L, request.AfterHlc ?? 0L);
         var afterSeq = Math.Max(0L, request.AfterSeq ?? 0L);
         var limit = Math.Clamp(request.Limit ?? DefaultLimit, 1, MaxLimit);
-        var outcome = await fileCatalog.ListOpLogSinceHlcAsync(afterHlc, afterSeq, limit + 1, cancellationToken);
+        if (request.Node is { Length: > 0 } node)
+        {
+            var acked = await fileCatalog.RecordPeerAckAsync(node, afterSeq, cancellationToken);
+            if (acked is FileCatalogStorageError ackError)
+            {
+                return PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", ackError.Message);
+            }
+        }
+
+        var outcome = await fileCatalog.ListOpLogPageAsync(afterSeq, limit + 1, request.Node is not { Length: > 0 }, cancellationToken);
         return outcome switch
         {
-            IReadOnlyList<FileOpLogRecord> rows => BuildResponse(rows, afterHlc, afterSeq, limit),
+            FileOpLogPage page => BuildResponse(page, afterSeq, limit),
             FileCatalogStorageError error => PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", error.Message),
         };
     }
 
-    private ReplicationPayloadResult BuildResponse(IReadOnlyList<FileOpLogRecord> rows, long afterHlc, long afterSeq, int limit)
+    private ReplicationPayloadResult BuildResponse(FileOpLogPage page, long afterSeq, int limit)
     {
-        var hasMore = rows.Count > limit;
-        IReadOnlyList<FileOpLogRecord> items = hasMore ? [.. rows.Take(limit)] : rows;
-        var lastHlc = items.Count > 0 ? items[^1].Hlc : afterHlc;
+        var hasMore = page.Items.Count > limit;
+        IReadOnlyList<FileOpLogRecord> items = hasMore ? [.. page.Items.Take(limit)] : page.Items;
         var lastSeq = items.Count > 0 ? items[^1].Seq : afterSeq;
         return ReplicationPayloadResult.Create(
             HttpContext,
-            new FileOpLogPageResponse(items, lastHlc, lastSeq, hasMore),
+            new FileOpLogPageResponse(items, page.CatalogId, page.HeadSeq, page.HeadHlc, page.OldestSeq, page.AfterSeqHlc, page.ClockHlc, lastSeq, hasMore),
             ReplicationWireKind.Pull,
             metrics);
     }

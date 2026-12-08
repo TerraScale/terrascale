@@ -32,9 +32,10 @@ public sealed partial class FileCatalogStore
             return false;
         }
 
-        try
+        var buffer = new byte[Base64Url.GetMaxDecodedLength(cursor.Length)];
+        if (Base64Url.TryDecodeFromChars(cursor, buffer, out var written))
         {
-            var decoded = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(cursor));
+            var decoded = Encoding.UTF8.GetString(buffer, 0, written);
             if (decoded.StartsWith(KeyCursorPrefix, StringComparison.Ordinal))
             {
                 key = decoded[KeyCursorPrefix.Length..];
@@ -48,9 +49,6 @@ public sealed partial class FileCatalogStore
                 isPrefix = true;
                 return key.Length > 0;
             }
-        }
-        catch (FormatException)
-        {
         }
 
         key = null;
@@ -246,7 +244,8 @@ public sealed partial class FileCatalogStore
     {
         var cmd = conn.CreateCommand();
         var sb = new StringBuilder(SelectObjectColumns);
-        sb.Append(" FROM objects o JOIN buckets b ON b.id = o.bucket_id JOIN blobs bl ON bl.blob_id = o.blob_id WHERE o.bucket_id = @bucketId");
+        sb.Append(" FROM objects o JOIN buckets b ON b.id = o.bucket_id JOIN blobs bl ON bl.blob_id = o.blob_id WHERE o.bucket_id = @bucketId AND NOT ");
+        sb.Append(ObjectCoveredSql);
         cmd.Parameters.AddWithValue("@bucketId", bucketId);
         if (startKey is not null)
         {

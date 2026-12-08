@@ -1,0 +1,53 @@
+using System.Globalization;
+using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Files;
+
+public sealed class FileRouteMetadata
+{
+    public static FileRouteMetadata Instance { get; } = new();
+
+    private FileRouteMetadata()
+    {
+    }
+}
+
+public sealed class FileRouteGate(RequestDelegate next, FileCatalogStore catalog, PeerDiscovery discovery)
+{
+    private const int RetryAfterSeconds = 5;
+
+    public async Task InvokeAsync(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (catalog.FileRoutesOpenLatched || context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is null)
+        {
+            await next(context);
+            return;
+        }
+
+        var peers = discovery.GetPeers();
+        var contacts = new FilePeerContact[peers.Count];
+        for (var i = 0; i < peers.Count; i++)
+        {
+            contacts[i] = new FilePeerContact(peers[i].Node, discovery.FirstContactAt(peers[i].Node));
+        }
+
+        var readiness = await catalog.ReadinessAsync(contacts, context.RequestAborted);
+        var refusal = readiness switch
+        {
+            FileRoutesOpen => null,
+            FileRoutesImporting => new ApiErrorResult(StatusCodes.Status503ServiceUnavailable, "files_importing", "This node is importing its file catalog; file routes are available when the import completes."),
+            FileRoutesSyncing => new ApiErrorResult(StatusCodes.Status503ServiceUnavailable, "files_catalog_syncing", "This node has not received the file catalog from its replication peers yet; retry shortly."),
+        };
+        if (refusal is null)
+        {
+            await next(context);
+            return;
+        }
+
+        context.Response.Headers.RetryAfter = RetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        await refusal.ExecuteAsync(context);
+    }
+}

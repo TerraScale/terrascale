@@ -3,6 +3,7 @@ using System.Text;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
@@ -11,7 +12,8 @@ namespace TerraScale.Server.Features.Files;
 public sealed class GetObjectEndpoint(
     RequestAuth auth,
     FileCatalogStore catalog,
-    FileObjectService files) : EndpointWithoutRequest<IResult>
+    FileObjectService files,
+    ReplicatedBlobSync blobSync) : EndpointWithoutRequest<IResult>
 {
     private const int MaxFileNameLength = 120;
 
@@ -21,6 +23,7 @@ public sealed class GetObjectEndpoint(
         Alias("/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
+        Metadata(FileRouteMetadata.Instance);
         Summary("Download object");
         Description("Streams an object's bytes with ETag, Last-Modified and Range support. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces(StatusCodes.Status200OK);
@@ -29,6 +32,8 @@ public sealed class GetObjectEndpoint(
         Produces<ApiError>(StatusCodes.Status404NotFound);
         Produces(StatusCodes.Status412PreconditionFailed);
         Produces(StatusCodes.Status416RangeNotSatisfiable);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -74,14 +79,42 @@ public sealed class GetObjectEndpoint(
         }
 
         var opened = await files.OpenReadStreamAsync(obj, parsedRange, cancellationToken);
-        return opened switch
+        var missingLocally = opened switch
         {
-            FileDownloadStream download => Download(download, info, contentType, parsedRange is not null),
-            FileBlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", $"Object '{obj.Key}' not found."),
+            FileBlobNotFound => true,
+            FileDownloadStream => false,
+            FileBlobRangeNotSatisfiable => false,
+            FileBlobInvalidKey => false,
+            FileBlobIoFailure => false,
+        };
+        if (!missingLocally)
+        {
+            return Respond(opened, obj, info, contentType, parsedRange is not null);
+        }
+
+        var fetched = await blobSync.FetchForReadAsync(obj, cancellationToken);
+        return fetched switch
+        {
+            BlobFetched => Respond(await files.OpenReadStreamAsync(obj, parsedRange, cancellationToken), obj, info, contentType, parsedRange is not null),
+            BlobFetchPending pending => FetchPending(obj.Key, pending.RetryAfterSeconds),
+            BlobFetchFailed failed => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failed.Reason),
+        };
+    }
+
+    private IResult Respond(FileStreamReadOutcome readable, FileObjectRecord obj, ObjectInfo info, string contentType, bool ranged) =>
+        readable switch
+        {
+            FileDownloadStream download => Download(download, info, contentType, ranged),
+            FileBlobNotFound => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", $"The bytes of object '{obj.Key}' are missing."),
             FileBlobRangeNotSatisfiable r => RangeNotSatisfiable(r.TotalLength),
             FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             FileBlobIoFailure io => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", io.Message),
         };
+
+    private IResult FetchPending(string key, int retryAfterSeconds)
+    {
+        HttpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "object_storage_unavailable", $"The bytes of object '{key}' are being copied from another region; retry shortly.");
     }
 
     private IResult Download(FileDownloadStream download, ObjectInfo info, string contentType, bool enableRangeProcessing)

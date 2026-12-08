@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 using ZstdSharp;
@@ -18,7 +19,11 @@ public readonly union PushOpsOutcome(ReplicationPushResponse, PeerUnreachable, P
 
 public readonly union PullOpsOutcome(ReplicationPullResponse, PeerUnreachable, PeerRejected);
 
-public readonly union FileOpLogPullOutcome(FileOpLogPageResponse, PeerUnreachable, PeerRejected);
+public readonly record struct PeerRouteMissing(string PeerNode);
+
+public readonly union FileOpLogPullOutcome(FileOpLogPageResponse, PeerRouteMissing, PeerUnreachable, PeerRejected);
+
+public readonly union FileSnapshotPullOutcome(FileSnapshotPageResponse, PeerRouteMissing, PeerUnreachable, PeerRejected);
 
 public readonly union PeerStatusOutcome(ReplicationStatusResponse, PeerUnreachable, PeerRejected);
 
@@ -186,19 +191,24 @@ public sealed class PeerHttpClient : IDisposable
         }
     }
 
-    public async ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(PeerDescriptor peer, long afterHlc, long afterSeq, int limit, CancellationToken cancellationToken)
+    public async ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(
+        PeerDescriptor peer,
+        long afterSeq,
+        int limit,
+        CancellationToken cancellationToken)
     {
-        var outcome = await SendFileOpLogPullAsync(peer, afterHlc, afterSeq, limit, cancellationToken);
+        var outcome = await SendFileOpLogPullAsync(peer, afterSeq, limit, cancellationToken);
         NoteAnswer(peer, outcome switch
         {
             FileOpLogPageResponse => true,
+            PeerRouteMissing => true,
             PeerUnreachable => false,
             PeerRejected rejected => Answered(rejected),
         });
         return outcome;
     }
 
-    private async ValueTask<FileOpLogPullOutcome> SendFileOpLogPullAsync(PeerDescriptor peer, long afterHlc, long afterSeq, int limit, CancellationToken cancellationToken)
+    private async ValueTask<FileOpLogPullOutcome> SendFileOpLogPullAsync(PeerDescriptor peer, long afterSeq, int limit, CancellationToken cancellationToken)
     {
         var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
@@ -208,18 +218,83 @@ public sealed class PeerHttpClient : IDisposable
         {
             var path = string.Create(
                 CultureInfo.InvariantCulture,
-                $"internal/replication/files/oplog?afterHlc={afterHlc}&afterSeq={afterSeq}&limit={limit}");
+                $"internal/replication/files/oplog?afterSeq={afterSeq}&limit={limit}&node={Uri.EscapeDataString(_config.NodeId)}");
             using var message = CreateRequest(HttpMethod.Get, peer, path);
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
-                return Rejected(peer, response, started);
+                return IsTerraScaleRouteMissing(response) ? new PeerRouteMissing(peer.Node) : Rejected(peer, response, started);
             }
 
             var decoded = await DecodeAsync(peer, response, started, token);
             return decoded switch
             {
                 DecodedPayload body => Receive<FileOpLogPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
+                PeerRejected rejected => rejected,
+            };
+        }
+        catch (HttpRequestException ex)
+        {
+            return new PeerUnreachable(peer.Node, ex.Message, started);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new PeerUnreachable(peer.Node, TimeoutReason, started);
+        }
+        catch (JsonException ex)
+        {
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
+        }
+        catch (IOException ex)
+        {
+            return new PeerUnreachable(peer.Node, ex.Message, started);
+        }
+    }
+
+    public async ValueTask<FileSnapshotPullOutcome> PullFileSnapshotAsync(
+        PeerDescriptor peer,
+        FileSnapshotCursor cursor,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await SendFileSnapshotPullAsync(peer, cursor, limit, cancellationToken);
+        NoteAnswer(peer, outcome switch
+        {
+            FileSnapshotPageResponse => true,
+            PeerRouteMissing => true,
+            PeerUnreachable => false,
+            PeerRejected rejected => Answered(rejected),
+        });
+        return outcome;
+    }
+
+    private async ValueTask<FileSnapshotPullOutcome> SendFileSnapshotPullAsync(
+        PeerDescriptor peer,
+        FileSnapshotCursor cursor,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(cursor);
+        var started = _timeProvider.GetTimestamp();
+        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        var token = linked.Token;
+        try
+        {
+            var path = string.Create(
+                CultureInfo.InvariantCulture,
+                $"internal/replication/files/snapshot?phase={(int)cursor.Phase}&afterBucketId={Uri.EscapeDataString(cursor.AfterBucketId)}&afterKey={Uri.EscapeDataString(cursor.AfterKey)}&limit={limit}");
+            using var message = CreateRequest(HttpMethod.Get, peer, path);
+            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return IsTerraScaleRouteMissing(response) ? new PeerRouteMissing(peer.Node) : Rejected(peer, response, started);
+            }
+
+            var decoded = await DecodeAsync(peer, response, started, token);
+            return decoded switch
+            {
+                DecodedPayload body => Receive<FileSnapshotPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
                 PeerRejected rejected => rejected,
             };
         }
@@ -564,6 +639,11 @@ public sealed class PeerHttpClient : IDisposable
 
     private static PeerRejected Rejected(PeerDescriptor peer, HttpResponseMessage response, long started) =>
         new(peer.Node, (int)response.StatusCode, response.ReasonPhrase is { Length: > 0 } reason ? reason : response.StatusCode.ToString(), started);
+
+    private static bool IsTerraScaleRouteMissing(HttpResponseMessage response) =>
+        response.StatusCode == HttpStatusCode.NotFound
+        && response.Headers.TryGetValues(TerraScale.Endpoints.RequestIdentity.Header, out var ids)
+        && TerraScale.Endpoints.RequestIdentity.IsValid(ids.FirstOrDefault());
 
     private static PeerRejected EmptyBody(PeerDescriptor peer, HttpResponseMessage response, long started) =>
         new(peer.Node, (int)response.StatusCode, "Empty response body.", started);

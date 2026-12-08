@@ -56,6 +56,8 @@ public sealed partial class ReplicationCoordinator
             Backlog = BacklogStatus(),
             Index = _index.Mark,
             Convergence = GetConvergence(),
+            FileReconcileHeldBuckets = _blobSync.FileReconcileHeldBuckets,
+            FileOpLogHold = _blobSync.FileOpLogHold,
         };
     }
 

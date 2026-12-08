@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Files;
@@ -6,16 +7,21 @@ namespace TerraScale.Server.Features.Files;
 public sealed partial class FileStorageWorker(
     FileCatalogStore catalog,
     FileObjectService files,
+    PeerDiscovery discovery,
     TimeProvider timeProvider,
     ILogger<FileStorageWorker> logger) : BackgroundService
 {
     private const int DeleteBatchLimit = 1000;
     private const int AbortBatchLimit = 100;
     private const int PurgeBatchLimit = 20;
+    private const int BridgeBatchLimit = 100;
     private const int EvictionBatchLimit = 250;
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CacheIdleAge = TimeSpan.FromHours(1);
+    private static readonly TimeSpan CatalogMaintenanceInterval = TimeSpan.FromMinutes(10);
+
+    private long _nextCatalogMaintenance;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -42,10 +48,123 @@ public sealed partial class FileStorageWorker(
         await RunStepAsync("delete_blob_jobs", DrainDeleteBlobJobsAsync, cancellationToken);
         await RunStepAsync("abort_multipart_jobs", DrainAbortMultipartJobsAsync, cancellationToken);
         await RunStepAsync("purge_prefix_jobs", DrainPurgePrefixJobsAsync, cancellationToken);
+        await RunStepAsync("purge_bucket_jobs", DrainPurgeBucketJobsAsync, cancellationToken);
+        await RunStepAsync("legacy_bridge_jobs", DrainLegacyBridgeJobsAsync, cancellationToken);
+        await RunStepAsync("legacy_reimport", ReimportLegacyAsync, cancellationToken);
         if (files.IsRemoteEnabled)
         {
             await RunStepAsync("evict_local_cache", EvictIdleLocalCacheAsync, cancellationToken);
         }
+
+        await RunStepAsync("maintain_catalog", MaintainCatalogAsync, cancellationToken);
+    }
+
+    private async ValueTask MaintainCatalogAsync(CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetTimestamp();
+        if (now < _nextCatalogMaintenance)
+        {
+            return;
+        }
+
+        _nextCatalogMaintenance = now + (long)(CatalogMaintenanceInterval.TotalSeconds * timeProvider.TimestampFrequency);
+        var outcome = await catalog.CheckpointAsync(ConfiguredPeerNodes(), cancellationToken);
+        var error = outcome switch
+        {
+            bool => null,
+            FileCatalogStorageError err => err.Message,
+        };
+        if (error is not null)
+        {
+            LogWorkerStepWarning(logger, "maintain_catalog", error);
+        }
+    }
+
+    private async ValueTask DrainPurgeBucketJobsAsync(CancellationToken cancellationToken)
+    {
+        var listed = await catalog.ListDueJobsAsync(StorageJobKind.PurgeBucket, PurgeBatchLimit, cancellationToken);
+        var jobs = listed switch
+        {
+            IReadOnlyList<StorageJobRecord> items => items,
+            FileCatalogStorageError err => LogEmptyJobs("purge_bucket_jobs", err.Message),
+        };
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var job = jobs[i];
+            var more = true;
+            while (more)
+            {
+                var purged = await catalog.PurgeBucketBatchAsync(job.TargetKey, cancellationToken);
+                if (purged is FileCatalogStorageError failure)
+                {
+                    _ = await catalog.RescheduleJobAsync(job, failure.Message, cancellationToken);
+                    LogWorkerStepWarning(logger, "purge_bucket_jobs", failure.Message);
+                    break;
+                }
+
+                more = purged is PurgeBatchProgress { More: true };
+            }
+        }
+    }
+
+    private async ValueTask ReimportLegacyAsync(CancellationToken cancellationToken)
+    {
+        if (!catalog.TakeLegacyReimport())
+        {
+            return;
+        }
+
+        if (await catalog.MigrateFromSystemStoreAsync(cancellationToken) is FileCatalogStorageError failure)
+        {
+            catalog.RequeueLegacyReimport();
+            LogWorkerStepWarning(logger, "legacy_reimport", failure.Message);
+        }
+    }
+
+    private async ValueTask DrainLegacyBridgeJobsAsync(CancellationToken cancellationToken)
+    {
+        var listed = await catalog.ListDueJobsAsync(StorageJobKind.LegacyBridge, BridgeBatchLimit, cancellationToken);
+        var jobs = listed switch
+        {
+            IReadOnlyList<StorageJobRecord> items => items,
+            FileCatalogStorageError err => LogEmptyJobs("legacy_bridge_jobs", err.Message),
+        };
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var job = jobs[i];
+            var ran = await catalog.RunLegacyBridgeJobAsync(job, cancellationToken);
+            var settled = ran switch
+            {
+                bool => await catalog.CompleteJobAsync(job.JobId, cancellationToken),
+                FileJobRetry retry => await catalog.RescheduleJobAsync(job, retry.Reason, cancellationToken),
+            };
+            if (ran is FileJobRetry failed)
+            {
+                LogWorkerStepWarning(logger, "legacy_bridge_jobs", $"{job.TargetKey} (attempt {job.Attempts + 1}): {failed.Reason}");
+            }
+
+            if (settled is FileCatalogStorageError settleError)
+            {
+                LogWorkerStepWarning(logger, "legacy_bridge_jobs", settleError.Message);
+            }
+        }
+    }
+
+    private string[]? ConfiguredPeerNodes()
+    {
+        if (!discovery.IsConfigured)
+        {
+            return null;
+        }
+
+        var peers = discovery.GetPeers();
+        var nodes = new string[peers.Count];
+        for (var i = 0; i < peers.Count; i++)
+        {
+            nodes[i] = peers[i].Node;
+        }
+
+        return nodes;
     }
 
     private async ValueTask RunStepAsync(
@@ -80,10 +199,21 @@ public sealed partial class FileStorageWorker(
     private async ValueTask DrainDeleteBlobJobsAsync(CancellationToken cancellationToken)
     {
         var listed = await catalog.ListDueJobsAsync(StorageJobKind.DeleteBlob, DeleteBatchLimit, cancellationToken);
-        var jobs = listed switch
+        var due = listed switch
         {
             IReadOnlyList<StorageJobRecord> items => items,
             FileCatalogStorageError err => LogEmptyJobs("list_delete_blob_jobs", err.Message),
+        };
+        if (due.Count == 0)
+        {
+            return;
+        }
+
+        var claimed = await catalog.ClaimDeleteJobsAsync(due, cancellationToken);
+        var jobs = claimed switch
+        {
+            IReadOnlyList<StorageJobRecord> items => items,
+            FileCatalogStorageError err => LogEmptyJobs("claim_delete_blob_jobs", err.Message),
         };
         if (jobs.Count == 0)
         {
@@ -150,7 +280,7 @@ public sealed partial class FileStorageWorker(
             }
         }
 
-        if (jobs.Count >= DeleteBatchLimit && !cancellationToken.IsCancellationRequested)
+        if (due.Count >= DeleteBatchLimit && !cancellationToken.IsCancellationRequested)
         {
             files.SignalJobs();
         }
@@ -441,7 +571,7 @@ public sealed partial class FileStorageWorker(
         try
         {
             _ = await catalog.FlushPendingTouchesAsync(CancellationToken.None);
-            _ = await catalog.CheckpointAsync(CancellationToken.None);
+            _ = await catalog.CheckpointAsync(ConfiguredPeerNodes(), CancellationToken.None);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

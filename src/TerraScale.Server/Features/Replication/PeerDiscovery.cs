@@ -9,10 +9,13 @@ public sealed partial class PeerDiscovery : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<PeerDiscovery> _logger;
     private readonly Lock _gate = new();
+    private readonly Lock _refreshGate = new();
     private readonly List<PeerDescriptor> _envPeers;
     private readonly FileSystemWatcher? _watcher;
     private readonly Dictionary<string, PeerHealth> _health = new(StringComparer.Ordinal);
     private readonly HashSet<string> _systemSynced = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _streamIssues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _firstContact = new(StringComparer.Ordinal);
     private IReadOnlyList<PeerDescriptor> _merged;
     private DateTime _fileStamp = DateTime.MinValue;
     private long _fileLength = -1;
@@ -29,6 +32,8 @@ public sealed partial class PeerDiscovery : IDisposable
         _merged = _envPeers;
         _watcher = config.PeersFilePath is { } path ? CreateWatcher(path) : null;
     }
+
+    public bool IsConfigured => _config.PeersFilePath is not null || _config.PeersEnvRaw is not null;
 
     public IReadOnlyList<PeerDescriptor> GetPeers()
     {
@@ -61,6 +66,23 @@ public sealed partial class PeerDiscovery : IDisposable
         }
     }
 
+    public DateTimeOffset? FirstContactAt(string node)
+    {
+        lock (_gate)
+        {
+            return _firstContact.TryGetValue(node, out var at) ? at : null;
+        }
+    }
+
+    public void NoteFileContact(string node)
+    {
+        var now = _timeProvider.GetUtcNow();
+        lock (_gate)
+        {
+            _firstContact.TryAdd(node, now);
+        }
+    }
+
     public void RecordLocalIssue(string node, string error)
     {
         lock (_gate)
@@ -70,20 +92,38 @@ public sealed partial class PeerDiscovery : IDisposable
         }
     }
 
+    public void SetStreamIssue(string node, string? issue)
+    {
+        lock (_gate)
+        {
+            if (issue is null)
+            {
+                _streamIssues.Remove(node);
+            }
+            else
+            {
+                _streamIssues[node] = issue;
+            }
+        }
+    }
+
     public void RecordSuccess(string node)
     {
         var now = _timeProvider.GetUtcNow();
         var stamp = _timeProvider.GetTimestamp();
         lock (_gate)
         {
+            _firstContact.TryAdd(node, now);
             _health[node] = new PeerHealth(true, now, null, stamp);
         }
     }
 
     public void RecordFailure(string node, string error, long startedAt)
     {
+        var now = _timeProvider.GetUtcNow();
         lock (_gate)
         {
+            _firstContact.TryAdd(node, now);
             var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, long.MinValue);
             _health[node] = previous.LastSuccessStamp != long.MinValue
                 && _timeProvider.GetElapsedTime(previous.LastSuccessStamp, startedAt) < FailureGrace
@@ -126,9 +166,10 @@ public sealed partial class PeerDiscovery : IDisposable
             for (var i = 0; i < peers.Count; i++)
             {
                 var peer = peers[i];
+                var streamIssue = _streamIssues.GetValueOrDefault(peer.Node);
                 states[i] = _health.TryGetValue(peer.Node, out var health)
-                    ? new PeerSyncState(peer.Node, peer.Region, peer.Url, health.Reachable, health.LastSuccessAt, health.LastError)
-                    : new PeerSyncState(peer.Node, peer.Region, peer.Url, true, null, null);
+                    ? new PeerSyncState(peer.Node, peer.Region, peer.Url, health.Reachable, health.LastSuccessAt, health.LastError ?? streamIssue)
+                    : new PeerSyncState(peer.Node, peer.Region, peer.Url, true, null, streamIssue);
             }
         }
 
@@ -144,19 +185,32 @@ public sealed partial class PeerDiscovery : IDisposable
             return;
         }
 
-        var now = _timeProvider.GetTimestamp();
+        if (!RefreshDue())
+        {
+            return;
+        }
+
+        lock (_refreshGate)
+        {
+            if (RefreshDue())
+            {
+                var started = _timeProvider.GetTimestamp();
+                RefreshFromFile(path);
+                Interlocked.Exchange(ref _lastFileCheck, started);
+            }
+        }
+    }
+
+    private bool RefreshDue()
+    {
         var last = Interlocked.Read(ref _lastFileCheck);
-        var periodic = last == 0 || _timeProvider.GetElapsedTime(last, now) >= FileCheckInterval;
-        if (Volatile.Read(ref _dirty) == 0 && !periodic)
-        {
-            return;
-        }
+        return Volatile.Read(ref _dirty) != 0
+            || last == 0
+            || _timeProvider.GetElapsedTime(last, _timeProvider.GetTimestamp()) >= FileCheckInterval;
+    }
 
-        if (Interlocked.CompareExchange(ref _lastFileCheck, now, last) != last)
-        {
-            return;
-        }
-
+    private void RefreshFromFile(string path)
+    {
         var dirty = Interlocked.Exchange(ref _dirty, 0) == 1;
         if (!TryReadStamp(path, out var stamp, out var length))
         {
