@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine.Replication;
@@ -32,7 +33,72 @@ public sealed record OpLogEntry(
     string Collection,
     string? DocId,
     string Payload,
-    string CreatedAt);
+    string CreatedAt)
+{
+    public CollectionEpoch? Epoch { get; init; }
+}
+
+[JsonConverter(typeof(CollectionEpochJsonConverter))]
+public readonly record struct CollectionEpoch(long Hlc, string OriginNode)
+{
+    public static CollectionEpoch None => new(0, string.Empty);
+
+    public static CollectionEpoch Malformed => new(-1, string.Empty);
+
+    public int CompareTo(CollectionEpoch other)
+    {
+        var byHlc = Hlc.CompareTo(other.Hlc);
+        return byHlc != 0 ? byHlc : string.CompareOrdinal(OriginNode, other.OriginNode);
+    }
+
+    public string Format() => Hlc == 0 && string.IsNullOrEmpty(OriginNode) ? string.Empty : $"{Hlc.ToString(CultureInfo.InvariantCulture)}:{OriginNode}";
+
+    public static bool TryParse(string? raw, out CollectionEpoch epoch)
+    {
+        epoch = None;
+        if (raw is null)
+        {
+            return false;
+        }
+
+        if (raw.Length == 0)
+        {
+            return true;
+        }
+
+        var separator = raw.IndexOf(':', StringComparison.Ordinal);
+        if (separator <= 0
+            || separator == raw.Length - 1
+            || !long.TryParse(raw.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out var hlc)
+            || hlc <= 0)
+        {
+            return false;
+        }
+
+        epoch = new CollectionEpoch(hlc, raw[(separator + 1)..]);
+        return true;
+    }
+}
+
+public sealed class CollectionEpochJsonConverter : JsonConverter<CollectionEpoch>
+{
+    public override CollectionEpoch Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return CollectionEpoch.TryParse(reader.GetString(), out var epoch) ? epoch : CollectionEpoch.Malformed;
+        }
+
+        reader.Skip();
+        return CollectionEpoch.Malformed;
+    }
+
+    public override void Write(Utf8JsonWriter writer, CollectionEpoch value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        writer.WriteStringValue(value.Format());
+    }
+}
 
 public sealed record CommittedOpBatch(
     string DatabaseKey,
@@ -72,6 +138,8 @@ public sealed record IndexCreatePayload(string Collection, IndexDefinition Index
 public sealed record IndexDropPayload(string Collection, string IndexName);
 
 public sealed record CollectionDropPayload(string Collection);
+
+public sealed record DdlEpochPayload(CollectionEpoch? Epoch, bool? Epoched);
 
 public sealed record CollectionDropFieldPayload(string Collection, string FieldName);
 
@@ -144,7 +212,10 @@ public readonly record struct RemoteOpSuperseded(string OpId, long LocalSeq, lon
     public bool ByEarlierDrop { get; init; }
 }
 
-public readonly record struct RemoteOpDeferred(string OpId, string Reason);
+public readonly record struct RemoteOpDeferred(string OpId, string Reason)
+{
+    public bool WaitsOnDrop { get; init; }
+}
 
 public readonly record struct RemoteOpInvalid(string OpId, string Reason);
 

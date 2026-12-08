@@ -22,14 +22,14 @@ internal readonly record struct PendingOp(
 internal static class OpLogWriter
 {
     private const string InsertOpLogSql = """
-        INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at)
-        VALUES (@opId, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt)
+        INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
+        VALUES (@opId, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @epochHlc, @epochOrigin)
         RETURNING seq;
         """;
 
     private const string InsertOpLogPositionalSql = """
-        INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);
+        INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
         """;
 
     private const string UpsertDocVersionSql = """
@@ -85,6 +85,7 @@ internal static class OpLogWriter
         string nodeId,
         HybridLogicalClock clock,
         IReadOnlyList<PendingOp> ops,
+        IReadOnlyList<CollectionEpoch> epochs,
         string now,
         TimeProvider timeProvider,
         List<OpLogEntry> entries,
@@ -192,6 +193,9 @@ internal static class OpLogWriter
                     raw.sqlite3_bind_null(opLogStmt, 6);
                 }
                 raw.sqlite3_bind_text(opLogStmt, 7, op.Payload);
+                var epoch = epochs[i];
+                raw.sqlite3_bind_int64(opLogStmt, 9, epoch.Hlc);
+                raw.sqlite3_bind_text(opLogStmt, 10, epoch.OriginNode);
 
                 if (SqliteRaw.StepDone(db, opLogStmt) is { } opStepErr)
                 {
@@ -210,7 +214,7 @@ internal static class OpLogWriter
                     maxHlc = hlc;
                 }
 
-                entries.Add(new OpLogEntry(seq, opId, nodeId, hlc, op.Kind, op.Collection, op.DocId, op.Payload, now));
+                entries.Add(new OpLogEntry(seq, opId, nodeId, hlc, op.Kind, op.Collection, op.DocId, op.Payload, now) { Epoch = epoch });
             }
 
             docVersionHealthy = true;
@@ -262,12 +266,14 @@ internal static class OpLogWriter
                 ("@docId", entry.DocId),
                 ("@payload", entry.Payload),
                 ("@createdAt", entry.CreatedAt),
+                ("@epochHlc", entry.Epoch?.Hlc),
+                ("@epochOrigin", entry.Epoch?.OriginNode),
             ],
             cancellationToken).ConfigureAwait(false);
 
         return inserted switch
         {
-            SqliteScalarValue { Value: long seq } => await UpdateWatermarkAsync(conn, tx, entry with { Seq = seq }, now, cancellationToken).ConfigureAwait(false),
+            SqliteScalarValue { Value: long seq } => await WakeDropWaitersAsync(conn, tx, entry with { Seq = seq }, now, cancellationToken).ConfigureAwait(false),
             SqliteScalarValue => new SqliteStorageFailure("Op log insert did not return a sequence number."),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
@@ -338,6 +344,42 @@ internal static class OpLogWriter
             """,
             [("@peer", peerNode), ("@seq", lastSeq), ("@now", now)],
             cancellationToken);
+
+    public static string DropWaitKey(string collection) => $"drop:{collection}";
+
+    private static async ValueTask<OpLogAppendOutcome> WakeDropWaitersAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry recorded,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        if (!string.Equals(recorded.Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
+        {
+            return await UpdateWatermarkAsync(conn, tx, recorded, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var woken = await SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            """
+            UPDATE _ts_deferred_ops SET wait_key = '', next_attempt_at = @now
+            WHERE collection = @collection AND epoch_hlc IS NOT NULL
+              AND (epoch_hlc, epoch_origin) <= (@hlc, @origin)
+              AND (wait_key <> '' OR next_attempt_at > @now);
+            """,
+            [("@now", now), ("@collection", recorded.Collection), ("@hlc", recorded.Hlc), ("@origin", recorded.OriginNode)],
+            cancellationToken).ConfigureAwait(false);
+        return woken switch
+        {
+            int => await UpdateWatermarkAsync(conn, tx, recorded, now, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
 
     private static async ValueTask<OpLogAppendOutcome> UpdateWatermarkAsync(
         SqliteConnection conn,

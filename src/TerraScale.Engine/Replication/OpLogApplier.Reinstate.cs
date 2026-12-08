@@ -299,25 +299,41 @@ internal static partial class OpLogApplier
         DisplacedRow row,
         CancellationToken cancellationToken)
     {
+        var bounds = await ReadIncarnationBoundsAsync(conn, tx, schema.Name, cancellationToken).ConfigureAwait(false);
+        return bounds switch
+        {
+            IncarnationBounds read => await FindDisplacedCandidatesWithinAsync(conn, tx, schema, incomingId, row, read, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<DisplacedCandidatesOutcome> FindDisplacedCandidatesWithinAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        string incomingId,
+        DisplacedRow row,
+        IncarnationBounds bounds,
+        CancellationToken cancellationToken)
+    {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var notBeaten = BuildNotBeatenByLiveSql(schema, table);
         var seen = new HashSet<long>();
         var merged = new List<OpLogEntry>();
         var saturated = false;
+        var incParams = IncarnationParameters(bounds);
         for (var g = 0; g < row.Groups.Count; g++)
         {
             var group = row.Groups[g];
-            var parameters = new List<(string Name, object? Value)>(8 + group.Fields.Count)
-            {
-                ("@collection", schema.Name),
-                ("@displaced", row.Id),
-                ("@incoming", incomingId),
-                ("@insert", OpLogKinds.DocumentInsert),
-                ("@update", OpLogKinds.DocumentUpdate),
-                ("@upsert", OpLogKinds.DocumentUpsert),
-                ("@drop", OpLogKinds.CollectionDrop),
-                ("@limit", MaxReinstateCandidates),
-            };
+            var parameters = new List<(string Name, object? Value)>(incParams.Length + 7 + group.Fields.Count);
+            parameters.AddRange(incParams);
+            parameters.Add(("@collection", schema.Name));
+            parameters.Add(("@displaced", row.Id));
+            parameters.Add(("@incoming", incomingId));
+            parameters.Add(("@insert", OpLogKinds.DocumentInsert));
+            parameters.Add(("@update", OpLogKinds.DocumentUpdate));
+            parameters.Add(("@upsert", OpLogKinds.DocumentUpsert));
+            parameters.Add(("@limit", MaxReinstateCandidates));
             var parts = new List<string>(group.Fields.Count);
             for (var f = 0; f < group.Fields.Count; f++)
             {
@@ -328,7 +344,7 @@ internal static partial class OpLogApplier
             }
 
             var sql = $"""
-                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at
+                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at, o.epoch_hlc, o.epoch_origin
                 FROM _ts_oplog o
                 WHERE o.collection = @collection
                   AND o.kind IN (@insert, @update, @upsert)
@@ -337,12 +353,13 @@ internal static partial class OpLogApplier
                   AND o.doc_id <> @incoming
                   AND json_valid(o.payload)
                   AND ({string.Join(" AND ", parts)})
-                  AND o.hlc > COALESCE((SELECT MAX(d.hlc) FROM _ts_oplog d WHERE d.collection = o.collection AND d.kind = @drop), 0)
+                  AND {InCurrentIncarnationSql("o")}
                   AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id)
                   AND NOT EXISTS (
                       SELECT 1 FROM _ts_oplog n
                       WHERE n.collection = o.collection AND n.doc_id = o.doc_id
-                        AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node)))
+                        AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))
+                        AND {InCurrentIncarnationSql("n")})
                   AND NOT EXISTS (
                       SELECT 1 FROM _ts_doc_versions v
                       WHERE v.collection = o.collection AND v.doc_id = o.doc_id
@@ -355,34 +372,23 @@ internal static partial class OpLogApplier
                 tx,
                 sql,
                 parameters,
-                static reader => new OpLogEntry(
-                    reader.GetInt64(0),
-                    reader.GetString(1),
-                    reader.GetString(2),
-                    reader.GetInt64(3),
-                    reader.GetString(4),
-                    reader.GetString(5),
-                    reader.GetString(6),
-                    reader.GetString(7),
-                    reader.GetString(8)),
+                static reader => ReadStoredEntry(reader),
                 cancellationToken).ConfigureAwait(false);
             if (listed is not IReadOnlyList<OpLogEntry> rows)
             {
                 return MapQueryFailure(listed);
             }
 
+            if (rows.Count >= MaxReinstateCandidates)
             {
-                if (rows.Count >= MaxReinstateCandidates)
-                {
-                    saturated = true;
-                }
+                saturated = true;
+            }
 
-                for (var r = 0; r < rows.Count; r++)
+            for (var r = 0; r < rows.Count; r++)
+            {
+                if (seen.Add(rows[r].Seq))
                 {
-                    if (seen.Add(rows[r].Seq))
-                    {
-                        merged.Add(rows[r]);
-                    }
+                    merged.Add(rows[r]);
                 }
             }
         }

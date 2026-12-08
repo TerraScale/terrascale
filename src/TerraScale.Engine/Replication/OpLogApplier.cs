@@ -14,10 +14,6 @@ internal readonly union DocVersionLookupOutcome(DocVersionRecord, DocVersionMiss
 
 internal readonly record struct CollectionDropRecord(long Hlc, string OriginNode);
 
-internal readonly record struct CollectionNeverDropped;
-
-internal readonly union CollectionDropLookupOutcome(CollectionDropRecord, CollectionNeverDropped, StorageFailure);
-
 internal readonly union OpPresenceOutcome(bool, StorageFailure);
 
 internal static partial class OpLogApplier
@@ -63,7 +59,7 @@ internal static partial class OpLogApplier
         {
             return new RemoteOpInvalid(entry.OpId, "Payload and createdAt are required.");
         }
-        return null;
+        return ValidateEpoch(entry);
     }
 
     public static async ValueTask<ApplyRemoteOpOutcome> StageNewAsync(
@@ -71,6 +67,24 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         CompiledSchemaCatalog catalog,
         OpLogEntry entry,
+        CollectionHistoryCache? histories,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var history = await ReadHistoryAsync(conn, tx, entry.Collection, histories, cancellationToken).ConfigureAwait(false);
+        return history switch
+        {
+            CollectionHistory read => await StageKindAsync(conn, tx, catalog, entry, read, now, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => f,
+        };
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> StageKindAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CompiledSchemaCatalog catalog,
+        OpLogEntry entry,
+        CollectionHistory history,
         string now,
         CancellationToken cancellationToken)
     {
@@ -80,7 +94,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseSchema(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionDefinition def => await StageCollectionCreateAsync(conn, tx, schemas, entry, def, now, cancellationToken).ConfigureAwait(false),
+                CollectionDefinition def => await StageCollectionCreateAsync(conn, tx, schemas, entry, history, def, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.CollectionAddField)
@@ -88,7 +102,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseCollectionAddField(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionAddFieldPayload payload => await StageAddFieldAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                CollectionAddFieldPayload payload => await StageAddFieldAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.CollectionAddRelation)
@@ -96,7 +110,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseCollectionAddRelation(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionAddRelationPayload payload => await StageAddRelationAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                CollectionAddRelationPayload payload => await StageAddRelationAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.IndexCreate)
@@ -104,7 +118,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseIndexCreate(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                IndexCreatePayload payload => await StageIndexCreateAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                IndexCreatePayload payload => await StageIndexCreateAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.IndexDrop)
@@ -112,7 +126,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseIndexDrop(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                IndexDropPayload payload => await StageIndexDropAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                IndexDropPayload payload => await StageIndexDropAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.CollectionDrop)
@@ -120,7 +134,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseCollectionDrop(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionDropPayload payload => await StageCollectionDropAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                CollectionDropPayload payload => await StageCollectionDropAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.CollectionDropField)
@@ -128,7 +142,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseCollectionDropField(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionDropFieldPayload payload => await StageDropFieldAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                CollectionDropFieldPayload payload => await StageDropFieldAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.CollectionDropRelation)
@@ -136,7 +150,7 @@ internal static partial class OpLogApplier
             return EngineJson.ParseCollectionDropRelation(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionDropRelationPayload payload => await StageDropRelationAsync(conn, tx, schemas, entry, payload, now, cancellationToken).ConfigureAwait(false),
+                CollectionDropRelationPayload payload => await StageDropRelationAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             };
         }
         if (entry.Kind == OpLogKinds.DatabaseDelete)
@@ -145,52 +159,9 @@ internal static partial class OpLogApplier
         }
         if (entry.Kind == OpLogKinds.DocumentDelete)
         {
-            return await StageDocumentDeleteAsync(conn, tx, schemas, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageDocumentDeleteAsync(conn, tx, schemas, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        return await StageDocumentWriteAsync(conn, tx, catalog, entry, now, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async ValueTask<ApplyRemoteOpOutcome> StageCollectionCreateAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        OpLogEntry entry,
-        CollectionDefinition def,
-        string now,
-        CancellationToken cancellationToken)
-    {
-        if (!string.Equals(def.Name, entry.Collection, StringComparison.Ordinal))
-        {
-            return Invalid(entry, "Collection definition name does not match op collection.");
-        }
-        if (schemas.ContainsKey(def.Name))
-        {
-            return await ResolveExistingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
-        }
-        if (await DroppedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } dropped)
-        {
-            return dropped;
-        }
-        if (FindMissingReference(def.Name, def.Fields, schemas) is { } missing)
-        {
-            return new RemoteOpDeferred(entry.OpId, $"Referenced collection '{missing}' does not exist yet.");
-        }
-        if (def.Relations?.FirstOrDefault(r => r is not null && !string.Equals(r.TargetCollection, def.Name, StringComparison.Ordinal) && !schemas.ContainsKey(r.TargetCollection)) is { } pending)
-        {
-            return new RemoteOpDeferred(entry.OpId, $"Relation target collection '{pending.TargetCollection}' does not exist yet.");
-        }
-
-        var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(def.Name, def.Mode, def.Fields, def.Indexes, def.Relations),
-            schemas);
-        return validated switch
-        {
-            SchemaValidationError err => Invalid(entry, err.Message),
-            CollectionDefinition schema => await CompleteSchemaAsync(
-                entry,
-                await DocumentEngine.ApplyCreateCollectionDdlAsync(conn, tx, schema, now, entry.Hlc, entry.OriginNode, cancellationToken).ConfigureAwait(false),
-                () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
-        };
+        return await StageDocumentWriteAsync(conn, tx, catalog, entry, history, now, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageAddFieldAsync(
@@ -198,6 +169,7 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
+        CollectionHistory history,
         CollectionAddFieldPayload payload,
         string now,
         CancellationToken cancellationToken)
@@ -208,9 +180,9 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -254,6 +226,7 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
+        CollectionHistory history,
         CollectionAddRelationPayload payload,
         string now,
         CancellationToken cancellationToken)
@@ -264,9 +237,9 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -299,6 +272,7 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
+        CollectionHistory history,
         IndexCreatePayload payload,
         string now,
         CancellationToken cancellationToken)
@@ -309,9 +283,9 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -339,6 +313,7 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
+        CollectionHistory history,
         IndexDropPayload payload,
         string now,
         CancellationToken cancellationToken)
@@ -349,10 +324,10 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
 
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -367,34 +342,14 @@ internal static partial class OpLogApplier
         return await CompleteAsync(entry, ddl, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
     }
 
-    private static async ValueTask<ApplyRemoteOpOutcome> StageCollectionDropAsync(
+    private static async ValueTask<ApplyRemoteOpOutcome> StageDocumentWriteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         OpLogEntry entry,
-        CollectionDropPayload payload,
+        CollectionHistory history,
         string now,
         CancellationToken cancellationToken)
-    {
-        if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal))
-        {
-            return Invalid(entry, "Payload collection does not match op collection.");
-        }
-        if (!schemas.ContainsKey(entry.Collection))
-        {
-            return await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
-        }
-        if (await RecreatedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } recreated)
-        {
-            return recreated;
-        }
-
-        var ddl = await DocumentEngine.ApplyDropCollectionDdlAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
-        return await CompleteAsync(entry, ddl, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
-    }
-
-    private static async ValueTask<ApplyRemoteOpOutcome> StageDocumentWriteAsync(
-        SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry, string now, CancellationToken cancellationToken)
     {
         if (entry.DocId is not { } docId || !Identifiers.IsValidDocumentId(docId))
         {
@@ -402,9 +357,9 @@ internal static partial class OpLogApplier
         }
         if (!catalog.TryGetCollection(entry.Collection, out var compiled))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -493,7 +448,13 @@ internal static partial class OpLogApplier
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageDocumentDeleteAsync(
-        SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas, OpLogEntry entry, string now, CancellationToken cancellationToken)
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        OpLogEntry entry,
+        CollectionHistory history,
+        string now,
+        CancellationToken cancellationToken)
     {
         if (entry.DocId is not { } docId || !Identifiers.IsValidDocumentId(docId))
         {
@@ -501,9 +462,9 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -611,10 +572,11 @@ internal static partial class OpLogApplier
         SqliteConnection conn,
         SqliteTransaction tx,
         OpLogEntry entry,
+        CollectionHistory history,
         string now,
         CancellationToken cancellationToken)
     {
-        var stale = await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        var stale = await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         return stale ?? new RemoteOpDeferred(entry.OpId, $"Collection '{entry.Collection}' does not exist yet.");
     }
 

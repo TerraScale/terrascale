@@ -32,6 +32,8 @@ public sealed partial class DocumentEngine
 
     private sealed class RemoteBatchTally(string? sourcePeerNode)
     {
+        public string DatabaseKey { get; init; } = string.Empty;
+
         private readonly List<OpLogEntry> _appliedEntries = [];
 
         private readonly List<long> _seqsChangingOtherRows = [];

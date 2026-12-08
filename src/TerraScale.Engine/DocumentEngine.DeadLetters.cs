@@ -14,18 +14,20 @@ public sealed partial class DocumentEngine
     private const int ResolvedLookupChunk = 400;
 
     private const string UpsertDeadLetterSql = """
-        INSERT INTO _ts_dead_letters (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at)
-        SELECT @letterId, @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @reasonCode, @reason, @attempts, @firstAt, @now
+        INSERT INTO _ts_dead_letters (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at, epoch_hlc, epoch_origin)
+        SELECT @letterId, @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @reasonCode, @reason, @attempts, @firstAt, @now, @epochHlc, @epochOrigin
         WHERE (SELECT COUNT(*) FROM _ts_dead_letters WHERE reason_code = @invalid) < @max OR EXISTS (SELECT 1 FROM _ts_dead_letters WHERE letter_id = @letterId)
         ON CONFLICT(letter_id) DO UPDATE SET
             attempts = _ts_dead_letters.attempts + excluded.attempts,
             reason_code = excluded.reason_code,
             reason = excluded.reason,
-            last_attempt_at = excluded.last_attempt_at;
+            last_attempt_at = excluded.last_attempt_at,
+            epoch_origin = CASE WHEN _ts_dead_letters.epoch_hlc IS NULL THEN excluded.epoch_origin ELSE _ts_dead_letters.epoch_origin END,
+            epoch_hlc = COALESCE(_ts_dead_letters.epoch_hlc, excluded.epoch_hlc);
         """;
 
     private const string RedriveLettersSql = """
-        SELECT letter_id, source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, source_peer
+        SELECT letter_id, source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, source_peer, epoch_hlc, epoch_origin
         FROM _ts_dead_letters
         WHERE reason_code = @invalid AND (hlc, letter_id) > (@hlc, @id)
         ORDER BY hlc ASC, letter_id ASC LIMIT @limit;
@@ -200,7 +202,7 @@ public sealed partial class DocumentEngine
             transaction: null,
             RedriveLettersSql,
             [("@invalid", DeadLetterReasons.Invalid), ("@hlc", progress.Hlc), ("@id", progress.LetterId), ("@limit", RedriveChunk)],
-            static reader => new RedriveLetter(reader.GetString(0), ReadEntry(reader, 1), reader.GetString(10)),
+            static reader => new RedriveLetter(reader.GetString(0), ReadEntry(reader, 1, 11), reader.GetString(10)),
             cancellationToken).ConfigureAwait(false);
         if (loaded is not IReadOnlyList<RedriveLetter> letters)
         {
@@ -238,7 +240,7 @@ public sealed partial class DocumentEngine
     {
         var outcome = tombstoneHlc > 0 && letter.Op.Hlc <= tombstoneHlc
             ? new RemoteOpSuperseded(letter.Op.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
-            : await ApplyRemoteEntryAsync(conn, letter.Op, cancellationToken).ConfigureAwait(false);
+            : await ApplyRemoteEntryAsync(conn, tally.DatabaseKey, letter.Op, cancellationToken).ConfigureAwait(false);
         switch (outcome)
         {
             case RemoteOpApplied done:
@@ -257,7 +259,7 @@ public sealed partial class DocumentEngine
             case RemoteOpInvalid:
                 return true;
             case RemoteOpDeferred deferred:
-                return await ParkRedrivenLetterAsync(conn, tally, letter, deferred.Reason, cancellationToken).ConfigureAwait(false);
+                return await ParkRedrivenLetterAsync(conn, tally, letter, deferred, cancellationToken).ConfigureAwait(false);
             case StorageFailure failure:
                 tally.NoteRetryFailure(failure);
                 return false;
@@ -266,9 +268,9 @@ public sealed partial class DocumentEngine
         return false;
     }
 
-    private async ValueTask<bool> ParkRedrivenLetterAsync(SqliteConnection conn, RemoteBatchTally tally, RedriveLetter letter, string reason, CancellationToken cancellationToken)
+    private async ValueTask<bool> ParkRedrivenLetterAsync(SqliteConnection conn, RemoteBatchTally tally, RedriveLetter letter, RemoteOpDeferred deferred, CancellationToken cancellationToken)
     {
-        var resolved = await ResolveWaitKeyAsync(conn, tally.Schemas, letter.Op, cancellationToken).ConfigureAwait(false);
+        var resolved = await ResolveWaitKeyAsync(conn, tally.Schemas, letter.Op, deferred, cancellationToken).ConfigureAwait(false);
         if (resolved is StorageFailure keyFailure)
         {
             tally.NoteRetryFailure(keyFailure);
@@ -281,7 +283,7 @@ public sealed partial class DocumentEngine
             StorageFailure => string.Empty,
         };
         await using var tx = conn.BeginTransaction();
-        var parked = await ParkDeferredAsync(conn, tx, letter.Op, letter.SourcePeer, reason, waitKey, cancellationToken).ConfigureAwait(false);
+        var parked = await ParkDeferredAsync(conn, tx, letter.Op, letter.SourcePeer, deferred.Reason, waitKey, cancellationToken).ConfigureAwait(false);
         var failure = parked switch
         {
             int rows when rows > 0 => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
@@ -373,6 +375,8 @@ public sealed partial class DocumentEngine
                     ("@now", now),
                     ("@max", MaxDeadLetters),
                     ("@invalid", DeadLetterReasons.Invalid),
+                    ("@epochHlc", entry.Epoch?.Hlc),
+                    ("@epochOrigin", entry.Epoch?.OriginNode),
                 ],
                 cancellationToken).ConfigureAwait(false);
             var failure = written is int stored && stored == 0

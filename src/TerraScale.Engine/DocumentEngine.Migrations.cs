@@ -16,6 +16,15 @@ public sealed partial class DocumentEngine
         (ReplicationSchema.DeferredWaitKeyColumnCountSql, ReplicationSchema.AddDeferredWaitKeyColumnSql),
         (ReplicationSchema.DeferredRetriesColumnCountSql, ReplicationSchema.AddDeferredRetriesColumnSql),
         (ReplicationSchema.TombstoneQueuedColumnCountSql, ReplicationSchema.AddTombstoneQueuedColumnSql),
+        .. EpochColumns("_ts_oplog"),
+        .. EpochColumns("_ts_deferred_ops"),
+        .. EpochColumns("_ts_dead_letters"),
+    ];
+
+    private static (string CountSql, string AlterSql)[] EpochColumns(string table) =>
+    [
+        (ReplicationSchema.EpochColumnCountSql(table, "epoch_hlc"), ReplicationSchema.AddEpochColumnSql(table, "epoch_hlc", "INTEGER")),
+        (ReplicationSchema.EpochColumnCountSql(table, "epoch_origin"), ReplicationSchema.AddEpochColumnSql(table, "epoch_origin", "TEXT")),
     ];
 
     private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)

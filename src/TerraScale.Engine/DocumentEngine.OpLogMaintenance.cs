@@ -212,11 +212,11 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             """
-            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
             FROM (
                 SELECT *, SUM(bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) - bytes AS bytes_before
                 FROM (
-                    SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, LENGTH(CAST(payload AS BLOB)) AS bytes
+                    SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin, LENGTH(CAST(payload AS BLOB)) AS bytes
                     FROM _ts_oplog
                     WHERE seq > @after
                     ORDER BY seq ASC
@@ -225,7 +225,7 @@ public sealed partial class DocumentEngine
             ORDER BY seq ASC;
             """,
             [("@after", afterSeq), ("@limit", limit), ("@maxBytes", maxPayloadBytes)],
-            ReadOpLogEntry,
+            static reader => OpLogApplier.ReadStoredEntry(reader),
             cancellationToken).ConfigureAwait(false);
         var readFailure = rows switch
         {

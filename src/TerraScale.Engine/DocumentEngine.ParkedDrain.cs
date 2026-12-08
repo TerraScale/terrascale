@@ -313,7 +313,7 @@ public sealed partial class DocumentEngine
             };
         }
 
-        var tally = new RemoteBatchTally(null);
+        var tally = new RemoteBatchTally(null) { DatabaseKey = databaseKey };
         tally.AnnounceTo(
             (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
             timeProvider,

@@ -6,22 +6,103 @@ namespace TerraScale.Engine.Replication;
 
 internal static partial class OpLogApplier
 {
+    private static async ValueTask<ApplyRemoteOpOutcome> StageCollectionCreateAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        OpLogEntry entry,
+        CollectionHistory history,
+        CollectionDefinition def,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        if (!string.Equals(def.Name, entry.Collection, StringComparison.Ordinal))
+        {
+            return Invalid(entry, "Collection definition name does not match op collection.");
+        }
+        if (entry.Epoch is { } written && await EpochGateAsync(conn, tx, entry, written, history, now, cancellationToken).ConfigureAwait(false) is { } gated)
+        {
+            return gated;
+        }
+        if (schemas.ContainsKey(def.Name))
+        {
+            return await ResolveExistingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        }
+        if (await DroppedAfterAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } dropped)
+        {
+            return dropped;
+        }
+        if (FindMissingReference(def.Name, def.Fields, schemas) is { } missing)
+        {
+            return new RemoteOpDeferred(entry.OpId, $"Referenced collection '{missing}' does not exist yet.");
+        }
+        if (def.Relations?.FirstOrDefault(r => r is not null && !string.Equals(r.TargetCollection, def.Name, StringComparison.Ordinal) && !schemas.ContainsKey(r.TargetCollection)) is { } pending)
+        {
+            return new RemoteOpDeferred(entry.OpId, $"Relation target collection '{pending.TargetCollection}' does not exist yet.");
+        }
+
+        var validated = SchemaCompiler.Validate(
+            new CreateCollectionRequest(def.Name, def.Mode, def.Fields, def.Indexes, def.Relations),
+            schemas);
+        return validated switch
+        {
+            SchemaValidationError err => Invalid(entry, err.Message),
+            CollectionDefinition schema => await CompleteSchemaAsync(
+                entry,
+                await DocumentEngine.ApplyCreateCollectionDdlAsync(conn, tx, schema, now, entry.Hlc, entry.OriginNode, cancellationToken).ConfigureAwait(false),
+                () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
+        };
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> StageCollectionDropAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        OpLogEntry entry,
+        CollectionHistory history,
+        CollectionDropPayload payload,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal))
+        {
+            return Invalid(entry, "Payload collection does not match op collection.");
+        }
+        if ((entry.Epoch is not null || entry.Payload.Contains(EpochedMarker, StringComparison.Ordinal))
+            && await StageEpochDropAsync(conn, tx, schemas, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staged)
+        {
+            return staged;
+        }
+        if (!schemas.ContainsKey(entry.Collection))
+        {
+            return await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        }
+        if (await RecreatedAfterAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } recreated)
+        {
+            return recreated;
+        }
+
+        var ddl = await DocumentEngine.ApplyDropCollectionDdlAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
+        return await CompleteAsync(entry, ddl, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
+    }
+
     private static async ValueTask<ApplyRemoteOpOutcome?> DroppedAfterAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         OpLogEntry entry,
+        CollectionHistory history,
         string now,
         CancellationToken cancellationToken)
     {
-        var drop = await FindLatestDropAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
-        return drop switch
+        if (entry.Epoch is { } written)
         {
-            CollectionDropRecord dropped when !IncomingWins(entry, new DocVersionRecord(dropped.Hlc, dropped.OriginNode)) =>
-                await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false),
-            CollectionDropRecord => null,
-            CollectionNeverDropped => null,
-            StorageFailure f => f,
-        };
+            return await EpochlessDropAfterAsync(conn, tx, entry, written, history, create: true, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var latest = history.AnyDrop;
+        return latest != CollectionEpoch.None && !IncomingWins(entry, new DocVersionRecord(latest.Hlc, latest.OriginNode))
+            ? await RecordSupersededAsync(conn, tx, entry, latest.Hlc, latest.OriginNode, now, cancellationToken).ConfigureAwait(false)
+            : null;
     }
 
     private const string CreatedSinceDropSql = """
@@ -37,18 +118,19 @@ internal static partial class OpLogApplier
         SqliteConnection conn,
         SqliteTransaction tx,
         OpLogEntry entry,
+        CollectionHistory history,
         string now,
         CancellationToken cancellationToken)
     {
-        var drop = await FindLatestDropAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
-        return drop switch
+        var latest = history.AnyDrop;
+        if (latest == CollectionEpoch.None)
         {
-            CollectionDropRecord dropped when !IncomingWins(entry, new DocVersionRecord(dropped.Hlc, dropped.OriginNode)) =>
-                await RecordSupersededAsync(conn, tx, entry, dropped.Hlc, dropped.OriginNode, now, cancellationToken).ConfigureAwait(false),
-            CollectionDropRecord dropped => await SupersededByEarlierDropAsync(conn, tx, entry, dropped, now, cancellationToken).ConfigureAwait(false),
-            CollectionNeverDropped => null,
-            StorageFailure f => f,
-        };
+            return null;
+        }
+
+        return IncomingWins(entry, new DocVersionRecord(latest.Hlc, latest.OriginNode))
+            ? await SupersededByEarlierDropAsync(conn, tx, entry, new CollectionDropRecord(latest.Hlc, latest.OriginNode), now, cancellationToken).ConfigureAwait(false)
+            : await RecordSupersededAsync(conn, tx, entry, latest.Hlc, latest.OriginNode, now, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome?> SupersededByEarlierDropAsync(
@@ -173,6 +255,7 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
+        CollectionHistory history,
         CollectionDropFieldPayload payload,
         string now,
         CancellationToken cancellationToken)
@@ -183,9 +266,9 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -210,6 +293,7 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         OpLogEntry entry,
+        CollectionHistory history,
         CollectionDropRelationPayload payload,
         string now,
         CancellationToken cancellationToken)
@@ -220,9 +304,9 @@ internal static partial class OpLogApplier
         }
         if (!schemas.TryGetValue(entry.Collection, out var schema))
         {
-            return await StageMissingCollectionAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-        if (await StaleIncarnationAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
@@ -235,28 +319,6 @@ internal static partial class OpLogApplier
                 entry,
                 await DocumentEngine.ApplyDropRelationDdlAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false),
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
-        };
-    }
-
-    private static async ValueTask<CollectionDropLookupOutcome> FindLatestDropAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        string collection,
-        CancellationToken cancellationToken)
-    {
-        var rows = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            "SELECT hlc, origin_node FROM _ts_oplog WHERE collection = @collection AND kind = @kind ORDER BY hlc DESC, origin_node DESC LIMIT 1;",
-            [("@collection", collection), ("@kind", OpLogKinds.CollectionDrop)],
-            static reader => new CollectionDropRecord(reader.GetInt64(0), reader.GetString(1)),
-            cancellationToken).ConfigureAwait(false);
-        return rows switch
-        {
-            IReadOnlyList<CollectionDropRecord> found when found.Count > 0 => found[0],
-            IReadOnlyList<CollectionDropRecord> => new CollectionNeverDropped(),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 }

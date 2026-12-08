@@ -31,6 +31,8 @@ internal readonly union ParseIndexDropOutcome(IndexDropPayload, JsonParseFailed)
 
 internal readonly union ParseCollectionDropOutcome(CollectionDropPayload, JsonParseFailed);
 
+internal readonly union ParseDdlEpochOutcome(DdlEpochPayload, JsonParseFailed);
+
 internal readonly union ParseCollectionDropFieldOutcome(CollectionDropFieldPayload, JsonParseFailed);
 
 internal readonly union ParseCollectionDropRelationOutcome(CollectionDropRelationPayload, JsonParseFailed);
@@ -144,6 +146,21 @@ internal static class EngineJson
 
     public static string SerializeSchema(CollectionDefinition schema) =>
         JsonSerializer.Serialize(schema, Options);
+
+    public static string StampDdlEpoch(string payload, CollectionEpoch epoch)
+    {
+        var stamp = JsonSerializer.Serialize(new DdlEpochPayload(epoch, true), Options);
+        return payload.Length > 2 && payload[^1] == '}' ? $"{payload.AsSpan(0, payload.Length - 1)},{stamp.AsSpan(1)}" : stamp;
+    }
+
+    public static ParseDdlEpochOutcome ParseDdlEpoch(string json) =>
+        TryDeserialize<DdlEpochPayload>(
+            json,
+            static _ => true,
+            out var value,
+            out var error)
+            ? value
+            : new JsonParseFailed(error);
 
     public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields)
     {

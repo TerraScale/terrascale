@@ -220,6 +220,20 @@ public sealed partial class DocumentEngine
         CollectionDefinition schema,
         List<string> fields,
         List<(string Name, int[] Columns)> groups,
+        CancellationToken cancellationToken) =>
+        await OpLogApplier.ReadIncarnationBoundsAsync(conn, tx, schema.Name, cancellationToken).ConfigureAwait(false) switch
+        {
+            IncarnationBounds bounds => await QueryOrphanPoolAsync(conn, tx, schema, fields, groups, bounds, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => new RepairRefused(f.Detail),
+        };
+
+    private static async ValueTask<OrphanPoolOutcome> QueryOrphanPoolAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        List<string> fields,
+        List<(string Name, int[] Columns)> groups,
+        IncarnationBounds bounds,
         CancellationToken cancellationToken)
     {
         var width = fields.Count;
@@ -227,7 +241,7 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             DefaultIndexes.OrphanWritesSql(schema, fields),
-            DefaultIndexes.OrphanWritesParameters(schema.Name),
+            DefaultIndexes.OrphanWritesParameters(schema.Name, bounds),
             reader => ReadOrphanWrite(reader, width),
             cancellationToken).ConfigureAwait(false);
         return listed switch
@@ -240,20 +254,11 @@ public sealed partial class DocumentEngine
 
     private static OrphanWrite ReadOrphanWrite(SqliteDataReader reader, int width)
     {
-        var entry = new OpLogEntry(
-            reader.GetInt64(0),
-            reader.GetString(1),
-            reader.GetString(2),
-            reader.GetInt64(3),
-            reader.GetString(4),
-            reader.GetString(5),
-            reader.GetString(6),
-            reader.GetString(7),
-            reader.GetString(8));
+        var entry = OpLogApplier.ReadStoredEntry(reader);
         var values = new object?[width];
         for (var i = 0; i < width; i++)
         {
-            values[i] = reader.IsDBNull(i + 9) ? null : reader.GetValue(i + 9);
+            values[i] = reader.IsDBNull(i + 11) ? null : reader.GetValue(i + 11);
         }
 
         return new OrphanWrite(entry, values);

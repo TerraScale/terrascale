@@ -32,11 +32,13 @@ public sealed partial class DocumentEngine
     private const int RollbackSafeParkAttempts = -1_000_000_000;
 
     private const string ParkDeferredSql = """
-        INSERT INTO _ts_deferred_ops (op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, attempts, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key, retries)
-        SELECT @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @attempts, @reason, @now, @now, @next, @waitKey, 0
+        INSERT INTO _ts_deferred_ops (op_id, source_peer, source_seq, origin_node, hlc, kind, collection, doc_id, payload, created_at, attempts, reason, first_deferred_at, last_attempt_at, next_attempt_at, wait_key, retries, epoch_hlc, epoch_origin)
+        SELECT @opId, @sourcePeer, @sourceSeq, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @attempts, @reason, @now, @now, @next, @waitKey, 0, @epochHlc, @epochOrigin
         WHERE (SELECT COUNT(*) FROM _ts_deferred_ops) < @max OR EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE op_id = @opId)
         ON CONFLICT(op_id) DO UPDATE SET retries = retries + 1, reason = excluded.reason, last_attempt_at = excluded.last_attempt_at,
-            next_attempt_at = excluded.next_attempt_at, wait_key = excluded.wait_key;
+            next_attempt_at = excluded.next_attempt_at, wait_key = excluded.wait_key,
+            epoch_origin = CASE WHEN epoch_hlc IS NULL THEN excluded.epoch_origin ELSE epoch_origin END,
+            epoch_hlc = COALESCE(epoch_hlc, excluded.epoch_hlc);
         """;
 
     private const string RescheduleParkedSql = """
@@ -44,7 +46,7 @@ public sealed partial class DocumentEngine
         WHERE op_id = @opId;
         """;
 
-    private const string ParkedColumns = "source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, retries, source_peer, first_deferred_at";
+    private const string ParkedColumns = "source_seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, retries, source_peer, first_deferred_at, epoch_hlc, epoch_origin";
 
     private const string WaitKeyDdl = "ddl";
 
@@ -161,8 +163,21 @@ public sealed partial class DocumentEngine
                 ("@next", QueryCompiler.FormatTimestamp(now + ParkBaseBackoff)),
                 ("@waitKey", waitKey),
                 ("@max", MaxParkedOps),
+                ("@epochHlc", entry.Epoch?.Hlc),
+                ("@epochOrigin", entry.Epoch?.OriginNode),
             ],
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<StorageFailure?> RaiseEpochFloorAsync(SqliteConnection conn, long tombstoneHlc, CancellationToken cancellationToken)
+    {
+        var raised = await SqliteAdapter.ExecuteAsync(
+            conn,
+            null,
+            OpLogApplier.RaiseEpochFloorSql,
+            [("@floor", tombstoneHlc), ("@now", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))],
+            cancellationToken).ConfigureAwait(false);
+        return MapReplicationWriteFailure(raised);
     }
 
     private async ValueTask<RetryBacklog> DrainRetryBacklogAsync(
@@ -173,6 +188,11 @@ public sealed partial class DocumentEngine
         int maxOps,
         CancellationToken cancellationToken)
     {
+        if (tombstoneHlc > 0 && await RaiseEpochFloorAsync(conn, tombstoneHlc, cancellationToken).ConfigureAwait(false) is { } floorFailure)
+        {
+            tally.NoteRetryFailure(floorFailure);
+        }
+
         var read = await SqliteAdapter.QueryAsync(
             conn,
             null,
@@ -316,7 +336,7 @@ public sealed partial class DocumentEngine
     {
         var outcome = tombstoneHlc > 0 && op.Entry.Hlc <= tombstoneHlc
             ? new RemoteOpSuperseded(op.Entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
-            : await ApplyRemoteEntryAsync(conn, databaseKey, op.Entry, cancellationToken).ConfigureAwait(false);
+            : await ApplyRemoteEntryAsync(conn, tally.DatabaseKey, op.Entry, cancellationToken).ConfigureAwait(false);
         switch (outcome)
         {
             case RemoteOpApplied applied:
@@ -340,7 +360,7 @@ public sealed partial class DocumentEngine
                 round.Invalid.Add(new PendingDeadLetter(op.Entry, op.SourcePeer, DeadLetterReasons.Invalid, invalid.Reason, 1, op.FirstDeferredAt));
                 break;
             case RemoteOpDeferred deferred:
-                await RescheduleAsync(conn, round, op, deferred.Reason, cancellationToken).ConfigureAwait(false);
+                await RescheduleAsync(conn, round, op, deferred, cancellationToken).ConfigureAwait(false);
                 break;
             case StorageFailure failure:
                 round.Failure ??= failure;
@@ -349,9 +369,9 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask RescheduleAsync(SqliteConnection conn, RetryPass round, ParkedOp op, string reason, CancellationToken cancellationToken)
+    private async ValueTask RescheduleAsync(SqliteConnection conn, RetryPass round, ParkedOp op, RemoteOpDeferred deferred, CancellationToken cancellationToken)
     {
-        var waitKey = await ResolveWaitKeyAsync(conn, round.Schemas, op.Entry, cancellationToken).ConfigureAwait(false);
+        var waitKey = await ResolveWaitKeyAsync(conn, round.Schemas, op.Entry, deferred, cancellationToken).ConfigureAwait(false);
         if (waitKey is StorageFailure failure)
         {
             round.Failure ??= failure;
@@ -362,7 +382,7 @@ public sealed partial class DocumentEngine
             string found => found,
             StorageFailure => string.Empty,
         };
-        round.Reschedules.Add(new Reschedule(op.Entry.OpId, reason, NextParkAttempt(op), key));
+        round.Reschedules.Add(new Reschedule(op.Entry.OpId, deferred.Reason, NextParkAttempt(op), key));
     }
 
     private string NextParkAttempt(ParkedOp op)
@@ -516,8 +536,13 @@ public sealed partial class DocumentEngine
 
     private static string CollectionWaitKey(string collection) => $"col:{collection}";
 
-    private static async ValueTask<WaitKeyOutcome> ResolveWaitKeyAsync(SqliteConnection conn, SchemaCache cache, OpLogEntry entry, CancellationToken cancellationToken)
+    private static async ValueTask<WaitKeyOutcome> ResolveWaitKeyAsync(SqliteConnection conn, SchemaCache cache, OpLogEntry entry, RemoteOpDeferred deferred, CancellationToken cancellationToken)
     {
+        if (deferred.WaitsOnDrop)
+        {
+            return OpLogWriter.DropWaitKey(entry.Collection);
+        }
+
         if (!IsDocumentKind(entry.Kind))
         {
             return WaitKeyDdl;
@@ -603,9 +628,9 @@ public sealed partial class DocumentEngine
     }
 
     private static ParkedOp ReadParkedOp(SqliteDataReader reader) =>
-        new(ReadEntry(reader), reader.GetString(10), reader.GetInt32(9), reader.GetString(11));
+        new(ReadEntry(reader, 0, 12), reader.GetString(10), reader.GetInt32(9), reader.GetString(11));
 
-    private static OpLogEntry ReadEntry(SqliteDataReader reader, int offset = 0) =>
+    private static OpLogEntry ReadEntry(SqliteDataReader reader, int offset, int epochOffset) =>
         new(
             reader.GetInt64(offset),
             reader.GetString(offset + 1),
@@ -615,5 +640,8 @@ public sealed partial class DocumentEngine
             NullableString(reader, offset + 5)!,
             NullableString(reader, offset + 6),
             NullableString(reader, offset + 7)!,
-            NullableString(reader, offset + 8)!);
+            NullableString(reader, offset + 8)!)
+        {
+            Epoch = OpLogApplier.ReadEpochColumns(reader, epochOffset),
+        };
 }

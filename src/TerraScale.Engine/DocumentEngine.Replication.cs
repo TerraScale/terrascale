@@ -12,26 +12,6 @@ public sealed partial class DocumentEngine
 
     public HybridLogicalClock Clock { get; } = new(timeProvider);
 
-    public async ValueTask<ReadOpLogOutcome> ReadOpLogSinceAsync(
-        string databaseKey,
-        long afterSeq,
-        int limit,
-        CancellationToken cancellationToken = default)
-    {
-        if (limit <= 0 || !DatabaseExists(databaseKey))
-        {
-            return Array.Empty<OpLogEntry>();
-        }
-
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            SqliteConnection conn => await RunReadOpLogAsync(conn, afterSeq, limit, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
     public async ValueTask<ApplyRemoteOpOutcome> ApplyRemoteOpAsync(
         string databaseKey,
         OpLogEntry entry,
@@ -114,7 +94,7 @@ public sealed partial class DocumentEngine
             return StalledResult(entries, $"A delete of '{databaseKey}' was recorded while this batch waited for the database; the batch is retried from the same cursor.");
         }
 
-        var tally = new RemoteBatchTally(sourcePeerNode);
+        var tally = new RemoteBatchTally(sourcePeerNode) { DatabaseKey = databaseKey };
         tally.AnnounceTo(
             (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
             timeProvider,
@@ -477,20 +457,72 @@ public sealed partial class DocumentEngine
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var entries = new List<OpLogEntry>(ops.Count);
-        var appended = OpLogWriter.AppendLocalBatch(conn, tx, nodeId, Clock, ops, now, timeProvider, entries, cancellationToken);
-        var appendFailure = appended switch
+        var epochs = new LocalEpochs(HistoriesFor(databaseKey));
+        var hasDdl = false;
+        for (var i = 0; i < ops.Count; i++)
         {
-            int => (SqliteWriteOutcome?)null,
-            SqliteUniqueViolation u => u,
-            SqliteForeignKeyViolation fk => fk,
-            SqliteConstraintViolation c => c,
-            SqliteBusy b => b,
-            SqliteStorageFailure f => f,
-        };
-        if (appendFailure is { } failed)
+            if (ops[i].Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionDrop)
+            {
+                hasDdl = true;
+                break;
+            }
+        }
+
+        if (!hasDdl)
         {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return failed;
+            var opEpochs = new CollectionEpoch[ops.Count];
+            for (var i = 0; i < ops.Count; i++)
+            {
+                var read = await LocalEpochAsync(conn, tx, databaseKey, ops[i].Collection, epochs, cancellationToken).ConfigureAwait(false);
+                if (read is StorageFailure readFailure)
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return new SqliteStorageFailure(readFailure.Detail);
+                }
+
+                opEpochs[i] = read switch
+                {
+                    CollectionEpoch found => found,
+                    StorageFailure => CollectionEpoch.None,
+                };
+            }
+
+            var appended = OpLogWriter.AppendLocalBatch(conn, tx, nodeId, Clock, ops, opEpochs, now, timeProvider, entries, cancellationToken);
+            var appendFailure = appended switch
+            {
+                int => (SqliteWriteOutcome?)null,
+                SqliteUniqueViolation u => u,
+                SqliteForeignKeyViolation fk => fk,
+                SqliteConstraintViolation c => c,
+                SqliteBusy b => b,
+                SqliteStorageFailure f => f,
+            };
+            if (appendFailure is { } failed)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failed;
+            }
+        }
+        else
+        {
+            for (var i = 0; i < ops.Count; i++)
+            {
+                var recorded = await RecordLocalOpAsync(conn, tx, databaseKey, ops[i], epochs, now, cancellationToken).ConfigureAwait(false);
+                var failure = recorded switch
+                {
+                    OpLogEntry entry => CollectEntry(entries, entry),
+                    SqliteUniqueViolation u => u,
+                    SqliteForeignKeyViolation fk => fk,
+                    SqliteConstraintViolation c => c,
+                    SqliteBusy b => b,
+                    SqliteStorageFailure f => (SqliteWriteOutcome?)f,
+                };
+                if (failure is { } failed)
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return failed;
+                }
+            }
         }
 
         var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
@@ -508,7 +540,7 @@ public sealed partial class DocumentEngine
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int rows => OnLocalBatchCommitted(databaseKey, entries, rows, committedEpoch),
+            int rows => OnLocalBatchCommitted(databaseKey, DrainAfterLocalDrop(databaseKey, entries), rows, committedEpoch),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,
@@ -539,6 +571,72 @@ public sealed partial class DocumentEngine
         }
 
         return RaiseLocalCommit(databaseKey, entries, rows, restoreEpoch);
+    }
+
+    private async ValueTask<OpLogAppendOutcome> RecordLocalOpAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string databaseKey,
+        PendingOp op,
+        LocalEpochs epochs,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var read = await LocalEpochAsync(conn, tx, databaseKey, op.Collection, epochs, cancellationToken).ConfigureAwait(false);
+        if (read is StorageFailure readFailure)
+        {
+            return new SqliteStorageFailure(readFailure.Detail);
+        }
+
+        var epoch = read switch
+        {
+            CollectionEpoch found => found,
+            StorageFailure => CollectionEpoch.None,
+        };
+        var payload = op.Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionDrop ? EngineJson.StampDdlEpoch(op.Payload, epoch) : op.Payload;
+        var entry = OpLogWriter.CreateLocal(nodeId, op.Hlc > 0 ? op.Hlc : Clock.Next(), op.Kind, op.Collection, op.DocId, payload, now, timeProvider) with { Epoch = epoch };
+        if (string.Equals(op.Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
+        {
+            ForgetCollectionEpoch(databaseKey, op.Collection);
+            epochs.Known[op.Collection] = new CollectionEpoch(entry.Hlc, nodeId);
+        }
+
+        if (op.DocId is not { } docId)
+        {
+            return await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var deleted = string.Equals(op.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
+        var version = await OpLogWriter.UpsertDocVersionAsync(conn, tx, op.Collection, docId, entry.Hlc, nodeId, deleted, cancellationToken).ConfigureAwait(false);
+        return version switch
+        {
+            int => await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false),
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+    }
+
+    private List<OpLogEntry> DrainAfterLocalDrop(string databaseKey, List<OpLogEntry> entries)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (string.Equals(entries[i].Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
+            {
+                RequestParkedDrain(databaseKey);
+                break;
+            }
+        }
+
+        return entries;
+    }
+
+    private static SqliteWriteOutcome? CollectEntry(List<OpLogEntry> entries, OpLogEntry entry)
+    {
+        entries.Add(entry);
+        return null;
     }
 
     private async ValueTask<SqliteOpenOutcome> BootstrapReplicationAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
@@ -583,21 +681,4 @@ public sealed partial class DocumentEngine
         Clock.SeedFrom(maxHlc);
         return await AdmitHotAsync(conn, admission, cancellationToken).ConfigureAwait(false);
     }
-
-    private static ValueTask<ReadOpLogOutcome> RunReadOpLogAsync(
-        SqliteConnection conn,
-        long afterSeq,
-        int limit,
-        CancellationToken cancellationToken) =>
-        RunReadOpLogQueryAsync(
-            conn,
-            """
-            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
-            FROM _ts_oplog
-            WHERE seq > @after
-            ORDER BY seq ASC
-            LIMIT @limit;
-            """,
-            [("@after", afterSeq), ("@limit", limit)],
-            cancellationToken);
 }

@@ -29,11 +29,12 @@ public sealed partial class DocumentEngine
             var appliedBefore = tally.AppliedEntries.Count;
             for (var i = 0; i < entries.Count; i++)
             {
-                var entry = entries[i];
-                if (entry is null)
+                if (entries[i] is not { } received)
                 {
                     continue;
                 }
+
+                var entry = OpLogApplier.WithPayloadEpoch(received);
 
                 var outcome = tombstoneHlc > 0 && entry.Hlc <= tombstoneHlc
                     ? new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
@@ -60,7 +61,7 @@ public sealed partial class DocumentEngine
                 tally.MoreDue |= await RetryParkedOpsAsync(conn, databaseKey, tally, wake, HoldRetryOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
             }
 
-            if (tally.MoreDue)
+            if (tally.MoreDue || ContainsDrop(entries))
             {
                 RequestParkedDrain(databaseKey);
             }
@@ -96,6 +97,23 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private static bool MovesCollectionEpoch(OpLogEntry entry) =>
+        string.Equals(entry.Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal)
+        || (string.Equals(entry.Kind, OpLogKinds.CollectionCreate, StringComparison.Ordinal) && !entry.Payload.Contains(OpLogApplier.EpochedMarker, StringComparison.Ordinal));
+
+    private static bool ContainsDrop(IReadOnlyList<OpLogEntry> entries)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (entries[i] is { Kind: OpLogKinds.CollectionDrop })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private BatchStep AppliedRemote(RemoteBatchTally tally, OpLogEntry entry, RemoteOpApplied applied)
     {
         TrackAppliedDatabaseDelete(entry);
@@ -112,7 +130,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         tally.Note(deferred);
-        var waitKey = await ResolveWaitKeyAsync(conn, tally.Schemas, entry, cancellationToken).ConfigureAwait(false);
+        var waitKey = await ResolveWaitKeyAsync(conn, tally.Schemas, entry, deferred, cancellationToken).ConfigureAwait(false);
         if (waitKey is StorageFailure keyFailure)
         {
             return tally.Failed(keyFailure);
@@ -431,6 +449,7 @@ public sealed partial class DocumentEngine
         OpLogEntry entry,
         CancellationToken cancellationToken)
     {
+        entry = OpLogApplier.WithPayloadEpoch(entry);
         if (OpLogApplier.Validate(entry) is { } invalid)
         {
             return invalid;
@@ -469,7 +488,12 @@ public sealed partial class DocumentEngine
             CompiledSchemaCatalog c => c,
             StorageFailure => null!,
         };
-        var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, now, cancellationToken).ConfigureAwait(false);
+        var histories = databaseKey is not null ? HistoriesFor(databaseKey) : null;
+        var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
+        if (databaseKey is not null && staged is RemoteOpApplied or RemoteOpSuperseded && MovesCollectionEpoch(entry))
+        {
+            ForgetCollectionEpoch(databaseKey, entry.Collection);
+        }
         ApplyRemoteOpOutcome outcome = staged switch
         {
             RemoteOpApplied => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),

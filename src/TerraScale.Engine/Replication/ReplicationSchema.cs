@@ -2,7 +2,7 @@ namespace TerraScale.Engine.Replication;
 
 internal static class ReplicationSchema
 {
-    public const string BootstrapSql = """
+    public const string BootstrapSql = $"""
         CREATE TABLE IF NOT EXISTS _ts_oplog (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             op_id TEXT NOT NULL UNIQUE,
@@ -13,13 +13,16 @@ internal static class ReplicationSchema
             doc_id TEXT,
             payload TEXT NOT NULL,
             created_at TEXT NOT NULL,
-            superseded INTEGER NOT NULL DEFAULT 0
+            superseded INTEGER NOT NULL DEFAULT 0,
+            epoch_hlc INTEGER,
+            epoch_origin TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_origin_hlc ON _ts_oplog (origin_node, hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_hlc ON _ts_oplog (hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_kind ON _ts_oplog (collection, kind);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_seq ON _ts_oplog (collection, seq);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_doc ON _ts_oplog (collection, doc_id, hlc);
+        CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_ddl ON _ts_oplog (collection, kind, {OpLogApplier.MarkedDdlSql}, hlc, origin_node) WHERE {OpLogApplier.DdlKindsSql};
         CREATE TABLE IF NOT EXISTS _ts_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -61,7 +64,9 @@ internal static class ReplicationSchema
             last_attempt_at TEXT NOT NULL,
             next_attempt_at TEXT NOT NULL DEFAULT '',
             wait_key TEXT NOT NULL DEFAULT '',
-            retries INTEGER NOT NULL DEFAULT 0
+            retries INTEGER NOT NULL DEFAULT 0,
+            epoch_hlc INTEGER,
+            epoch_origin TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_ts_deferred_ops_hlc ON _ts_deferred_ops (hlc, origin_node);
         CREATE TABLE IF NOT EXISTS _ts_dead_letters (
@@ -80,7 +85,9 @@ internal static class ReplicationSchema
             reason TEXT NOT NULL,
             attempts INTEGER NOT NULL,
             first_attempt_at TEXT NOT NULL,
-            last_attempt_at TEXT NOT NULL
+            last_attempt_at TEXT NOT NULL,
+            epoch_hlc INTEGER,
+            epoch_origin TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_redrive ON _ts_dead_letters (reason_code, hlc, letter_id);
         CREATE TABLE IF NOT EXISTS _ts_pending_db_deletes (
@@ -182,6 +189,12 @@ internal static class ReplicationSchema
         """;
 
     public const string RollbackSafeParkedAttemptsSql = "UPDATE _ts_deferred_ops SET attempts = @attempts WHERE attempts >= 0;";
+
+    public static string EpochColumnCountSql(string table, string column) =>
+        $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}';";
+
+    public static string AddEpochColumnSql(string table, string column, string type) =>
+        $"ALTER TABLE {table} ADD COLUMN {column} {type};";
 
     public const string SupersededColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_oplog') WHERE name = 'superseded';";
 

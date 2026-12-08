@@ -180,33 +180,7 @@ internal static partial class OpLogApplier
         string now,
         CancellationToken cancellationToken)
     {
-        var latest = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            """
-            SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
-            FROM _ts_oplog
-            WHERE collection = @collection AND doc_id = @docId AND kind IN (@insert, @update, @upsert)
-            ORDER BY hlc DESC, origin_node DESC LIMIT 1;
-            """,
-            [
-                ("@collection", parentSchema.Name),
-                ("@docId", parentId),
-                ("@insert", OpLogKinds.DocumentInsert),
-                ("@update", OpLogKinds.DocumentUpdate),
-                ("@upsert", OpLogKinds.DocumentUpsert),
-            ],
-            static reader => new OpLogEntry(
-                reader.GetInt64(0),
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetInt64(3),
-                reader.GetString(4),
-                reader.GetString(5),
-                reader.GetString(6),
-                reader.GetString(7),
-                reader.GetString(8)),
-            cancellationToken).ConfigureAwait(false);
+        var latest = await ReadLatestParentWriteAsync(conn, tx, parentSchema.Name, parentId, cancellationToken).ConfigureAwait(false);
         var candidate = latest switch
         {
             IReadOnlyList<OpLogEntry> found when found.Count > 0 => found[0],
@@ -233,6 +207,40 @@ internal static partial class OpLogApplier
             RemoteOpDuplicate => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
             RemoteOpDeferred deferred => (ApplyRemoteOpOutcome)new RemoteOpDeferred(entry.OpId, deferred.Reason),
             StorageFailure failure => (ApplyRemoteOpOutcome)failure,
+        };
+    }
+
+    private static async ValueTask<SqliteQueryOutcome<OpLogEntry>> ReadLatestParentWriteAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string collection,
+        string docId,
+        CancellationToken cancellationToken)
+    {
+        var bounds = await ReadIncarnationBoundsAsync(conn, tx, collection, cancellationToken).ConfigureAwait(false);
+        return bounds switch
+        {
+            IncarnationBounds read => await SqliteAdapter.QueryAsync(
+                conn,
+                tx,
+                $"""
+                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at, o.epoch_hlc, o.epoch_origin
+                FROM _ts_oplog o
+                WHERE o.collection = @collection AND o.doc_id = @docId AND o.kind IN (@insert, @update, @upsert)
+                  AND {InCurrentIncarnationSql("o")}
+                ORDER BY o.hlc DESC, o.origin_node DESC LIMIT 1;
+                """,
+                [
+                    .. IncarnationParameters(read),
+                    ("@collection", collection),
+                    ("@docId", docId),
+                    ("@insert", OpLogKinds.DocumentInsert),
+                    ("@update", OpLogKinds.DocumentUpdate),
+                    ("@upsert", OpLogKinds.DocumentUpsert),
+                ],
+                static reader => ReadStoredEntry(reader),
+                cancellationToken).ConfigureAwait(false),
+            StorageFailure f => new SqliteStorageFailure(f.Detail),
         };
     }
 
