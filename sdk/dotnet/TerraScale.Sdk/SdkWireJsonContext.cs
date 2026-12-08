@@ -158,6 +158,7 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(IReadOnlyList<StoredDocument>))]
 [JsonSerializable(typeof(QueryResponse))]
 [JsonSerializable(typeof(AggregateResponse))]
+[JsonSerializable(typeof(CountDocumentsResponse))]
 [JsonSerializable(typeof(TransactionResultItem))]
 [JsonSerializable(typeof(TransactionResponse))]
 [JsonSerializable(typeof(ChangeEventWire))]

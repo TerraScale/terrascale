@@ -5,6 +5,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use crate::canonical_query::{canonical_count_params, canonical_query_params, canonical_search_params};
 use crate::error::{SdkError, SdkResult};
 use crate::filter::FilterNode;
 use crate::models::{
@@ -238,11 +239,14 @@ impl<T> Collection<T> {
     }
 
     pub async fn count(&self, filter: Option<&FilterNode>, options: Option<&RequestOptions>) -> SdkResult<u64> {
-        let Some(filter) = filter else {
-            let body: Value = self.ctx.transport.json(Call::get(self.path(&["count"])?, options)).await?;
+        if let Some(params) = canonical_count_params(filter)? {
+            let call = Call::get(self.path(&["count"])?, options)
+                .queries(params)
+                .edge_read(self.ctx.project_id.as_deref());
+            let body: Value = self.ctx.transport.json(call).await?;
             return count_of(body.get("count"));
-        };
-        let request = QueryRequest { filter: Some(filter.clone()), limit: Some(1), include_total: Some(true), ..QueryRequest::default() };
+        }
+        let request = QueryRequest { filter: filter.cloned(), limit: Some(1), include_total: Some(true), ..QueryRequest::default() };
         let call = Call::post(self.path(&["query"])?, options).idempotent(true).json_bytes(request.encode()?);
         let body: Value = self.ctx.transport.json(call).await?;
         count_of(body.get("total"))
@@ -290,7 +294,8 @@ where
     pub async fn get(&self, id: &str, options: Option<&GetOptions>) -> SdkResult<StoredDocument<T>> {
         let call = Call::get(self.path(&["documents", id])?, options.map(|o| &o.request))
             .query("include", options.and_then(|o| joined(&o.include)))
-            .query("select", options.and_then(|o| joined(&o.select)));
+            .query("select", options.and_then(|o| joined(&o.select)))
+            .edge_read(self.ctx.project_id.as_deref());
         self.ctx.transport.json(call).await
     }
 
@@ -341,10 +346,23 @@ where
     }
 
     pub async fn run_query(&self, request: &QueryRequest, options: Option<&RequestOptions>) -> SdkResult<QueryResponse<T>> {
+        if let Some(params) = canonical_query_params(request)? {
+            let call = Call::get(self.path(&["documents"])?, options)
+                .queries(params)
+                .edge_read(self.ctx.project_id.as_deref());
+            return self.ctx.transport.json(call).await;
+        }
         self.ctx.transport.json(Call::post(self.path(&["query"])?, options).idempotent(true).json_bytes(request.encode()?)).await
     }
 
     pub async fn search(&self, query: &str, options: Option<&SearchOptions>) -> SdkResult<QueryResponse<T>> {
+        let path = self.path(&["search"])?;
+        if let Some(params) = canonical_search_params(query, options)? {
+            let call = Call::get(path, options.map(|o| &o.request))
+                .queries(params)
+                .edge_read(self.ctx.project_id.as_deref());
+            return self.ctx.transport.json(call).await;
+        }
         let request = SearchRequest {
             query: query.to_owned(),
             limit: options.and_then(|o| o.limit),
@@ -354,7 +372,7 @@ where
             select: options.map(|o| o.select.clone()).filter(|v| !v.is_empty()),
             include_total: options.and_then(|o| o.include_total),
         };
-        let call = Call::post(self.path(&["search"])?, options.map(|o| &o.request)).idempotent(true).json(&request)?;
+        let call = Call::post(path, options.map(|o| &o.request)).idempotent(true).json(&request)?;
         self.ctx.transport.json(call).await
     }
 }

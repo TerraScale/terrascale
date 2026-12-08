@@ -32,6 +32,7 @@ const parseBlock = (block: string): SseEvent | undefined => {
 };
 
 export class SseStream {
+  readonly headers: Headers;
   readonly #events: SseEvent[] = [];
   readonly #controller: AbortController;
   readonly #label: string;
@@ -41,6 +42,7 @@ export class SseStream {
   #wake: (() => void) | undefined;
 
   private constructor(label: string, response: Response, controller: AbortController) {
+    this.headers = response.headers;
     this.#label = label;
     this.#controller = controller;
     this.#pump = this.#read(response);

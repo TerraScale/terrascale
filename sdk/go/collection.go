@@ -175,7 +175,7 @@ func (c *Collection[T]) Get(ctx context.Context, id string, opts *GetOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodGet, path: path}
+	cl := &call{method: http.MethodGet, path: path, readToken: true, readProject: c.db.projectID}
 	if opts != nil {
 		var q queryParams
 		q.add("include", joinComma(opts.Include))
@@ -186,57 +186,63 @@ func (c *Collection[T]) Get(ctx context.Context, id string, opts *GetOptions) (*
 }
 
 func (c *Collection[T]) List(ctx context.Context, opts *ListOptions) (*QueryResponse[T], error) {
-	path, err := c.ref.sub("documents")
-	if err != nil {
-		return nil, err
-	}
-	cl := &call{method: http.MethodGet, path: path}
+	var req QueryRequest
 	if opts != nil {
-		q := &queryParams{pairs: make([]string, 0, 16)}
-		q.addInt("limit", opts.Limit)
-		q.addInt("offset", opts.Offset)
-		q.add("cursor", opts.Cursor)
-		q.addBool("includeTotal", opts.IncludeTotal)
-		q.add("sort", sortParam(opts.Sort))
-		q.add("include", joinComma(opts.Include))
-		q.add("select", joinComma(opts.Select))
-		if opts.Where != nil {
-			where, err := filterParam(opts.Where)
-			if err != nil {
-				return nil, err
+		req.Limit = opts.Limit
+		req.Offset = opts.Offset
+		req.Cursor = opts.Cursor
+		req.IncludeTotal = opts.IncludeTotal
+		req.Sort = opts.Sort
+		req.Select = opts.Select
+		req.Where = opts.Where
+		if len(opts.Include) > 0 {
+			req.Include = make([]IncludeSpec, len(opts.Include))
+			for i, rel := range opts.Include {
+				req.Include[i] = IncludeSpec{Relation: rel}
 			}
-			q.add("where", where)
 		}
-		cl.query = q
 	}
-	return fetchJSON[QueryResponse[T]](ctx, c.ref.t, cl)
+	return c.RunQuery(ctx, req)
 }
 
 func (c *Collection[T]) Count(ctx context.Context, where *FilterNode) (int64, error) {
-	path, err := c.ref.sub("count")
+	q, ok, err := buildCanonicalCountParams(where)
 	if err != nil {
 		return 0, err
 	}
-	cl := &call{method: http.MethodGet, path: path}
-	if where != nil {
-		encoded, err := filterParam(where)
+	if ok {
+		path, err := c.ref.sub("count")
 		if err != nil {
 			return 0, err
 		}
-		cl.query = &queryParams{pairs: []string{"where", encoded}}
+		var raw json.RawMessage
+		cl := &call{method: http.MethodGet, path: path, query: q, readToken: true, readProject: c.db.projectID}
+		if err := c.ref.t.do(ctx, cl, &raw); err != nil {
+			return 0, err
+		}
+		return parseCountField(raw, "count")
 	}
-	var raw json.RawMessage
-	if err := c.ref.t.do(ctx, cl, &raw); err != nil {
+	path, err := c.ref.sub("query")
+	if err != nil {
 		return 0, err
 	}
-	return parseCount(raw)
+	req := QueryRequest{Where: where, Limit: Int(1), IncludeTotal: Bool(true)}
+	body, err := req.AppendJSON(make([]byte, 0, 256))
+	if err != nil {
+		return 0, invalidRequestError("Failed to encode request body: "+err.Error(), err)
+	}
+	var raw json.RawMessage
+	if err := c.ref.t.do(ctx, &call{method: http.MethodPost, path: path, json: json.RawMessage(body), idem: true}, &raw); err != nil {
+		return 0, err
+	}
+	return parseCountField(raw, "total")
 }
 
-func parseCount(raw json.RawMessage) (int64, error) {
+func parseCountField(raw json.RawMessage, field string) (int64, error) {
 	if firstJSONByte(raw) == '{' {
 		var body map[string]json.RawMessage
 		if json.Unmarshal(raw, &body) == nil {
-			if n, ok := countNumber(body["count"]); ok {
+			if n, ok := countNumber(body[field]); ok {
 				return n, nil
 			}
 		}
@@ -379,6 +385,17 @@ func (c *Collection[T]) Query() *QueryBuilder[T] {
 }
 
 func (c *Collection[T]) RunQuery(ctx context.Context, req QueryRequest) (*QueryResponse[T], error) {
+	q, ok, err := buildCanonicalQueryParams(&req)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		path, err := c.ref.sub("documents")
+		if err != nil {
+			return nil, err
+		}
+		return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodGet, path: path, query: q, readToken: true, readProject: c.db.projectID})
+	}
 	path, err := c.ref.sub("query")
 	if err != nil {
 		return nil, err
@@ -419,6 +436,13 @@ func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOp
 	path, err := c.ref.sub("search")
 	if err != nil {
 		return nil, err
+	}
+	q, ok, err := buildCanonicalSearchParams(query, opts)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return fetchJSON[QueryResponse[T]](ctx, c.ref.t, &call{method: http.MethodGet, path: path, query: q, readToken: true, readProject: c.db.projectID})
 	}
 	req := &SearchRequest{Query: query}
 	if opts != nil {

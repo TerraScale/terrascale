@@ -12,7 +12,7 @@ public sealed record BulkInsertResponse(IReadOnlyList<StoredDocument> Items, int
 
 public readonly union BulkInsertPrepareOutcome(TransactionRequest, DocumentQueryInvalid);
 
-public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<BulkInsertRequest, IResult>
+public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<BulkInsertRequest, IResult>
 {
     public const int MaxDocuments = DocumentEngine.MaxTransactionOperations;
 
@@ -38,7 +38,7 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
             AuthorizedDatabase db => Prepare(collection, request.Documents) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                TransactionRequest transaction => await InsertAsync(db.EngineKey, transaction, cancellationToken),
+                TransactionRequest transaction => await InsertAsync(db, collection, transaction, cancellationToken),
             },
         };
     }
@@ -64,12 +64,12 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         return new TransactionRequest(operations);
     }
 
-    private async ValueTask<IResult> InsertAsync(string dbKey, TransactionRequest transaction, CancellationToken cancellationToken)
+    private async ValueTask<IResult> InsertAsync(AuthorizedDatabase db, string collection, TransactionRequest transaction, CancellationToken cancellationToken)
     {
-        var res = await engine.ExecuteTransactionAsync(dbKey, transaction, cancellationToken);
+        var res = await engine.ExecuteTransactionAsync(db.EngineKey, transaction, cancellationToken);
         return res switch
         {
-            TransactionResponse resp => DirectJson.BulkInsert(resp),
+            TransactionResponse resp => Inserted(db, collection, resp),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -77,5 +77,11 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult Inserted(AuthorizedDatabase db, string collection, TransactionResponse resp)
+    {
+        purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+        return DirectJson.BulkInsert(resp);
     }
 }

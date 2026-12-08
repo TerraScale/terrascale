@@ -6,6 +6,8 @@ public sealed class TerraScaleClientOptions
 {
     public required Uri BaseUrl { get; init; }
 
+    public Uri? FilesBaseUrl { get; init; }
+
     public string? Token { get; init; }
 
     public TerraScaleTokenProvider? TokenProvider { get; init; }
@@ -92,6 +94,8 @@ public sealed class TerraScaleClient : IDisposable
 
     public Uri BaseUrl => _transport.BaseAddress;
 
+    public Uri FilesBaseUrl => _transport.FilesBaseAddress;
+
     public string? Token => _transport.Session.Token;
 
     public string? LastBookmark => _transport.Session.Bookmarks.Current;
@@ -130,14 +134,14 @@ public sealed class TerraScaleClient : IDisposable
     public FilesClient Files()
     {
         ThrowIfDisposed();
-        return new FilesClient(_transport, null);
+        return new FilesClient(_transport.ForFiles(), null);
     }
 
     public FilesClient Files(string projectId)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         ThrowIfDisposed();
-        return new FilesClient(_transport, projectId);
+        return new FilesClient(_transport.ForFiles(), projectId);
     }
 
     public WebhooksClient Webhooks()
@@ -219,6 +223,7 @@ public sealed class TerraScaleClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         var baseAddress = CreateBaseAddress(options);
+        var filesBaseAddress = EdgeReadTokenCache.ResolveFilesBaseAddress(baseAddress, options.FilesBaseUrl);
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         var headers = new List<KeyValuePair<string, string>>();
         foreach (var header in options.DefaultHeaders ?? new Dictionary<string, string>())
@@ -231,7 +236,7 @@ public sealed class TerraScaleClient : IDisposable
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);
-        return client => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions);
+        return client => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions, filesBaseAddress);
     }
 
     private static Uri CreateBaseAddress(TerraScaleClientOptions options)

@@ -1,3 +1,4 @@
+import { canonicalJson, tryCountGetParams, tryQueryGetParams, trySearchGetParams } from './canonical-query.js';
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
@@ -369,15 +370,22 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   async count(where?: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<number>> {
+    const resolved = where === undefined ? undefined : resolveFilter(where);
+    const getParams = tryCountGetParams(resolved);
     const result =
-      where === undefined
-        ? await this.#ctx.transport.json<CountDocumentsResponse>({ method: 'GET', path: this.#countPath, options })
+      getParams !== null
+        ? await this.#ctx.transport.json<CountDocumentsResponse>({
+            method: 'GET',
+            path: this.#countPath,
+            ...(resolved === undefined ? {} : { query: getParams }),
+            options,
+          })
         : await this.#ctx.transport
             .json<AggregateResponse>({
               method: 'POST',
               path: this.#aggregatePath,
               idempotent: true,
-              json: { where: resolveFilter(where) },
+              json: { where: resolved },
               options,
             })
             .then((aggregate) => (aggregate.ok ? ok(aggregate.data.rows[0] ?? { count: 0 }) : aggregate));
@@ -504,6 +512,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   runQuery(request: QueryRequest, options?: RequestOptions): Promise<SdkResult<QueryResponse<TShape['data']>>> {
+    const query = tryQueryGetParams(request);
+    if (query !== null) {
+      return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
+        method: 'GET',
+        path: this.#documentsPath,
+        query,
+        options,
+      });
+    }
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
       path: this.#queryPath,
@@ -545,6 +562,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
       ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
     };
+    const params = trySearchGetParams(request);
+    if (params !== null) {
+      return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
+        method: 'GET',
+        path: this.#searchPath,
+        query: params,
+        options,
+      });
+    }
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
       path: this.#searchPath,
@@ -560,6 +586,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       return fail(createSdkError('invalid', 'validation_error', `limit must be an integer between 1 and ${EXPORT_MAX_LIMIT}.`, null));
     }
     const sort = toSortSpecs(options?.sort);
+    const resolvedWhere = options?.where === undefined ? undefined : resolveFilter(options.where);
     return ok({
       method: 'GET',
       path: this.#exportPath,
@@ -567,7 +594,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       accept: format === 'json' ? 'application/json' : 'application/x-ndjson',
       query: {
         format,
-        where: options?.where === undefined ? undefined : JSON.stringify(resolveFilter(options.where)),
+        where: resolvedWhere === undefined ? undefined : (canonicalJson(resolvedWhere) ?? JSON.stringify(resolvedWhere)),
         sort: sort === undefined ? undefined : joined(sort.map(toSortShorthand)),
         select: joined(options?.select),
         limit: limit === undefined ? undefined : String(limit),

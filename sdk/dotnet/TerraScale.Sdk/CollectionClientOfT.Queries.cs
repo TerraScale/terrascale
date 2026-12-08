@@ -9,13 +9,19 @@ public sealed partial class CollectionClient<T>
 
     public Task<QueryTypedDocumentsOutcome<T>> ListAsync(
         ListDocumentsOptions? options = null,
-        CancellationToken cancellationToken = default) =>
-        SendPageAsync<QueryTypedDocumentsOutcome<T>>(
-            HttpMethod.Get,
-            Untyped.ListPath(options),
-            null,
-            static page => page,
-            cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        if (CanonicalQuery.TryBuildListGetPath(Untyped.DocumentsPath, options) is { } getPath)
+        {
+            return SendPageAsync<QueryTypedDocumentsOutcome<T>>(
+                HttpMethod.Get,
+                getPath,
+                null,
+                static page => page,
+                cancellationToken);
+        }
+        return QueryAsync(CanonicalQuery.ToQueryRequest(options!), cancellationToken);
+    }
 
     public Task<ExportCollectionOutcome> ExportStreamAsync(
         CollectionExportOptions? options = null,
@@ -38,13 +44,24 @@ public sealed partial class CollectionClient<T>
 
     public DocumentSearch<T> Search(string query) => new(this, query);
 
-    public Task<SearchTypedDocumentsOutcome<T>> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default) =>
-        SendPageAsync<SearchTypedDocumentsOutcome<T>>(
+    public Task<SearchTypedDocumentsOutcome<T>> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default)
+    {
+        if (CanonicalQuery.TryBuildSearchGetPath(Untyped.SearchPath, request) is { } getPath)
+        {
+            return SendPageAsync<SearchTypedDocumentsOutcome<T>>(
+                HttpMethod.Get,
+                getPath,
+                null,
+                static page => page,
+                cancellationToken);
+        }
+        return SendPageAsync<SearchTypedDocumentsOutcome<T>>(
             HttpMethod.Post,
             Untyped.SearchPath,
             CollectionClient.SearchContent(request),
             static page => page,
             cancellationToken);
+    }
 
     internal TypedDocument<T>? TryConvert(StoredDocument document, out string? error)
     {

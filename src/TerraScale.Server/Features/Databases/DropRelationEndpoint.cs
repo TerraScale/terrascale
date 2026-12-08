@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -27,9 +27,23 @@ public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked
-                ? blocked
-                : SchemaChangeResults.Map(await engine.DropRelationAsync(db.EngineKey, collection, relation, cancellationToken)),
+            AuthorizedDatabase db => await DropAsync(db, collection, relation, cancellationToken),
         };
+    }
+
+    private async ValueTask<IResult> DropAsync(AuthorizedDatabase db, string collection, string relation, CancellationToken cancellationToken)
+    {
+        if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var res = await engine.DropRelationAsync(db.EngineKey, collection, relation, cancellationToken);
+        if (res is CollectionDefinition)
+        {
+            purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+        }
+
+        return SchemaChangeResults.Map(res);
     }
 }

@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -39,7 +39,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.ExecuteTransactionAsync(db.EngineKey, request, cancellationToken);
         return res switch
         {
-            TransactionResponse resp => DirectJson.Transaction(resp),
+            TransactionResponse resp => Committed(db, resp),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -47,5 +47,18 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp)
+    {
+        foreach (var item in resp.Results)
+        {
+            if (item.Collection is { Length: > 0 })
+            {
+                purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, item.Collection, item.Id);
+            }
+        }
+
+        return DirectJson.Transaction(resp);
     }
 }

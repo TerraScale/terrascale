@@ -135,6 +135,10 @@ public static class ServicesExtension
             services.AddServerInitializer<FileCatalogStore>();
             services.AddSingleton<FileObjectService>();
             services.AddHostedService<FileStorageWorker>();
+            services.AddSingleton<EdgeReadToken>();
+            services.AddHttpClient(CloudflarePurgeQueue.HttpClientName);
+            services.AddSingleton<CloudflarePurgeQueue>();
+            services.AddHostedService(static sp => sp.GetRequiredService<CloudflarePurgeQueue>());
             services.AddSingleton<DatabaseAccess>();
             services.AddSingleton(sp => new ReadinessProbe(
                 sp.GetRequiredService<ServerConfig>(),

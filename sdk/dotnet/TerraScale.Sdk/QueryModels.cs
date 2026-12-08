@@ -153,6 +153,8 @@ public sealed record QueryResponse(
 
 public sealed record AggregateResponse(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows);
 
+internal sealed record CountDocumentsResponse(long Count);
+
 public sealed record TransactionResultItem(
     TransactionOpKind Op,
     string Collection,

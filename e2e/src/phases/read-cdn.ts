@@ -1,0 +1,296 @@
+import { createHmac } from "node:crypto";
+import { createClient, type FetchLike } from "../../../sdk/ts/dist/index.js";
+import { equal, ok, str } from "../assert.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus } from "../http.ts";
+import { nextFrame } from "../live-wire.ts";
+import type { Step } from "../runner.ts";
+import { serverFeatures } from "../server.ts";
+import { SseStream } from "../sse.ts";
+import { createTenant, type Tenant } from "../tenant.ts";
+
+type RecordedCall = {
+  readonly method: string;
+  readonly url: URL;
+  readonly authorization: string | null;
+  readonly status: number;
+  readonly headers: Headers;
+};
+
+const db = "cdndb";
+const col = "articles";
+const expectedCdnCacheControl = `max-age=${serverFeatures.readCdnTtlSeconds}, stale-while-revalidate=${serverFeatures.readCdnSwrSeconds}`;
+const weakEtagPattern = /^W\/"[0-9a-f]+"$/;
+
+function signEdgeAuth(signingKey: string, projectId: string, requestPath: string, unixSeconds: number): string {
+  const payload = `edge-auth:v1\n${projectId}\n${requestPath}\n${unixSeconds}`;
+  const mac = createHmac("sha256", signingKey).update(payload).digest("base64url");
+  return `v1.${unixSeconds}.${mac}`;
+}
+
+function createRecorder(): { readonly fetch: FetchLike; readonly calls: RecordedCall[]; last(): RecordedCall } {
+  const calls: RecordedCall[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    const requestHeaders = new Headers(init?.headers);
+    const response = await globalThis.fetch(input, init);
+    calls.push({
+      method: (init?.method ?? "GET").toUpperCase(),
+      url: new URL(input),
+      authorization: requestHeaders.get("authorization"),
+      status: response.status,
+      headers: response.headers,
+    });
+    return response;
+  };
+  return {
+    fetch,
+    calls,
+    last(): RecordedCall {
+      const call = calls.at(-1);
+      ok(call !== undefined, "expected at least one recorded SDK HTTP call");
+      return call;
+    },
+  };
+}
+
+function assertCacheableHeaders(headers: Headers, expectedTags: readonly string[], label: string): string {
+  equal(headers.get("cache-control"), "public, max-age=0, must-revalidate", `${label} cache-control`);
+  equal(headers.get("cloudflare-cdn-cache-control"), expectedCdnCacheControl, `${label} Cloudflare-CDN-Cache-Control`);
+  const etag = str(headers.get("etag"), `${label} ETag`);
+  ok(weakEtagPattern.test(etag), `${label} ETag must be weak hex digest (got ${etag})`);
+  const rawTags = str(headers.get("cache-tag"), `${label} Cache-Tag`);
+  const tags = rawTags.split(",").map((tag) => tag.trim());
+  for (const expected of expectedTags) {
+    ok(tags.includes(expected), `${label} Cache-Tag missing ${expected} (got ${rawTags})`);
+  }
+  return etag;
+}
+
+function assertNoStoreHeaders(headers: Headers, label: string): void {
+  equal(headers.get("cache-control"), "no-store", `${label} cache-control`);
+  equal(headers.get("cloudflare-cdn-cache-control"), null, `${label} must omit Cloudflare-CDN-Cache-Control`);
+  equal(headers.get("cache-tag"), null, `${label} must omit Cache-Tag`);
+}
+
+export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
+  const { http } = ctx;
+  let tenant: Tenant | undefined;
+
+  await step("public endpoints (/health, /ready, /discovery, /regions) return Cache-Control: no-store", async () => {
+    const paths = ["/health", "/ready", "/discovery", "/regions"] as const;
+    const responses = await Promise.all(paths.map((path) => http.get(path)));
+    paths.forEach((path, index) => {
+      const res = responses[index];
+      ok(res !== undefined, `missing response for ${path}`);
+      expectStatus(res, 200, `GET ${path}`);
+      assertNoStoreHeaders(res.headers, `GET ${path}`);
+    });
+  });
+
+  await step("SDK read token exchange, canonical GET CDN headers, X-TS-Edge-Auth, 304 ETag, bookmark bypass and fail-closed auth", async () => {
+    tenant = await createTenant(http, "cdn", db);
+    const token = tenant.key;
+    const otherProject = expectJson(await http.post("/projects", { name: "cdn_other" }, { token: tenant.userToken }), 201, "POST other project");
+    const otherProjectId = str(otherProject["id"], "otherProject.id");
+
+    expectJson(
+      await http.post(
+        `/databases/${db}/collections`,
+        {
+          name: col,
+          mode: "Schema",
+          fields: [
+            { name: "title", type: "Text", required: true, searchable: true },
+            { name: "category", type: "Text", required: true },
+          ],
+        },
+        { token },
+      ),
+      201,
+      "POST articles collection",
+    );
+
+    const seedA1 = await http.post(
+      `/databases/${db}/collections/${col}/documents`,
+      { id: "a1", title: "Cloudflare Edge Read CDN", category: "cdn" },
+      { token },
+    );
+    expectJson(seedA1, 201, "seed a1");
+    const writeBookmark = str(seedA1.headers.get("x-terrascale-bookmark"), "seed a1 x-terrascale-bookmark");
+    expectJson(
+      await http.post(
+        `/databases/${db}/collections/${col}/documents`,
+        { id: "a2", title: "SQLite Storage Engine", category: "storage" },
+        { token },
+      ),
+      201,
+      "seed a2",
+    );
+
+    const dbTag = `db:${tenant.projectId}:${db}`;
+    const colTag = `col:${tenant.projectId}:${db}:${col}`;
+    const docTag = `doc:${tenant.projectId}:${db}:${col}:a1`;
+
+    const mainRecorder = createRecorder();
+    const sdk = createClient({ url: http.baseUrl, apiKey: token, fetch: mainRecorder.fetch });
+    const articles = sdk.db(db).collection(col);
+
+    const firstDoc = await articles.get("a1");
+    ok(firstDoc.ok && firstDoc.data.id === "a1", "1st SDK get(a1) must succeed");
+    const firstDocCall = mainRecorder.last();
+    equal(firstDocCall.method, "GET", "1st SDK get method");
+    equal(firstDocCall.authorization, `Bearer ${token}`, "1st SDK get uses raw API key");
+    assertNoStoreHeaders(firstDocCall.headers, "1st SDK raw-key get");
+    const readToken = str(firstDocCall.headers.get("x-terrascale-read-token"), "1st SDK get X-TerraScale-Read-Token");
+    ok(readToken.startsWith("v1."), `read token must start with v1. (got ${readToken.slice(0, 16)})`);
+
+    const queryColdRecorder = createRecorder();
+    const coldQuery = await createClient({ url: http.baseUrl, apiKey: token, fetch: queryColdRecorder.fetch })
+      .db(db)
+      .collection(col)
+      .query()
+      .whereEq("category", "cdn")
+      .run();
+    ok(coldQuery.ok && coldQuery.data.items.length === 1, "1st SDK query must succeed");
+    const coldQueryCall = queryColdRecorder.last();
+    equal(coldQueryCall.method, "GET", "1st SDK query method");
+    equal(coldQueryCall.authorization, `Bearer ${token}`, "1st SDK query uses raw API key");
+    assertNoStoreHeaders(coldQueryCall.headers, "1st SDK raw-key query");
+    ok(str(coldQueryCall.headers.get("x-terrascale-read-token"), "1st SDK query read token").startsWith("v1."), "1st SDK query issues read token");
+
+    const searchColdRecorder = createRecorder();
+    const coldSearch = await createClient({ url: http.baseUrl, apiKey: token, fetch: searchColdRecorder.fetch })
+      .db(db)
+      .collection(col)
+      .search("Cloudflare");
+    ok(coldSearch.ok && coldSearch.data.items.length === 1, "1st SDK search must succeed");
+    const coldSearchCall = searchColdRecorder.last();
+    equal(coldSearchCall.method, "GET", "1st SDK search method");
+    equal(coldSearchCall.authorization, `Bearer ${token}`, "1st SDK search uses raw API key");
+    assertNoStoreHeaders(coldSearchCall.headers, "1st SDK raw-key search");
+    ok(str(coldSearchCall.headers.get("x-terrascale-read-token"), "1st SDK search read token").startsWith("v1."), "1st SDK search issues read token");
+
+    const cachedDoc = await articles.get("a1");
+    ok(cachedDoc.ok && cachedDoc.data.id === "a1", "2nd SDK get(a1) must succeed");
+    const cachedDocCall = mainRecorder.last();
+    equal(cachedDocCall.method, "GET", "2nd SDK get method");
+    equal(cachedDocCall.authorization, `Bearer ${readToken}`, "2nd SDK get uses cached read token");
+    const docEtag = assertCacheableHeaders(cachedDocCall.headers, [dbTag, colTag, docTag], "2nd SDK get(a1)");
+
+    const cachedQuery = await articles.query().whereEq("category", "cdn").run();
+    ok(cachedQuery.ok && cachedQuery.data.items.length === 1, "2nd SDK canonical GET query must succeed");
+    const cachedQueryCall = mainRecorder.last();
+    equal(cachedQueryCall.method, "GET", "2nd SDK query method");
+    ok(cachedQueryCall.url.pathname.endsWith(`/collections/${col}/documents`) && cachedQueryCall.url.searchParams.has("where"), "SDK query must route over canonical GET /documents?where=...");
+    equal(cachedQueryCall.authorization, `Bearer ${readToken}`, "2nd SDK query uses cached read token");
+    assertCacheableHeaders(cachedQueryCall.headers, [dbTag, colTag], "2nd SDK query");
+
+    const cachedSearch = await articles.search("Cloudflare");
+    ok(cachedSearch.ok && cachedSearch.data.items.length === 1, "2nd SDK canonical GET search must succeed");
+    const cachedSearchCall = mainRecorder.last();
+    equal(cachedSearchCall.method, "GET", "2nd SDK search method");
+    ok(cachedSearchCall.url.pathname.endsWith(`/collections/${col}/search`) && cachedSearchCall.url.searchParams.get("q") === "Cloudflare", "SDK search must route over canonical GET /search?q=...");
+    equal(cachedSearchCall.authorization, `Bearer ${readToken}`, "2nd SDK search uses cached read token");
+    assertCacheableHeaders(cachedSearchCall.headers, [dbTag, colTag], "2nd SDK search");
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const projectDocPath = `/projects/${tenant.projectId}/databases/${db}/collections/${col}/documents/a1`;
+    const projectListPath = `/projects/${tenant.projectId}/databases/${db}/collections/${col}/documents`;
+    const edgeDocSig = signEdgeAuth(serverFeatures.edgeReadSigningKey, tenant.projectId, projectDocPath, nowSeconds);
+    const edgeListSig = signEdgeAuth(serverFeatures.edgeReadSigningKey, tenant.projectId, projectListPath, nowSeconds);
+
+    const [edgeDocRes, edgeListRes, notModToken, notModEdge] = await Promise.all([
+      http.get(projectDocPath, { headers: { "x-ts-edge-auth": edgeDocSig } }),
+      http.get(`${projectListPath}?limit=5`, { headers: { "x-ts-edge-auth": edgeListSig } }),
+      http.get(projectDocPath, { token: readToken, headers: { "if-none-match": docEtag } }),
+      http.get(projectDocPath, { headers: { "x-ts-edge-auth": edgeDocSig, "if-none-match": docEtag } }),
+    ]);
+
+    expectJson(edgeDocRes, 200, "X-TS-Edge-Auth GET doc");
+    const edgeDocEtag = assertCacheableHeaders(edgeDocRes.headers, [dbTag, colTag, docTag], "X-TS-Edge-Auth GET doc");
+    equal(edgeDocEtag, docEtag, "X-TS-Edge-Auth and read-token ETags must match for identical payload");
+
+    expectJson(edgeListRes, 200, "X-TS-Edge-Auth GET list");
+    assertCacheableHeaders(edgeListRes.headers, [dbTag, colTag], "X-TS-Edge-Auth GET list");
+
+    expectStatus(notModToken, 304, "If-None-Match with read token");
+    equal(notModToken.text, "", "304 read-token body must be empty");
+    equal(notModToken.headers.get("etag"), docEtag, "304 read-token preserves ETag");
+
+    expectStatus(notModEdge, 304, "If-None-Match with X-TS-Edge-Auth");
+    equal(notModEdge.text, "", "304 edge-auth body must be empty");
+    equal(notModEdge.headers.get("etag"), docEtag, "304 edge-auth preserves ETag");
+
+    const [bookmarkTokenRes, bookmarkEdgeRes] = await Promise.all([
+      http.get(projectDocPath, { token: readToken, headers: { "x-terrascale-bookmark": writeBookmark } }),
+      http.get(projectDocPath, { headers: { "x-ts-edge-auth": edgeDocSig, "x-terrascale-bookmark": writeBookmark } }),
+    ]);
+    expectJson(bookmarkTokenRes, 200, "bookmark read-token GET");
+    assertNoStoreHeaders(bookmarkTokenRes.headers, "bookmark read-token GET");
+    expectJson(bookmarkEdgeRes, 200, "bookmark edge-auth GET");
+    assertNoStoreHeaders(bookmarkEdgeRes.headers, "bookmark edge-auth GET");
+
+    const tokenParts = readToken.split(".");
+    const forgedToken = `v1.${tokenParts[1] ?? "e30"}.${"A".repeat(43)}`;
+    const wrongKeyEdgeSig = signEdgeAuth("wrong_edge_signing_key", tenant.projectId, projectDocPath, nowSeconds);
+    const expiredEdgeSig = signEdgeAuth(serverFeatures.edgeReadSigningKey, tenant.projectId, projectDocPath, nowSeconds - 600);
+    const crossProjectPath = `/projects/${otherProjectId}/databases/${db}/collections/${col}/documents/a1`;
+
+    const [invalidEdgeRes, expiredEdgeRes, forgedTokenRes, crossProjectRes] = await Promise.all([
+      http.get(projectDocPath, { headers: { "x-ts-edge-auth": wrongKeyEdgeSig } }),
+      http.get(projectDocPath, { headers: { "x-ts-edge-auth": expiredEdgeSig } }),
+      http.get(projectDocPath, { token: forgedToken }),
+      http.get(crossProjectPath, { token: readToken }),
+    ]);
+
+    expectStatus(invalidEdgeRes, 401, "invalid X-TS-Edge-Auth");
+    assertNoStoreHeaders(invalidEdgeRes.headers, "invalid X-TS-Edge-Auth");
+
+    expectStatus(expiredEdgeRes, 401, "expired X-TS-Edge-Auth");
+    assertNoStoreHeaders(expiredEdgeRes.headers, "expired X-TS-Edge-Auth");
+
+    expectStatus(forgedTokenRes, 401, "forged v1. read token");
+    assertNoStoreHeaders(forgedTokenRes.headers, "forged v1. read token");
+
+    const crossProjectBody = expectJson(crossProjectRes, 403, "cross-project v1. read token");
+    equal(crossProjectBody["code"], "project_mismatch", "cross-project read token error code");
+    assertNoStoreHeaders(crossProjectRes.headers, "cross-project v1. read token");
+  });
+
+  await step("document write triggers Cloudflare tag purge and live SSE stream sets anti-buffering headers and flushes write", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const token = tenant.key;
+    const expectedPurgePath = `/zones/${serverFeatures.cloudflareZoneId}/purge_cache`;
+    const expectedPurgeAuth = `Bearer ${serverFeatures.cloudflarePurgeToken}`;
+    const expectedColTag = `col:${tenant.projectId}:${db}:${col}`;
+    const expectedDocTag = `doc:${tenant.projectId}:${db}:${col}:a1`;
+
+    ctx.purgeCapture.clear();
+    const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, {
+      token,
+      json: { queries: { articles: { collection: col } } },
+    });
+    try {
+      equal(stream.headers.get("cache-control"), "no-cache, no-store", "live SSE cache-control");
+      equal(stream.headers.get("x-accel-buffering"), "no", "live SSE X-Accel-Buffering");
+      await nextFrame(stream, "cdn live initial");
+
+      const updatedTitle = "Cloudflare Edge Read CDN Live Flushed";
+      expectJson(
+        await http.send("PATCH", `/databases/${db}/collections/${col}/documents/a1`, {
+          token,
+          json: { title: updatedTitle },
+        }),
+        200,
+        "PATCH a1 for purge + SSE",
+      );
+
+      await Promise.all([
+        stream.next("live write flush", (event) => event.event === "live" && event.data.includes(updatedTitle), 3_000),
+        ctx.purgeCapture.waitForTags(expectedPurgePath, expectedPurgeAuth, [expectedColTag, expectedDocTag], 3_000),
+      ]);
+    } finally {
+      stream.close();
+    }
+  });
+}

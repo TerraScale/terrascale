@@ -1,5 +1,5 @@
-using Microsoft.Net.Http.Headers;
 using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Health;
 
@@ -16,7 +16,7 @@ public sealed class HealthEndpoint(ServerConfig config) : EndpointWithoutRequest
 
     public override ValueTask<HealthResponse> HandleAsync(CancellationToken cancellationToken)
     {
-        HttpContext.Response.Headers[HeaderNames.CacheControl] = "no-store";
+        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
         return ValueTask.FromResult(new HealthResponse("ok", config.Region, config.Node));
     }
 }

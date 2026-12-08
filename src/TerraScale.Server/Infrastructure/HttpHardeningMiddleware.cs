@@ -126,6 +126,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     public static readonly string[] ExposedHeaders =
     [
         "X-TerraScale-Bookmark",
+        ReadCacheHeaders.ReadTokenHeader,
         "X-Request-ID",
         "X-TerraScale-Sha256",
         "Content-Disposition",
@@ -183,7 +184,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
                     var response = (HttpResponse)state;
                     if (response.StatusCode >= StatusCodes.Status500InternalServerError)
                     {
-                        response.Headers.CacheControl = NoStore;
+                        ReadCacheHeaders.ApplyNoStore(response);
                     }
 
                     return Task.CompletedTask;
@@ -271,6 +272,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
 
     private static bool HasAuthOrSessionCookie(HttpRequest request) =>
         request.Headers.ContainsKey("Authorization")
+        || request.Headers.ContainsKey(ReadCacheHeaders.EdgeAuthHeader)
         || (request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName));
 
     private static bool IsSensitiveRequest(HttpRequest request, string path) =>

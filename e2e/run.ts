@@ -8,6 +8,7 @@ import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { livePhase } from "./src/phases/live.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
+import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
@@ -21,6 +22,7 @@ const phases = {
   platform_dogfood: platformDogfoodPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
+  read_cdn: readCdnPhase,
   live: livePhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
@@ -68,7 +70,7 @@ async function main(): Promise<number> {
       console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
       return 1;
     }
-    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir);
+    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture);
     const runner = new Runner(server);
     for (const name of selected) {
       await runner.phase(name, (step) => phases[name](ctx, step));

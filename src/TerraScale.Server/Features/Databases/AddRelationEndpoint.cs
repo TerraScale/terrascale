@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<AddRelationRequest, IResult>
+public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<AddRelationRequest, IResult>
 {
     public override void Configure()
     {
@@ -40,12 +40,18 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.AddRelationAsync(db.EngineKey, collection, relation, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Results.Json(def, ServerJson.Options),
+            CollectionDefinition def => Added(db, collection, def),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult Added(AuthorizedDatabase db, string collection, CollectionDefinition def)
+    {
+        purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+        return Results.Json(def, ServerJson.Options);
     }
 }

@@ -212,7 +212,7 @@ impl Files {
     }
 
     pub async fn list_buckets_page(&self, options: Option<&PageOptions>, request: Option<&RequestOptions>) -> SdkResult<Page<BucketInfo>> {
-        self.transport.page(Call::get(self.buckets_path(&[])?, request).page(options)).await
+        self.transport.page(Call::get(self.buckets_path(&[])?, request).files().page(options)).await
     }
 
     pub async fn list_buckets(&self, options: Option<&PageOptions>, request: Option<&RequestOptions>) -> SdkResult<Vec<BucketInfo>> {
@@ -220,15 +220,16 @@ impl Files {
     }
 
     pub async fn create_bucket(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<BucketInfo> {
-        self.transport.json(Call::post(self.buckets_path(&[])?, options).json(&json!({ "name": name }))?).await
+        self.transport.json(Call::post(self.buckets_path(&[])?, options).files().json(&json!({ "name": name }))?).await
     }
 
     pub async fn delete_bucket(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.transport.json(Call::delete(self.buckets_path(&[name])?, options)).await
+        self.transport.json(Call::delete(self.buckets_path(&[name])?, options).files()).await
     }
 
     pub async fn list_objects_page(&self, bucket: &str, options: Option<&ListObjectsOptions>) -> SdkResult<Page<ObjectInfo>> {
         let call = Call::get(self.buckets_path(&[bucket, "objects"])?, options.map(|o| &o.request))
+            .files()
             .query("limit", options.and_then(|o| o.limit).map(|l| l.to_string()))
             .query("cursor", options.and_then(|o| o.cursor.clone()).filter(|c| !c.is_empty()))
             .query("prefix", options.and_then(|o| o.prefix.clone()).filter(|p| !p.is_empty()));
@@ -245,6 +246,7 @@ impl Files {
             .unwrap_or_else(|| String::from("application/octet-stream"));
         let if_none_match = if options.is_some_and(|o| o.if_none_match_any) { Some("*") } else { None };
         let call = Call::new(Method::PUT, self.object_path(bucket, key)?, options.map(|o| &o.request))
+            .files()
             .idempotent(if_none_match.is_none())
             .long_running()
             .raw(body, content_type)
@@ -259,6 +261,7 @@ impl Files {
         });
         let range = options.and_then(|o| o.range).map(|r| r.header());
         let call = Call::get(self.object_path(bucket, key)?, options.map(|o| &o.request))
+            .files()
             .long_running()
             .query("disposition", disposition)
             .allow(&[304])
@@ -270,6 +273,7 @@ impl Files {
 
     pub async fn head(&self, bucket: &str, key: &str, if_none_match: Option<&str>, options: Option<&RequestOptions>) -> SdkResult<ObjectMetadata> {
         let call = Call::new(Method::HEAD, self.object_path(bucket, key)?, options)
+            .files()
             .allow(&[304])
             .header(HeaderName::from_static("if-none-match"), if_none_match)?;
         let response = self.transport.stream(call).await?;
@@ -290,6 +294,6 @@ impl Files {
     }
 
     pub async fn delete(&self, bucket: &str, key: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.transport.json(Call::delete(self.object_path(bucket, key)?, options)).await
+        self.transport.json(Call::delete(self.object_path(bucket, key)?, options).files()).await
     }
 }

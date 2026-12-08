@@ -278,3 +278,95 @@ export function unwrapItemsOrArray<T>(result: SdkResult<unknown>): SdkResult<T[]
   }
   return unwrapItems<T>(result);
 }
+
+const MAX_TIMER_MS = 2_147_483_647;
+
+export function resolveTimeout(
+  requested: number | null | undefined,
+  configured: number | null | undefined,
+  defaultTimeoutMs: number,
+): number | null {
+  const value = requested !== undefined ? requested : configured === undefined ? defaultTimeoutMs : configured;
+  if (value === null || !Number.isFinite(value) || value <= 0 || value > MAX_TIMER_MS) {
+    return null;
+  }
+  return value;
+}
+
+export function directFailure(signal: AbortSignal | null, timeoutMs: number, cause: unknown): SdkError {
+  return signal !== null && signal.aborted ? timeoutError(timeoutMs, cause) : networkError(cause);
+}
+
+export function isResponse(value: unknown): value is Response {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const candidate = value as { readonly status?: unknown; readonly headers?: { readonly get?: unknown } | null };
+  return typeof candidate.status === 'number' && typeof candidate.headers?.get === 'function';
+}
+
+export function inferContentType(body: unknown): string {
+  if (typeof body === 'string') {
+    return 'text/plain;charset=utf-8';
+  }
+  if (typeof Blob !== 'undefined' && body instanceof Blob && body.type !== '') {
+    return body.type;
+  }
+  return 'application/octet-stream';
+}
+
+export interface JsonWithHeaders<T> {
+  readonly data: T;
+  readonly headers: Headers;
+  readonly status: number;
+}
+
+export interface OpenResponse {
+  readonly response: Response;
+  readonly classify: (cause: unknown) => SdkError;
+  readonly release: () => void;
+}
+
+export type OpenedResponse = OpenResponse & { readonly stopTimer: () => void };
+
+async function readAll(opened: OpenedResponse): Promise<SdkResult<string>> {
+  try {
+    return ok(await opened.response.text());
+  } catch (cause) {
+    return fail(opened.classify(cause));
+  } finally {
+    opened.release();
+  }
+}
+
+export async function consumeJson<T>(opened: OpenedResponse): Promise<SdkResult<T>> {
+  const text = await readAll(opened);
+  if (!text.ok) {
+    return text;
+  }
+  const response = opened.response;
+  return response.ok ? parseJson<T>(text.data, response.status) : fail(httpError(response, text.data));
+}
+
+export async function consumeText(opened: OpenedResponse): Promise<SdkResult<string>> {
+  const text = await readAll(opened);
+  if (!text.ok) {
+    return text;
+  }
+  return opened.response.ok ? text : fail(httpError(opened.response, text.data));
+}
+
+export async function consumeJsonWithHeaders<T>(opened: OpenedResponse): Promise<SdkResult<JsonWithHeaders<T>>> {
+  const parsed = await consumeJson<T>(opened);
+  return parsed.ok ? ok({ data: parsed.data, headers: opened.response.headers, status: opened.response.status }) : parsed;
+}
+
+export async function consumeStream(opened: OpenedResponse, allowStatus: readonly number[] | undefined): Promise<SdkResult<OpenResponse>> {
+  const response = opened.response;
+  if (response.ok || allowStatus?.includes(response.status) === true) {
+    opened.stopTimer();
+    return ok(opened);
+  }
+  const text = await readAll(opened);
+  return text.ok ? fail(httpError(response, text.data)) : text;
+}

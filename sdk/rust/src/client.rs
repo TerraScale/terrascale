@@ -16,6 +16,7 @@ use crate::webhooks::Webhooks;
 #[derive(Clone)]
 pub struct ClientOptions {
     pub url: String,
+    pub files_url: Option<String>,
     pub token: Option<String>,
     pub api_key: Option<String>,
     pub token_provider: Option<Arc<dyn TokenProvider>>,
@@ -32,6 +33,7 @@ impl std::fmt::Debug for ClientOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientOptions")
             .field("url", &self.url)
+            .field("files_url", &self.files_url)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("token_provider", &self.token_provider.as_ref().map(|_| "TokenProvider"))
@@ -50,6 +52,7 @@ impl ClientOptions {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            files_url: None,
             token: None,
             api_key: None,
             token_provider: None,
@@ -61,6 +64,12 @@ impl ClientOptions {
             http_client: None,
             handler: None,
         }
+    }
+
+    pub fn files_url(mut self, url: impl Into<String>) -> Self {
+        let url = url.into();
+        self.files_url = if url.trim().is_empty() { None } else { Some(url) };
+        self
     }
 
     pub fn token(mut self, token: impl Into<String>) -> Self {
@@ -126,6 +135,7 @@ impl TerraScaleClient {
             client: options.http_client,
             handler: options.handler,
             base_url: options.url,
+            files_url: options.files_url,
             headers: options.headers,
             timeout: options.timeout,
             max_attempts: options.max_attempts,
@@ -140,6 +150,10 @@ impl TerraScaleClient {
 
     pub fn url(&self) -> &str {
         self.transport.base_url()
+    }
+
+    pub fn files_url(&self) -> &str {
+        self.transport.files_url()
     }
 
     pub fn token(&self) -> Option<Arc<str>> {

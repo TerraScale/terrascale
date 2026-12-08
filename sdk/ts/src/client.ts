@@ -12,6 +12,7 @@ import { WebhooksClient } from './webhooks.js';
 
 export interface ClientOptions {
   readonly url: string;
+  readonly filesUrl?: string | null | undefined;
   readonly token?: string | null | undefined;
   readonly apiKey?: string | null | undefined;
   readonly getToken?: TokenProvider | undefined;
@@ -48,6 +49,10 @@ export class TerraScaleClient {
 
   get url(): string {
     return this.#transport.baseUrl;
+  }
+
+  get filesUrl(): string {
+    return this.#transport.filesBaseUrl;
   }
 
   get token(): string | null {
@@ -100,6 +105,7 @@ export class TerraScaleClient {
 export function createClient(options: ClientOptions): TerraScaleClient {
   const config: TransportConfig = {
     baseUrl: options.url,
+    filesBaseUrl: options.filesUrl,
     fetch: options.fetch,
     headers: options.headers,
     credentials: options.credentials,

@@ -65,7 +65,7 @@ public sealed partial class CollectionClient
         return SdkPath.WithQuery(
             $"{Path}/export",
             ("format", options.Format == CollectionExportFormat.Json ? "json" : "ndjson"),
-            ("where", options.Where is { } where ? JsonSerializer.Serialize(where, SdkWireJsonContext.Default.FilterNode) : null),
+            ("where", options.Where is { } where ? CanonicalQuery.CanonicalWhereJson(where) : null),
             ("sort", SortQuery(options.Sort)),
             ("select", NameList(options.Select)),
             ("limit", options.Limit?.ToString(CultureInfo.InvariantCulture)));

@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<JsonElement, IResult>
+public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<JsonElement, IResult>
 {
     public override void Configure()
     {
@@ -28,16 +28,16 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
             AuthorizedDatabase db => PlatformGuards.CheckLedgerWrite(db, collection) is { } blocked
                 ? blocked
-                : await InsertAsync(db.EngineKey, collection, request, cancellationToken),
+                : await InsertAsync(db, collection, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> InsertAsync(string dbKey, string collection, JsonElement payload, CancellationToken cancellationToken)
+    private async ValueTask<IResult> InsertAsync(AuthorizedDatabase db, string collection, JsonElement payload, CancellationToken cancellationToken)
     {
-        var res = await engine.InsertDocumentAsync(dbKey, collection, payload, cancellationToken: cancellationToken);
+        var res = await engine.InsertDocumentAsync(db.EngineKey, collection, payload, cancellationToken: cancellationToken);
         return res switch
         {
-            StoredDocument doc => DirectJson.Document(doc, StatusCodes.Status201Created),
+            StoredDocument doc => Created(db, collection, doc),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -45,5 +45,11 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult Created(AuthorizedDatabase db, string collection, StoredDocument doc)
+    {
+        purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
+        return DirectJson.Document(doc, StatusCodes.Status201Created);
     }
 }

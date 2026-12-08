@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -43,7 +43,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             var conditional = await engine.DeleteDocumentConditionalAsync(dbKey, collection, id, expected, cancellationToken);
             return conditional switch
             {
-                DocumentDeleted del => DirectJson.Deleted(del.Id),
+                DocumentDeleted del => Deleted(db, collection, del.Id),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -56,11 +56,17 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.DeleteDocumentAsync(dbKey, collection, id, cancellationToken);
         return res switch
         {
-            DocumentDeleted del => DirectJson.Deleted(del.Id),
+            DocumentDeleted del => Deleted(db, collection, del.Id),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult Deleted(AuthorizedDatabase db, string collection, string id)
+    {
+        purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, id);
+        return DirectJson.Deleted(id);
     }
 }

@@ -27,6 +27,8 @@ public sealed partial class CollectionClient
 
     internal string DocumentsPath => $"{Path}/documents";
 
+    internal string CountPath => $"{Path}/count";
+
     internal string SearchPath => $"{Path}/search";
 
     internal string QueryPath => $"{Path}/query";
@@ -183,6 +185,14 @@ public sealed partial class CollectionClient
     public Task<QueryDocumentsOutcome> QueryAsync(QueryRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (CanonicalQuery.TryBuildQueryGetPath(DocumentsPath, request) is { } getPath)
+        {
+            return Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(
+                getPath,
+                SdkWireJsonContext.Default.QueryResponse,
+                static body => body,
+                cancellationToken);
+        }
         return Transport.SendBodyAsync<QueryRequest, QueryResponse, QueryDocumentsOutcome>(
             HttpMethod.Post,
             QueryPath,
@@ -213,13 +223,7 @@ public sealed partial class CollectionClient
         int limit = 20,
         int offset = 0,
         CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<QueryResponse, SearchDocumentsOutcome>(
-            HttpMethod.Post,
-            SearchPath,
-            SearchContent(query, limit, offset),
-            SdkWireJsonContext.Default.QueryResponse,
-            static body => body,
-            cancellationToken);
+        SearchAsync(new SearchRequest(query, limit, offset), cancellationToken);
 
     public async Task<SubscribeCollectionOutcome> SubscribeAsync(
         SubscribeOptions? options = null,
@@ -264,14 +268,6 @@ public sealed partial class CollectionClient
     {
         ArgumentNullException.ThrowIfNull(document);
         return SdkTransport.Json(document, SdkWireJsonContext.Default.JsonObject);
-    }
-
-    internal static HttpContent SearchContent(string query, int limit, int offset)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        return SdkTransport.Json(new SearchRequest(query, limit, offset), SdkWireJsonContext.Default.SearchRequest);
     }
 
     internal static JsonElement ToElement(JsonObject document)

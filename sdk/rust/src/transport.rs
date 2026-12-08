@@ -1,9 +1,8 @@
 use bytes::Bytes;
 use futures_util::future::{select, Either};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use std::pin::pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -14,10 +13,13 @@ use crate::error::{SdkError, SdkResult};
 use crate::handler::{contained, Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
 use crate::models::{Page, PageEnvelope};
-use crate::pagination::PageOptions;
 use crate::path::{append_query, trim_trailing_slashes};
 use crate::progress::{guarded, millis, read_tracked, stalled, tracked_bytes, tracked_stream, Guard, Progress};
+use crate::read_token::{is_inferred_project_path, resolve_files_url, CachedReadToken, ReadTokenCache, READ_TOKEN_HEADER};
 use crate::token::{TokenProvider, TokenSource};
+
+pub(crate) use crate::transport_call::{header_pair, Body, Call, JsonWithHeaders};
+pub use crate::transport_call::{RequestOptions, TimeoutSetting};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
@@ -30,183 +32,10 @@ pub const JSON_MEDIA_TYPE: &str = "application/json";
 pub const EVENT_STREAM_MEDIA_TYPE: &str = "text/event-stream";
 const ANY_MEDIA_TYPE: &str = "*/*";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TimeoutSetting {
-    #[default]
-    Default,
-    Disabled,
-    After(Duration),
-}
-
-#[derive(Clone, Default)]
-pub struct RequestOptions {
-    pub timeout: TimeoutSetting,
-    pub headers: HeaderMap,
-    pub max_attempts: Option<u32>,
-}
-
-impl std::fmt::Debug for RequestOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RequestOptions")
-            .field("timeout", &self.timeout)
-            .field("headers", &crate::redact::Headers(&self.headers))
-            .field("max_attempts", &self.max_attempts)
-            .finish()
-    }
-}
-
-impl RequestOptions {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = TimeoutSetting::After(timeout);
-        self
-    }
-
-    pub fn no_timeout(mut self) -> Self {
-        self.timeout = TimeoutSetting::Disabled;
-        self
-    }
-
-    pub fn max_attempts(mut self, attempts: u32) -> Self {
-        self.max_attempts = Some(attempts.max(1));
-        self
-    }
-
-    pub fn header(mut self, name: &str, value: &str) -> SdkResult<Self> {
-        let (name, value) = header_pair(name, value)?;
-        self.headers.insert(name, value);
-        Ok(self)
-    }
-}
-
-pub(crate) fn header_pair(name: &str, value: &str) -> SdkResult<(HeaderName, HeaderValue)> {
-    let name = HeaderName::from_bytes(name.as_bytes())
-        .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid header name {name:?}: {e}")))?;
-    let value = HeaderValue::from_str(value)
-        .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid header value: {e}")))?;
-    Ok((name, value))
-}
-
-pub(crate) enum Body {
-    None,
-    Json(Vec<u8>),
-    Raw { data: reqwest::Body, content_type: String },
-}
-
-pub(crate) struct Call<'a> {
-    pub method: Method,
-    pub path: String,
-    pub query: Vec<(&'static str, Option<String>)>,
-    pub body: Body,
-    pub accept: Option<&'static str>,
-    pub allow_status: &'static [u16],
-    pub headers: Vec<(HeaderName, HeaderValue)>,
-    pub options: Option<&'a RequestOptions>,
-    pub idempotent: bool,
-    pub long_running: bool,
-}
-
-impl<'a> Call<'a> {
-    pub fn new(method: Method, path: String, options: Option<&'a RequestOptions>) -> Self {
-        let idempotent = method == Method::GET || method == Method::HEAD;
-        Self {
-            method,
-            path,
-            query: Vec::new(),
-            body: Body::None,
-            accept: None,
-            allow_status: &[],
-            headers: Vec::new(),
-            options,
-            idempotent,
-            long_running: false,
-        }
-    }
-
-    pub fn get(path: String, options: Option<&'a RequestOptions>) -> Self {
-        Self::new(Method::GET, path, options)
-    }
-
-    pub fn post(path: String, options: Option<&'a RequestOptions>) -> Self {
-        Self::new(Method::POST, path, options)
-    }
-
-    pub fn delete(path: String, options: Option<&'a RequestOptions>) -> Self {
-        Self::new(Method::DELETE, path, options).idempotent(true)
-    }
-
-    pub fn idempotent(mut self, idempotent: bool) -> Self {
-        self.idempotent = idempotent;
-        self
-    }
-
-    pub fn long_running(mut self) -> Self {
-        self.long_running = true;
-        self
-    }
-
-    pub fn query(mut self, key: &'static str, value: Option<String>) -> Self {
-        if value.is_some() {
-            self.query.push((key, value));
-        }
-        self
-    }
-
-    pub fn json<B: Serialize + ?Sized>(mut self, body: &B) -> SdkResult<Self> {
-        let mut encoded = Vec::with_capacity(256);
-        serde_json::to_writer(&mut encoded, body)
-            .map_err(|e| SdkError::invalid_request(format!("Failed to serialize request body: {e}")))?;
-        self.body = Body::Json(encoded);
-        Ok(self)
-    }
-
-    pub fn json_bytes(mut self, encoded: Vec<u8>) -> Self {
-        self.body = Body::Json(encoded);
-        self
-    }
-
-    pub fn raw(mut self, data: impl Into<reqwest::Body>, content_type: impl Into<String>) -> Self {
-        self.body = Body::Raw { data: data.into(), content_type: content_type.into() };
-        self
-    }
-
-    pub fn page(self, page: Option<&PageOptions>) -> Self {
-        let [limit, cursor] = page.map(PageOptions::query).unwrap_or_default();
-        self.query(limit.0, limit.1).query(cursor.0, cursor.1)
-    }
-
-    pub fn accept(mut self, accept: &'static str) -> Self {
-        self.accept = Some(accept);
-        self
-    }
-
-    pub fn allow(mut self, statuses: &'static [u16]) -> Self {
-        self.allow_status = statuses;
-        self
-    }
-
-    pub fn header(mut self, name: HeaderName, value: Option<&str>) -> SdkResult<Self> {
-        if let Some(value) = value {
-            let value = HeaderValue::from_str(value)
-                .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid header value: {e}")))?;
-            self.headers.push((name, value));
-        }
-        Ok(self)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct JsonWithHeaders<T> {
-    pub data: T,
-    pub headers: HeaderMap,
-}
-
 struct Shared {
     backend: Backend,
     base_url: String,
+    files_url: String,
     default_headers: HeaderMap,
     default_accept: bool,
     default_bookmark: bool,
@@ -223,6 +52,7 @@ impl std::fmt::Debug for Shared {
         f.debug_struct("Shared")
             .field("backend", &self.backend)
             .field("base_url", &self.base_url)
+            .field("files_url", &self.files_url)
             .field("default_headers", &crate::redact::Headers(&self.default_headers))
             .field("timeout", &self.timeout)
             .field("max_attempts", &self.max_attempts)
@@ -250,12 +80,14 @@ pub struct Transport {
     token: Arc<RwLock<Option<TokenSlot>>>,
     source: Option<Arc<TokenSource>>,
     bookmarks: BookmarkTracker,
+    read_tokens: ReadTokenCache,
 }
 
 pub(crate) struct TransportConfig {
     pub client: Option<reqwest::Client>,
     pub handler: Option<Arc<dyn HttpHandler>>,
     pub base_url: String,
+    pub files_url: Option<String>,
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
     pub max_attempts: u32,
@@ -311,10 +143,12 @@ impl Transport {
             None => None,
             Some(key) => Some(bearer(key)?),
         };
+        let files_url = resolve_files_url(&config.base_url, config.files_url.as_deref())?;
         Ok(Self {
             shared: Arc::new(Shared {
                 backend,
                 base_url: trim_trailing_slashes(&config.base_url).to_owned(),
+                files_url,
                 default_headers: config.headers,
                 default_accept,
                 default_bookmark,
@@ -328,11 +162,16 @@ impl Transport {
             token: Arc::new(RwLock::new(token_slot(config.token.as_deref())?)),
             source: config.token_provider.map(|provider| Arc::new(TokenSource::new(provider))),
             bookmarks: BookmarkTracker::new(config.bookmark.as_deref()),
+            read_tokens: ReadTokenCache::new(),
         })
     }
 
     pub fn base_url(&self) -> &str {
         &self.shared.base_url
+    }
+
+    pub fn files_url(&self) -> &str {
+        &self.shared.files_url
     }
 
     pub fn bookmark(&self) -> Option<Arc<str>> {
@@ -354,6 +193,7 @@ impl Transport {
     pub fn set_token(&self, token: Option<&str>) -> SdkResult<()> {
         let slot = token_slot(token)?;
         *self.token.write().unwrap_or_else(PoisonError::into_inner) = slot;
+        self.read_tokens.clear();
         Ok(())
     }
 
@@ -363,6 +203,7 @@ impl Transport {
             token: Arc::new(RwLock::new(token_slot(token)?)),
             source: None,
             bookmarks: self.bookmarks.detached(),
+            read_tokens: ReadTokenCache::new(),
         })
     }
 
@@ -396,7 +237,7 @@ impl Transport {
         }
     }
 
-    fn headers_for(&self, call: &Call<'_>, accept: &'static str) -> (HeaderMap, Option<Arc<TokenSource>>) {
+    fn headers_for(&self, call: &Call<'_>, accept: &'static str) -> (HeaderMap, Option<Arc<TokenSource>>, bool) {
         let shared = &*self.shared;
         let mut headers = shared.default_headers.clone();
         if !shared.default_accept {
@@ -443,15 +284,19 @@ impl Transport {
         if let Some(explicit) = call.accept {
             headers.insert(ACCEPT, HeaderValue::from_static(explicit));
         }
-        (headers, source)
+        (headers, source, overridden)
     }
 
     fn prepare(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Prepared> {
-        let (mut headers, source) = self.headers_for(&call, accept);
-        let mut url = String::with_capacity(self.shared.base_url.len() + call.path.len() + 16);
-        url.push_str(&self.shared.base_url);
+        let (mut headers, source, auth_overridden) = self.headers_for(&call, accept);
+        let base = if call.use_files_url { &self.shared.files_url } else { &self.shared.base_url };
+        let mut url = String::with_capacity(base.len() + call.path.len() + 16);
+        url.push_str(base);
         url.push_str(&call.path);
         append_query(&mut url, &call.query);
+        let primary_auth = headers.get(AUTHORIZATION).cloned();
+        let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
+        let inferred_project = is_inferred_project_path(&call.path);
         let payload = match call.body {
             Body::None => Payload::Empty,
             Body::Json(bytes) => {
@@ -466,7 +311,19 @@ impl Transport {
                 }
             }
         };
-        Ok(Prepared { method: call.method, url, headers, payload, allow: call.allow_status, source })
+        Ok(Prepared {
+            method: call.method,
+            url,
+            headers,
+            payload,
+            allow: call.allow_status,
+            source,
+            primary_auth,
+            auth_overridden,
+            use_read_token,
+            project_id: call.project_id,
+            inferred_project,
+        })
     }
 
     async fn dispatch(&self, prepared: &mut Prepared, progress: Option<&Arc<Progress>>) -> SdkResult<Reply> {
@@ -507,6 +364,12 @@ impl Transport {
         if unsafe_method(&prepared.method) {
             if let Some(raw) = response.headers().get(AFFINITY_HEADER).and_then(|v| v.to_str().ok()) {
                 self.bookmarks.observe_affinity(raw);
+            }
+        }
+        let code = response.status().as_u16();
+        if !prepared.auth_overridden && (200..400).contains(&code) {
+            if let Some(raw) = response.headers().get(READ_TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
+                self.read_tokens.observe(raw, prepared.inferred_project);
             }
         }
         Ok(response)
@@ -560,22 +423,45 @@ impl Transport {
         let mut attempt: u32 = 1;
         let mut renewed: Option<Arc<str>> = None;
         let mut refreshed = false;
+        let mut read_token_exhausted = false;
         loop {
-            let used = match prepared.source.clone() {
-                None => None,
-                Some(source) => {
-                    let token = match renewed.take() {
-                        Some(token) => Some(token),
-                        None => source.get().await?,
-                    };
-                    prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
-                    Some(token)
+            let used_read_token: Option<CachedReadToken> = if prepared.use_read_token && !read_token_exhausted {
+                self.read_tokens.get(prepared.project_id.as_deref())
+            } else {
+                None
+            };
+            let used = if let Some(ref entry) = used_read_token {
+                prepared.headers.insert(AUTHORIZATION, entry.header.clone());
+                None
+            } else {
+                match prepared.source.clone() {
+                    None => {
+                        if !prepared.auth_overridden {
+                            prepared.restore_primary_auth();
+                        }
+                        None
+                    }
+                    Some(source) => {
+                        let token = match renewed.take() {
+                            Some(token) => Some(token),
+                            None => source.get().await?,
+                        };
+                        prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
+                        Some(token)
+                    }
                 }
             };
             let error = match self.bounded(&mut prepared, mode, &plan).await {
                 Ok(finished) => return Ok((finished, plan)),
                 Err(error) => error,
             };
+            if let Some(entry) = used_read_token {
+                if error.status == Some(401) && prepared.replayable() {
+                    self.read_tokens.evict(&entry.project_id, &entry.raw);
+                    read_token_exhausted = true;
+                    continue;
+                }
+            }
             if let (Some(rejected), Some(source)) = (&used, &prepared.source) {
                 if error.status == Some(401) && !refreshed && prepared.replayable() {
                     refreshed = true;
@@ -659,11 +545,27 @@ struct Prepared {
     payload: Payload,
     allow: &'static [u16],
     source: Option<Arc<TokenSource>>,
+    primary_auth: Option<HeaderValue>,
+    auth_overridden: bool,
+    use_read_token: bool,
+    project_id: Option<String>,
+    inferred_project: bool,
 }
 
 impl Prepared {
     fn replayable(&self) -> bool {
         !matches!(self.payload, Payload::Stream(_))
+    }
+
+    fn restore_primary_auth(&mut self) {
+        match &self.primary_auth {
+            Some(value) => {
+                self.headers.insert(AUTHORIZATION, value.clone());
+            }
+            None => {
+                self.headers.remove(AUTHORIZATION);
+            }
+        }
     }
 
     fn authorize(&mut self, token: Option<&str>, fallback: Option<&HeaderValue>) -> SdkResult<()> {

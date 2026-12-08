@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod bookmark;
+mod canonical_query;
 pub mod client;
 pub mod collection;
 pub mod database;
@@ -19,6 +20,7 @@ pub mod platform;
 mod progress;
 pub mod projects;
 pub mod query;
+mod read_token;
 pub mod realtime;
 mod redact;
 pub mod schema;
@@ -27,6 +29,7 @@ mod text;
 mod token;
 pub mod transaction;
 mod transport;
+mod transport_call;
 mod ulid;
 pub mod unset;
 pub mod webhook_sig;
@@ -63,6 +66,7 @@ pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
 pub use projects::{CreateApiKeyOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
+pub use read_token::READ_TOKEN_HEADER;
 pub use realtime::{
     ChangeEvent, ChangeSubscription, OverflowPolicy, SubscribeOptions, SubscriptionEvent, DEFAULT_MAX_EVENT_BYTES, MIN_MAX_EVENT_BYTES,
 };

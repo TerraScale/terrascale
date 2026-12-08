@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -40,17 +40,23 @@ public sealed class DropCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.DropCollectionAsync(db.EngineKey, collection, cancellationToken);
         return res switch
         {
-            CollectionDeleted del => await audit.RecordedAsync(
-                HttpContext,
-                Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
-                db.Project.Id,
-                AuditActions.CollectionDeleted,
-                AuditTargets.Collection,
-                del.Name,
-                AuditStore.Details(("database", db.Database.Name))),
+            CollectionDeleted del => await CompleteDropAsync(db, del),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private ValueTask<IResult> CompleteDropAsync(AuthorizedDatabase db, CollectionDeleted del)
+    {
+        purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, del.Name);
+        return audit.RecordedAsync(
+            HttpContext,
+            Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
+            db.Project.Id,
+            AuditActions.CollectionDeleted,
+            AuditTargets.Collection,
+            del.Name,
+            AuditStore.Details(("database", db.Database.Name)));
     }
 }

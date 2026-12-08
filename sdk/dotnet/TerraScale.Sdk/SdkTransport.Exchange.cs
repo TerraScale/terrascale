@@ -52,12 +52,31 @@ internal sealed partial class SdkTransport
         var body = content is not null && call.Duration == SdkDuration.Long ? new ProgressContent(content, deadline) : content;
         var completion = method == HttpMethod.Head ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
         var attempts = call.Replayable ? policy.MaxAttempts : 1;
-        var authorized = HasAuthorization(headers);
+        var authorized = HasHeader(headers, "Authorization") || HasHeader(session.Headers, "Authorization");
+        var hasBookmark = (session.ForwardBookmarks && session.Bookmarks.Current is not null)
+            || HasHeader(headers, CausalBookmark.HeaderName)
+            || HasHeader(session.Headers, CausalBookmark.HeaderName);
+        var readProjectKey = !authorized && !hasBookmark && !session.ExclusiveToken
+            ? EdgeReadTokenCache.EligibleReadProjectKey(method, path)
+            : null;
+        var inferredProject = EdgeReadTokenCache.IsInferredProjectPath(path);
         var reauthorized = false;
+        var edgeTokenFailed = false;
         string? renewed = null;
         for (var attempt = 1; ; attempt++)
         {
-            var resolved = renewed is { } fresh ? (SdkBearerOutcome)new SdkBearer(fresh, Provided: true) : await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
+            string? usedEdgeToken = null;
+            SdkBearerOutcome resolved;
+            if (!edgeTokenFailed && renewed is null && readProjectKey is not null
+                && session.ReadTokens.TryGet(readProjectKey, timeProvider) is { } cachedReadToken)
+            {
+                usedEdgeToken = cachedReadToken;
+                resolved = new SdkBearer(cachedReadToken, Provided: false);
+            }
+            else
+            {
+                resolved = renewed is { } fresh ? (SdkBearerOutcome)new SdkBearer(fresh, Provided: true) : await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
+            }
             var (bearer, unavailable) = Split(resolved);
             if (unavailable is { } failure)
             {
@@ -72,7 +91,19 @@ internal sealed partial class SdkTransport
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
                 ObserveBookmarks(response);
                 ObserveAffinity(method, response);
+                if (response.IsSuccessStatusCode && !authorized && !session.ExclusiveToken)
+                {
+                    ObserveReadToken(response, inferredProject);
+                }
                 deadline.Touch();
+                if (response.StatusCode == HttpStatusCode.Unauthorized && usedEdgeToken is not null && readProjectKey is not null && call.Replayable)
+                {
+                    session.ReadTokens.Evict(readProjectKey, usedEdgeToken);
+                    edgeTokenFailed = true;
+                    response.Dispose();
+                    attempt--;
+                    continue;
+                }
                 if (response.StatusCode == HttpStatusCode.Unauthorized && bearer.Provided && call.Replayable && !reauthorized && session.Tokens is { } tokens)
                 {
                     reauthorized = true;
@@ -217,11 +248,11 @@ internal sealed partial class SdkTransport
         TransportFailure failure => (default, failure),
     };
 
-    private static bool HasAuthorization(IReadOnlyList<KeyValuePair<string, string>> headers)
+    private static bool HasHeader(IReadOnlyList<KeyValuePair<string, string>> headers, string targetName)
     {
-        foreach (var (name, _) in headers)
+        foreach (var (name, value) in headers)
         {
-            if (string.Equals(name, "Authorization", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(name, targetName, StringComparison.OrdinalIgnoreCase) && value.Length > 0)
             {
                 return true;
             }
@@ -256,6 +287,17 @@ internal sealed partial class SdkTransport
             foreach (var value in values)
             {
                 session.Affinity.Observe(value);
+            }
+        }
+    }
+
+    private void ObserveReadToken(HttpResponseMessage response, bool inferredProject)
+    {
+        if (response.Headers.TryGetValues(EdgeHeaders.ReadToken, out var values))
+        {
+            foreach (var value in values)
+            {
+                session.ReadTokens.Observe(value, inferredProject, timeProvider);
             }
         }
     }

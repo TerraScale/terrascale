@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -41,18 +41,24 @@ public sealed class DropIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         var res = await engine.DropIndexAsync(db.EngineKey, collection, index, cancellationToken);
         return res switch
         {
-            IndexDeleted del => await audit.RecordedAsync(
-                HttpContext,
-                Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
-                db.Project.Id,
-                AuditActions.IndexDropped,
-                AuditTargets.Index,
-                del.Name,
-                AuditStore.Details(("database", db.Database.Name), ("collection", collection))),
+            IndexDeleted del => await CompleteDropAsync(db, collection, del),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             IndexNotFound missing => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "index_not_found", $"Index '{missing.Name}' not found on '{missing.Collection}'."),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private ValueTask<IResult> CompleteDropAsync(AuthorizedDatabase db, string collection, IndexDeleted del)
+    {
+        purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+        return audit.RecordedAsync(
+            HttpContext,
+            Results.Json(new DeletedResponse(del.Name), ServerJson.Options),
+            db.Project.Id,
+            AuditActions.IndexDropped,
+            AuditTargets.Index,
+            del.Name,
+            AuditStore.Details(("database", db.Database.Name), ("collection", collection)));
     }
 }

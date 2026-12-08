@@ -3,6 +3,7 @@ using System.IO.Pipelines;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
@@ -34,8 +35,14 @@ internal static class DirectJson
     public static IResult Document(StoredDocument document, int statusCode = StatusCodes.Status200OK) =>
         new DirectJsonResult<StoredDocument>(document, StoredDocumentWriter, statusCode);
 
+    public static IResult CacheableDocument(StoredDocument document, ServerConfig config, string[] tags) =>
+        new CacheableDirectJsonResult<StoredDocument>(document, StoredDocumentWriter, config, tags);
+
     public static IResult Query(QueryResponse response) =>
         new DirectJsonResult<QueryResponse>(response, QueryResponseWriter, StatusCodes.Status200OK);
+
+    public static IResult CacheableQuery(QueryResponse response, ServerConfig config, string[] tags) =>
+        new CacheableDirectJsonResult<QueryResponse>(response, QueryResponseWriter, config, tags);
 
     public static IResult Aggregate(AggregateResponse response) =>
         new DirectJsonResult<AggregateResponse>(response, AggregateResponseWriter, StatusCodes.Status200OK);
@@ -51,6 +58,9 @@ internal static class DirectJson
 
     public static IResult Count(long count) =>
         new DirectJsonResult<long>(count, CountWriter, StatusCodes.Status200OK);
+
+    public static IResult CacheableCount(long count, ServerConfig config, string[] tags) =>
+        new CacheableDirectJsonResult<long>(count, CountWriter, config, tags);
 
     public static IResult Deleted(string id) =>
         new DirectJsonResult<string>(id, DeletedWriter, StatusCodes.Status200OK);
@@ -325,6 +335,51 @@ internal static class DirectJson
                 var written = buffer.WrittenSpan;
                 var response = httpContext.Response;
                 response.StatusCode = statusCode;
+                response.ContentType = ContentType;
+                response.ContentLength = written.Length;
+                pipe = response.BodyWriter;
+                CopyToPipe(pipe, written);
+            }
+            finally
+            {
+                ReturnWriter(writer);
+                ReturnBuffer(buffer);
+            }
+
+            var flush = pipe.FlushAsync(httpContext.RequestAborted);
+            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+        }
+
+        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
+    }
+
+    private sealed class CacheableDirectJsonResult<T>(
+        T value,
+        Action<Utf8JsonWriter, T> write,
+        ServerConfig config,
+        string[] tags) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            ArgumentNullException.ThrowIfNull(httpContext);
+            var buffer = RentBuffer();
+            var writer = RentWriter(buffer);
+            PipeWriter pipe;
+            try
+            {
+                write(writer, value);
+                writer.Flush();
+                var written = buffer.WrittenSpan;
+                var etag = ReadCacheHeaders.ComputeWeakEtag(written);
+                var response = httpContext.Response;
+                ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
+                if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
+                {
+                    response.StatusCode = StatusCodes.Status304NotModified;
+                    return Task.CompletedTask;
+                }
+
+                response.StatusCode = StatusCodes.Status200OK;
                 response.ContentType = ContentType;
                 response.ContentLength = written.Length;
                 pipe = response.BodyWriter;

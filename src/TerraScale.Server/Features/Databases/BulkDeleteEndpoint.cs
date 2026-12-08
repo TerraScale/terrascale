@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<BulkDeleteRequest, IResult>
+public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<BulkDeleteRequest, IResult>
 {
     public override void Configure()
     {
@@ -25,9 +25,23 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => PlatformGuards.CheckBulkWrite(db, collection, isDelete: true) is { } blocked
-                ? blocked
-                : BulkResults.Map(await engine.DeleteManyAsync(db.EngineKey, collection, request, cancellationToken)),
+            AuthorizedDatabase db => await DeleteAsync(db, collection, request, cancellationToken),
         };
+    }
+
+    private async ValueTask<IResult> DeleteAsync(AuthorizedDatabase db, string collection, BulkDeleteRequest request, CancellationToken cancellationToken)
+    {
+        if (PlatformGuards.CheckBulkWrite(db, collection, isDelete: true) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var outcome = await engine.DeleteManyAsync(db.EngineKey, collection, request, cancellationToken);
+        if (outcome is BulkWriteResponse)
+        {
+            purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+        }
+
+        return BulkResults.Map(outcome);
     }
 }

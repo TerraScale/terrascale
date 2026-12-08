@@ -152,8 +152,9 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return granted;
     }
 
-    public static string? ExtractToken(HttpContext context)
+    public static string? ExtractBearerToken(HttpContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var authValues = context.Request.Headers.Authorization;
         if (authValues.Count > 0)
         {
@@ -166,6 +167,16 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
                     return token.ToString();
                 }
             }
+        }
+
+        return null;
+    }
+
+    public static string? ExtractToken(HttpContext context)
+    {
+        if (ExtractBearerToken(context) is { } bearer)
+        {
+            return bearer;
         }
 
         if (context.Request.Cookies.TryGetValue(SessionCookieName, out var cookie) && cookie.Length > 0)

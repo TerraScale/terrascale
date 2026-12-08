@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<JsonElement, IResult>
+public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<JsonElement, IResult>
 {
     public override void Configure()
     {
@@ -45,7 +45,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: false, expected, cancellationToken);
             return conditional switch
             {
-                StoredDocument doc => DirectJson.Document(doc),
+                StoredDocument doc => Upserted(db, collection, doc),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -59,7 +59,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.UpsertDocumentAsync(dbKey, collection, id, payload, cancellationToken);
         return res switch
         {
-            StoredDocument doc => DirectJson.Document(doc),
+            StoredDocument doc => Upserted(db, collection, doc),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -67,5 +67,11 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult Upserted(AuthorizedDatabase db, string collection, StoredDocument doc)
+    {
+        purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
+        return DirectJson.Document(doc);
     }
 }

@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -42,6 +42,7 @@ public sealed class DropFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine en
         var res = await engine.DropFieldAsync(db.EngineKey, collection, field, cancellationToken);
         if (res is CollectionDefinition)
         {
+            purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
             await audit.RecordAsync(
                 HttpContext,
                 db.Project.Id,

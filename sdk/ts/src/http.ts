@@ -3,25 +3,43 @@ import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.
 import {
   abortedError,
   callbackError,
+  consumeJson,
+  consumeJsonWithHeaders,
+  consumeStream,
+  consumeText,
   describe,
+  directFailure,
   emptyTokenError,
   httpError,
+  inferContentType,
   invalidHeadersError,
   invalidTokenError,
   isHeaderValue,
+  isResponse,
   networkError,
   parseJson,
+  resolveTimeout,
   stalledError,
   timeoutError,
+  type JsonWithHeaders,
+  type OpenedResponse,
+  type OpenResponse,
 } from './http-errors.js';
 import { appendQuery, trimTrailingSlashes, type QueryParams, type RequestPath } from './http-path.js';
 import { Stall, watchResponse, watchUpload } from './progress.js';
+import {
+  eligibleReadProjectKey,
+  isInferredProjectPath,
+  READ_TOKEN_HEADER,
+  ReadTokenCache,
+  resolveFilesBaseUrl,
+} from './read-token.js';
 import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
 import { judge, pause, resolveAttempts, retryDelay } from './retry.js';
 import { TokenSource, type TokenProvider } from './token.js';
 
 export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
-export { describe, isRecord, REQUEST_ID_HEADER, unwrapItems, unwrapItemsOrArray } from './http-errors.js';
+export { describe, isRecord, REQUEST_ID_HEADER, unwrapItems, unwrapItemsOrArray, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 export {
   appendSegment,
   appendStatic,
@@ -34,6 +52,7 @@ export {
   scopedPath,
 } from './http-path.js';
 export type { InvalidPath, QueryParams, RequestPath } from './http-path.js';
+export { READ_TOKEN_HEADER } from './read-token.js';
 export { DEFAULT_MAX_ATTEMPTS } from './retry.js';
 export type { TokenProvider, TokenRequest } from './token.js';
 
@@ -57,6 +76,7 @@ export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface TransportConfig {
   readonly baseUrl: string;
+  readonly filesBaseUrl?: string | null | undefined;
   readonly fetch: FetchLike | undefined;
   readonly headers: HeadersInit | undefined;
   readonly credentials: RequestCredentials | undefined;
@@ -91,22 +111,11 @@ export interface CallSpec {
   readonly allowStatus?: readonly number[] | undefined;
   readonly idempotent?: boolean | undefined;
   readonly transfer?: boolean | undefined;
+  readonly files?: boolean | undefined;
   readonly options?: RequestOptions | undefined;
 }
 
 export type JsonRequestOptions = Omit<CallSpec, 'method' | 'path'>;
-
-export interface JsonWithHeaders<T> {
-  readonly data: T;
-  readonly headers: Headers;
-  readonly status: number;
-}
-
-export interface OpenResponse {
-  readonly response: Response;
-  readonly classify: (cause: unknown) => SdkError;
-  readonly release: () => void;
-}
 
 type PreparedRequest = {
   readonly url: string;
@@ -117,9 +126,9 @@ type PreparedRequest = {
   readonly buffered: boolean;
   readonly authOverride: boolean;
   readonly scope: string;
+  readonly readProjectKey: string | null;
+  readonly inferredProject: boolean;
 };
-
-type OpenedResponse = OpenResponse & { readonly stopTimer: () => void };
 
 type Consume<T> = (opened: OpenedResponse) => Promise<SdkResult<T>>;
 
@@ -154,6 +163,7 @@ export class Transport {
   readonly #config: TransportConfig;
   readonly #auth: SessionState;
   readonly #root: string;
+  readonly #filesRoot: string;
   readonly #fetch: FetchLike;
   readonly #defaultHeaders: Readonly<Record<string, string>>;
   readonly #hasDefaultHeaders: boolean;
@@ -163,16 +173,25 @@ export class Transport {
   readonly #defaultAuth: string | null;
   readonly #marks: Map<string, BookmarkMark>;
   readonly #affinity: AffinityState;
+  readonly #readTokens: ReadTokenCache;
   #pinned: BookmarkMark | null;
   #latest: BookmarkMark | null;
   #lastBearer: string | null = null;
   #lastAuthHeader: string | null = null;
 
-  constructor(config: TransportConfig, auth: SessionState, marks?: ReadonlyMap<string, BookmarkMark>, affinity?: AffinityState) {
+  constructor(
+    config: TransportConfig,
+    auth: SessionState,
+    marks?: ReadonlyMap<string, BookmarkMark>,
+    affinity?: AffinityState,
+    readTokens?: ReadTokenCache,
+  ) {
     this.#config = config;
     this.#affinity = affinity ?? new AffinityState();
+    this.#readTokens = readTokens ?? new ReadTokenCache();
     this.#auth = auth;
     this.#root = trimTrailingSlashes(config.baseUrl);
+    this.#filesRoot = resolveFilesBaseUrl(config.baseUrl, config.filesBaseUrl);
     this.#fetch = config.fetch ?? defaultFetch;
     let defaultHeaders: Readonly<Record<string, string>> = EMPTY_HEADERS;
     let hasDefaultHeaders = false;
@@ -250,6 +269,10 @@ export class Transport {
     return this.#config.baseUrl;
   }
 
+  get filesBaseUrl(): string {
+    return this.#filesRoot;
+  }
+
   get token(): string | null {
     return this.#auth.token;
   }
@@ -260,6 +283,7 @@ export class Transport {
 
   setToken(token: string | null): void {
     this.#auth.token = token;
+    this.#readTokens.clear();
   }
 
   async refreshToken(): Promise<boolean> {
@@ -273,19 +297,28 @@ export class Transport {
   }
 
   withToken(token: string | null): Transport {
-    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true }, this.#marks, this.#affinity.fork());
+    return new Transport(
+      this.#config,
+      { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true },
+      this.#marks,
+      this.#affinity.fork(),
+      new ReadTokenCache(),
+    );
   }
 
   withHeaders(headers: HeadersInit): Transport {
     let merged: HeadersInit;
+    let hasAuthHeader = false;
     try {
       const combined = new Headers(this.#config.headers);
       new Headers(headers).forEach((value, key) => {
         combined.set(key, value);
+        hasAuthHeader ||= key === 'authorization';
       });
       merged = combined;
     } catch {
       merged = headers;
+      hasAuthHeader = true;
     }
     const auth = this.#auth;
     return new Transport(
@@ -299,6 +332,7 @@ export class Transport {
       },
       this.#marks,
       this.#affinity.fork(),
+      hasAuthHeader ? new ReadTokenCache() : this.#readTokens,
     );
   }
 
@@ -333,38 +367,56 @@ export class Transport {
     const maxAttempts = replayable ? resolveAttempts(spec.options?.maxAttempts, this.#config.maxAttempts) : 1;
     const limits = this.#limits(spec);
     let refreshed = false;
+    let edgeTokenFailed = false;
     let renewedToken: string | null = null;
     for (let attempt = 1; ; attempt++) {
-      let token: string | null;
+      let token: string | null = null;
       let provided = false;
-      if (renewedToken !== null) {
-        token = renewedToken;
-        provided = true;
-      } else {
-        const auth = this.#auth;
-        const raw = auth.token;
-        if (auth.exclusive === true) {
-          if (raw === null || raw === '') {
-            return fail(emptyTokenError());
-          }
-          token = raw;
-        } else if (raw !== null) {
-          if (raw !== '') {
-            token = raw;
-          } else if (auth.apiKey !== null && auth.apiKey !== '') {
-            return fail(emptyTokenError());
-          } else {
-            token = null;
-          }
-        } else if (auth.source !== undefined) {
-          const fetched = await auth.source.get();
-          if (!fetched.ok) {
-            return fetched;
-          }
-          token = fetched.data;
+      let usedEdgeToken: string | null = null;
+      const auth = this.#auth;
+      const emptyTokenOverride = auth.token === '' && (auth.exclusive === true || (auth.apiKey !== null && auth.apiKey !== ''));
+      if (
+        !edgeTokenFailed &&
+        !emptyTokenOverride &&
+        renewedToken === null &&
+        request.readProjectKey !== null &&
+        auth.exclusive !== true
+      ) {
+        const cached = this.#readTokens.get(request.readProjectKey);
+        if (cached !== null) {
+          token = cached;
+          usedEdgeToken = cached;
+        }
+      }
+      if (usedEdgeToken === null) {
+        if (renewedToken !== null) {
+          token = renewedToken;
           provided = true;
         } else {
-          token = auth.apiKey !== null && auth.apiKey !== '' ? auth.apiKey : null;
+          const raw = auth.token;
+          if (auth.exclusive === true) {
+            if (raw === null || raw === '') {
+              return fail(emptyTokenError());
+            }
+            token = raw;
+          } else if (raw !== null) {
+            if (raw !== '') {
+              token = raw;
+            } else if (auth.apiKey !== null && auth.apiKey !== '') {
+              return fail(emptyTokenError());
+            } else {
+              token = null;
+            }
+          } else if (auth.source !== undefined) {
+            const fetched = await auth.source.get();
+            if (!fetched.ok) {
+              return fetched;
+            }
+            token = fetched.data;
+            provided = true;
+          } else {
+            token = auth.apiKey !== null && auth.apiKey !== '' ? auth.apiKey : null;
+          }
         }
       }
       if (token !== null && !isHeaderValue(token)) {
@@ -375,6 +427,12 @@ export class Transport {
         return result;
       }
       const error = result.error;
+      if (error.status === 401 && usedEdgeToken !== null && request.readProjectKey !== null && replayable) {
+        this.#readTokens.evict(request.readProjectKey, usedEdgeToken);
+        edgeTokenFailed = true;
+        attempt--;
+        continue;
+      }
       if (error.status === 401 && provided && !request.authOverride && replayable && !refreshed) {
         refreshed = true;
         const source = this.#auth.source;
@@ -407,16 +465,17 @@ export class Transport {
   #limits(spec: CallSpec): Limits {
     const requested = spec.options?.timeoutMs;
     if (spec.transfer === true) {
-      const timeoutMs = requested === undefined ? null : resolveTimeout(requested, null);
+      const timeoutMs = requested === undefined ? null : resolveTimeout(requested, null, DEFAULT_TIMEOUT_MS);
       const progress = spec.options?.progressTimeoutMs;
       const configured = this.#config.progressTimeoutMs;
       const progressMs = resolveTimeout(
         progress !== undefined ? progress : configured === undefined ? DEFAULT_PROGRESS_TIMEOUT_MS : configured,
         null,
+        DEFAULT_TIMEOUT_MS,
       );
       return { deadline: timeoutMs === null ? null : Date.now() + timeoutMs, timeoutMs, progressMs };
     }
-    const timeoutMs = resolveTimeout(requested, this.#config.timeoutMs);
+    const timeoutMs = resolveTimeout(requested, this.#config.timeoutMs, DEFAULT_TIMEOUT_MS);
     return { deadline: timeoutMs === null ? null : Date.now() + timeoutMs, timeoutMs, progressMs: null };
   }
 
@@ -559,6 +618,9 @@ export class Transport {
       }
       this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
       this.#affinity.observe(request.init.method, response.headers);
+      if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
+        this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
+      }
       let text: string;
       try {
         text = await response.text();
@@ -613,6 +675,9 @@ export class Transport {
     }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(request.init.method, response.headers);
+    if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
+      this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
+    }
     return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
   }
 
@@ -635,6 +700,7 @@ export class Transport {
       let headerMap: Record<string, string> | null = null;
       let headers: Headers | null = null;
       let authOverride = false;
+      let hasBookmark = bookmark !== null || this.#defaultBookmark;
       if (customHeaders === undefined) {
         headerMap = this.#hasDefaultHeaders ? { ...this.#defaultHeaders } : {};
         if (spec.accept !== undefined) {
@@ -673,6 +739,7 @@ export class Transport {
         parsed.forEach((value, key) => {
           built.set(key, value);
           authOverride ||= key === 'authorization';
+          hasBookmark ||= key === BOOKMARK_HEADER && value !== '';
         });
         if (spec.accept !== undefined) {
           built.set('accept', spec.accept);
@@ -708,88 +775,17 @@ export class Transport {
         init.body = spec.body as BodyInit;
       }
       const buffered = spec.json === undefined && spec.body !== undefined && stream === null;
-      const url = spec.query === undefined ? `${this.#root}${path}` : appendQuery(`${this.#root}${path}`, spec.query);
-      return ok({ url, init, headerMap, headers, stream, buffered, authOverride, scope });
+      const root = spec.files === true ? this.#filesRoot : this.#root;
+      const url = spec.query === undefined ? `${root}${path}` : appendQuery(`${root}${path}`, spec.query);
+      const readProjectKey = !hasBookmark && !authOverride && this.#auth.exclusive !== true ? eligibleReadProjectKey(spec.method, path) : null;
+      const inferredProject = isInferredProjectPath(path);
+      return ok({ url, init, headerMap, headers, stream, buffered, authOverride, scope, readProjectKey, inferredProject });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }
   }
 }
 
-const MAX_TIMER_MS = 2_147_483_647;
-
-function resolveTimeout(requested: number | null | undefined, configured: number | null | undefined): number | null {
-  const value = requested !== undefined ? requested : configured === undefined ? DEFAULT_TIMEOUT_MS : configured;
-  if (value === null || !Number.isFinite(value) || value <= 0 || value > MAX_TIMER_MS) {
-    return null;
-  }
-  return value;
-}
-
-function directFailure(signal: AbortSignal | null, timeoutMs: number, cause: unknown): SdkError {
-  return signal !== null && signal.aborted ? timeoutError(timeoutMs, cause) : networkError(cause);
-}
-
-function isResponse(value: unknown): value is Response {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const candidate = value as { readonly status?: unknown; readonly headers?: { readonly get?: unknown } | null };
-  return typeof candidate.status === 'number' && typeof candidate.headers?.get === 'function';
-}
-
 function isReadableStream(body: UploadBody): body is ReadableStream<Uint8Array> {
   return typeof ReadableStream !== 'undefined' && body instanceof ReadableStream;
-}
-
-function inferContentType(body: UploadBody): string {
-  if (typeof body === 'string') {
-    return 'text/plain;charset=utf-8';
-  }
-  if (typeof Blob !== 'undefined' && body instanceof Blob && body.type !== '') {
-    return body.type;
-  }
-  return 'application/octet-stream';
-}
-
-async function readAll(opened: OpenedResponse): Promise<SdkResult<string>> {
-  try {
-    return ok(await opened.response.text());
-  } catch (cause) {
-    return fail(opened.classify(cause));
-  } finally {
-    opened.release();
-  }
-}
-
-async function consumeJson<T>(opened: OpenedResponse): Promise<SdkResult<T>> {
-  const text = await readAll(opened);
-  if (!text.ok) {
-    return text;
-  }
-  const response = opened.response;
-  return response.ok ? parseJson<T>(text.data, response.status) : fail(httpError(response, text.data));
-}
-
-async function consumeText(opened: OpenedResponse): Promise<SdkResult<string>> {
-  const text = await readAll(opened);
-  if (!text.ok) {
-    return text;
-  }
-  return opened.response.ok ? text : fail(httpError(opened.response, text.data));
-}
-
-async function consumeJsonWithHeaders<T>(opened: OpenedResponse): Promise<SdkResult<JsonWithHeaders<T>>> {
-  const parsed = await consumeJson<T>(opened);
-  return parsed.ok ? ok({ data: parsed.data, headers: opened.response.headers, status: opened.response.status }) : parsed;
-}
-
-async function consumeStream(opened: OpenedResponse, allowStatus: readonly number[] | undefined): Promise<SdkResult<OpenResponse>> {
-  const response = opened.response;
-  if (response.ok || allowStatus?.includes(response.status) === true) {
-    opened.stopTimer();
-    return ok(opened);
-  }
-  const text = await readAll(opened);
-  return text.ok ? fail(httpError(response, text.data)) : text;
 }

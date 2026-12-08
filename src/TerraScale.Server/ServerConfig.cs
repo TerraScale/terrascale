@@ -98,6 +98,13 @@ public sealed record ServerConfig(
 {
     public const int DefaultInternalPort = 8081;
     public const int MinimumMasterKeyLength = 32;
+    public const string DefaultCloudflarePurgeApiBaseUrl = "https://api.cloudflare.com/client/v4";
+    public const int DefaultReadCdnTtlSeconds = 60;
+    public const int DefaultReadCdnSwrSeconds = 300;
+    public const int DefaultEdgeReadTokenTtlSeconds = 300;
+    public const int MinReadCdnTtlSeconds = 1;
+    public const int MinReadCdnSwrSeconds = 0;
+    public const int MinEdgeReadTokenTtlSeconds = 30;
 
     public const string LocalDevVariable = "TS_LOCAL_DEV";
 
@@ -120,6 +127,28 @@ public sealed record ServerConfig(
     public IReadOnlyList<string> ListenUrls { get; init; } = [];
 
     public string PlatformOwnerEmail { get; init; } = string.Empty;
+
+    public string? CloudflareZoneId { get; init; }
+
+    public string? CloudflarePurgeToken { get; init; }
+
+    public string CloudflarePurgeApiBaseUrl { get; init; } = DefaultCloudflarePurgeApiBaseUrl;
+
+    public string? EdgeReadSigningKey { get; init; }
+
+    public int ReadCdnTtlSeconds { get; init; } = DefaultReadCdnTtlSeconds;
+
+    public int ReadCdnSwrSeconds { get; init; } = DefaultReadCdnSwrSeconds;
+
+    public int EdgeReadTokenTtlSeconds { get; init; } = DefaultEdgeReadTokenTtlSeconds;
+
+    public bool CloudflarePurgeEnabled =>
+        CloudflareZoneId is { Length: > 0 } && CloudflarePurgeToken is { Length: > 0 };
+
+    public bool CloudflarePurgePartial =>
+        (CloudflareZoneId is { Length: > 0 }) != (CloudflarePurgeToken is { Length: > 0 });
+
+    public bool EdgeReadAuthEnabled => EdgeReadSigningKey is { Length: > 0 };
 
     public bool PublicUrlIsHttps => PublicUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
@@ -200,6 +229,19 @@ public sealed record ServerConfig(
 
         var resolvedInternalBind = internalPort is null ? null : internalBind ?? "0.0.0.0";
         var listenUrls = BuildListenUrls(port, resolvedInternalBind, internalPort);
+        var cloudflareZoneId = ReadCloudflareZoneId();
+        var cloudflarePurgeToken = ReadSecret(["TS_CF_PURGE_TOKEN"], ["TS_CF_PURGE_TOKEN_FILE"], allowEmpty: true) is { Length: > 0 } cfPurgeToken
+            ? cfPurgeToken
+            : null;
+        var cloudflarePurgeApiBaseUrl = Environment.GetEnvironmentVariable("TS_CF_PURGE_API_BASE_URL")?.Trim() is { Length: > 0 } cfPurgeBase
+            ? ValidateCloudflarePurgeApiBaseUrl(cfPurgeBase.TrimEnd('/'))
+            : DefaultCloudflarePurgeApiBaseUrl;
+        var edgeReadSigningKey = ReadSecret(["TS_EDGE_READ_SIGNING_KEY"], ["TS_EDGE_READ_SIGNING_KEY_FILE"], allowEmpty: true) is { Length: > 0 } edgeKey
+            ? edgeKey
+            : null;
+        var readCdnTtlSeconds = ReadMinInt("TS_READ_CDN_TTL_SECONDS", DefaultReadCdnTtlSeconds, MinReadCdnTtlSeconds);
+        var readCdnSwrSeconds = ReadMinInt("TS_READ_CDN_SWR_SECONDS", DefaultReadCdnSwrSeconds, MinReadCdnSwrSeconds);
+        var edgeReadTokenTtlSeconds = ReadMinInt("TS_EDGE_READ_TOKEN_TTL_SECONDS", DefaultEdgeReadTokenTtlSeconds, MinEdgeReadTokenTtlSeconds);
 
         return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe)
         {
@@ -213,6 +255,13 @@ public sealed record ServerConfig(
             AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
             ListenUrls = listenUrls,
             PlatformOwnerEmail = ReadPlatformOwnerEmail(),
+            CloudflareZoneId = cloudflareZoneId,
+            CloudflarePurgeToken = cloudflarePurgeToken,
+            CloudflarePurgeApiBaseUrl = cloudflarePurgeApiBaseUrl,
+            EdgeReadSigningKey = edgeReadSigningKey,
+            ReadCdnTtlSeconds = readCdnTtlSeconds,
+            ReadCdnSwrSeconds = readCdnSwrSeconds,
+            EdgeReadTokenTtlSeconds = edgeReadTokenTtlSeconds,
         };
     }
 
@@ -336,6 +385,44 @@ public sealed record ServerConfig(
         && uri.Fragment.Length == 0
             ? raw
             : throw new InvalidOperationException($"TS_STRIPE_API_BASE '{raw}' must be an https URL, or an http URL on a loopback IP address, without credentials, query or fragment.");
+
+    private static string? ReadCloudflareZoneId()
+    {
+        var raw = Environment.GetEnvironmentVariable("TS_CF_ZONE_ID")?.Trim();
+        if (raw is not { Length: > 0 })
+        {
+            return null;
+        }
+
+        if (raw.Any(static c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '/'))
+        {
+            throw new InvalidOperationException("TS_CF_ZONE_ID contains invalid characters.");
+        }
+
+        return raw;
+    }
+
+    private static string ValidateCloudflarePurgeApiBaseUrl(string raw) =>
+        Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && IsLoopbackUrl(raw)))
+        && uri.UserInfo.Length == 0
+        && uri.Query.Length == 0
+        && uri.Fragment.Length == 0
+            ? raw
+            : throw new InvalidOperationException($"TS_CF_PURGE_API_BASE_URL '{raw}' must be an https URL, or an http URL on a loopback host, without credentials, query or fragment.");
+
+    private static int ReadMinInt(string name, int fallback, int min)
+    {
+        var raw = Environment.GetEnvironmentVariable(name)?.Trim();
+        if (raw is not { Length: > 0 })
+        {
+            return fallback;
+        }
+
+        return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= min
+            ? parsed
+            : throw new InvalidOperationException($"{name} '{raw}' must be an integer >= {min.ToString(CultureInfo.InvariantCulture)}.");
+    }
 
     private static int? ReadPort(string name) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
@@ -568,6 +655,11 @@ public static class ProductionConfigValidator
             problems.Add($"{WebhookConfig.AllowLoopbackVariable} is not allowed in production; webhooks must not reach loopback addresses outside local development.");
         }
 
+        if (!config.CloudflarePurgeApiBaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add($"TS_CF_PURGE_API_BASE_URL '{config.CloudflarePurgeApiBaseUrl}' must be an https URL in production.");
+        }
+
         return problems.Count == 0 ? new ProductionConfigValid(warnings) : new ProductionConfigInvalid(problems);
     }
 
@@ -590,6 +682,14 @@ public static class ProductionConfigValidator
             warnings.Add(SocialProviderWarning("GitHub", "GITHUB", config.GitHub));
         }
 
+        if (config.CloudflarePurgePartial)
+        {
+            var missing = config.CloudflareZoneId is not { Length: > 0 }
+                ? "TS_CF_ZONE_ID"
+                : "TS_CF_PURGE_TOKEN (or TS_CF_PURGE_TOKEN_FILE)";
+            warnings.Add($"Cloudflare CDN cache purge is disabled because it is partially configured; set {missing}.");
+        }
+
         return warnings;
     }
 
@@ -610,6 +710,11 @@ public static class ProductionConfigValidator
         if (config.GitHub.IsPartial)
         {
             warnings.Add("GitHub OAuth is disabled because it is partially configured.");
+        }
+
+        if (config.CloudflarePurgePartial)
+        {
+            warnings.Add("Cloudflare CDN cache purge is disabled because it is partially configured.");
         }
 
         return warnings;

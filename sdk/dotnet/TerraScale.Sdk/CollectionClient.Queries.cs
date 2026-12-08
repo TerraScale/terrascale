@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 
 namespace TerraScale.Sdk;
@@ -7,15 +6,30 @@ public sealed partial class CollectionClient
 {
     internal const string CountAlias = "count";
 
-    public Task<QueryDocumentsOutcome> ListAsync(ListDocumentsOptions? options = null, CancellationToken cancellationToken = default) =>
-        Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(
-            ListPath(options),
-            SdkWireJsonContext.Default.QueryResponse,
-            static body => body,
-            cancellationToken);
+    public Task<QueryDocumentsOutcome> ListAsync(ListDocumentsOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        if (CanonicalQuery.TryBuildListGetPath(DocumentsPath, options) is { } getPath)
+        {
+            return Transport.GetAsync<QueryResponse, QueryDocumentsOutcome>(
+                getPath,
+                SdkWireJsonContext.Default.QueryResponse,
+                static body => body,
+                cancellationToken);
+        }
+        return QueryAsync(CanonicalQuery.ToQueryRequest(options!), cancellationToken);
+    }
 
-    public Task<CountDocumentsOutcome> CountAsync(FilterNode? where = null, CancellationToken cancellationToken = default) =>
-        Transport.SendBodyAsync<AggregateRequest, AggregateResponse, CountDocumentsOutcome>(
+    public Task<CountDocumentsOutcome> CountAsync(FilterNode? where = null, CancellationToken cancellationToken = default)
+    {
+        if (CanonicalQuery.TryBuildCountGetPath(CountPath, where) is { } getPath)
+        {
+            return Transport.GetAsync<CountDocumentsResponse, CountDocumentsOutcome>(
+                getPath,
+                SdkWireJsonContext.Default.CountDocumentsResponse,
+                static body => body.Count,
+                cancellationToken);
+        }
+        return Transport.SendBodyAsync<AggregateRequest, AggregateResponse, CountDocumentsOutcome>(
             HttpMethod.Post,
             $"{Path}/aggregate",
             new AggregateRequest(where, null, [new AggregateMetric(CountAlias, AggregateFunction.Count)]),
@@ -23,6 +37,7 @@ public sealed partial class CollectionClient
             SdkWireJsonContext.Default.AggregateResponse,
             ReadCount,
             cancellationToken);
+    }
 
     public Task<GetDocumentOutcome> GetAsync(string id, GetDocumentOptions options, CancellationToken cancellationToken = default) =>
         Transport.GetAsync<StoredDocument, GetDocumentOutcome>(
@@ -33,39 +48,23 @@ public sealed partial class CollectionClient
 
     public DocumentSearch Search(string query) => new(this, query);
 
-    public Task<SearchDocumentsOutcome> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default) =>
-        Transport.SendJsonAsync<QueryResponse, SearchDocumentsOutcome>(
+    public Task<SearchDocumentsOutcome> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default)
+    {
+        if (CanonicalQuery.TryBuildSearchGetPath(SearchPath, request) is { } getPath)
+        {
+            return Transport.GetAsync<QueryResponse, SearchDocumentsOutcome>(
+                getPath,
+                SdkWireJsonContext.Default.QueryResponse,
+                static body => body,
+                cancellationToken);
+        }
+        return Transport.SendJsonAsync<QueryResponse, SearchDocumentsOutcome>(
             HttpMethod.Post,
             SearchPath,
             SearchContent(request),
             SdkWireJsonContext.Default.QueryResponse,
             static body => body,
             cancellationToken);
-
-    internal string ListPath(ListDocumentsOptions? options)
-    {
-        if (options is null)
-        {
-            return DocumentsPath;
-        }
-        if (options.Limit is { } limit)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit, nameof(options));
-        }
-        if (options.Offset is { } offset)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegative(offset, nameof(options));
-        }
-        return SdkPath.WithQuery(
-            DocumentsPath,
-            ("limit", options.Limit?.ToString(CultureInfo.InvariantCulture)),
-            ("offset", options.Offset?.ToString(CultureInfo.InvariantCulture)),
-            ("cursor", options.Cursor),
-            ("includeTotal", options.IncludeTotal is { } total ? (total ? "true" : "false") : null),
-            ("sort", SortQuery(options.Sort)),
-            ("include", NameList(options.Include)),
-            ("select", NameList(options.Select)),
-            ("where", options.Where is { } where ? JsonSerializer.Serialize(where, SdkWireJsonContext.Default.FilterNode) : null));
     }
 
     internal string DocumentPath(string id, GetDocumentOptions options)
@@ -79,10 +78,7 @@ public sealed partial class CollectionClient
 
     internal static HttpContent SearchContent(SearchRequest request)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.Query, nameof(request));
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Limit, nameof(request));
-        ArgumentOutOfRangeException.ThrowIfNegative(request.Offset, nameof(request));
+        CanonicalQuery.ValidateSearchRequest(request);
         return SdkTransport.Json(request, SdkWireJsonContext.Default.SearchRequest);
     }
 

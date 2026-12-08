@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<GetDocumentRequest, IResult>
+public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config) : Endpoint<GetDocumentRequest, IResult>
 {
     public override void Configure()
     {
@@ -22,33 +22,50 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
         var id = DatabaseAccess.RouteValue(HttpContext, "id");
-        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        var access = await dbAccess.AuthorizeDocumentReadAsync(HttpContext, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => DocumentQueryStringParser.ParseRead(request) switch
+            AuthorizedDocumentRead db => DocumentQueryStringParser.ParseRead(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                DocumentReadOptions options => await GetAsync(db.EngineKey, collection, id, options, cancellationToken),
+                DocumentReadOptions options => await GetAsync(db, collection, id, options, cancellationToken),
             },
         };
     }
 
     private async ValueTask<IResult> GetAsync(
-        string dbKey,
+        AuthorizedDocumentRead db,
         string collection,
         string id,
         DocumentReadOptions options,
         CancellationToken cancellationToken)
     {
-        var res = await engine.GetDocumentAsync(dbKey, collection, id, options.Include, options.Select, cancellationToken);
+        var res = await engine.GetDocumentAsync(db.EngineKey, collection, id, options.Include, options.Select, cancellationToken);
         return res switch
         {
-            StoredDocument doc => DirectJson.Document(doc),
+            StoredDocument doc => FormatSuccess(db, collection, doc),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, StoredDocument doc)
+    {
+        if (!db.EdgeCacheable)
+        {
+            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+            return DirectJson.Document(doc);
+        }
+
+        string[] tags =
+        [
+            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
+            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
+            ReadCacheHeaders.DocumentTag(db.Project.Id, db.Database.Name, collection, doc.Id),
+        ];
+        return DirectJson.CacheableDocument(doc, config, tags);
     }
 }

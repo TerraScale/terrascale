@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<CountDocumentsRequest, IResult>
+public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config) : Endpoint<CountDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -21,27 +21,43 @@ public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
     public override async ValueTask<IResult> HandleAsync(CountDocumentsRequest request, CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
-        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        var access = await dbAccess.AuthorizeDocumentReadAsync(HttpContext, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => DocumentQueryStringParser.ParseCount(request) switch
+            AuthorizedDocumentRead db => DocumentQueryStringParser.ParseCount(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                QueryRequest query => await CountAsync(db.EngineKey, collection, query, cancellationToken),
+                QueryRequest query => await CountAsync(db, collection, query, cancellationToken),
             },
         };
     }
 
-    private async ValueTask<IResult> CountAsync(string dbKey, string collection, QueryRequest query, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CountAsync(AuthorizedDocumentRead db, string collection, QueryRequest query, CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(dbKey, collection, query, cancellationToken);
+        var res = await engine.QueryAsync(db.EngineKey, collection, query, cancellationToken);
         return res switch
         {
-            QueryResponse resp => DirectJson.Count(resp.Total),
+            QueryResponse resp => FormatSuccess(db, collection, resp.Total),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, long count)
+    {
+        if (!db.EdgeCacheable)
+        {
+            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+            return DirectJson.Count(count);
+        }
+
+        string[] tags =
+        [
+            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
+            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
+        ];
+        return DirectJson.CacheableCount(count, config, tags);
     }
 }

@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<SearchDocumentsGetRequest, IResult>
+public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config) : Endpoint<SearchDocumentsGetRequest, IResult>
 {
     public override void Configure()
     {
@@ -21,27 +21,43 @@ public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, Document
     public override async ValueTask<IResult> HandleAsync(SearchDocumentsGetRequest request, CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
-        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
+        var access = await dbAccess.AuthorizeDocumentReadAsync(HttpContext, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => DocumentQueryStringParser.ParseSearch(request, HttpContext.Request.Query) switch
+            AuthorizedDocumentRead db => DocumentQueryStringParser.ParseSearch(request, HttpContext.Request.Query) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                SearchRequest search => await SearchAsync(db.EngineKey, collection, search, cancellationToken),
+                SearchRequest search => await SearchAsync(db, collection, search, cancellationToken),
             },
         };
     }
 
-    private async ValueTask<IResult> SearchAsync(string dbKey, string collection, SearchRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> SearchAsync(AuthorizedDocumentRead db, string collection, SearchRequest request, CancellationToken cancellationToken)
     {
-        var res = await engine.SearchAsync(dbKey, collection, request, cancellationToken);
+        var res = await engine.SearchAsync(db.EngineKey, collection, request, cancellationToken);
         return res switch
         {
-            QueryResponse resp => DirectJson.Query(resp),
+            QueryResponse resp => FormatSuccess(db, collection, resp),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, QueryResponse resp)
+    {
+        if (!db.EdgeCacheable)
+        {
+            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+            return DirectJson.Query(resp);
+        }
+
+        string[] tags =
+        [
+            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
+            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
+        ];
+        return DirectJson.CacheableQuery(resp, config, tags);
     }
 }

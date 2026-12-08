@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { equal, field, obj, str } from "./assert.ts";
+import type { CloudflarePurgeCapture } from "./cf-purge.ts";
 import { expectJson, type HttpClient } from "./http.ts";
 
 export type Session = {
@@ -27,6 +28,7 @@ export class Context {
   readonly http: HttpClient;
   readonly dataDir: string;
   readonly mailDir: string;
+  readonly purgeCapture: CloudflarePurgeCapture;
   readonly account: Account;
   readonly databaseName = "appdb";
   session: Session | undefined;
@@ -35,10 +37,11 @@ export class Context {
   apiKey: ApiKey | undefined;
   databaseReady = false;
 
-  constructor(http: HttpClient, dataDir: string, mailDir: string) {
+  constructor(http: HttpClient, dataDir: string, mailDir: string, purgeCapture: CloudflarePurgeCapture) {
     this.http = http;
     this.dataDir = dataDir;
     this.mailDir = mailDir;
+    this.purgeCapture = purgeCapture;
     const suffix = randomUUID().slice(0, 8);
     this.account = {
       email: `journey-${suffix}@example.com`,

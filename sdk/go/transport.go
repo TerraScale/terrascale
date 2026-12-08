@@ -117,6 +117,7 @@ func newCredential(raw string) *credential {
 
 type transportConfig struct {
 	root             string
+	filesRoot        string
 	client           *http.Client
 	headers          http.Header
 	headerErr        error
@@ -129,18 +130,20 @@ type transportConfig struct {
 }
 
 type transport struct {
-	cfg       *transportConfig
-	token     atomic.Pointer[credential]
-	apiKey    *credential
-	source    *tokenSource
-	exclusive bool
-	bookmark  *CausalBookmark
-	affinity  regionAffinity
+	cfg        *transportConfig
+	token      atomic.Pointer[credential]
+	apiKey     *credential
+	source     *tokenSource
+	exclusive  bool
+	bookmark   *CausalBookmark
+	affinity   regionAffinity
+	readTokens *readTokenCache
 }
 
-func newTransportConfig(root string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
+func newTransportConfig(root, filesRoot string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
 	cfg := &transportConfig{
 		root:             trimTrailingSlashes(root),
+		filesRoot:        trimTrailingSlashes(filesRoot),
 		client:           client,
 		forwardBookmarks: forward,
 		timeout:          timeout,
@@ -165,7 +168,7 @@ func newTransportConfig(root string, client *http.Client, headers http.Header, t
 }
 
 func newTransport(cfg *transportConfig, token string, apiKey *credential, source *tokenSource, bookmark string) *transport {
-	t := &transport{cfg: cfg, apiKey: apiKey, source: source, bookmark: NewCausalBookmark(bookmark)}
+	t := &transport{cfg: cfg, apiKey: apiKey, source: source, bookmark: NewCausalBookmark(bookmark), readTokens: newReadTokenCache()}
 	t.token.Store(newCredential(token))
 	return t
 }
@@ -184,6 +187,7 @@ func (t *transport) tokenValue() string {
 
 func (t *transport) setToken(token string) {
 	t.token.Store(newCredential(token))
+	t.readTokens.clear()
 }
 
 func (t *transport) withToken(token string) *transport {
@@ -200,7 +204,7 @@ func (t *transport) withHeaders(headers http.Header) *transport {
 	for name, values := range headers {
 		merged[http.CanonicalHeaderKey(name)] = values
 	}
-	cfg := newTransportConfig(t.cfg.root, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks)
+	cfg := newTransportConfig(t.cfg.root, t.cfg.filesRoot, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks)
 	if cfg.headerErr == nil {
 		cfg.headerErr = t.cfg.headerErr
 	}
@@ -223,6 +227,9 @@ type call struct {
 	idem          bool
 	long          bool
 	contain       bool
+	files         bool
+	readToken     bool
+	readProject   string
 }
 
 func (c *call) idempotent() bool {
@@ -230,15 +237,18 @@ func (c *call) idempotent() bool {
 }
 
 type reqCtl struct {
-	parent   context.Context
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	timer    *time.Timer
-	timeout  time.Duration
-	deadline time.Time
-	watch    *progressWatch
-	attempts int
-	override bool
+	parent          context.Context
+	ctx             context.Context
+	cancel          context.CancelCauseFunc
+	timer           *time.Timer
+	timeout         time.Duration
+	deadline        time.Time
+	watch           *progressWatch
+	attempts        int
+	override        bool
+	useReadToken    bool
+	readProject     string
+	inferredProject bool
 }
 
 func (r *reqCtl) stopTimer() {
@@ -337,7 +347,11 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	if c.long {
 		ctl.watch = newProgressWatch(DefaultProgressTimeout, ctl.cancel)
 	}
-	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(t.cfg.root, c.path, c.query), body)
+	root := t.cfg.root
+	if c.files {
+		root = t.cfg.filesRoot
+	}
+	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(root, c.path, c.query), body)
 	if err != nil {
 		ctl.release()
 		return nil, nil, invalidRequestError("Failed to prepare request: "+err.Error(), err)
@@ -408,6 +422,9 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		h["Content-Type"] = []string{ct}
 	}
 	req.Header = h
+	ctl.useReadToken = c.readToken && !ctl.override && len(h[canonBookmark]) == 0
+	ctl.readProject = c.readProject
+	ctl.inferredProject = isInferredProjectPath(c.path)
 	return req, ctl, nil
 }
 
@@ -419,22 +436,39 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 	idem := c.idempotent()
 	replay := replayable(req)
 	refreshed := false
+	readTokenExhausted := false
 	var renewed *bearer
 	for attempt, sends := 1, 1; ; attempt, sends = attempt+1, sends+1 {
-		cur, authErr := t.attemptBearer(ctl, renewed)
-		if authErr != nil {
-			ctl.release()
-			return nil, nil, authErr
+		var cur bearer
+		var usedReadToken *cachedReadToken
+		if ctl.useReadToken && !readTokenExhausted {
+			usedReadToken = t.readTokens.get(ctl.readProject, time.Now())
 		}
-		if !ctl.override {
-			cur.apply(req.Header, t.cfg.headers["Authorization"])
+		if usedReadToken != nil {
+			req.Header["Authorization"] = usedReadToken.header
+		} else {
+			var authErr *SdkError
+			cur, authErr = t.attemptBearer(ctl, renewed)
+			if authErr != nil {
+				ctl.release()
+				return nil, nil, authErr
+			}
+			if !ctl.override {
+				cur.apply(req.Header, t.cfg.headers["Authorization"])
+			}
 		}
-		guarded := cur.provided && !ctl.override
+		guarded := usedReadToken != nil || (cur.provided && !ctl.override)
 		resp, failure := t.attempt(ctl, req, c, sends, idem, guarded)
 		if failure == nil {
 			return resp, ctl, nil
 		}
-		if guarded && replay && !refreshed && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
+		if usedReadToken != nil && replay && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
+			t.readTokens.evict(usedReadToken.projectID, usedReadToken.raw)
+			readTokenExhausted = true
+			attempt--
+			continue
+		}
+		if cur.provided && !ctl.override && replay && !refreshed && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
 			refreshed = true
 			if next, ok := t.renew(ctl.ctx, cur.raw); ok {
 				renewed = &next
@@ -481,6 +515,11 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	}
 	if values := resp.Header[canonAffinity]; len(values) > 0 {
 		t.affinity.observe(values[0])
+	}
+	if !ctl.override && resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		if values := resp.Header[canonReadToken]; len(values) > 0 {
+			t.readTokens.observe(values[0], ctl.inferredProject, time.Now())
+		}
 	}
 	if ctl.watch != nil {
 		resp.Body = ctl.watch.wrap(resp.Body)

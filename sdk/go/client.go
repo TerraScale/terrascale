@@ -9,6 +9,7 @@ import (
 
 type ClientOptions struct {
 	URL              string
+	FilesURL         string
 	APIKey           string
 	Token            string
 	TokenProvider    TokenProvider
@@ -33,11 +34,15 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, validationError("ClientOptions.URL must be an absolute http or https URL.")
 	}
+	filesRoot, err := resolveFilesURL(raw, parsed, opts.FilesURL)
+	if err != nil {
+		return nil, err
+	}
 	forward := true
 	if opts.ForwardBookmarks != nil {
 		forward = *opts.ForwardBookmarks
 	}
-	cfg := newTransportConfig(raw, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
+	cfg := newTransportConfig(raw, filesRoot, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
 	if cfg.headerErr != nil {
 		return nil, cfg.headerErr
 	}
@@ -46,6 +51,10 @@ func NewClient(opts ClientOptions) (*Client, error) {
 
 func (c *Client) URL() string {
 	return c.t.cfg.root
+}
+
+func (c *Client) FilesURL() string {
+	return c.t.cfg.filesRoot
 }
 
 func (c *Client) Token() string {

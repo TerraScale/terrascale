@@ -193,19 +193,29 @@ internal sealed class SdkSession(
     IReadOnlyList<KeyValuePair<string, string>> headers,
     bool forwardBookmarks,
     SdkTokenSource? tokens,
-    AffinityTracker affinity)
+    AffinityTracker affinity,
+    EdgeReadTokenCache? readTokens = null,
+    bool exclusiveToken = false)
 {
     private string? _token = token;
 
     public string? Token
     {
         get => Volatile.Read(ref _token);
-        set => Volatile.Write(ref _token, value);
+        set
+        {
+            Volatile.Write(ref _token, value);
+            ReadTokens.Clear();
+        }
     }
 
     public BookmarkTracker Bookmarks { get; } = bookmarks;
 
     public AffinityTracker Affinity { get; } = affinity;
+
+    public EdgeReadTokenCache ReadTokens { get; } = readTokens ?? new EdgeReadTokenCache();
+
+    public bool ExclusiveToken { get; } = exclusiveToken;
 
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; } = headers;
 
@@ -214,19 +224,32 @@ internal sealed class SdkSession(
     public SdkTokenSource? Tokens { get; } = tokens;
 
     public SdkSession WithToken(string? next) =>
-        new(next, new BookmarkTracker(Bookmarks.Current), Headers, ForwardBookmarks, null, new AffinityTracker(Affinity.Snapshot));
+        new(next, new BookmarkTracker(Bookmarks.Current), Headers, ForwardBookmarks, null, new AffinityTracker(Affinity.Snapshot), new EdgeReadTokenCache(), exclusiveToken: true);
 
     public SdkSession WithHeaders(IEnumerable<KeyValuePair<string, string>> extra)
     {
         ArgumentNullException.ThrowIfNull(extra);
         var merged = new List<KeyValuePair<string, string>>(Headers);
+        var hasAuthHeader = false;
         foreach (var header in extra)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(header.Key);
             ArgumentNullException.ThrowIfNull(header.Value);
+            if (string.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                hasAuthHeader = true;
+            }
             merged.RemoveAll(existing => string.Equals(existing.Key, header.Key, StringComparison.OrdinalIgnoreCase));
             merged.Add(header);
         }
-        return new SdkSession(Token, new BookmarkTracker(Bookmarks.Current), merged.AsReadOnly(), ForwardBookmarks, Tokens, new AffinityTracker(Affinity.Snapshot));
+        return new SdkSession(
+            Token,
+            new BookmarkTracker(Bookmarks.Current),
+            merged.AsReadOnly(),
+            ForwardBookmarks,
+            Tokens,
+            new AffinityTracker(Affinity.Snapshot),
+            hasAuthHeader ? new EdgeReadTokenCache() : ReadTokens,
+            ExclusiveToken);
     }
 }

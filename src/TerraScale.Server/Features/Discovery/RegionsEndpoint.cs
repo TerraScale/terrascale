@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Discovery;
 
@@ -14,6 +15,9 @@ public sealed class RegionsEndpoint(ServerConfig config, PeerDiscovery discovery
         Description("Lists the regions and nodes in this TerraScale cluster with their status. No authentication.");
     }
 
-    public override ValueTask<IReadOnlyList<RegionPeer>> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(LiveRegions.Snapshot(config, discovery));
+    public override ValueTask<IReadOnlyList<RegionPeer>> HandleAsync(CancellationToken cancellationToken)
+    {
+        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+        return ValueTask.FromResult(LiveRegions.Snapshot(config, discovery));
+    }
 }

@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Discovery;
 
@@ -14,8 +15,10 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
         Description("Describes this node: region, public URL, peer regions, endpoint templates, enabled capabilities and configuration warnings for partially configured optional integrations. No authentication.");
     }
 
-    public override ValueTask<DiscoveryDocument> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(new DiscoveryDocument(
+    public override ValueTask<DiscoveryDocument> HandleAsync(CancellationToken cancellationToken)
+    {
+        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+        return ValueTask.FromResult(new DiscoveryDocument(
             "terrascale",
             config.Region,
             config.Node,
@@ -34,4 +37,5 @@ public sealed class DiscoveryEndpoint(ServerConfig config, PeerDiscovery discove
                 $"{config.PublicUrl}/openapi/terrascale.json"),
             CapabilityReport.Build(config, services),
             CapabilityReport.Warnings(config)));
+    }
 }

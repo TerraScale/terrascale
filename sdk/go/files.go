@@ -160,7 +160,7 @@ func (f *FilesClient) ListBuckets(ctx context.Context, opts *PageOptions) ([]Buc
 	if err != nil {
 		return nil, err
 	}
-	return fetchItems[BucketInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: pageQueryOf(opts)})
+	return fetchItems[BucketInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: pageQueryOf(opts), files: true})
 }
 
 func (f *FilesClient) ListBucketsPage(ctx context.Context, opts *PageOptions) (*Page[BucketInfo], error) {
@@ -168,7 +168,7 @@ func (f *FilesClient) ListBucketsPage(ctx context.Context, opts *PageOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	return fetchPage[BucketInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: pageQueryOf(opts)}, "items")
+	return fetchPage[BucketInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: pageQueryOf(opts), files: true}, "items")
 }
 
 type createBucketBody struct {
@@ -180,7 +180,7 @@ func (f *FilesClient) CreateBucket(ctx context.Context, name string) (*BucketInf
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[BucketInfo](ctx, f.t, &call{method: http.MethodPost, path: path, json: createBucketBody{Name: name}})
+	return fetchJSON[BucketInfo](ctx, f.t, &call{method: http.MethodPost, path: path, json: createBucketBody{Name: name}, files: true})
 }
 
 func (f *FilesClient) DeleteBucket(ctx context.Context, name string) (*DeletedResponse, error) {
@@ -188,7 +188,7 @@ func (f *FilesClient) DeleteBucket(ctx context.Context, name string) (*DeletedRe
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path, idem: true})
+	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path, idem: true, files: true})
 }
 
 func (f *FilesClient) ListObjects(ctx context.Context, bucket string, opts *ListObjectsOptions) ([]ObjectInfo, error) {
@@ -196,7 +196,7 @@ func (f *FilesClient) ListObjects(ctx context.Context, bucket string, opts *List
 	if err != nil {
 		return nil, err
 	}
-	return fetchItems[ObjectInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: opts.query()})
+	return fetchItems[ObjectInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: opts.query(), files: true})
 }
 
 func (f *FilesClient) ListObjectsPage(ctx context.Context, bucket string, opts *ListObjectsOptions) (*Page[ObjectInfo], error) {
@@ -204,7 +204,7 @@ func (f *FilesClient) ListObjectsPage(ctx context.Context, bucket string, opts *
 	if err != nil {
 		return nil, err
 	}
-	return fetchPage[ObjectInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: opts.query()}, "items")
+	return fetchPage[ObjectInfo](ctx, f.t, &call{method: http.MethodGet, path: path, query: opts.query(), files: true}, "items")
 }
 
 func (f *FilesClient) PutObject(ctx context.Context, bucket, key string, body io.Reader, opts *PutObjectOptions) (*ObjectInfo, error) {
@@ -224,7 +224,7 @@ func (f *FilesClient) putObject(ctx context.Context, bucket, key string, body io
 	if err != nil {
 		return nil, err
 	}
-	c := &call{method: http.MethodPut, path: path, contentType: inferred, idem: true, long: true}
+	c := &call{method: http.MethodPut, path: path, contentType: inferred, idem: true, long: true, files: true}
 	if opts != nil {
 		if opts.ContentType != "" {
 			c.contentType = opts.ContentType
@@ -252,7 +252,7 @@ func (f *FilesClient) GetObject(ctx context.Context, bucket, key string, opts *G
 	if err != nil {
 		return nil, err
 	}
-	c := &call{method: http.MethodGet, path: path, allow: notModifiedOnly, long: true}
+	c := &call{method: http.MethodGet, path: path, allow: notModifiedOnly, long: true, files: true}
 	if opts != nil {
 		if opts.Disposition != "" {
 			c.query = &queryParams{}
@@ -286,7 +286,7 @@ func (f *FilesClient) HeadObject(ctx context.Context, bucket, key string, opts *
 	if err != nil {
 		return nil, err
 	}
-	c := &call{method: http.MethodHead, path: path, allow: notModifiedOnly}
+	c := &call{method: http.MethodHead, path: path, allow: notModifiedOnly, files: true}
 	if opts != nil && opts.IfNoneMatch != "" {
 		c.headers = http.Header{canonIfNoneMatch: []string{opts.IfNoneMatch}}
 	}
@@ -314,7 +314,7 @@ func (f *FilesClient) DeleteObject(ctx context.Context, bucket, key string) (*De
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path, idem: true})
+	return fetchJSON[DeletedResponse](ctx, f.t, &call{method: http.MethodDelete, path: path, idem: true, files: true})
 }
 
 type BucketHandle struct {

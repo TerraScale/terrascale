@@ -211,33 +211,33 @@ export class FilesClient {
 
   listBuckets(options?: PageOptions): Promise<SdkResult<BucketInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), query: pageQuery(options), options })
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), query: pageQuery(options), files: true, options })
       .then((result) => unwrapItems<BucketInfo>(result));
   }
 
   listBucketsPage(options?: PageOptions): Promise<SdkResult<Page<BucketInfo>>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), query: pageQuery(options), options })
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(), query: pageQuery(options), files: true, options })
       .then((result) => unwrapPage<BucketInfo>(result));
   }
 
   createBucket(name: string, options?: RequestOptions): Promise<SdkResult<BucketInfo>> {
-    return this.#transport.json<BucketInfo>({ method: 'POST', path: this.#bucketsPath(), json: { name }, options });
+    return this.#transport.json<BucketInfo>({ method: 'POST', path: this.#bucketsPath(), json: { name }, files: true, options });
   }
 
   deleteBucket(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#bucketsPath(name), options });
+    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#bucketsPath(name), files: true, options });
   }
 
   listObjects(bucket: string, options?: ListObjectsOptions): Promise<SdkResult<ObjectInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#bucketsPath(bucket, 'objects'), query: objectsQuery(options), options })
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(bucket, 'objects'), query: objectsQuery(options), files: true, options })
       .then((result) => unwrapItems<ObjectInfo>(result));
   }
 
   listObjectsPage(bucket: string, options?: ListObjectsOptions): Promise<SdkResult<Page<ObjectInfo>>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#bucketsPath(bucket, 'objects'), query: objectsQuery(options), options })
+      .json<unknown>({ method: 'GET', path: this.#bucketsPath(bucket, 'objects'), query: objectsQuery(options), files: true, options })
       .then((result) => unwrapPage<ObjectInfo>(result));
   }
 
@@ -247,6 +247,7 @@ export class FilesClient {
       path: this.#objectPath(bucket, key),
       idempotent: options?.ifNoneMatch === undefined,
       transfer: true,
+      files: true,
       body,
       contentType: options?.contentType,
       options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch }),
@@ -258,6 +259,7 @@ export class FilesClient {
       method: 'GET',
       path: this.#objectPath(bucket, key),
       transfer: true,
+      files: true,
       query: { disposition: options?.disposition },
       allowStatus: [304],
       options: withHeaders(options, {
@@ -272,6 +274,7 @@ export class FilesClient {
     const opened = await this.#transport.stream({
       method: 'HEAD',
       path: this.#objectPath(bucket, key),
+      files: true,
       allowStatus: [304],
       options: withHeaders(options, { 'if-none-match': options?.ifNoneMatch }),
     });
@@ -296,7 +299,7 @@ export class FilesClient {
   }
 
   deleteObject(bucket: string, key: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#objectPath(bucket, key), options });
+    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#objectPath(bucket, key), files: true, options });
   }
 
   #bucketsPath(...rest: readonly string[]): RequestPath {

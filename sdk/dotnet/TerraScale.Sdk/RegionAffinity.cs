@@ -9,6 +9,8 @@ public static class EdgeHeaders
     public const string Region = "X-TerraScale-Region";
 
     public const string Failover = "X-TerraScale-Failover";
+
+    public const string ReadToken = "X-TerraScale-Read-Token";
 }
 
 internal sealed class AffinityEntry(string value, long expiresAt)

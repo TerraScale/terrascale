@@ -9,7 +9,8 @@ public sealed class DeleteDatabaseEndpoint(
     SystemStore systemStore,
     PlatformEventBus eventBus,
     TimeProvider timeProvider,
-    AuditStore audit) : EndpointWithoutRequest<IResult>
+    AuditStore audit,
+    CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -51,6 +52,7 @@ public sealed class DeleteDatabaseEndpoint(
 
     private async ValueTask<IResult> CompleteDeleteAsync(string projectId, string database)
     {
+        purgeQueue.EnqueueDatabase(projectId, database);
         eventBus.Publish(new DatabaseDeletedEvent(projectId, database, timeProvider.GetUtcNow()));
         await audit.RecordAsync(HttpContext, projectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database);
         return Results.Json(new DeletedResponse(database), ServerJson.Options);

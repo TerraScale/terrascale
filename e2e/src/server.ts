@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CloudflarePurgeCapture } from "./cf-purge.ts";
 import { reservePorts, type PortReservation } from "./ports.ts";
 
 export { reservePorts };
@@ -28,6 +29,11 @@ export const serverFeatures = {
   metricsFlushIntervalSeconds: 1,
   webhooksAllowLoopback: "true",
   liveWatermarkIntervalMs: 250,
+  edgeReadSigningKey: "ts_e2e_edge_read_signing_key_0123456789abcdef",
+  cloudflareZoneId: "zone_terrascale_e2e",
+  cloudflarePurgeToken: "cf_purge_token_terrascale_e2e",
+  readCdnTtlSeconds: 60,
+  readCdnSwrSeconds: 300,
 } as const;
 
 export class LogBuffer {
@@ -184,6 +190,7 @@ export class ServerProcess {
   readonly dataDir: string;
   readonly s3Dir: string;
   readonly mailDir: string;
+  readonly purgeCapture: CloudflarePurgeCapture;
   readonly binary: string;
   readonly logs = new LogBuffer(400);
   readonly #reservation: PortReservation;
@@ -193,7 +200,16 @@ export class ServerProcess {
 
   readonly dotnetRoot: string | undefined;
 
-  private constructor(binary: string, reservation: PortReservation, port: number, dataDir: string, s3Dir: string, mailDir: string, dotnetRoot: string | undefined) {
+  private constructor(
+    binary: string,
+    reservation: PortReservation,
+    port: number,
+    dataDir: string,
+    s3Dir: string,
+    mailDir: string,
+    purgeCapture: CloudflarePurgeCapture,
+    dotnetRoot: string | undefined,
+  ) {
     this.binary = binary;
     this.dotnetRoot = dotnetRoot;
     this.#reservation = reservation;
@@ -201,6 +217,7 @@ export class ServerProcess {
     this.dataDir = dataDir;
     this.s3Dir = s3Dir;
     this.mailDir = mailDir;
+    this.purgeCapture = purgeCapture;
     this.baseUrl = `http://127.0.0.1:${port}`;
   }
 
@@ -208,17 +225,19 @@ export class ServerProcess {
     const reservation = await reservePorts(1);
     const [port] = reservation.ports;
     if (port === undefined) {
+      await reservation.release();
       throw new Error("port reservation returned no port");
     }
+    const purgeCapture = await CloudflarePurgeCapture.start();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
     const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
-    return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, resolveDotnetRoot());
+    return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, resolveDotnetRoot());
   }
 
   start(): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_"];
+    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_"];
     for (const key of Object.keys(env)) {
       if (scrubbedPrefixes.some((prefix) => key.startsWith(prefix))) {
         delete env[key];
@@ -245,6 +264,12 @@ export class ServerProcess {
       TS_LIVE_WATERMARK_INTERVAL_MS: String(serverFeatures.liveWatermarkIntervalMs),
       TS_SMTP_CAPTURE_DIR: this.mailDir,
       TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
+      TS_EDGE_READ_SIGNING_KEY: serverFeatures.edgeReadSigningKey,
+      TS_CF_ZONE_ID: serverFeatures.cloudflareZoneId,
+      TS_CF_PURGE_TOKEN: serverFeatures.cloudflarePurgeToken,
+      TS_CF_PURGE_API_BASE_URL: this.purgeCapture.baseUrl,
+      TS_READ_CDN_TTL_SECONDS: String(serverFeatures.readCdnTtlSeconds),
+      TS_READ_CDN_SWR_SECONDS: String(serverFeatures.readCdnSwrSeconds),
       DOTNET_NOLOGO: "1",
     });
     if (this.dotnetRoot !== undefined) {
@@ -309,6 +334,7 @@ export class ServerProcess {
       if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
         await this.#reservation.release();
       }
+      await this.purgeCapture.close();
       fs.rmSync(this.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.s3Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.mailDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

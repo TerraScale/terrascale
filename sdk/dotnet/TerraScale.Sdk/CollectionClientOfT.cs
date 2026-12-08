@@ -117,6 +117,15 @@ public sealed partial class CollectionClient<T>
     public Task<QueryTypedDocumentsOutcome<T>> QueryAsync(QueryRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (CanonicalQuery.TryBuildQueryGetPath(Untyped.DocumentsPath, request) is { } getPath)
+        {
+            return SendPageAsync<QueryTypedDocumentsOutcome<T>>(
+                HttpMethod.Get,
+                getPath,
+                null,
+                static page => page,
+                cancellationToken);
+        }
         return SendPageAsync<QueryTypedDocumentsOutcome<T>>(
             HttpMethod.Post,
             Untyped.QueryPath,
@@ -135,12 +144,7 @@ public sealed partial class CollectionClient<T>
         int limit = 20,
         int offset = 0,
         CancellationToken cancellationToken = default) =>
-        SendPageAsync<SearchTypedDocumentsOutcome<T>>(
-            HttpMethod.Post,
-            Untyped.SearchPath,
-            CollectionClient.SearchContent(query, limit, offset),
-            static page => page,
-            cancellationToken);
+        SearchAsync(new SearchRequest(query, limit, offset), cancellationToken);
 
     public async Task<SubscribeTypedCollectionOutcome<T>> SubscribeAsync(
         SubscribeOptions? options = null,

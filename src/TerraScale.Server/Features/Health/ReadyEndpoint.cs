@@ -21,7 +21,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        HttpContext.Response.Headers[HeaderNames.CacheControl] = "no-store";
+        ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
         var result = await probe.CheckAsync(cancellationToken);
         return result switch
         {

@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<BulkUpdateRequest, IResult>
+public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<BulkUpdateRequest, IResult>
 {
     public override void Configure()
     {
@@ -25,9 +25,23 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => PlatformGuards.CheckBulkWrite(db, collection, isDelete: false) is { } blocked
-                ? blocked
-                : BulkResults.Map(await engine.UpdateManyAsync(db.EngineKey, collection, request, cancellationToken)),
+            AuthorizedDatabase db => await UpdateAsync(db, collection, request, cancellationToken),
         };
+    }
+
+    private async ValueTask<IResult> UpdateAsync(AuthorizedDatabase db, string collection, BulkUpdateRequest request, CancellationToken cancellationToken)
+    {
+        if (PlatformGuards.CheckBulkWrite(db, collection, isDelete: false) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var outcome = await engine.UpdateManyAsync(db.EngineKey, collection, request, cancellationToken);
+        if (outcome is BulkWriteResponse)
+        {
+            purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+        }
+
+        return BulkResults.Map(outcome);
     }
 }
