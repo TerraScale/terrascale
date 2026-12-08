@@ -1,5 +1,8 @@
+using System.Buffers;
 using System.Globalization;
+using System.IO.Pipelines;
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Storage;
 
@@ -505,32 +508,195 @@ internal sealed class CacheTeeStream : Stream
     }
 }
 
+internal static class LocalFileResponseWriter
+{
+    private const long DirectReadMaxBytes = 2L * 1024 * 1024;
+    private const int DirectReadChunkBytes = 131_072;
+    private const int PipeChunkSize = 4096;
+
+    internal static Task WriteAsync(
+        HttpContext httpContext,
+        string localPath,
+        long offset,
+        long length,
+        CancellationToken cancellationToken)
+    {
+        if (length <= 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (length > DirectReadMaxBytes)
+        {
+            return httpContext.Response.SendFileAsync(localPath, offset, length, cancellationToken);
+        }
+
+        if (length <= DirectReadChunkBytes)
+        {
+            return WriteSingleChunkAsync(httpContext, localPath, offset, (int)length, cancellationToken);
+        }
+
+        return WriteMultiChunkAsync(httpContext, localPath, offset, length, cancellationToken);
+    }
+
+    private static Task WriteSingleChunkAsync(
+        HttpContext httpContext,
+        string localPath,
+        long offset,
+        int length,
+        CancellationToken cancellationToken)
+    {
+        var writer = httpContext.Response.BodyWriter;
+        var rented = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            using var handle = File.OpenHandle(
+                localPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                FileOptions.SequentialScan);
+            var remaining = length;
+            var fileOffset = offset;
+            while (remaining > 0)
+            {
+                var read = RandomAccess.Read(handle, rented.AsSpan(0, remaining), fileOffset);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                CopyToPipe(writer, rented.AsSpan(0, read));
+                fileOffset += read;
+                remaining -= read;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+
+        var flush = writer.FlushAsync(cancellationToken);
+        return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+    }
+
+    private static async Task WriteMultiChunkAsync(
+        HttpContext httpContext,
+        string localPath,
+        long offset,
+        long length,
+        CancellationToken cancellationToken)
+    {
+        httpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+        var writer = httpContext.Response.BodyWriter;
+        var rented = ArrayPool<byte>.Shared.Rent(DirectReadChunkBytes);
+        try
+        {
+            using var handle = File.OpenHandle(
+                localPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                FileOptions.SequentialScan);
+            var remaining = length;
+            var fileOffset = offset;
+            while (remaining > 0)
+            {
+                var toRead = (int)Math.Min(remaining, DirectReadChunkBytes);
+                var read = RandomAccess.Read(handle, rented.AsSpan(0, toRead), fileOffset);
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                CopyToPipe(writer, rented.AsSpan(0, read));
+                fileOffset += read;
+                remaining -= read;
+                var flush = writer.FlushAsync(cancellationToken);
+                var flushed = flush.IsCompletedSuccessfully ? flush.Result : await flush;
+                if (flushed.IsCanceled || flushed.IsCompleted)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static void CopyToPipe(PipeWriter writer, ReadOnlySpan<byte> source)
+    {
+        while (!source.IsEmpty)
+        {
+            var dest = writer.GetSpan(Math.Min(source.Length, PipeChunkSize));
+            var toCopy = Math.Min(source.Length, dest.Length);
+            source[..toCopy].CopyTo(dest);
+            writer.Advance(toCopy);
+            source = source[toCopy..];
+        }
+    }
+
+    private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
+}
+
 internal sealed class StreamingObjectResult(FileDownloadStream download, ObjectInfo info, string contentType) : IResult
 {
-    public async Task ExecuteAsync(HttpContext httpContext)
+    public Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
+        if (download.LocalFilePath is { } localPath)
+        {
+            ApplyHeaders(httpContext);
+            if (HttpMethods.IsHead(httpContext.Request.Method) || download.ContentLength <= 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            return LocalFileResponseWriter.WriteAsync(
+                httpContext,
+                localPath,
+                download.Offset,
+                download.ContentLength,
+                httpContext.RequestAborted);
+        }
+
+        return ExecuteStreamAsync(httpContext);
+    }
+
+    private async Task ExecuteStreamAsync(HttpContext httpContext)
+    {
         await using (download)
         {
-            var response = httpContext.Response;
-            response.StatusCode = download.IsPartial ? StatusCodes.Status206PartialContent : StatusCodes.Status200OK;
-            response.ContentType = contentType;
-            response.Headers.ContentLength = download.ContentLength;
-            response.Headers.AcceptRanges = "bytes";
-            if (download.IsPartial && download.ContentRange is { } cr)
-            {
-                response.Headers.ContentRange = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"bytes {cr.Start}-{cr.End}/{cr.TotalLength}");
-            }
-
-            ObjectHttp.SetValidators(response, info);
-            ObjectHttp.SetSecurityHeaders(response, info, contentType, httpContext.Request);
-
+            ApplyHeaders(httpContext);
             if (!HttpMethods.IsHead(httpContext.Request.Method))
             {
-                await download.Content.CopyToAsync(response.Body, StorageStreams.BufferBytes, httpContext.RequestAborted);
+                await download.Content.CopyToAsync(httpContext.Response.Body, StorageStreams.BufferBytes, httpContext.RequestAborted);
             }
+        }
+    }
+
+    private void ApplyHeaders(HttpContext httpContext)
+    {
+        var response = httpContext.Response;
+        response.StatusCode = download.IsPartial ? StatusCodes.Status206PartialContent : StatusCodes.Status200OK;
+        response.ContentType = contentType;
+        response.Headers.ContentLength = download.ContentLength;
+        response.Headers.AcceptRanges = "bytes";
+        if (download.IsPartial && download.ContentRange is { } cr)
+        {
+            response.Headers.ContentRange = string.Create(
+                CultureInfo.InvariantCulture,
+                $"bytes {cr.Start}-{cr.End}/{cr.TotalLength}");
+        }
+
+        ObjectHttp.SetValidators(response, info);
+        ObjectHttp.SetSecurityHeaders(response, info, contentType, httpContext.Request);
+        if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            response.Headers.XFrameOptions = "DENY";
+            response.Headers.ContentSecurityPolicy = "sandbox; frame-ancestors 'none'";
         }
     }
 }

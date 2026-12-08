@@ -1,7 +1,17 @@
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
-import { isRecord, scopedPath, unwrapItems, type CallSpec, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import {
+  appendSegment,
+  appendStatic,
+  isRecord,
+  scopedPath,
+  unwrapItems,
+  type CallSpec,
+  type RequestOptions,
+  type RequestPath,
+  type Transport,
+} from './http.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
 import type { LiveQueryHandle } from './live/store.js';
 import {
@@ -116,6 +126,9 @@ export function mergeUnsetPatch<T extends object>(patch: T, unset: readonly stri
     return fail(payloadError);
   }
   const existing: unknown = Object.hasOwn(patch, '$unset') ? (patch as Readonly<Record<string, unknown>>)['$unset'] : undefined;
+  if (existing === undefined && unset === undefined) {
+    return ok(patch);
+  }
   if (existing !== undefined && !Array.isArray(existing)) {
     return unsetError('"$unset" must be an array of field names.');
   }
@@ -156,11 +169,44 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   readonly name: string;
   readonly definition: AnyCollectionDef | undefined;
   readonly #ctx: CollectionContext;
+  readonly #collectionsPath: RequestPath;
+  readonly #basePath: RequestPath;
+  readonly #documentsPath: RequestPath;
+  readonly #queryPath: RequestPath;
+  readonly #bulkInsertPath: RequestPath;
+  readonly #bulkUpdatePath: RequestPath;
+  readonly #bulkDeletePath: RequestPath;
+  readonly #aggregatePath: RequestPath;
+  readonly #searchPath: RequestPath;
+  readonly #countPath: RequestPath;
+  readonly #exportPath: RequestPath;
+  readonly #eventsPath: RequestPath;
+  readonly #fieldsPath: RequestPath;
+  readonly #relationsPath: RequestPath;
+  readonly #indexesPath: RequestPath;
 
   constructor(ctx: CollectionContext, name: string, definition?: AnyCollectionDef) {
     this.#ctx = ctx;
     this.name = name;
     this.definition = definition;
+    const databasePath = scopedPath(ctx.projectId, 'databases', ctx.database);
+    const collectionsPath = appendStatic(databasePath, '/collections');
+    const basePath = appendSegment(collectionsPath, name);
+    this.#collectionsPath = collectionsPath;
+    this.#basePath = basePath;
+    this.#documentsPath = appendStatic(basePath, '/documents');
+    this.#queryPath = appendStatic(basePath, '/query');
+    this.#bulkInsertPath = appendStatic(basePath, '/bulk/insert');
+    this.#bulkUpdatePath = appendStatic(basePath, '/bulk/update');
+    this.#bulkDeletePath = appendStatic(basePath, '/bulk/delete');
+    this.#aggregatePath = appendStatic(basePath, '/aggregate');
+    this.#searchPath = appendStatic(basePath, '/search');
+    this.#countPath = appendStatic(basePath, '/count');
+    this.#exportPath = appendStatic(basePath, '/export');
+    this.#eventsPath = appendStatic(basePath, '/events');
+    this.#fieldsPath = appendStatic(basePath, '/fields');
+    this.#relationsPath = appendStatic(basePath, '/relations');
+    this.#indexesPath = appendStatic(basePath, '/indexes');
   }
 
   get projectId(): string {
@@ -180,24 +226,24 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   create(options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
     return this.#ctx.transport.json<CollectionDefinition>({
       method: 'POST',
-      path: this.#databasePath('collections'),
+      path: this.#collectionsPath,
       json: this.toCreateRequest(),
       options,
     });
   }
 
   describe(options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#ctx.transport.json<CollectionDefinition>({ method: 'GET', path: this.#path(), options });
+    return this.#ctx.transport.json<CollectionDefinition>({ method: 'GET', path: this.#basePath, options });
   }
 
   drop(options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path(), options });
+    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#basePath, options });
   }
 
   addField(name: string, spec: FieldSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
     return this.#ctx.transport.json<CollectionDefinition>({
       method: 'POST',
-      path: this.#path('fields'),
+      path: this.#fieldsPath,
       json: { field: toFieldDefinition(name, spec) },
       options,
     });
@@ -206,28 +252,38 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   addRelation(name: string, spec: RelationSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
     return this.#ctx.transport.json<CollectionDefinition>({
       method: 'POST',
-      path: this.#path('relations'),
+      path: this.#relationsPath,
       json: { relation: toRelationDefinition(name, spec) },
       options,
     });
   }
 
   dropField(field: TShape['field'], options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', idempotent: true, path: this.#path('fields', field), options });
+    return this.#ctx.transport.json<CollectionDefinition>({
+      method: 'DELETE',
+      idempotent: true,
+      path: appendSegment(this.#fieldsPath, field),
+      options,
+    });
   }
 
   dropRelation(relation: TShape['relation'], options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.#ctx.transport.json<CollectionDefinition>({ method: 'DELETE', idempotent: true, path: this.#path('relations', relation), options });
+    return this.#ctx.transport.json<CollectionDefinition>({
+      method: 'DELETE',
+      idempotent: true,
+      path: appendSegment(this.#relationsPath, relation),
+      options,
+    });
   }
 
   listIndexes(options?: RequestOptions): Promise<SdkResult<IndexInfo[]>> {
     return this.#ctx.transport
-      .json<unknown>({ method: 'GET', path: this.#path('indexes'), options })
+      .json<unknown>({ method: 'GET', path: this.#indexesPath, options })
       .then((result) => unwrapItems<IndexInfo>(result));
   }
 
   subscribe(options: SubscribeOptions = {}): CollectionSubscription<TShape['data']> {
-    return subscribeTo<TShape['data']>(this.#ctx.transport, this.#path('events'), options, true);
+    return subscribeTo<TShape['data']>(this.#ctx.transport, this.#eventsPath, options, true);
   }
 
   createIndex(
@@ -237,14 +293,19 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   ): Promise<SdkResult<CollectionDefinition>> {
     return this.#ctx.transport.json<CollectionDefinition>({
       method: 'POST',
-      path: this.#path('indexes'),
+      path: this.#indexesPath,
       json: { name, fields: [...fields], unique: options?.unique ?? false },
       options,
     });
   }
 
   dropIndex(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#ctx.transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path('indexes', name), options });
+    return this.#ctx.transport.json<DeletedResponse>({
+      method: 'DELETE',
+      idempotent: true,
+      path: appendSegment(this.#indexesPath, name),
+      options,
+    });
   }
 
   insert(data: TShape['insert'], options?: RequestOptions): Promise<SdkResult<StoredDocument<TShape['data']>>> {
@@ -254,7 +315,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     }
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'POST',
-      path: this.#path('documents'),
+      path: this.#documentsPath,
       json: data,
       options,
     });
@@ -264,10 +325,13 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     id: string,
     options?: GetDocumentOptions<TShape['relation'], TShape['field']>,
   ): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+    const include = options === undefined ? undefined : joined(options.include);
+    const select = options === undefined ? undefined : joined(options.select);
+    const query = include === undefined && select === undefined ? undefined : { include, select };
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'GET',
-      path: this.#path('documents', id),
-      query: { include: joined(options?.include), select: joined(options?.select) },
+      path: appendSegment(this.#documentsPath, id),
+      query,
       options,
     });
   }
@@ -307,10 +371,16 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   async count(where?: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<number>> {
     const result =
       where === undefined
-        ? await this.#ctx.transport.json<CountDocumentsResponse>({ method: 'GET', path: this.#path('count'), options })
+        ? await this.#ctx.transport.json<CountDocumentsResponse>({ method: 'GET', path: this.#countPath, options })
         : await this.#ctx.transport
-          .json<AggregateResponse>({ method: 'POST', path: this.#path('aggregate'), idempotent: true, json: { where: resolveFilter(where) }, options })
-          .then((aggregate) => (aggregate.ok ? ok(aggregate.data.rows[0] ?? { count: 0 }) : aggregate));
+            .json<AggregateResponse>({
+              method: 'POST',
+              path: this.#aggregatePath,
+              idempotent: true,
+              json: { where: resolveFilter(where) },
+              options,
+            })
+            .then((aggregate) => (aggregate.ok ? ok(aggregate.data.rows[0] ?? { count: 0 }) : aggregate));
     if (!result.ok) {
       return result;
     }
@@ -338,10 +408,11 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (!body.ok) {
       return Promise.resolve(body);
     }
+    const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PATCH',
-      path: this.#path('documents', id),
-      query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
+      path: appendSegment(this.#documentsPath, id),
+      query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       json: body.data,
       options,
     });
@@ -369,8 +440,8 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     }
     return this.#ctx.transport.json<BulkInsertResponse<TShape['data']>>({
       method: 'POST',
-      path: this.#path('bulk', 'insert'),
-      json: { documents: [...documents] },
+      path: this.#bulkInsertPath,
+      json: { documents },
       options,
     });
   }
@@ -386,7 +457,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     }
     return this.#ctx.transport.json<BulkWriteResponse>({
       method: 'POST',
-      path: this.#path('bulk', 'update'),
+      path: this.#bulkUpdatePath,
       json: { where: resolveFilter(where), set },
       options,
     });
@@ -395,7 +466,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   bulkDelete(where: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<BulkWriteResponse>> {
     return this.#ctx.transport.json<BulkWriteResponse>({
       method: 'POST',
-      path: this.#path('bulk', 'delete'),
+      path: this.#bulkDeletePath,
       json: { where: resolveFilter(where) },
       options,
     });
@@ -406,21 +477,24 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (payloadError !== undefined) {
       return Promise.resolve(fail(payloadError));
     }
+    const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PUT',
       idempotent: true,
-      path: this.#path('documents', id),
-      query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
+      path: appendSegment(this.#documentsPath, id),
+      query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       json: data,
       options,
     });
   }
 
   delete(id: string, options?: WriteConditionOptions): Promise<SdkResult<DeletedResponse>> {
+    const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<DeletedResponse>({
-      method: 'DELETE', idempotent: true,
-      path: this.#path('documents', id),
-      query: { expectedUpdatedAt: expectedVersion(options?.expectedUpdatedAt) },
+      method: 'DELETE',
+      idempotent: true,
+      path: appendSegment(this.#documentsPath, id),
+      query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       options,
     });
   }
@@ -432,7 +506,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   runQuery(request: QueryRequest, options?: RequestOptions): Promise<SdkResult<QueryResponse<TShape['data']>>> {
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
-      path: this.#path('query'),
+      path: this.#queryPath,
       idempotent: true,
       json: request,
       options,
@@ -451,7 +525,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   ): Promise<SdkResult<AggregateResponse<TGroup | TAs>>> {
     return this.#ctx.transport.json<AggregateResponse<TGroup | TAs>>({
       method: 'POST',
-      path: this.#path('aggregate'),
+      path: this.#aggregatePath,
       idempotent: true,
       json: this.toAggregateRequest(input),
       options,
@@ -473,13 +547,12 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     };
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
       method: 'POST',
-      path: this.#path('search'),
+      path: this.#searchPath,
       idempotent: true,
       json: request,
       options,
     });
   }
-
   #exportSpec(options: ExportOptions<TShape['field'], TShape['relation']> | undefined): SdkResult<CallSpec> {
     const format = options?.format ?? 'ndjson';
     const limit = options?.limit;
@@ -489,7 +562,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     const sort = toSortSpecs(options?.sort);
     return ok({
       method: 'GET',
-      path: this.#path('export'),
+      path: this.#exportPath,
       transfer: true,
       accept: format === 'json' ? 'application/json' : 'application/x-ndjson',
       query: {
@@ -501,13 +574,5 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       },
       options,
     });
-  }
-
-  #databasePath(...rest: readonly string[]): RequestPath {
-    return scopedPath(this.#ctx.projectId, 'databases', this.#ctx.database, ...rest);
-  }
-
-  #path(...rest: readonly string[]): RequestPath {
-    return this.#databasePath('collections', this.name, ...rest);
   }
 }

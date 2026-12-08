@@ -8,7 +8,7 @@ public readonly record struct CsrfBlocked(string Reason);
 
 public readonly union CsrfDecision(CsrfTrusted, CsrfBlocked);
 
-public sealed class CookieCsrfMiddleware(ServerConfig config) : IMiddleware
+public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig config)
 {
     public const string DatastarRequestHeader = "Datastar-Request";
 
@@ -16,10 +16,9 @@ public sealed class CookieCsrfMiddleware(ServerConfig config) : IMiddleware
 
     private readonly bool _enforcePublicOrigin = !ServerConfig.IsLoopbackUrl(config.PublicUrl);
 
-    public Task InvokeAsync(HttpContext context, RequestDelegate next)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(next);
         var request = context.Request;
         if (!IsUnsafeMethod(request.Method) || HasBearer(request) || (!HasSessionCookie(request) && !IsBrowserAuthForm(request)))
         {
@@ -108,8 +107,16 @@ public sealed class CookieCsrfMiddleware(ServerConfig config) : IMiddleware
 
     private static bool HasBearer(HttpRequest request)
     {
-        var header = request.Headers.Authorization.ToString();
-        return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && header["Bearer ".Length..].Trim().Length > 0;
+        var auth = request.Headers.Authorization;
+        if (auth.Count == 0)
+        {
+            return false;
+        }
+
+        var header = auth.Count == 1 ? auth[0] : auth.ToString();
+        return header is not null
+            && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            && header.AsSpan("Bearer ".Length).Trim().Length > 0;
     }
 
     public static bool IsBrowserAuthForm(HttpRequest request)
@@ -126,7 +133,9 @@ public sealed class CookieCsrfMiddleware(ServerConfig config) : IMiddleware
     }
 
     private static bool HasSessionCookie(HttpRequest request) =>
-        request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var cookie) && cookie is { Length: > 0 };
+        request.Headers.Cookie.Count > 0
+        && request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var cookie)
+        && cookie is { Length: > 0 };
 
     private static async Task RejectAsync(HttpContext context, CsrfBlocked blocked)
     {

@@ -43,7 +43,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             var conditional = await engine.DeleteDocumentConditionalAsync(dbKey, collection, id, expected, cancellationToken);
             return conditional switch
             {
-                DocumentDeleted del => Results.Json(new DeletedResponse(del.Id), ServerJson.Options),
+                DocumentDeleted del => DirectJson.Deleted(del.Id),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -56,7 +56,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.DeleteDocumentAsync(dbKey, collection, id, cancellationToken);
         return res switch
         {
-            DocumentDeleted del => Results.Json(new DeletedResponse(del.Id), ServerJson.Options),
+            DocumentDeleted del => DirectJson.Deleted(del.Id),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),

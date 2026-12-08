@@ -7,7 +7,7 @@ namespace TerraScale.Server.Features.Live;
 public sealed partial class LiveDatabase
 {
     private const double EwmaWeight = 0.25;
-    private const double IntervalFactor = 4;
+    private const double IntervalFactor = 2;
     private const double BackoffFactor = 4;
     private const double UnknownCostMs = 1;
 

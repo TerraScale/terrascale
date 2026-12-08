@@ -76,6 +76,7 @@ public sealed partial class SystemStore
         {
             return new UnauthorizedCaller("Session expired.");
         }
+
         if (!sessionDoc.Data.TryGetValue("user", out var userEl) || userEl.ValueKind != JsonValueKind.Object)
         {
             return new UnauthorizedCaller("Session user missing.");
@@ -292,7 +293,7 @@ public sealed partial class SystemStore
         var found = await engine.QueryAsync(
             SystemDb,
             SessionsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "user_id", ToElement(userId)), Limit: SessionPageSize),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "user_id", ToElement(userId)), Limit: SessionPageSize, IncludeTotal: false),
             cancellationToken);
         return found switch
         {

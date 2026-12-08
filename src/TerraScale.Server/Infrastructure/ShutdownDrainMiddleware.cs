@@ -1,22 +1,28 @@
 namespace TerraScale.Server.Infrastructure;
 
-public sealed class ShutdownDrainMiddleware(IHostApplicationLifetime lifetime, TimeProvider timeProvider) : IMiddleware
+public sealed class ShutdownDrainMiddleware(RequestDelegate next, IHostApplicationLifetime lifetime, TimeProvider timeProvider)
 {
     public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(8);
 
     private readonly CancellationTokenSource _drain = CreateDrain(lifetime, timeProvider);
 
-    public async Task InvokeAsync(HttpContext context, RequestDelegate next)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (_drain.IsCancellationRequested)
         {
             context.Abort();
-            return;
+            return Task.CompletedTask;
         }
 
-        using var registration = _drain.Token.Register(Abort, context);
-        await next(context);
+        var task = next(context);
+        return task.IsCompleted ? task : AwaitWithDrainAsync(context, task);
+    }
+
+    private async Task AwaitWithDrainAsync(HttpContext context, Task pending)
+    {
+        using var registration = _drain.Token.UnsafeRegister(Abort, context);
+        await pending;
     }
 
     private static void Abort(object? state)

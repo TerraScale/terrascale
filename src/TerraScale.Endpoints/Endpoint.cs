@@ -26,18 +26,28 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
     {
         var binder = new RequestBinder<TRequest>(routes.ServiceProvider);
         var (responseJson, unionWriter, unionProduces) = EndpointJson.ResolveResponse<TResponse>(routes.ServiceProvider);
+        var defaultBinding = UsesDefaultBinding(typeof(Endpoint<TRequest, TResponse>));
+        var defaultValidation = UsesDefaultValidation(typeof(Endpoint<TRequest, TResponse>), typeof(TRequest));
         return definition.Map(
             routes,
             context =>
             {
                 var endpoint = activator.Activate<Endpoint<TRequest, TResponse>>(context);
-                endpoint.binder = binder;
                 var cancellationToken = context.RequestAborted;
-                var binding = endpoint.BindAsync(cancellationToken);
+                ValueTask<Bound<TRequest>> binding;
+                if (defaultBinding)
+                {
+                    binding = binder.BindAsync(context, cancellationToken);
+                }
+                else
+                {
+                    endpoint.binder = binder;
+                    binding = endpoint.BindAsync(cancellationToken);
+                }
 
                 if (!binding.IsCompletedSuccessfully || binder.Validates)
                 {
-                    return CompleteAsync(context, endpoint, binder, binding, rules: null, responseJson, unionWriter, cancellationToken);
+                    return CompleteAsync(context, endpoint, binder, binding, rules: null, defaultValidation, responseJson, unionWriter, cancellationToken);
                 }
 
                 var bound = binding.Result;
@@ -45,13 +55,13 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
                 {
                     Validation invalid => Reject(context, invalid),
                     UnsupportedMediaType unsupported => Reject(context, unsupported),
-                    TRequest request => Respond(context, endpoint, binder, request, responseJson, unionWriter, cancellationToken),
+                    TRequest request => Respond(context, endpoint, binder, request, defaultValidation, responseJson, unionWriter, cancellationToken),
                 };
             },
             Signature,
             typeof(TRequest),
             typeof(TResponse),
-            UsesDefaultBinding(typeof(Endpoint<TRequest, TResponse>)) ? binder.Properties : null,
+            defaultBinding ? binder.Properties : null,
             binder.Validates,
             unionProduces);
     }
@@ -61,14 +71,20 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
         Endpoint<TRequest, TResponse> endpoint,
         RequestBinder<TRequest> binder,
         TRequest request,
+        bool defaultValidation,
         JsonTypeInfo<TResponse>? responseJson,
         IUnionResponseWriter<TResponse>? unionWriter,
         CancellationToken cancellationToken)
     {
+        if (defaultValidation)
+        {
+            return EndpointJson.RespondAsync(context, endpoint.HandleAsync(request, cancellationToken), responseJson, unionWriter);
+        }
+
         var rules = endpoint.ValidateAsync(request, cancellationToken);
         return ReferenceEquals(rules, NoValidation)
             ? EndpointJson.RespondAsync(context, endpoint.HandleAsync(request, cancellationToken), responseJson, unionWriter)
-            : CompleteAsync(context, endpoint, binder, new ValueTask<Bound<TRequest>>(request), rules, responseJson, unionWriter, cancellationToken);
+            : CompleteAsync(context, endpoint, binder, new ValueTask<Bound<TRequest>>(request), rules, defaultValidation: false, responseJson, unionWriter, cancellationToken);
     }
 
     private static async Task CompleteAsync(
@@ -77,6 +93,7 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
         RequestBinder<TRequest> binder,
         ValueTask<Bound<TRequest>> binding,
         IAsyncEnumerable<ValidationResult>? rules,
+        bool defaultValidation,
         JsonTypeInfo<TResponse>? responseJson,
         IUnionResponseWriter<TResponse>? unionWriter,
         CancellationToken cancellationToken)
@@ -86,7 +103,7 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
         {
             Validation invalid => Reject(context, invalid),
             UnsupportedMediaType unsupported => Reject(context, unsupported),
-            TRequest parsed => ValidateAndHandleAsync(context, endpoint, binder, parsed, rules, responseJson, unionWriter, cancellationToken),
+            TRequest parsed => ValidateAndHandleAsync(context, endpoint, binder, parsed, rules, defaultValidation, responseJson, unionWriter, cancellationToken),
         }).ConfigureAwait(false);
     }
 
@@ -96,13 +113,24 @@ public abstract class Endpoint<TRequest, TResponse> : EndpointBase
         RequestBinder<TRequest> binder,
         TRequest request,
         IAsyncEnumerable<ValidationResult>? rules,
+        bool defaultValidation,
         JsonTypeInfo<TResponse>? responseJson,
         IUnionResponseWriter<TResponse>? unionWriter,
         CancellationToken cancellationToken)
     {
-        rules ??= endpoint.ValidateAsync(request, cancellationToken);
-        var endpointRules = ReferenceEquals(rules, NoValidation) ? null : rules;
-        if (!await binder.ValidateAsync(context, request, endpointRules, cancellationToken).ConfigureAwait(false))
+        IAsyncEnumerable<ValidationResult>? endpointRules;
+        if (defaultValidation)
+        {
+            endpointRules = null;
+        }
+        else
+        {
+            rules ??= endpoint.ValidateAsync(request, cancellationToken);
+            endpointRules = ReferenceEquals(rules, NoValidation) ? null : rules;
+        }
+
+        if ((binder.Validates || endpointRules is not null)
+            && !await binder.ValidateAsync(context, request, endpointRules, cancellationToken).ConfigureAwait(false))
         {
             return;
         }

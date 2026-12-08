@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.OpenApi;
 using TerraScale.Endpoints.Binding;
@@ -76,7 +77,8 @@ public abstract class EndpointBase : IEndpoint
                 $"Endpoint '{endpointType.FullName}' is not registered. Register it with AddTerraScaleEndpoints() before mapping.");
         }
 
-        var builder = MapCore(routes, configured, new EndpointActivator(endpointType));
+        var descriptors = routes.ServiceProvider.GetService<EndpointCatalog>()?.Services;
+        var builder = MapCore(routes, configured, new EndpointActivator(endpointType, routes.ServiceProvider, descriptors));
         builder.WithMetadata(new EndpointIdentityMetadata(endpointType, configured.Name, [configured.Route, .. configured.AliasRoutes], [.. configured.Methods]));
         return builder;
     }
@@ -92,30 +94,139 @@ public abstract class EndpointBase : IEndpoint
     private protected bool UsesDefaultBinding(Type bindingBase) =>
         GetType().GetMethod("BindAsync", BindingFlags.Instance | BindingFlags.NonPublic, [typeof(CancellationToken)])?.DeclaringType == bindingBase;
 
+    private protected bool UsesDefaultValidation(Type validationBase, Type requestType) =>
+        GetType().GetMethod("ValidateAsync", BindingFlags.Instance | BindingFlags.NonPublic, [requestType, typeof(CancellationToken)])?.DeclaringType == validationBase;
+
     internal void Attach(HttpContext context) => httpContext = context;
 }
 
 internal sealed class EndpointActivator
 {
+    private readonly Func<EndpointBase>? directFactory;
     private readonly ObjectFactory? factory;
     private readonly Type endpointType;
     private readonly bool disposable;
     private readonly bool asyncDisposable;
 
-    internal EndpointActivator([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type endpointType)
+    internal EndpointActivator(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type endpointType,
+        IServiceProvider rootServices,
+        IServiceCollection? descriptors)
     {
         this.endpointType = endpointType;
-        factory = endpointType.GetConstructors() is [_] ? ActivatorUtilities.CreateFactory(endpointType, Type.EmptyTypes) : null;
         asyncDisposable = typeof(IAsyncDisposable).IsAssignableFrom(endpointType);
         disposable = !asyncDisposable && typeof(IDisposable).IsAssignableFrom(endpointType);
+        directFactory = TryBuildDirectFactory(endpointType, rootServices, descriptors, disposable || asyncDisposable);
+        factory = directFactory is null && endpointType.GetConstructors() is [_]
+            ? ActivatorUtilities.CreateFactory(endpointType, Type.EmptyTypes)
+            : null;
     }
 
     internal TEndpoint Activate<TEndpoint>(HttpContext context)
         where TEndpoint : EndpointBase
     {
-        var endpoint = (TEndpoint)(factory is null ? context.RequestServices.GetRequiredService(endpointType) : Create(context));
+        TEndpoint endpoint;
+        if (directFactory is not null)
+        {
+            endpoint = (TEndpoint)directFactory();
+        }
+        else
+        {
+            endpoint = (TEndpoint)(factory is null ? context.RequestServices.GetRequiredService(endpointType) : Create(context));
+        }
+
         endpoint.Attach(context);
         return endpoint;
+    }
+
+    private static Func<EndpointBase>? TryBuildDirectFactory(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type endpointType,
+        IServiceProvider rootServices,
+        IServiceCollection? descriptors,
+        bool isDisposable)
+    {
+        if (isDisposable || endpointType.GetConstructors() is not [var ctor])
+        {
+            return null;
+        }
+
+        var parameters = ctor.GetParameters();
+        if (parameters.Length == 0)
+        {
+            return Expression.Lambda<Func<EndpointBase>>(Expression.New(ctor)).Compile();
+        }
+
+        if (descriptors is null)
+        {
+            return null;
+        }
+
+        var arguments = new Expression[parameters.Length];
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var param = parameters[i];
+            var paramType = param.ParameterType;
+            if (param.IsDefined(typeof(FromKeyedServicesAttribute), inherit: false)
+                || paramType == typeof(IServiceProvider)
+                || paramType == typeof(IServiceScope)
+                || (paramType.IsGenericType && paramType.GetGenericTypeDefinition() == typeof(IEnumerable<>)))
+            {
+                return null;
+            }
+
+            if (TryGetSingletonLifetime(descriptors, paramType, out var isSingleton))
+            {
+                if (!isSingleton)
+                {
+                    return null;
+                }
+
+                var resolved = rootServices.GetService(paramType);
+                if (resolved is null)
+                {
+                    if (!param.HasDefaultValue)
+                    {
+                        return null;
+                    }
+
+                    resolved = param.DefaultValue;
+                }
+
+                arguments[i] = Expression.Constant(resolved, paramType);
+            }
+            else if (param.HasDefaultValue)
+            {
+                arguments[i] = Expression.Constant(param.DefaultValue, paramType);
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return Expression.Lambda<Func<EndpointBase>>(Expression.New(ctor, arguments)).Compile();
+    }
+
+    private static bool TryGetSingletonLifetime(IServiceCollection descriptors, Type paramType, out bool isSingleton)
+    {
+        var genericDef = paramType.IsGenericType ? paramType.GetGenericTypeDefinition() : null;
+        for (var i = descriptors.Count - 1; i >= 0; i--)
+        {
+            var descriptor = descriptors[i];
+            if (descriptor.IsKeyedService)
+            {
+                continue;
+            }
+
+            if (descriptor.ServiceType == paramType || (genericDef is not null && descriptor.ServiceType == genericDef))
+            {
+                isSingleton = descriptor.Lifetime == ServiceLifetime.Singleton;
+                return true;
+            }
+        }
+
+        isSingleton = false;
+        return false;
     }
 
     private object Create(HttpContext context)

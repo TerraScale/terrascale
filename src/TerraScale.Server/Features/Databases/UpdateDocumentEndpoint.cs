@@ -45,7 +45,7 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: true, expected, cancellationToken);
             return conditional switch
             {
-                StoredDocument doc => Results.Json(doc, ServerJson.Options),
+                StoredDocument doc => DirectJson.Document(doc),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -59,7 +59,7 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.UpdateDocumentAsync(dbKey, collection, id, payload, partial: true, cancellationToken);
         return res switch
         {
-            StoredDocument doc => Results.Json(doc, ServerJson.Options),
+            StoredDocument doc => DirectJson.Document(doc),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

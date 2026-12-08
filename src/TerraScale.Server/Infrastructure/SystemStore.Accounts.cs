@@ -250,7 +250,7 @@ public sealed partial class SystemStore
         var found = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)), Limit: AccountProjectPageSize),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)), Limit: AccountProjectPageSize, IncludeTotal: false),
             cancellationToken);
         return found switch
         {

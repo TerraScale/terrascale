@@ -44,7 +44,7 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.GetDocumentAsync(dbKey, collection, id, options.Include, options.Select, cancellationToken);
         return res switch
         {
-            StoredDocument doc => Results.Json(doc, ServerJson.Options),
+            StoredDocument doc => DirectJson.Document(doc),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

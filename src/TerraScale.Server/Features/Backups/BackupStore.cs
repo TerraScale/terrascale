@@ -1,5 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Tiering;
@@ -31,6 +33,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
 
     private readonly SemaphoreSlim _epochGate = new(1, 1);
     private readonly BoundedLruCache<long> _cachedEpochs = new(EpochCacheCapacity);
+    private readonly BackupInfoCache _backupCache = new(engine);
 
     public int CachedEpochCount => _cachedEpochs.Count;
 
@@ -163,6 +166,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         AddIfPresent(values, "raw_sha256", record.RawSha256);
         AddIfPresent(values, "compressed_sha256", record.CompressedSha256);
         AddIfPresent(values, "label", record.Label);
+        var epoch = _backupCache.CaptureEpoch();
         var inserted = await engine.InsertDocumentAsync(
             SystemStore.SystemDb,
             BackupsCollection,
@@ -171,7 +175,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
             cancellationToken);
         return inserted switch
         {
-            StoredDocument document => ToInfo(document),
+            StoredDocument document => CacheCompleted(ToInfo(document), epoch),
             CollectionNotFound nf => new BackupStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             DocumentNotFound dnf => new BackupStorageFailure($"Backup '{dnf.Id}' vanished during insert."),
             EngineValidationFailure v => new BackupStorageFailure(v.Message),
@@ -181,7 +185,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         };
     }
 
-    public async ValueTask<BackupLookupOutcome> GetAsync(
+    public ValueTask<BackupLookupOutcome> GetAsync(
         string projectId,
         string databaseName,
         string backupId,
@@ -189,13 +193,32 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
     {
         if (!Identifiers.IsValidDocumentId(backupId))
         {
-            return new BackupNotFound($"Backup '{backupId}' not found.");
+            return ValueTask.FromResult<BackupLookupOutcome>(new BackupNotFound($"Backup '{backupId}' not found."));
         }
 
+        if (_backupCache.TryGet(backupId, out var cached))
+        {
+            return ValueTask.FromResult<BackupLookupOutcome>(
+                string.Equals(cached.ProjectId, projectId, StringComparison.Ordinal)
+                && string.Equals(cached.DatabaseName, databaseName, StringComparison.Ordinal)
+                    ? cached
+                    : new BackupNotFound($"Backup '{backupId}' not found."));
+        }
+
+        return GetSlowAsync(projectId, databaseName, backupId, cancellationToken);
+    }
+
+    private async ValueTask<BackupLookupOutcome> GetSlowAsync(
+        string projectId,
+        string databaseName,
+        string backupId,
+        CancellationToken cancellationToken)
+    {
+        var epoch = _backupCache.CaptureEpoch();
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, BackupsCollection, backupId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document when Matches(document, projectId, databaseName) => ToInfo(document),
+            StoredDocument document when Matches(document, projectId, databaseName) => CacheCompleted(ToInfo(document), epoch),
             StoredDocument => new BackupNotFound($"Backup '{backupId}' not found."),
             DocumentNotFound => new BackupNotFound($"Backup '{backupId}' not found."),
             CollectionNotFound => new BackupNotFound($"Backup '{backupId}' not found."),
@@ -282,7 +305,97 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         };
     }
 
-    public void Dispose() => _epochGate.Dispose();
+    public void Dispose()
+    {
+        _backupCache.Dispose();
+        _epochGate.Dispose();
+    }
+
+    private BackupInfo CacheCompleted(BackupInfo info, long epoch)
+    {
+        if (string.Equals(info.Status, BackupStatus.Completed, StringComparison.Ordinal))
+        {
+            _backupCache.Set(info.Id, info, epoch);
+        }
+
+        return info;
+    }
+
+    private sealed class BackupInfoCache : IDisposable
+    {
+        private const int MaxEntries = 4_096;
+
+        private readonly EventInvalidatedCache<string, BackupInfo> _entries = new(MaxEntries, StringComparer.Ordinal);
+        private readonly IDisposable _localCommitSub;
+        private readonly IDisposable _remoteApplySub;
+        private readonly IDisposable _restoredSub;
+
+        public BackupInfoCache(DocumentEngine engine)
+        {
+            _localCommitSub = engine.AddLocalCommitListener(OnCommit);
+            _remoteApplySub = engine.AddRemoteApplyListener(OnCommit);
+            _restoredSub = engine.AddDatabaseRestoredListener(OnDatabaseRestored);
+        }
+
+        public long CaptureEpoch() => _entries.CaptureEpoch();
+
+        public bool TryGet(string backupId, [NotNullWhen(true)] out BackupInfo? info) =>
+            _entries.TryGet(backupId, out info);
+
+        public void Set(string backupId, BackupInfo info, long epoch) =>
+            _entries.Set(backupId, info, epoch);
+
+        public void Dispose()
+        {
+            _localCommitSub.Dispose();
+            _remoteApplySub.Dispose();
+            _restoredSub.Dispose();
+        }
+
+        private void OnCommit(CommittedOpBatch batch)
+        {
+            if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            for (var i = 0; i < batch.Entries.Count; i++)
+            {
+                var entry = batch.Entries[i];
+                if (string.Equals(entry.Collection, BackupsCollection, StringComparison.Ordinal))
+                {
+                    if (string.Equals(entry.Kind, OpLogKinds.DocumentInsert, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (entry.DocId is { } id)
+                    {
+                        _entries.Invalidate(id);
+                    }
+                    else
+                    {
+                        _entries.Clear();
+                        return;
+                    }
+                }
+                else if (string.Equals(entry.Collection, SystemStore.ProjectsCol, StringComparison.Ordinal)
+                    && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop)
+                {
+                    _entries.Clear();
+                    return;
+                }
+            }
+        }
+
+        private void OnDatabaseRestored(DatabaseRestoredEvent restored)
+        {
+            if (string.Equals(restored.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+            {
+                _entries.Clear();
+            }
+        }
+    }
 
     private static RestoreEpochInfo Unrestored(string databaseKey) => new(databaseKey, 0, null, null, 0, null);
 

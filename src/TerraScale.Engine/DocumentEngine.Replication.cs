@@ -285,6 +285,13 @@ public sealed partial class DocumentEngine
         CausalBookmark bookmark,
         CancellationToken cancellationToken = default)
     {
+        if (_hot.Peek(databaseKey) is { State: HotState.Hot } slot
+            && slot.TryGetOriginWatermark(bookmark.OriginNode, out var cached)
+            && HasReached(bookmark, new OpLogStats(cached.MaxSeq, cached.MaxHlc)))
+        {
+            return true;
+        }
+
         if (!DatabaseExists(databaseKey))
         {
             return false;
@@ -293,15 +300,22 @@ public sealed partial class DocumentEngine
         var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunHasReachedBookmarkAsync(conn, bookmark, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunHasReachedBookmarkAsync(conn, databaseKey, bookmark, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
+    public ValueTask<ExportSnapshotOutcome> ExportSnapshotAsync(
+        string databaseKey,
+        string destinationFilePath,
+        CancellationToken cancellationToken = default) =>
+        ExportSnapshotAsync(databaseKey, destinationFilePath, durable: true, cancellationToken);
+
     public async ValueTask<ExportSnapshotOutcome> ExportSnapshotAsync(
         string databaseKey,
         string destinationFilePath,
+        bool durable,
         CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -317,7 +331,7 @@ public sealed partial class DocumentEngine
         var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, durable, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -422,8 +436,6 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private readonly record struct PendingOp(string Kind, string Collection, string? DocId, string Payload, long Hlc = 0);
-
     private readonly record struct OpLogStats(long LastSeq, long MaxHlc);
 
     private readonly union OpLogStatsOutcome(OpLogStats, StorageFailure);
@@ -463,23 +475,20 @@ public sealed partial class DocumentEngine
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var entries = new List<OpLogEntry>(ops.Count);
-        for (var i = 0; i < ops.Count; i++)
+        var appended = OpLogWriter.AppendLocalBatch(conn, tx, nodeId, Clock, ops, now, timeProvider, entries, cancellationToken);
+        var appendFailure = appended switch
         {
-            var recorded = await RecordLocalOpAsync(conn, tx, ops[i], now, cancellationToken).ConfigureAwait(false);
-            var failure = recorded switch
-            {
-                OpLogEntry entry => CollectEntry(entries, entry),
-                SqliteUniqueViolation u => u,
-                SqliteForeignKeyViolation fk => fk,
-                SqliteConstraintViolation c => c,
-                SqliteBusy b => b,
-                SqliteStorageFailure f => (SqliteWriteOutcome?)f,
-            };
-            if (failure is { } failed)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failed;
-            }
+            int => (SqliteWriteOutcome?)null,
+            SqliteUniqueViolation u => u,
+            SqliteForeignKeyViolation fk => fk,
+            SqliteConstraintViolation c => c,
+            SqliteBusy b => b,
+            SqliteStorageFailure f => f,
+        };
+        if (appendFailure is { } failed)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return failed;
         }
 
         var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
@@ -502,7 +511,7 @@ public sealed partial class DocumentEngine
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int rows => RaiseLocalCommit(databaseKey, entries, rows, committedEpoch),
+            int rows => OnLocalBatchCommitted(databaseKey, entries, rows, committedEpoch),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,
@@ -511,36 +520,28 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<OpLogAppendOutcome> RecordLocalOpAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        PendingOp op,
-        string now,
-        CancellationToken cancellationToken)
+    private SqliteWriteOutcome OnLocalBatchCommitted(string databaseKey, List<OpLogEntry> entries, int rows, long restoreEpoch)
     {
-        var entry = OpLogWriter.CreateLocal(nodeId, op.Hlc > 0 ? op.Hlc : Clock.Next(), op.Kind, op.Collection, op.DocId, op.Payload, now, timeProvider);
-        if (op.DocId is not { } docId)
+        if (entries.Count > 0 && _hot.Peek(databaseKey) is { } slot)
         {
-            return await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+            long maxSeq = 0;
+            long maxHlc = 0;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (entries[i].Seq > maxSeq)
+                {
+                    maxSeq = entries[i].Seq;
+                }
+                if (entries[i].Hlc > maxHlc)
+                {
+                    maxHlc = entries[i].Hlc;
+                }
+            }
+
+            slot.UpdateOriginWatermark(nodeId, maxSeq, maxHlc);
         }
 
-        var deleted = string.Equals(op.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
-        var version = await OpLogWriter.UpsertDocVersionAsync(conn, tx, op.Collection, docId, entry.Hlc, nodeId, deleted, cancellationToken).ConfigureAwait(false);
-        return version switch
-        {
-            int => await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => u,
-            SqliteForeignKeyViolation fk => fk,
-            SqliteConstraintViolation c => c,
-            SqliteBusy b => b,
-            SqliteStorageFailure f => f,
-        };
-    }
-
-    private static SqliteWriteOutcome? CollectEntry(List<OpLogEntry> entries, OpLogEntry entry)
-    {
-        entries.Add(entry);
-        return null;
+        return RaiseLocalCommit(databaseKey, entries, rows, restoreEpoch);
     }
 
     private async ValueTask<SqliteOpenOutcome> BootstrapReplicationAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)

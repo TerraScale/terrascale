@@ -113,7 +113,7 @@ public sealed class RealtimeStreamSession(
         for (var i = 0; i < count; i++)
         {
             var entry = entries[i];
-            if (hub.ToPayload(databaseKey, entry, includeDocument: true) is { } payload && scope.Filter.Matches(payload))
+            if (hub.ToSerializedPayload(databaseKey, entry, includeDocument: true) is { } payload && scope.Filter.Matches(payload))
             {
                 await SendAsync(sse, payload, cancellationToken);
             }
@@ -138,7 +138,7 @@ public sealed class RealtimeStreamSession(
         {
             while (!subscription.Overflowed && reader.TryRead(out var payload))
             {
-                if (payload.Seq <= liveCursor || _caughtUp.Contains(payload.Seq) || !scope.Filter.Matches(payload))
+                if (payload.Seq <= liveCursor || (_caughtUp.Count > 0 && _caughtUp.Contains(payload.Seq)) || !scope.Filter.Matches(payload))
                 {
                     continue;
                 }
@@ -175,19 +175,23 @@ public sealed class RealtimeStreamSession(
 
     private async ValueTask SendAsync(SseClient sse, RealtimeChangePayload payload, CancellationToken cancellationToken)
     {
-        var json = JsonSerializer.Serialize(payload, ServerJson.Options);
         var eventId = FormatId(payload.Seq, payload.Hlc);
-        if (scope.MaxEventBytes is { } limit && EventBytes(payload.EventType, eventId, json) + sse.PendingRetryBytes > limit)
+        var utf8 = payload.SerializedUtf8.IsEmpty
+            ? JsonSerializer.SerializeToUtf8Bytes(payload, ServerJson.Options)
+            : payload.SerializedUtf8;
+        if (scope.MaxEventBytes is { } limit && EventBytes(payload.EventType, eventId, utf8.Length) + sse.PendingRetryBytes > limit)
         {
-            json = JsonSerializer.Serialize(payload with { Document = null, DocumentOmitted = RealtimeEndpointSupport.DocumentOmittedTooLarge }, ServerJson.Options);
+            utf8 = JsonSerializer.SerializeToUtf8Bytes(
+                payload with { Document = null, DocumentOmitted = RealtimeEndpointSupport.DocumentOmittedTooLarge },
+                ServerJson.Options);
         }
 
-        await sse.SendEventAsync(payload.EventType, [json], eventId, cancellationToken: cancellationToken);
+        await sse.SendEventUtf8Async(payload.EventType, utf8, eventId, cancellationToken: cancellationToken);
         _lastEventId = eventId;
     }
 
-    private static long EventBytes(string eventType, string eventId, string json) =>
-        7 + Encoding.UTF8.GetByteCount(eventType) + 1 + 4 + Encoding.UTF8.GetByteCount(eventId) + 1 + 6 + Encoding.UTF8.GetByteCount(json) + 2;
+    private static long EventBytes(string eventType, string eventId, int utf8Bytes) =>
+        7 + Encoding.UTF8.GetByteCount(eventType) + 1 + 4 + Encoding.UTF8.GetByteCount(eventId) + 1 + 6 + utf8Bytes + 2;
 
     private async ValueTask SendOverflowAsync(SseClient sse, string reason, CancellationToken cancellationToken)
     {

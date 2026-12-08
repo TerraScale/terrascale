@@ -4,8 +4,83 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Replication;
 
+internal readonly union DisplacedUniquesCheckOutcome(bool, StorageFailure);
+
 internal static partial class OpLogApplier
 {
+    internal const string DisplacedUniquesMetaKey = "has_displaced_uniques";
+
+    internal const string MarkDisplacedUniquesSql = """
+        INSERT INTO _ts_meta (key, value) VALUES ('has_displaced_uniques', '1')
+        ON CONFLICT(key) DO UPDATE SET value = '1';
+        """;
+
+    private const string ProbeDisplacedUniquesSql = """
+        SELECT CASE
+            WHEN EXISTS (SELECT 1 FROM _ts_meta WHERE key = 'has_displaced_uniques' AND value = '1') THEN 1
+            WHEN EXISTS (SELECT 1 FROM _ts_oplog WHERE superseded = 1) THEN 1
+            WHEN EXISTS (
+                SELECT 1 FROM _ts_doc_versions v
+                WHERE v.deleted = 1
+                  AND EXISTS (SELECT 1 FROM _ts_oplog o WHERE o.origin_node <> v.origin_node LIMIT 1)
+            ) THEN 1
+            ELSE 0
+        END;
+        """;
+
+    internal static async ValueTask<DisplacedUniquesCheckOutcome> HasDisplacedUniquesAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        DbLeaseSlot? slot,
+        CancellationToken cancellationToken)
+    {
+        if (slot is not null)
+        {
+            var cached = slot.DisplacedUniquesState;
+            if (cached == 1)
+            {
+                return false;
+            }
+            if (cached == 2)
+            {
+                return true;
+            }
+        }
+
+        var probe = await SqliteAdapter.ScalarAsync(conn, tx, ProbeDisplacedUniquesSql, [], cancellationToken).ConfigureAwait(false);
+        return probe switch
+        {
+            SqliteScalarValue { Value: long flag } => CacheDisplacedState(slot, flag != 0),
+            SqliteScalarValue => CacheDisplacedState(slot, false),
+            SqliteUniqueViolation u => new StorageFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+            SqliteConstraintViolation c => new StorageFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static bool CacheDisplacedState(DbLeaseSlot? slot, bool present)
+    {
+        slot?.SetDisplacedUniquesState(present ? 2 : 1);
+        return present;
+    }
+
+    internal static async ValueTask<SqliteWriteOutcome> MarkDisplacedUniquesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        DbLeaseSlot? slot,
+        CancellationToken cancellationToken)
+    {
+        var marked = await SqliteAdapter.ExecuteAsync(conn, tx, MarkDisplacedUniquesSql, [], cancellationToken).ConfigureAwait(false);
+        if (marked is int)
+        {
+            slot?.MarkDisplacedUniquesPresent();
+        }
+
+        return marked;
+    }
+
     internal static bool HasUniqueGroups(CollectionDefinition schema) => UniqueFieldGroups(schema).Count > 0;
 
     internal static ValueTask<DisplacedReadOutcome> CaptureUniqueValuesAsync(
@@ -16,9 +91,20 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken) =>
         ReadDisplacedAsync(conn, tx, schema, id, cancellationToken);
 
+    internal static ValueTask<ReinstateOutcome> ReinstateReleasedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        DisplacedRow previous,
+        string excludeId,
+        string now,
+        CancellationToken cancellationToken) =>
+        ReinstateReleasedAsync(conn, tx, schemas: null, schema, previous, excludeId, now, cancellationToken);
+
     internal static async ValueTask<ReinstateOutcome> ReinstateReleasedAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition>? schemas,
         CollectionDefinition schema,
         DisplacedRow previous,
         string excludeId,
@@ -45,11 +131,16 @@ internal static partial class OpLogApplier
             return new RowsReinstated(0);
         }
 
+        if (schemas is not null)
+        {
+            return await ReinstateDisplacedAsync(conn, tx, schemas, schema, excludeId, [row], 1, now, cancellationToken).ConfigureAwait(false);
+        }
+
         var loaded = await DocumentEngine.LoadSchemasAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
-            Dictionary<string, CollectionDefinition> schemas =>
-                await ReinstateDisplacedAsync(conn, tx, schemas, schema, excludeId, [row], 1, now, cancellationToken).ConfigureAwait(false),
+            Dictionary<string, CollectionDefinition> loadedSchemas =>
+                await ReinstateDisplacedAsync(conn, tx, loadedSchemas, schema, excludeId, [row], 1, now, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }

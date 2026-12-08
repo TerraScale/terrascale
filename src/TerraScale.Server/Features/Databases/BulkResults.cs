@@ -7,7 +7,7 @@ public static class BulkResults
 {
     public static IResult Map(BulkWriteOutcome outcome) => outcome switch
     {
-        BulkWriteResponse response => Results.Json(response, ServerJson.Options),
+        BulkWriteResponse response => DirectJson.BulkWrite(response),
         CollectionNotFound nf => RequestAuth.MapEngineError(nf),
         EngineValidationFailure v => RequestAuth.MapEngineError(v),
         UniqueConstraintFailure u => RequestAuth.MapEngineError(u),

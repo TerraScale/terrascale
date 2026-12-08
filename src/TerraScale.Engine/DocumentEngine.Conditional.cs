@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
@@ -46,11 +47,7 @@ public sealed partial class DocumentEngine
 {
     private readonly union ExpectedVersionOutcome(DateTimeOffset, EngineValidationFailure);
 
-    private readonly union PreconditionCheck(ExistingRow, DocumentNotFound, PreconditionFailed, StorageFailure);
-
-    private readonly record struct RowVersion(long Rowid, DateTimeOffset UpdatedAt);
-
-    private readonly union DeletePreconditionCheck(RowVersion, DocumentNotFound, PreconditionFailed, StorageFailure);
+    private readonly union PreconditionCheck(StoredDocument, DocumentNotFound, PreconditionFailed, StorageFailure);
 
     public async ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalAsync(
         string databaseKey,
@@ -200,15 +197,28 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
             if (loaded is StorageFailure loadFailure)
             {
                 return loadFailure;
             }
 
-            if (loaded is not Dictionary<string, CollectionDefinition> schemas || !schemas.TryGetValue(collectionName, out var schema))
+            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled))
             {
                 return new CollectionNotFound(collectionName);
+            }
+
+            var slot = _hot.Peek(databaseKey);
+            var check = CheckPreconditionOutsideTx(conn, compiled, id, expected, cancellationToken);
+            if (check is not StoredDocument existing)
+            {
+                return check switch
+                {
+                    DocumentNotFound dnf => dnf,
+                    PreconditionFailed pf => pf,
+                    StorageFailure f => f,
+                    StoredDocument => new StorageFailure("Precondition check ended in an inconsistent state."),
+                };
             }
 
             if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
@@ -217,21 +227,8 @@ public sealed partial class DocumentEngine
             }
 
             await using var tx = opened;
-            var check = await CheckPreconditionAsync(conn, tx, schema, id, expected, cancellationToken).ConfigureAwait(false);
-            if (check is not ExistingRow existing)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return check switch
-                {
-                    DocumentNotFound dnf => dnf,
-                    PreconditionFailed pf => pf,
-                    StorageFailure f => f,
-                    ExistingRow => new StorageFailure("Precondition check ended in an inconsistent state."),
-                };
-            }
-
-            var written = await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial, existing, cancellationToken).ConfigureAwait(false);
-            var committed = await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
+            var written = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken).ConfigureAwait(false);
+            var committed = await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
             return committed switch
             {
                 StoredDocument doc => doc,
@@ -255,15 +252,32 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
             if (loaded is StorageFailure loadFailure)
             {
                 return loadFailure;
             }
 
-            if (loaded is not Dictionary<string, CollectionDefinition> schemas || !schemas.TryGetValue(collectionName, out var schema))
+            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled))
             {
                 return new CollectionNotFound(collectionName);
+            }
+
+            var slot = _hot.Peek(databaseKey);
+            var fetched = FetchVersionAndRowidRaw(conn, compiled, id, cancellationToken);
+            if (fetched is not VersionAndRowid versionRow)
+            {
+                return fetched switch
+                {
+                    DocumentNotFound dnf => dnf,
+                    StorageFailure f => f,
+                    VersionAndRowid => new StorageFailure("Precondition check ended in an inconsistent state."),
+                };
+            }
+
+            if (expected is DateTimeOffset want && !MatchesUpdatedAt(versionRow.UpdatedAt, want))
+            {
+                return new PreconditionFailed(compiled.Schema.Name, id, versionRow.UpdatedAt);
             }
 
             if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
@@ -272,21 +286,8 @@ public sealed partial class DocumentEngine
             }
 
             await using var tx = opened;
-            var check = await CheckDeletePreconditionAsync(conn, tx, schema, id, expected, cancellationToken).ConfigureAwait(false);
-            if (check is not RowVersion current)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return check switch
-                {
-                    DocumentNotFound dnf => dnf,
-                    PreconditionFailed pf => pf,
-                    StorageFailure f => f,
-                    RowVersion => new StorageFailure("Precondition check ended in an inconsistent state."),
-                };
-            }
-
             var deleteHlc = Clock.Next();
-            var deleted = await DeleteRowAsync(conn, tx, schemas, schema, id, current.Rowid, deleteHlc, cancellationToken).ConfigureAwait(false);
+            var deleted = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken, knownRowid: versionRow.Rowid).ConfigureAwait(false);
             if (deleted is not DocumentDeleted done)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -300,7 +301,7 @@ public sealed partial class DocumentEngine
                 };
             }
 
-            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, done, deleteHlc)], cancellationToken).ConfigureAwait(false);
+            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(compiled.Schema.Name, done, deleteHlc)], cancellationToken).ConfigureAwait(false);
             return commit switch
             {
                 int => done,
@@ -313,49 +314,77 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static async ValueTask<PreconditionCheck> CheckPreconditionAsync(
+    private static PreconditionCheck CheckPreconditionOutsideTx(
         SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
+        CompiledCollection compiled,
         string id,
         ExpectedVersionOutcome? expected,
         CancellationToken cancellationToken)
     {
-        var current = await FetchExistingAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
-        return current switch
+        cancellationToken.ThrowIfCancellationRequested();
+        try
         {
-            ExistingRow row when expected is DateTimeOffset want && !MatchesUpdatedAt(row.Document.UpdatedAt, want) => new PreconditionFailed(schema.Name, id, row.Document.UpdatedAt),
-            ExistingRow row => row,
-            DocumentNotFound dnf => dnf,
-            StorageFailure f => f,
-        };
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = compiled.SelectByIdSql;
+            cmd.CommandTimeout = SqliteAdapter.CommandTimeoutSeconds;
+            cmd.Parameters.AddWithValue("@id", id);
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read())
+            {
+                return new DocumentNotFound(compiled.Schema.Name, id);
+            }
+
+            var updatedAt = QueryCompiler.ParseTimestamp(reader.GetString(2));
+            if (expected is DateTimeOffset want && !MatchesUpdatedAt(updatedAt, want))
+            {
+                return new PreconditionFailed(compiled.Schema.Name, id, updatedAt);
+            }
+
+            var rowId = reader.GetString(0);
+            var createdAt = QueryCompiler.ParseTimestamp(reader.GetString(1));
+            return DocumentCodec.ReadRowAfterTimestamps(compiled.Schema, reader, rowId, createdAt, updatedAt);
+        }
+        catch (SqliteException ex)
+        {
+            return SqliteAdapter.MapWriteError(ex) is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ex.Message);
+        }
     }
 
-    private static async ValueTask<DeletePreconditionCheck> CheckDeletePreconditionAsync(
+    private static FetchVersionAndRowidOutcome FetchVersionAndRowidRaw(
         SqliteConnection conn,
-        SqliteTransaction tx,
-        CollectionDefinition schema,
+        CompiledCollection compiled,
         string id,
-        ExpectedVersionOutcome? expected,
         CancellationToken cancellationToken)
     {
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var query = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            $"SELECT t0.rowid, t0._updated_at FROM {table} t0 WHERE t0.id = @id LIMIT 1;",
-            [("@id", id)],
-            static reader => new RowVersion(reader.GetInt64(0), QueryCompiler.ParseTimestamp(reader.GetString(1))),
-            cancellationToken).ConfigureAwait(false);
-
-        return query switch
+        cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(conn);
+        if (SqliteRaw.Prepare(db, compiled.SelectVersionAndRowidPositionalSql, out var stmt) is { } prepErr)
         {
-            IReadOnlyList<RowVersion> rows when rows.Count > 0 && expected is DateTimeOffset want && !MatchesUpdatedAt(rows[0].UpdatedAt, want) => new PreconditionFailed(schema.Name, id, rows[0].UpdatedAt),
-            IReadOnlyList<RowVersion> rows when rows.Count > 0 => rows[0],
-            IReadOnlyList<RowVersion> => new DocumentNotFound(schema.Name, id),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(prepErr));
+        }
+
+        try
+        {
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                var updatedAt = QueryCompiler.ParseTimestamp(raw.sqlite3_column_text(stmt, 0).utf8_to_string());
+                var rowid = raw.sqlite3_column_int64(stmt, 1);
+                return new VersionAndRowid(updatedAt, rowid);
+            }
+            if (rc == raw.SQLITE_DONE)
+            {
+                return new DocumentNotFound(compiled.Schema.Name, id);
+            }
+
+            var mapped = SqliteRaw.MapError(db, rc);
+            return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(mapped));
+        }
+        finally
+        {
+            stmt.Dispose();
+        }
     }
 
     private static bool MatchesUpdatedAt(DateTimeOffset current, DateTimeOffset expected) =>

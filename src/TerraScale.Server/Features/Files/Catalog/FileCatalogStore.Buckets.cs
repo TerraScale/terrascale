@@ -50,7 +50,9 @@ public sealed partial class FileCatalogStore
 
                 await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.BucketPut, projectId, id, null, null, null, payloadJson, ct);
                 await tx.CommitAsync(ct);
-                return new FileBucketRecord(id, projectId, trimmed, 0, 0, DateTimeOffset.FromUnixTimeMilliseconds(nowMs));
+                var record = new FileBucketRecord(id, projectId, trimmed, 0, 0, DateTimeOffset.FromUnixTimeMilliseconds(nowMs));
+                OnBucketCreatedLocked(record);
+                return record;
             },
             ex => FileCatalogDb.IsUniqueViolation(ex)
                 ? new FileCatalogConflict($"Bucket '{trimmed}' already exists.")
@@ -223,6 +225,7 @@ public sealed partial class FileCatalogStore
                 var queued = await DeleteBucketContentsLockedAsync(conn, tx, bucketId, nowMs, ct);
                 await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.BucketDelete, projectId, bucketId, null, null, null, null, ct);
                 await tx.CommitAsync(ct);
+                OnBucketDeletedLocked(projectId, bucketId, bucketName);
                 return new DeletedBucketResult(bucketId, bucketName, queued);
             },
             ex => new FileCatalogStorageError($"Failed to delete bucket '{name}': {ex.Message}"),
@@ -270,6 +273,7 @@ public sealed partial class FileCatalogStore
                     var queued = await DeleteBucketContentsLockedAsync(conn, tx, bucketId, nowMs, ct);
                     bucketQueuedJobs = queued > 0;
                     await tx.CommitAsync(ct);
+                    InvalidateProjectCachesLocked(projectId);
                     return true;
                 },
                 ex => new FileCatalogStorageError($"Failed to delete bucket '{bucketId}' for project '{projectId}': {ex.Message}"),
@@ -305,6 +309,7 @@ public sealed partial class FileCatalogStore
                 finalQueuedJobs = await CleanupProjectTailLockedAsync(conn, tx, projectId, finalNowMs, ct);
                 await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.ProjectPurge, projectId, string.Empty, null, null, null, null, ct);
                 await tx.CommitAsync(ct);
+                InvalidateProjectCachesLocked(projectId);
                 return true;
             },
             ex => new FileCatalogStorageError($"Failed to delete files for project '{projectId}': {ex.Message}"),

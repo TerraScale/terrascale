@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Live;
 using TerraScale.Engine.Query;
@@ -12,7 +13,7 @@ public sealed partial class DocumentEngine
 
     private readonly union LiveWatermarkOutcome(LiveWatermark, StorageFailure);
 
-    private readonly union PeerCursorsOutcome(IReadOnlyList<(string Peer, long Seq)>, StorageFailure);
+    private readonly record struct LiveWatermarkRow(int Kind, string Peer, long Num, string Text);
 
     private readonly record struct LiveIncludes(IReadOnlyList<IncludeSpec>? Items);
 
@@ -30,7 +31,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<LiveBatchOutcome>(
                 conn,
-                scope => EvaluateLiveBatchAsync(scope, specs, limits ?? DefaultLiveLimits, onWatermark, scope.Token),
+                scope => EvaluateLiveBatchAsync(databaseKey, scope, specs, limits ?? DefaultLiveLimits, onWatermark, scope.Token),
                 static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent absent => absent,
@@ -49,7 +50,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadAsync<LiveDependenciesOutcome>(
                 conn,
-                scope => LoadLiveDependenciesAsync(scope, specs, scope.Token),
+                scope => LoadLiveDependenciesAsync(databaseKey, scope, specs, scope.Token),
                 static failure => failure,
                 cancellationToken).ConfigureAwait(false),
             DatabaseAbsent absent => absent,
@@ -58,20 +59,22 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<LiveDependenciesOutcome> LoadLiveDependenciesAsync(
+    private async ValueTask<LiveDependenciesOutcome> LoadLiveDependenciesAsync(
+        string databaseKey,
         ReadScope scope,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
         CancellationToken cancellationToken)
     {
-        var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
-            Dictionary<string, CollectionDefinition> schemas => LiveDependencyAnalyzer.AnalyzeBatch(specs.Values, schemas),
+            CompiledSchemaCatalog catalog => LiveDependencyAnalyzer.AnalyzeBatch(specs.Values, catalog.Schemas),
         };
     }
 
     private async ValueTask<LiveBatchOutcome> EvaluateLiveBatchAsync(
+        string databaseKey,
         ReadScope scope,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
         LiveLimits limits,
@@ -81,12 +84,13 @@ public sealed partial class DocumentEngine
         var watermark = await ReadLiveWatermarkAsync(scope, cancellationToken).ConfigureAwait(false);
         return watermark switch
         {
-            LiveWatermark cut => await EvaluateAtWatermarkAsync(scope, cut, specs, limits, onWatermark, cancellationToken).ConfigureAwait(false),
+            LiveWatermark cut => await EvaluateAtWatermarkAsync(databaseKey, scope, cut, specs, limits, onWatermark, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
 
     private async ValueTask<LiveBatchOutcome> EvaluateAtWatermarkAsync(
+        string databaseKey,
         ReadScope scope,
         LiveWatermark watermark,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
@@ -104,71 +108,64 @@ public sealed partial class DocumentEngine
             return new LiveBatchResult(watermark, new Dictionary<string, LiveQueryItemOutcome>(StringComparer.Ordinal), new Dictionary<string, TimeSpan>(StringComparer.Ordinal));
         }
 
-        var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
-            Dictionary<string, CollectionDefinition> schemas => await EvaluateLiveSpecsAsync(scope, watermark, specs, limits, schemas, cancellationToken).ConfigureAwait(false),
+            CompiledSchemaCatalog catalog => await EvaluateLiveSpecsAsync(scope, watermark, specs, limits, catalog.Schemas, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<LiveWatermarkOutcome> ReadLiveWatermarkAsync(ReadScope scope, CancellationToken cancellationToken)
     {
-        var stats = await ReadOpLogStatsAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
-        return stats switch
+        var rows = await SqliteAdapter.QueryAsync(
+            scope.Conn,
+            scope.Tx,
+            """
+            SELECT 0, '', COALESCE(MAX(seq), 0), '' FROM _ts_oplog
+            UNION ALL
+            SELECT 1, '', 0, value FROM _ts_meta WHERE key = @epochKey
+            UNION ALL
+            SELECT 2, peer_node, last_seq, '' FROM _ts_peer_cursors;
+            """,
+            [("@epochKey", RestoreEpochMetaKey)],
+            static reader => new LiveWatermarkRow(reader.GetInt32(0), reader.GetString(1), reader.GetInt64(2), reader.GetString(3)),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
         {
-            OpLogStats s => await ReadLiveEpochAsync(scope, s.LastSeq, cancellationToken).ConfigureAwait(false),
-            StorageFailure f => f,
+            IReadOnlyList<LiveWatermarkRow> found => BuildLiveWatermark(found),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    private async ValueTask<LiveWatermarkOutcome> ReadLiveEpochAsync(ReadScope scope, long seq, CancellationToken cancellationToken)
+    private LiveWatermarkOutcome BuildLiveWatermark(IReadOnlyList<LiveWatermarkRow> rows)
     {
-        var epoch = await ReadMetaLongAsync(scope.Conn, scope.Tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-        return epoch switch
+        long seq = 0;
+        long restoreEpoch = 0;
+        var vector = new Dictionary<string, long>(rows.Count, StringComparer.Ordinal);
+        for (var i = 0; i < rows.Count; i++)
         {
-            long restoreEpoch => await ReadLiveVersionVectorAsync(scope, restoreEpoch, seq, cancellationToken).ConfigureAwait(false),
-            StorageFailure f => f,
-        };
-    }
-
-    private async ValueTask<LiveWatermarkOutcome> ReadLiveVersionVectorAsync(ReadScope scope, long restoreEpoch, long seq, CancellationToken cancellationToken)
-    {
-        var cursors = await ReadLivePeerCursorsAsync(scope, cancellationToken).ConfigureAwait(false);
-        return cursors switch
-        {
-            IReadOnlyList<(string Peer, long Seq)> peers => BuildLiveWatermark(restoreEpoch, seq, peers),
-            StorageFailure f => f,
-        };
-    }
-
-    private LiveWatermark BuildLiveWatermark(long restoreEpoch, long seq, IReadOnlyList<(string Peer, long Seq)> peers)
-    {
-        var vector = new Dictionary<string, long>(peers.Count + 1, StringComparer.Ordinal);
-        for (var i = 0; i < peers.Count; i++)
-        {
-            vector[peers[i].Peer] = peers[i].Seq;
+            var row = rows[i];
+            if (row.Kind == 0)
+            {
+                seq = row.Num;
+            }
+            else if (row.Kind == 1)
+            {
+                if (!long.TryParse(row.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out restoreEpoch))
+                {
+                    return new StorageFailure($"Meta value '{RestoreEpochMetaKey}' is not an integer.");
+                }
+            }
+            else
+            {
+                vector[row.Peer] = row.Num;
+            }
         }
 
         vector[nodeId] = seq;
         return new LiveWatermark(restoreEpoch, nodeId, seq, vector);
-    }
-
-    private static async ValueTask<PeerCursorsOutcome> ReadLivePeerCursorsAsync(ReadScope scope, CancellationToken cancellationToken)
-    {
-        var rows = await SqliteAdapter.QueryAsync(
-            scope.Conn,
-            scope.Tx,
-            "SELECT peer_node, last_seq FROM _ts_peer_cursors ORDER BY peer_node ASC;",
-            [],
-            static reader => (Peer: reader.GetString(0), Seq: reader.GetInt64(1)),
-            cancellationToken).ConfigureAwait(false);
-        return rows switch
-        {
-            IReadOnlyList<(string Peer, long Seq)> peers => (PeerCursorsOutcome)peers,
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
     }
 
     private async ValueTask<LiveBatchResult> EvaluateLiveSpecsAsync(

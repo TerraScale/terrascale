@@ -20,7 +20,12 @@ public readonly record struct StripeWebhookRateLimit;
 
 public readonly union RateLimitPolicy(NotRateLimited, AuthRateLimit, BillingRateLimit, StripeWebhookRateLimit);
 
-public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timeProvider) : IMiddleware
+public sealed class LocalRateLimiterMiddleware(RequestDelegate next, LocalRateLimiter limiter)
+{
+    public Task InvokeAsync(HttpContext context) => limiter.InvokeAsync(context, next);
+}
+
+public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timeProvider)
 {
     public const int MaxTrackedClients = 50_000;
     public const string LoginEmailKeyPrefix = "login-email:";
@@ -111,6 +116,11 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
         var policy = PolicyFor(context.Request);
+        if (policy is NotRateLimited)
+        {
+            return next(context);
+        }
+
         var client = ClientKey(context.Connection.RemoteIpAddress);
         RateLimitDecision decision = policy switch
         {
@@ -156,7 +166,19 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
     public static RateLimitPolicy PolicyFor(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        var rawPath = request.Path.Value;
+        if (string.IsNullOrEmpty(rawPath) || rawPath.Length < 6 || rawPath[0] != '/')
+        {
+            return new NotRateLimited();
+        }
+
+        var first = rawPath[1];
+        if (first is not ('a' or 'A' or 'o' or 'O' or 'b' or 'B'))
+        {
+            return new NotRateLimited();
+        }
+
+        var path = rawPath.AsSpan().TrimEnd('/');
         if (HttpMethods.IsPost(request.Method))
         {
             if (PathIs(path, "/auth/login")
@@ -324,8 +346,8 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         }
     }
 
-    private static bool PathIs(string path, string expected) =>
-        string.Equals(path, expected, StringComparison.OrdinalIgnoreCase);
+    private static bool PathIs(ReadOnlySpan<char> path, string expected) =>
+        path.Equals(expected, StringComparison.OrdinalIgnoreCase);
 
     private static async Task RejectAsync(HttpContext context, RateLimitExceeded exceeded, RateLimitPolicy policy)
     {

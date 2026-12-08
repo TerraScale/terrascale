@@ -19,14 +19,21 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private static ValueTask<PeerCursorOutcome> ReadPeerCursorAsync(
+        SqliteConnection conn,
+        string peerNode,
+        CancellationToken cancellationToken) =>
+        ReadPeerCursorAsync(conn, transaction: null, peerNode, cancellationToken);
+
     private static async ValueTask<PeerCursorOutcome> ReadPeerCursorAsync(
         SqliteConnection conn,
+        SqliteTransaction? transaction,
         string peerNode,
         CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn,
-            transaction: null,
+            transaction,
             "SELECT last_seq FROM _ts_peer_cursors WHERE peer_node = @peer LIMIT 1;",
             [("@peer", peerNode)],
             static reader => reader.GetInt64(0),
@@ -116,6 +123,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<CheckWatermarkOutcome> RunHasReachedBookmarkAsync(
         SqliteConnection conn,
+        string databaseKey,
         CausalBookmark bookmark,
         CancellationToken cancellationToken)
     {
@@ -130,12 +138,18 @@ public sealed partial class DocumentEngine
                 cancellationToken).ConfigureAwait(false);
             return rows switch
             {
-                IReadOnlyList<OpLogStats> found when found.Count > 0 => HasReached(bookmark, found[0]),
+                IReadOnlyList<OpLogStats> found when found.Count > 0 => CacheAndCheckWatermark(databaseKey, bookmark, found[0]),
                 IReadOnlyList<OpLogStats> => false,
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
+    }
+
+    private bool CacheAndCheckWatermark(string databaseKey, CausalBookmark bookmark, OpLogStats watermark)
+    {
+        _hot.Peek(databaseKey)?.UpdateOriginWatermark(bookmark.OriginNode, watermark.LastSeq, watermark.MaxHlc);
+        return HasReached(bookmark, watermark);
     }
 
     private bool HasReached(CausalBookmark bookmark, OpLogStats watermark) =>
@@ -146,6 +160,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<ExportSnapshotOutcome> RunExportSnapshotAsync(
         SqliteConnection conn,
         string destinationFilePath,
+        bool durable,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -157,7 +172,7 @@ public sealed partial class DocumentEngine
             {
                 OpLogStats s => epoch switch
                 {
-                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, cancellationToken).ConfigureAwait(false),
+                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, durable, cancellationToken).ConfigureAwait(false),
                     StorageFailure f => f,
                 },
                 StorageFailure f => f,
@@ -172,9 +187,10 @@ public sealed partial class DocumentEngine
         string destinationFilePath,
         OpLogStats stats,
         long restoreEpoch,
+        bool durable,
         CancellationToken cancellationToken)
     {
-        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, cancellationToken).ConfigureAwait(false);
+        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, durable, cancellationToken).ConfigureAwait(false);
         return backup switch
         {
             SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc, restoreEpoch),

@@ -3,44 +3,92 @@ using TerraScale.Server.Infrastructure;
 namespace TerraScale.Server.Features.Billing;
 
 public sealed partial class RequestQuotaGuard(
+    RequestDelegate next,
     BillingStore store,
     RequestAuth auth,
-    ILogger<RequestQuotaGuard> logger) : IMiddleware
+    ILogger<RequestQuotaGuard> logger)
 {
     private const string ProjectsPrefix = "/projects/";
     private const int MaxProjectIdLength = 64;
 
     private static readonly string[] BillableInferredRoots = ["/databases", "/buckets", "/webhooks", "/events"];
 
-    public async Task InvokeAsync(HttpContext context, RequestDelegate next)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(next);
         var pathProjectId = MeteredProjectId(context.Request);
-        var metered = pathProjectId is not null || IsProjectInferredRoute(context.Request)
-            ? await AuthorizedProjectAsync(context, pathProjectId)
-            : null;
-        if (metered is not { } target || PlatformIdentity.IsPlatformProject(target.ProjectId))
+        if (pathProjectId is null && !IsProjectInferredRoute(context.Request))
         {
-            await next(context);
-            return;
+            return next(context);
         }
 
-        var quota = await store.CheckMonthlyRequestQuotaAsync(target.OwnerId, target.ProjectId, context.RequestAborted);
+        var accessTask = auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
+        if (accessTask.IsCompletedSuccessfully)
+        {
+            return HandleAccess(context, accessTask.Result);
+        }
+
+        return InvokeSlowAsync(context, accessTask);
+    }
+
+    private async Task InvokeSlowAsync(HttpContext context, ValueTask<ProjectAccessOutcome> pendingAccess)
+    {
+        var access = await pendingAccess;
+        await HandleAccess(context, access);
+    }
+
+    private Task HandleAccess(HttpContext context, ProjectAccessOutcome access)
+    {
+        var project = access switch
+        {
+            AuthorizedProjectAccess granted => granted.Project,
+            AccessDenied => null,
+        };
+        if (project is null || PlatformIdentity.IsPlatformProject(project.Id))
+        {
+            return next(context);
+        }
+
+        if (IsCachedQuotaAllowed(context.Request, project.OwnerId, project.Id))
+        {
+            return next(context);
+        }
+
+        return EnforceQuotaAsync(context, project.OwnerId, project.Id);
+    }
+
+    private bool IsCachedQuotaAllowed(HttpRequest request, string ownerId, string projectId)
+    {
+        if (!store.TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var reqQuota) || reqQuota is not QuotaAvailable)
+        {
+            return false;
+        }
+
+        if (!IsStorageWriteRequest(request))
+        {
+            return true;
+        }
+
+        return store.TryGetCachedStorageQuota(ownerId, out var storageQuota) && storageQuota is QuotaAvailable;
+    }
+
+    private async Task EnforceQuotaAsync(HttpContext context, string ownerId, string projectId)
+    {
+        var quota = await store.CheckMonthlyRequestQuotaAsync(ownerId, projectId, context.RequestAborted);
         var rejection = quota switch
         {
             QuotaAvailable => null,
             PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
-            BillingStorageError failure => LogQuotaFailure(target.ProjectId, failure),
+            BillingStorageError failure => LogQuotaFailure(projectId, failure),
         };
         if (rejection is null && IsStorageWriteRequest(context.Request))
         {
-            var storageQuota = await store.CheckStorageQuotaCachedAsync(target.OwnerId, context.RequestAborted);
+            var storageQuota = await store.CheckStorageQuotaCachedAsync(ownerId, context.RequestAborted);
             rejection = storageQuota switch
             {
                 QuotaAvailable => null,
                 PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
-                BillingStorageError failure => LogQuotaFailure(target.ProjectId, failure),
+                BillingStorageError failure => LogQuotaFailure(projectId, failure),
             };
         }
 
@@ -52,18 +100,6 @@ public sealed partial class RequestQuotaGuard(
 
         context.Response.Headers.CacheControl = "no-store";
         await rejection.ExecuteAsync(context);
-    }
-
-    private readonly record struct MeteredProject(string ProjectId, string OwnerId);
-
-    private async ValueTask<MeteredProject?> AuthorizedProjectAsync(HttpContext context, string? pathProjectId)
-    {
-        var access = await auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
-        return access switch
-        {
-            AuthorizedProjectAccess granted => new MeteredProject(granted.Project.Id, granted.Project.OwnerId),
-            AccessDenied => null,
-        };
     }
 
     public static string? MeteredProjectId(HttpRequest request)
@@ -135,9 +171,8 @@ public sealed partial class RequestQuotaGuard(
             return false;
         }
 
-        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
-        var segments = ApiKeyScopePolicy.ResourceSegments(path);
-        if (segments.Length < 2 || !string.Equals(segments[0], "databases", StringComparison.OrdinalIgnoreCase))
+        var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
+        if (!IsDatabaseResourcePath(path))
         {
             return false;
         }
@@ -149,6 +184,23 @@ public sealed partial class RequestQuotaGuard(
             && !path.EndsWith("/evict", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/hydrate", StringComparison.OrdinalIgnoreCase)
             && !path.EndsWith("/bulk/delete", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsDatabaseResourcePath(ReadOnlySpan<char> path)
+    {
+        Span<Range> segments = stackalloc Range[5];
+        var count = path.Split(segments, '/', StringSplitOptions.RemoveEmptyEntries);
+        if (count < 2)
+        {
+            return false;
+        }
+
+        if (path[segments[0]].Equals("projects", StringComparison.OrdinalIgnoreCase))
+        {
+            return count >= 4 && path[segments[2]].Equals("databases", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return path[segments[0]].Equals("databases", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool HasCredentials(HttpRequest request) =>

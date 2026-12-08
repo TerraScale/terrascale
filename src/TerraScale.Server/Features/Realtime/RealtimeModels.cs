@@ -22,6 +22,9 @@ public sealed record RealtimeChangePayload(
 
     public string? DocumentOmitted { get; init; }
 
+    [JsonIgnore]
+    public ReadOnlyMemory<byte> SerializedUtf8 { get; init; }
+
     public static string FormatEventId(string nodeId, long restoreEpoch, long seq, long hlc) =>
         string.Create(CultureInfo.InvariantCulture, $"{nodeId}:{restoreEpoch}:{seq}:{hlc}");
 }
@@ -146,7 +149,7 @@ public sealed class RealtimeSubscription : IDisposable
     private readonly Lock _publishLock = new();
     private readonly Channel<bool> _reauthorize = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private int _overflowed;
-    private bool _closed;
+    private int _closed;
     private int _disposed;
     private RealtimeTermination? _termination;
 
@@ -203,19 +206,30 @@ public sealed class RealtimeSubscription : IDisposable
 
     internal void Publish(RealtimeChangePayload payload)
     {
+        if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _overflowed) != 0)
+        {
+            return;
+        }
+
+        if (_channel.Writer.TryWrite(payload))
+        {
+            return;
+        }
+
+        var complete = false;
         lock (_publishLock)
         {
-            if (_closed || Volatile.Read(ref _overflowed) == 1)
-            {
-                return;
-            }
-
-            if (!_channel.Writer.TryWrite(payload))
+            if (_closed == 0 && _overflowed == 0)
             {
                 Volatile.Write(ref _overflowed, 1);
-                _closed = true;
-                _channel.Writer.TryComplete();
+                Volatile.Write(ref _closed, 1);
+                complete = true;
             }
+        }
+
+        if (complete)
+        {
+            _channel.Writer.TryComplete();
         }
     }
 
@@ -224,22 +238,27 @@ public sealed class RealtimeSubscription : IDisposable
         lock (_publishLock)
         {
             _termination ??= new RealtimeTermination(eventType, reason);
-            _closed = true;
-            _channel.Writer.TryComplete();
+            Volatile.Write(ref _closed, 1);
         }
+
+        _channel.Writer.TryComplete();
     }
 
     internal void MarkOverflowed()
     {
+        var complete = false;
         lock (_publishLock)
         {
-            if (_closed)
+            if (_closed == 0)
             {
-                return;
+                Volatile.Write(ref _overflowed, 1);
+                Volatile.Write(ref _closed, 1);
+                complete = true;
             }
+        }
 
-            Volatile.Write(ref _overflowed, 1);
-            _closed = true;
+        if (complete)
+        {
             _channel.Writer.TryComplete();
         }
     }
@@ -248,8 +267,9 @@ public sealed class RealtimeSubscription : IDisposable
     {
         lock (_publishLock)
         {
-            _closed = true;
-            _channel.Writer.TryComplete();
+            Volatile.Write(ref _closed, 1);
         }
+
+        _channel.Writer.TryComplete();
     }
 }

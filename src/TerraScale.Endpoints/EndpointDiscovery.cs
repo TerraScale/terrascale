@@ -31,13 +31,17 @@ public static class EndpointDiscovery
 
 public sealed class EndpointCatalog
 {
+    private readonly IServiceCollection? services;
     private readonly Dictionary<Type, EndpointRegistration> registrations = [];
     private Type[] endpointTypes = [];
     private Task pendingDisposal = Task.CompletedTask;
 
-    internal EndpointCatalog()
+    internal EndpointCatalog(IServiceCollection? services = null)
     {
+        this.services = services;
     }
+
+    internal IServiceCollection? Services => services;
 
     public IReadOnlyList<Type> Types => endpointTypes;
 

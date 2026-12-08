@@ -23,7 +23,7 @@ public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
 
     public const int MaxLimit = 50_000;
 
-    public const int PageSize = 500;
+    public const int PageSize = 1000;
 
     public override void Configure()
     {
@@ -49,7 +49,7 @@ public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
             AuthorizedDatabase db => Plan(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                ExportPlan plan => await StartAsync(db.EngineKey, collection, plan, cancellationToken),
+                ExportPlan plan => new CollectionExportResult(engine, db.EngineKey, collection, plan),
             },
         };
     }
@@ -72,19 +72,7 @@ public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
         return parsed switch
         {
             DocumentQueryInvalid invalid => invalid,
-            QueryRequest query => new ExportPlan(format, query with { Limit = Math.Min(PageSize, limit), IncludeTotal = false }, limit),
-        };
-    }
-
-    private async ValueTask<IResult> StartAsync(string dbKey, string collection, ExportPlan plan, CancellationToken cancellationToken)
-    {
-        var first = await engine.QueryAsync(dbKey, collection, plan.Query, cancellationToken);
-        return first switch
-        {
-            QueryResponse page => new CollectionExportResult(engine, dbKey, collection, plan, page),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            StorageFailure s => RequestAuth.MapEngineError(s),
+            QueryRequest query => new ExportPlan(format, query with { Limit = limit, IncludeTotal = false }, limit),
         };
     }
 }

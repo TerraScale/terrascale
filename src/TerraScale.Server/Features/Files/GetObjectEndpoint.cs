@@ -40,12 +40,12 @@ public sealed class GetObjectEndpoint(
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ObjectLookup.ResolveAsync(
+            AuthorizedProjectAccess granted => await ObjectLookup.ResolveObjectAsync(
                 catalog,
                 granted.Project.Id,
                 bucketName,
                 key,
-                (_, obj) => ReadAsync(obj, cancellationToken),
+                obj => ReadAsync(obj, cancellationToken),
                 cancellationToken),
         };
     }
@@ -86,11 +86,21 @@ public sealed class GetObjectEndpoint(
 
     private IResult Download(FileDownloadStream download, ObjectInfo info, string contentType, bool enableRangeProcessing)
     {
+        if (download.LocalFilePath is not null)
+        {
+            return new StreamingObjectResult(download, info, contentType);
+        }
+
         if (download.IsSeekableLocal)
         {
             try
             {
                 ObjectHttp.SetSecurityHeaders(HttpContext.Response, info, contentType, HttpContext.Request);
+                if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+                {
+                    HttpContext.Response.Headers.XFrameOptions = "DENY";
+                    HttpContext.Response.Headers.ContentSecurityPolicy = "sandbox; frame-ancestors 'none'";
+                }
                 if (!enableRangeProcessing)
                 {
                     HttpContext.Response.Headers.AcceptRanges = "bytes";
@@ -206,15 +216,33 @@ public sealed class GetObjectEndpoint(
     {
         ArgumentNullException.ThrowIfNull(key);
         var lastSlash = key.LastIndexOf('/');
-        var name = lastSlash >= 0 ? key[(lastSlash + 1)..] : key;
-        var builder = new StringBuilder(Math.Min(name.Length, MaxFileNameLength));
-        foreach (var ch in name)
+        var nameSpan = lastSlash >= 0 ? key.AsSpan(lastSlash + 1) : key.AsSpan();
+        if (nameSpan.Length > 0
+            && nameSpan.Length <= MaxFileNameLength
+            && nameSpan[0] != '.'
+            && nameSpan[^1] != '.')
         {
-            if (builder.Length >= MaxFileNameLength)
+            var allSafe = true;
+            for (var i = 0; i < nameSpan.Length; i++)
             {
-                break;
+                var ch = nameSpan[i];
+                if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('.' or '-' or '_'))
+                {
+                    allSafe = false;
+                    break;
+                }
             }
 
+            if (allSafe)
+            {
+                return lastSlash >= 0 ? nameSpan.ToString() : key;
+            }
+        }
+
+        var builder = new StringBuilder(Math.Min(nameSpan.Length, MaxFileNameLength));
+        for (var i = 0; i < nameSpan.Length && builder.Length < MaxFileNameLength; i++)
+        {
+            var ch = nameSpan[i];
             builder.Append(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_' ? ch : '_');
         }
 

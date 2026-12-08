@@ -25,6 +25,80 @@ internal static class FtsIndex
             cancellationToken).ConfigureAwait(false);
     }
 
+    public static ValueTask<SqliteWriteOutcome> SyncRowidAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CompiledCollection compiled,
+        long rowid,
+        string id,
+        string searchText,
+        bool freshInsert,
+        string? previousSearchText,
+        CancellationToken cancellationToken)
+    {
+        if (!compiled.HasSearchableFields)
+        {
+            return ValueTask.FromResult<SqliteWriteOutcome>(0);
+        }
+
+        if (freshInsert)
+        {
+            if (searchText.Length == 0)
+            {
+                return ValueTask.FromResult<SqliteWriteOutcome>(0);
+            }
+
+            return SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                compiled.FtsUpsertSql,
+                [("@rowid", rowid), ("@id", id), ("@content", searchText)],
+                cancellationToken);
+        }
+
+        if (previousSearchText is not null && string.Equals(previousSearchText, searchText, StringComparison.Ordinal))
+        {
+            return ValueTask.FromResult<SqliteWriteOutcome>(0);
+        }
+
+        if (searchText.Length == 0)
+        {
+            return SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                compiled.FtsDeleteRowidSql,
+                [("@rowid", rowid)],
+                cancellationToken);
+        }
+
+        return SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            compiled.FtsUpsertSql,
+            [("@rowid", rowid), ("@id", id), ("@content", searchText)],
+            cancellationToken);
+    }
+
+    public static ValueTask<SqliteWriteOutcome> DeleteRowidAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CompiledCollection compiled,
+        long rowid,
+        CancellationToken cancellationToken)
+    {
+        if (!compiled.HasSearchableFields)
+        {
+            return ValueTask.FromResult<SqliteWriteOutcome>(0);
+        }
+
+        return SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            compiled.FtsDeleteRowidSql,
+            [("@rowid", rowid)],
+            cancellationToken);
+    }
+
     public static async ValueTask<SqliteWriteOutcome> SyncAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
@@ -34,6 +108,11 @@ internal static class FtsIndex
         bool freshInsert,
         CancellationToken cancellationToken)
     {
+        if (freshInsert && searchText.Length == 0)
+        {
+            return 0;
+        }
+
         var rowid = await LookupRowidAsync(conn, tx, collection, id, cancellationToken).ConfigureAwait(false);
         return rowid switch
         {

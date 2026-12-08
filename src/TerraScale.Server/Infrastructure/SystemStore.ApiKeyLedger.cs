@@ -12,7 +12,7 @@ public sealed partial class SystemStore
     private const string LedgerRevokedAtField = "revoked_at";
     internal const string RevokedEntryPrefix = "revoked_";
     internal const string RetiredEntryPrefix = "retired_";
-    private const string UsageEntryPrefix = "used_";
+    internal const string UsageEntryPrefix = "used_";
 
     private readonly record struct ApiKeyLedgerState(bool Revoked, DateTimeOffset? LastUsedAt);
 

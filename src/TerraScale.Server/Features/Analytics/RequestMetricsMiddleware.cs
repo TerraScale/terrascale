@@ -1,8 +1,9 @@
+using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
-using TerraScale.Ui.Runtime;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -12,15 +13,19 @@ public sealed class RequestMetricsMiddleware(
     TimeProvider timeProvider,
     DashboardOptions? dashboard = null)
 {
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!MetricsRoute.TryParse(context.Request.Path, out var route) || IsConsoleRead(context))
+        if (!MetricsRoute.TryParseFast(context.Request.Path, out var route) || IsConsoleRead(context))
         {
-            await next(context);
-            return;
+            return next(context);
         }
 
+        return InvokeMeteredAsync(context, route);
+    }
+
+    private async Task InvokeMeteredAsync(HttpContext context, ParsedMetricsRoute route)
+    {
         var started = timeProvider.GetTimestamp();
         var request = context.Request;
         CountingStream? requestCounter = null;
@@ -31,12 +36,10 @@ public sealed class RequestMetricsMiddleware(
         }
 
         var originalBody = context.Features.Get<IHttpResponseBodyFeature>();
-        CountingStream? responseCounter = null;
         CountingResponseBodyFeature? countingFeature = null;
         if (originalBody is not null)
         {
-            responseCounter = new CountingStream(originalBody.Stream);
-            countingFeature = new CountingResponseBodyFeature(responseCounter, originalBody);
+            countingFeature = new CountingResponseBodyFeature(originalBody);
             context.Features.Set<IHttpResponseBodyFeature>(countingFeature);
         }
 
@@ -45,11 +48,6 @@ public sealed class RequestMetricsMiddleware(
         try
         {
             await next(context);
-            if (countingFeature is not null)
-            {
-                await CompleteQuietlyAsync(countingFeature, IsStreaming(request, route));
-            }
-
             completed = true;
         }
         catch (BadHttpRequestException rejected)
@@ -69,7 +67,7 @@ public sealed class RequestMetricsMiddleware(
                 && AuthorizedProject(context, route) is { } projectId)
             {
                 var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
-                var bytesOut = (responseCounter?.BytesWritten ?? 0) + (countingFeature?.FileBytes ?? 0);
+                var bytesOut = countingFeature?.BytesWritten ?? 0;
                 if (bytesOut == 0)
                 {
                     bytesOut = context.Response.ContentLength ?? 0;
@@ -91,6 +89,7 @@ public sealed class RequestMetricsMiddleware(
 
     private bool IsConsoleRead(HttpContext context) =>
         dashboard is not null
+        && context.Request.Headers.ContainsKey(DashboardOptions.ConsoleHeader)
         && IsReadOnly(context.Request)
         && dashboard.IsConsoleInternal(context);
 
@@ -106,32 +105,32 @@ public sealed class RequestMetricsMiddleware(
             return false;
         }
 
-        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
         return path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/live", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async ValueTask CompleteQuietlyAsync(CountingResponseBodyFeature feature, bool streaming)
+    private static string? AuthorizedProject(HttpContext context, ParsedMetricsRoute route)
     {
-        if (!streaming)
+        if (!context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped) || stamped is not string projectId)
         {
-            await feature.CompleteAsync();
-            return;
+            return null;
         }
 
-        try
-        {
-            await feature.CompleteAsync();
-        }
-        catch (IOException)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-        }
+        return !route.HasProjectId || projectId.AsSpan().Equals(route.PathValue.AsSpan(1)[route.ProjectId], StringComparison.Ordinal)
+            ? projectId
+            : null;
     }
+
+    private static string? AuthorizedDatabase(HttpContext context, ParsedMetricsRoute route) =>
+        route.HasDatabase
+        && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
+        && stamped is string authorized
+        && authorized.AsSpan().Equals(route.PathValue.AsSpan(1)[route.Database], StringComparison.Ordinal)
+            ? authorized
+            : null;
 
     public static bool IsStreaming(HttpRequest request, MetricsRoute route)
     {
@@ -141,7 +140,7 @@ public sealed class RequestMetricsMiddleware(
             return true;
         }
 
-        var path = (request.Path.Value ?? string.Empty).TrimEnd('/');
+        var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
         if (path.EndsWith("/events", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -184,27 +183,97 @@ public sealed class RequestMetricsMiddleware(
         HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
 }
 
-public sealed class CountingResponseBodyFeature(Stream counter, IHttpResponseBodyFeature original)
-    : StreamResponseBodyFeature(counter, original)
+public sealed class CountingResponseBodyFeature(IHttpResponseBodyFeature original) : IHttpResponseBodyFeature
 {
+    private CountingPipeWriter? _writer;
+    private CountingStream? _stream;
     private long _fileBytes;
 
     public long FileBytes => Interlocked.Read(ref _fileBytes);
 
-    public override async Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
+    public long BytesWritten =>
+        (_writer?.BytesWritten ?? 0) + (_stream?.BytesWritten ?? 0) + Interlocked.Read(ref _fileBytes);
+
+    public Stream Stream => _stream ??= new CountingStream(original.Stream);
+
+    public PipeWriter Writer => _writer ??= new CountingPipeWriter(original.Writer);
+
+    public void DisableBuffering() => original.DisableBuffering();
+
+    public Task StartAsync(CancellationToken cancellationToken = default) => original.StartAsync(cancellationToken);
+
+    public async Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
     {
-        await Writer.FlushAsync(cancellationToken);
-        await PriorFeature!.SendFileAsync(path, offset, count, cancellationToken);
+        if (_writer is not null)
+        {
+            await _writer.FlushAsync(cancellationToken);
+        }
+
+        await original.SendFileAsync(path, offset, count, cancellationToken);
         var sent = count ?? Math.Max(0, new FileInfo(path).Length - offset);
         Interlocked.Add(ref _fileBytes, sent);
     }
+
+    public Task CompleteAsync() => original.CompleteAsync();
+
+    private sealed class CountingPipeWriter(PipeWriter inner) : PipeWriter
+    {
+        private long _bytes;
+
+        public long BytesWritten => Interlocked.Read(ref _bytes);
+
+        public override bool CanGetUnflushedBytes => inner.CanGetUnflushedBytes;
+
+        public override long UnflushedBytes => inner.UnflushedBytes;
+
+        public override void Advance(int bytes)
+        {
+            if (bytes > 0)
+            {
+                Interlocked.Add(ref _bytes, bytes);
+            }
+
+            inner.Advance(bytes);
+        }
+
+        public override void CancelPendingFlush() => inner.CancelPendingFlush();
+
+        public override void Complete(Exception? exception = null) => inner.Complete(exception);
+
+        public override ValueTask CompleteAsync(Exception? exception = null) => inner.CompleteAsync(exception);
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) =>
+            inner.FlushAsync(cancellationToken);
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => inner.GetMemory(sizeHint);
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => inner.GetSpan(sizeHint);
+
+        public override ValueTask<FlushResult> WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
+        {
+            if (source.Length > 0)
+            {
+                Interlocked.Add(ref _bytes, source.Length);
+            }
+
+            return inner.WriteAsync(source, cancellationToken);
+        }
+    }
 }
+
+internal readonly record struct ParsedMetricsRoute(
+    string PathValue,
+    Range ProjectId,
+    bool HasProjectId,
+    Range Database,
+    bool HasDatabase,
+    string EndpointGroup);
 
 public readonly record struct MetricsRoute(string? ProjectId, string? Database, string EndpointGroup)
 {
     private const int MaxSegments = 8;
 
-    public static bool TryParse(PathString path, out MetricsRoute route)
+    internal static bool TryParseFast(PathString path, out ParsedMetricsRoute route)
     {
         route = default;
         var value = path.Value;
@@ -229,14 +298,21 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
                 return false;
             }
 
-            var projectId = span[ranges[1]].ToString();
-            if (!Identifiers.IsValidDocumentId(projectId))
+            var projectIdRange = ranges[1];
+            if (!IsValidDocumentIdSpan(span[projectIdRange]))
             {
                 return false;
             }
 
             var resource = ranges[2..count];
-            route = new MetricsRoute(projectId, DatabaseName(span, resource), EndpointGroups.ClassifySection(span, resource));
+            var hasDatabase = TryGetDatabaseRange(span, resource, out var databaseRange);
+            route = new ParsedMetricsRoute(
+                value,
+                projectIdRange,
+                HasProjectId: true,
+                databaseRange,
+                hasDatabase,
+                EndpointGroups.ClassifySection(span, resource));
             return true;
         }
 
@@ -246,19 +322,88 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
         }
 
         var segments = ranges[..count];
-        route = new MetricsRoute(null, DatabaseName(span, segments), EndpointGroups.ClassifySection(span, segments));
+        var hasInferredDatabase = TryGetDatabaseRange(span, segments, out var inferredDatabaseRange);
+        route = new ParsedMetricsRoute(
+            value,
+            default,
+            HasProjectId: false,
+            inferredDatabaseRange,
+            hasInferredDatabase,
+            EndpointGroups.ClassifySection(span, segments));
         return true;
     }
 
-    private static string? DatabaseName(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource)
+    public static bool TryParse(PathString path, out MetricsRoute route)
+    {
+        if (!TryParseFast(path, out var parsed))
+        {
+            route = default;
+            return false;
+        }
+
+        var span = parsed.PathValue.AsSpan(1);
+        route = new MetricsRoute(
+            parsed.HasProjectId ? span[parsed.ProjectId].ToString() : null,
+            parsed.HasDatabase ? span[parsed.Database].ToString() : null,
+            parsed.EndpointGroup);
+        return true;
+    }
+
+    private static bool TryGetDatabaseRange(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource, out Range databaseRange)
     {
         if (resource.Length < 2 || !path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase))
         {
-            return null;
+            databaseRange = default;
+            return false;
         }
 
-        var name = path[resource[1]].ToString();
-        return Identifiers.IsValidName(name) ? name : null;
+        var nameRange = resource[1];
+        if (!IsValidNameSpan(path[nameRange]))
+        {
+            databaseRange = default;
+            return false;
+        }
+
+        databaseRange = nameRange;
+        return true;
+    }
+
+    private static bool IsValidDocumentIdSpan(ReadOnlySpan<char> value)
+    {
+        if (value.Length is < 1 or > 128)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsValidNameSpan(ReadOnlySpan<char> value)
+    {
+        if (value.Length is < 1 or > 63 || !char.IsAsciiLetterLower(value[0]))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (!char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 

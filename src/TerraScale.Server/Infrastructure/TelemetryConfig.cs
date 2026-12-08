@@ -33,12 +33,11 @@ public sealed record TelemetryConfig(string Dsn, string Environment, double Trac
     }
 }
 
-public sealed class TelemetryScopeMiddleware(ServerConfig config) : IMiddleware
+public sealed class TelemetryScopeMiddleware(RequestDelegate next, ServerConfig config)
 {
-    public Task InvokeAsync(HttpContext context, RequestDelegate next)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(next);
         SentrySdk.ConfigureScope(scope => ApplyScope(scope, context, config));
         return next(context);
     }

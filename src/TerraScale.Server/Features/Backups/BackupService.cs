@@ -138,7 +138,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         var rawPath = Path.Combine(_config.WorkDirectory, $"{backupId}.sqlite");
         try
         {
-            var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, cancellationToken);
+            var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, durable: false, cancellationToken);
             return exported switch
             {
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>
@@ -207,7 +207,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             _storage.Client,
             objectKey,
             snapshot.FilePath,
-            new ObjectPutOptions(ContentType: BackupDownload.ContentType, MaxBytes: _config.MaxBytes),
+            new ObjectPutOptions(ContentType: BackupDownload.ContentType, MaxBytes: _config.MaxBytes, SkipSidecar: true),
             cancellationToken);
         return uploaded switch
         {
@@ -338,9 +338,37 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupCorrupt($"Backup '{info.Id}' has no recorded checksum.");
         }
 
+        var fileName = $"{info.DatabaseName}-{info.Id}.sqlite.zst";
+        if (_storage.Client.TryGetLocalPath(info.ObjectKey, out var localPath))
+        {
+            try
+            {
+                var fileInfo = new FileInfo(localPath);
+                if (!fileInfo.Exists)
+                {
+                    return new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage.");
+                }
+
+                if (fileInfo.Length != info.CompressedBytes)
+                {
+                    return new BackupCorrupt($"Backup object is {fileInfo.Length} bytes; expected {info.CompressedBytes}.");
+                }
+
+                return BackupDownload.ForLocalFile(localPath, info.CompressedBytes, expectedSha, fileName);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new BackupStorageFailure($"Opening the backup failed: {ex.Message}");
+            }
+        }
+
         var opened = await _storage.Client.OpenReadAsync(
             info.ObjectKey,
-            new ObjectGetOptions(MaxBytes: info.CompressedBytes),
+            new ObjectGetOptions(MaxBytes: info.CompressedBytes, SkipSidecar: true),
             cancellationToken);
         return opened switch
         {
@@ -350,7 +378,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                 stream.Content,
                 stream.Head.SizeBytes,
                 expectedSha,
-                $"{info.DatabaseName}-{info.Id}.sqlite.zst",
+                fileName,
                 stream),
             ObjectNotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
             ObjectNotModified => new BackupStorageFailure($"Opening the backup returned unexpected NotModified for '{info.ObjectKey}'."),

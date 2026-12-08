@@ -111,6 +111,13 @@ public sealed partial class WebhookDispatcher
 
     private async ValueTask<WebhookDeliveryOutcome> AttemptAsync(WebhookDeliveryRecord delivery, CancellationToken cancellationToken)
     {
+        if (TryGetCachedWebhook(delivery.ProjectId, delivery.WebhookId) is { } cached)
+        {
+            return !cached.Enabled
+                ? await AbandonAsync(delivery, "Webhook is disabled.")
+                : await SendAndRecordAsync(delivery, cached, cancellationToken);
+        }
+
         var hook = await _store.GetWebhookAsync(delivery.WebhookId, cancellationToken);
         return hook switch
         {
@@ -119,6 +126,24 @@ public sealed partial class WebhookDispatcher
             WebhookNotFound => await AbandonAsync(delivery, "Webhook no longer exists."),
             WebhookStorageFailure failure => failure,
         };
+    }
+
+    private WebhookRecord? TryGetCachedWebhook(string projectId, string webhookId)
+    {
+        if (!_store.TryGetCached(projectId, out var hooks))
+        {
+            return null;
+        }
+
+        for (var i = 0; i < hooks.Length; i++)
+        {
+            if (string.Equals(hooks[i].Id, webhookId, StringComparison.Ordinal))
+            {
+                return hooks[i];
+            }
+        }
+
+        return null;
     }
 
     private async ValueTask<WebhookTestOutcome> PingLimitedAsync(WebhookRecord hook, CancellationToken cancellationToken)

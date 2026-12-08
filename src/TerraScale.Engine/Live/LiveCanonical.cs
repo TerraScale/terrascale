@@ -11,7 +11,8 @@ namespace TerraScale.Engine.Live;
 public static class LiveCanonical
 {
     private const int ShortHashBytes = 8;
-    private const int StackTextBytes = 512;
+    private const int InitialBufferCapacity = 1024;
+    private const int MaxRetainedBufferCapacity = 65536;
 
     private const byte RowTag = (byte)'r';
     private const byte DigestTag = (byte)'q';
@@ -28,6 +29,9 @@ public static class LiveCanonical
     private const byte AbsentTag = 0;
     private const byte PresentTag = 1;
 
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _hashBuffer;
+
     public static LiveRowSnapshot ToLiveRow(StoredDocument doc) =>
         new(doc.Id, RowHash(doc), doc.CreatedAt, doc.UpdatedAt, doc.Data);
 
@@ -39,7 +43,7 @@ public static class LiveCanonical
         hasher.Int64(doc.CreatedAt.UtcTicks);
         hasher.Int64(doc.UpdatedAt.UtcTicks);
         AppendFields(hasher, doc.Data);
-        return ShortHash(hasher);
+        return hasher.FinishShort();
     }
 
     public static string QueryDigest(long? total, IReadOnlyList<LiveRowSnapshot> rows)
@@ -63,7 +67,7 @@ public static class LiveCanonical
             hasher.Text(rows[i].Hash);
         }
 
-        return ShortHash(hasher);
+        return hasher.FinishShort();
     }
 
     public static string AggregateDigest(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows)
@@ -76,7 +80,7 @@ public static class LiveCanonical
             AppendFields(hasher, rows[i]);
         }
 
-        return ShortHash(hasher);
+        return hasher.FinishShort();
     }
 
     public static string QuerySpecKey(LiveQuerySpec spec)
@@ -85,28 +89,39 @@ public static class LiveCanonical
         using var hasher = new CanonicalHasher();
         hasher.Tag(SpecTag);
         AppendElement(hasher, element);
-        return Base64Url.EncodeToString(hasher.Finish());
+        return hasher.FinishFull();
     }
-
-    private static string ShortHash(CanonicalHasher hasher) =>
-        Base64Url.EncodeToString(hasher.Finish().AsSpan(0, ShortHashBytes));
 
     private static void AppendFields(CanonicalHasher hasher, IReadOnlyDictionary<string, JsonElement> fields)
     {
         hasher.Tag(ObjectTag);
-        hasher.Int64(fields.Count);
-        var keys = new string[fields.Count];
-        var index = 0;
-        foreach (var key in fields.Keys)
+        var count = fields.Count;
+        hasher.Int64(count);
+        if (count == 0)
         {
-            keys[index++] = key;
+            return;
         }
 
-        Array.Sort(keys, StringComparer.Ordinal);
-        for (var i = 0; i < keys.Length; i++)
+        var keys = ArrayPool<string>.Shared.Rent(count);
+        try
         {
-            hasher.Text(keys[i]);
-            AppendElement(hasher, fields[keys[i]]);
+            var index = 0;
+            foreach (var key in fields.Keys)
+            {
+                keys[index++] = key;
+            }
+
+            Array.Sort(keys, 0, count, StringComparer.Ordinal);
+            for (var i = 0; i < count; i++)
+            {
+                hasher.Text(keys[i]);
+                AppendElement(hasher, fields[keys[i]]);
+            }
+        }
+        finally
+        {
+            Array.Clear(keys, 0, count);
+            ArrayPool<string>.Shared.Return(keys);
         }
     }
 
@@ -159,29 +174,46 @@ public static class LiveCanonical
 
         hasher.Tag(ObjectTag);
         hasher.Int64(properties.Count);
-        foreach (var property in properties.OrderBy(static p => p.Name, StringComparer.Ordinal))
+        properties.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+        for (var i = 0; i < properties.Count; i++)
         {
+            var property = properties[i];
             hasher.Text(property.Name);
             AppendElement(hasher, property.Value);
         }
     }
 
-    private sealed class CanonicalHasher : IDisposable
+    private ref struct CanonicalHasher
     {
-        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private ArrayBufferWriter<byte>? _buffer;
+
+        public CanonicalHasher()
+        {
+            var buffer = _hashBuffer;
+            if (buffer is not null)
+            {
+                _hashBuffer = null;
+                buffer.ResetWrittenCount();
+                _buffer = buffer;
+            }
+            else
+            {
+                _buffer = new ArrayBufferWriter<byte>(InitialBufferCapacity);
+            }
+        }
 
         public void Tag(byte tag)
         {
-            Span<byte> buffer = stackalloc byte[1];
-            buffer[0] = tag;
-            _hash.AppendData(buffer);
+            var span = _buffer!.GetSpan(1);
+            span[0] = tag;
+            _buffer.Advance(1);
         }
 
         public void Int64(long value)
         {
-            Span<byte> buffer = stackalloc byte[sizeof(long)];
-            BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
-            _hash.AppendData(buffer);
+            var span = _buffer!.GetSpan(sizeof(long));
+            BinaryPrimitives.WriteInt64LittleEndian(span, value);
+            _buffer.Advance(sizeof(long));
         }
 
         public void Text(string? value)
@@ -192,35 +224,39 @@ public static class LiveCanonical
                 return;
             }
 
-            Tag(PresentTag);
-            var max = Encoding.UTF8.GetMaxByteCount(value.Length);
-            if (max <= StackTextBytes)
-            {
-                Span<byte> buffer = stackalloc byte[StackTextBytes];
-                AppendText(value, buffer);
-                return;
-            }
-
-            var rented = ArrayPool<byte>.Shared.Rent(max);
-            try
-            {
-                AppendText(value, rented);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
+            var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+            var span = _buffer!.GetSpan(1 + sizeof(long) + maxBytes);
+            span[0] = PresentTag;
+            var written = Encoding.UTF8.GetBytes(value, span[(1 + sizeof(long))..]);
+            BinaryPrimitives.WriteInt64LittleEndian(span.Slice(1, sizeof(long)), written);
+            _buffer.Advance(1 + sizeof(long) + written);
         }
 
-        public byte[] Finish() => _hash.GetHashAndReset();
-
-        public void Dispose() => _hash.Dispose();
-
-        private void AppendText(string value, Span<byte> buffer)
+        public string FinishShort()
         {
-            var written = Encoding.UTF8.GetBytes(value, buffer);
-            Int64(written);
-            _hash.AppendData(buffer[..written]);
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(_buffer!.WrittenSpan, hash);
+            return Base64Url.EncodeToString(hash[..ShortHashBytes]);
+        }
+
+        public string FinishFull()
+        {
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(_buffer!.WrittenSpan, hash);
+            return Base64Url.EncodeToString(hash);
+        }
+
+        public void Dispose()
+        {
+            if (_buffer is { } buffer)
+            {
+                _buffer = null;
+                if (buffer.Capacity <= MaxRetainedBufferCapacity)
+                {
+                    buffer.ResetWrittenCount();
+                    _hashBuffer = buffer;
+                }
+            }
         }
     }
 }

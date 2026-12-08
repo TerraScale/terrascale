@@ -1,6 +1,14 @@
 import { CollectionHandle, type CollectionContext, type CreateIndexOptions } from './collection.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
-import { scopedPath, unwrapItems, type RequestOptions, type RequestPath, type Transport } from './http.js';
+import {
+  appendSegment,
+  appendStatic,
+  scopedPath,
+  unwrapItems,
+  type RequestOptions,
+  type RequestPath,
+  type Transport,
+} from './http.js';
 import { LiveSession, type LiveSessionOptions } from './live/session.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { ok, type SdkResult } from './result.js';
@@ -59,11 +67,24 @@ export class DatabaseClient {
   readonly projectId: string;
   readonly name: string;
   readonly #transport: Transport;
+  readonly #basePath: RequestPath;
+  readonly #collectionsPath: RequestPath;
+  readonly #eventsPath: RequestPath;
+  readonly #storagePath: RequestPath;
+  readonly #backupsPath: RequestPath;
+  readonly #transactionsPath: RequestPath;
 
   constructor(transport: Transport, projectId: string | undefined, name: string) {
     this.#transport = transport;
     this.projectId = projectId ?? '';
     this.name = name;
+    const basePath = scopedPath(this.projectId, 'databases', this.name);
+    this.#basePath = basePath;
+    this.#collectionsPath = appendStatic(basePath, '/collections');
+    this.#eventsPath = appendStatic(basePath, '/events');
+    this.#storagePath = appendStatic(basePath, '/storage');
+    this.#backupsPath = appendStatic(basePath, '/backups');
+    this.#transactionsPath = appendStatic(basePath, '/transactions');
   }
 
   get projectInferred(): boolean {
@@ -82,16 +103,16 @@ export class DatabaseClient {
   }
 
   get(options?: RequestOptions): Promise<SdkResult<DatabaseDetails>> {
-    return this.#transport.json<DatabaseDetails>({ method: 'GET', path: this.#path(), options });
+    return this.#transport.json<DatabaseDetails>({ method: 'GET', path: this.#basePath, options });
   }
 
   subscribe<T = Record<string, unknown>>(options: SubscribeOptions = {}): CollectionSubscription<T> {
-    return subscribeTo<T>(this.#transport, this.#path('events'), options, true);
+    return subscribeTo<T>(this.#transport, this.#eventsPath, options, true);
   }
 
   listCollections(options?: RequestOptions): Promise<SdkResult<CollectionDefinition[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#path('collections'), options })
+      .json<unknown>({ method: 'GET', path: this.#collectionsPath, options })
       .then((result) => unwrapItems<CollectionDefinition>(result));
   }
 
@@ -101,18 +122,23 @@ export class DatabaseClient {
   ): Promise<SdkResult<CollectionDefinition>> {
     return this.#transport.json<CollectionDefinition>({
       method: 'POST',
-      path: this.#path('collections'),
+      path: this.#collectionsPath,
       json: isCollectionDef(definition) ? toCreateRequest(definition) : definition,
       options,
     });
   }
 
   getCollection(name: string, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
-    return this.collection(name).describe(options);
+    return this.#transport.json<CollectionDefinition>({ method: 'GET', path: appendSegment(this.#collectionsPath, name), options });
   }
 
   dropCollection(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.collection(name).drop(options);
+    return this.#transport.json<DeletedResponse>({
+      method: 'DELETE',
+      idempotent: true,
+      path: appendSegment(this.#collectionsPath, name),
+      options,
+    });
   }
 
   addField(collection: string, name: string, spec: FieldSpec, options?: RequestOptions): Promise<SdkResult<CollectionDefinition>> {
@@ -149,21 +175,26 @@ export class DatabaseClient {
   }
 
   getStorage(options?: RequestOptions): Promise<SdkResult<DatabaseStorageStatus>> {
-    return this.#transport.json<DatabaseStorageStatus>({ method: 'GET', path: this.#path('storage'), options });
+    return this.#transport.json<DatabaseStorageStatus>({ method: 'GET', path: this.#storagePath, options });
   }
 
   evict(options?: RequestOptions): Promise<SdkResult<EvictDatabaseResponse>> {
-    return this.#transport.json<EvictDatabaseResponse>({ method: 'POST', path: this.#path('evict'), transfer: true, options });
+    return this.#transport.json<EvictDatabaseResponse>({ method: 'POST', path: appendStatic(this.#basePath, '/evict'), transfer: true, options });
   }
 
   hydrate(options?: RequestOptions): Promise<SdkResult<HydrateDatabaseResponse>> {
-    return this.#transport.json<HydrateDatabaseResponse>({ method: 'POST', path: this.#path('hydrate'), transfer: true, options });
+    return this.#transport.json<HydrateDatabaseResponse>({
+      method: 'POST',
+      path: appendStatic(this.#basePath, '/hydrate'),
+      transfer: true,
+      options,
+    });
   }
 
   createBackup(options?: CreateBackupOptions): Promise<SdkResult<BackupInfo>> {
     return this.#transport.json<BackupInfo>({
       method: 'POST',
-      path: this.#path('backups'),
+      path: this.#backupsPath,
       transfer: true,
       json: options?.label === undefined ? {} : { label: options.label },
       options,
@@ -172,16 +203,21 @@ export class DatabaseClient {
 
   listBackups(options?: RequestOptions): Promise<SdkResult<BackupInfo[]>> {
     return this.#transport
-      .json<unknown>({ method: 'GET', path: this.#path('backups'), options })
+      .json<unknown>({ method: 'GET', path: this.#backupsPath, options })
       .then((result) => unwrapItems<BackupInfo>(result));
   }
 
   backupList(options?: RequestOptions): Promise<SdkResult<BackupList>> {
-    return this.#transport.json<BackupList>({ method: 'GET', path: this.#path('backups'), options });
+    return this.#transport.json<BackupList>({ method: 'GET', path: this.#backupsPath, options });
   }
 
   async downloadBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<DownloadedBackup>> {
-    const opened = await this.#transport.stream({ method: 'GET', path: this.#path('backups', backupId, 'download'), transfer: true, options });
+    const opened = await this.#transport.stream({
+      method: 'GET',
+      path: appendStatic(appendSegment(this.#backupsPath, backupId), '/download'),
+      transfer: true,
+      options,
+    });
     if (!opened.ok) {
       return opened;
     }
@@ -197,14 +233,19 @@ export class DatabaseClient {
   restoreBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<RestoreBackupResponse>> {
     return this.#transport.json<RestoreBackupResponse>({
       method: 'POST',
-      path: this.#path('backups', backupId, 'restore'),
+      path: appendStatic(appendSegment(this.#backupsPath, backupId), '/restore'),
       transfer: true,
       options,
     });
   }
 
   deleteBackup(backupId: string, options?: RequestOptions): Promise<SdkResult<BackupDeletedResponse>> {
-    return this.#transport.json<BackupDeletedResponse>({ method: 'DELETE', idempotent: true, path: this.#path('backups', backupId), options });
+    return this.#transport.json<BackupDeletedResponse>({
+      method: 'DELETE',
+      idempotent: true,
+      path: appendSegment(this.#backupsPath, backupId),
+      options,
+    });
   }
 
   beginTransaction(): TransactionBuilder {
@@ -223,7 +264,7 @@ export class DatabaseClient {
   runTransaction(request: TransactionRequest, options?: RequestOptions): Promise<SdkResult<TransactionResponse>> {
     return this.#transport.json<TransactionResponse>({
       method: 'POST',
-      path: this.#path('transactions'),
+      path: this.#transactionsPath,
       json: request,
       options,
     });

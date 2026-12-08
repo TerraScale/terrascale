@@ -38,7 +38,7 @@ public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.QueryAsync(dbKey, collection, query, cancellationToken);
         return res switch
         {
-            QueryResponse resp => Results.Json(new CountDocumentsResponse(resp.Total), ServerJson.Options),
+            QueryResponse resp => DirectJson.Count(resp.Total),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

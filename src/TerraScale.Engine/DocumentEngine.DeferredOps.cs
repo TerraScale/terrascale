@@ -198,12 +198,18 @@ public sealed partial class DocumentEngine
             StorageFailure => new RetryBacklog(false, false, false),
         };
         tally.Waiters = backlog.Waiting;
-        var wake = backlog.InvalidLetters
-            ? WakeKeys(await RedriveInvalidLettersAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false))
+        var redriven = backlog.InvalidLetters
+            ? await RedriveInvalidLettersAsync(conn, databaseKey, tally, tombstoneHlc, cancellationToken).ConfigureAwait(false)
             : [];
+        if (redriven.Count > 0)
+        {
+            RefreshHotSlotForRemoteOps(databaseKey, redriven);
+        }
+
+        var wake = WakeKeys(redriven);
         if (backlog.Parked || wake.Count > 0)
         {
-            tally.MoreDue |= await RetryParkedOpsAsync(conn, tally, wake, maxOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            tally.MoreDue |= await RetryParkedOpsAsync(conn, databaseKey, tally, wake, maxOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
         }
 
         return backlog;
@@ -211,6 +217,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<bool> RetryParkedOpsAsync(
         SqliteConnection conn,
+        string databaseKey,
         RemoteBatchTally tally,
         List<string> wake,
         int maxOps,
@@ -260,7 +267,7 @@ public sealed partial class DocumentEngine
             while (tried < candidates.Count && (tried == 0 || timeProvider.GetElapsedTime(started) < HoldRetryBudget))
             {
                 tally.AnnounceIfDue();
-                await RetryCandidateAsync(conn, tally, round, candidates[tried], tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                await RetryCandidateAsync(conn, databaseKey, tally, round, candidates[tried], tombstoneHlc, cancellationToken).ConfigureAwait(false);
                 tried++;
             }
 
@@ -300,6 +307,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask RetryCandidateAsync(
         SqliteConnection conn,
+        string databaseKey,
         RemoteBatchTally tally,
         RetryPass round,
         ParkedOp op,
@@ -308,7 +316,7 @@ public sealed partial class DocumentEngine
     {
         var outcome = tombstoneHlc > 0 && op.Entry.Hlc <= tombstoneHlc
             ? new RemoteOpSuperseded(op.Entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
-            : await ApplyRemoteEntryAsync(conn, op.Entry, cancellationToken).ConfigureAwait(false);
+            : await ApplyRemoteEntryAsync(conn, databaseKey, op.Entry, cancellationToken).ConfigureAwait(false);
         switch (outcome)
         {
             case RemoteOpApplied applied:

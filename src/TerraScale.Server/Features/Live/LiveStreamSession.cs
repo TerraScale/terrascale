@@ -197,14 +197,13 @@ public sealed partial class LiveStreamSession : IDisposable
 
     private async ValueTask SendTerminalAsync(SseClient sse, RealtimeTermination termination, CancellationToken cancellationToken)
     {
-        var data = LiveWire.Termination(termination.Reason);
         TimeSpan? retry = string.Equals(termination.EventType, LiveEvents.Shutdown, StringComparison.Ordinal) ? _config.ShutdownRetry : null;
         using var deadline = new CancellationTokenSource(TerminalFlushTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            await sse.SendEventAsync(termination.EventType, [data], retry: retry, cancellationToken: linked.Token);
-            _request.Options.Usage.AddFrame(LiveWire.FrameBytes(termination.EventType, null, data));
+            var bytes = await LiveWire.SendTerminationAsync(sse, termination.EventType, termination.Reason, retry, linked.Token);
+            _request.Options.Usage.AddFrame(bytes);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {

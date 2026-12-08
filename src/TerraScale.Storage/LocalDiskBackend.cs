@@ -13,6 +13,10 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
 
     private const string LegacySidecarSuffix = ".meta.json";
 
+    private const int SmallStreamThresholdBytes = 262_144;
+
+    private static readonly Dictionary<string, string> EmptyMetadata = new(StringComparer.Ordinal);
+
     private readonly string _bucketRoot;
     private readonly string _metaRoot;
     private readonly string _stagingRoot;
@@ -57,8 +61,78 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
             return StorageError.TooLarge(options.MaxBytes);
         }
 
+        if (options.ContentLength is >= 0 and <= SmallStreamThresholdBytes)
+        {
+            return await PutSmallStreamAsync(key, path, metaPath, content, options, (int)options.ContentLength.Value, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return await PutLargeStreamAsync(key, path, metaPath, content, ReadOnlyMemory<byte>.Empty, options, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ObjectPutOutcome> PutSmallStreamAsync(
+        string key,
+        string path,
+        string metaPath,
+        Stream content,
+        ObjectPutOptions options,
+        int declaredLength,
+        CancellationToken cancellationToken)
+    {
+        var bufferLimit = declaredLength + 1;
+        var rented = ArrayPool<byte>.Shared.Rent(bufferLimit);
+        try
+        {
+            var size = 0;
+            while (size < bufferLimit)
+            {
+                var read = await content.ReadAsync(rented.AsMemory(size, bufferLimit - size), cancellationToken)
+                    .ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                size += read;
+                if (size > options.MaxBytes)
+                {
+                    return StorageError.TooLarge(options.MaxBytes);
+                }
+            }
+
+            if (size == bufferLimit)
+            {
+                return await PutLargeStreamAsync(key, path, metaPath, content, rented.AsMemory(0, size), options, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return await CommitBufferedPutAsync(key, path, metaPath, rented.AsMemory(0, size), options, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return StorageError.Io(ex.Message);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private async ValueTask<ObjectPutOutcome> PutLargeStreamAsync(
+        string key,
+        string path,
+        string metaPath,
+        Stream content,
+        ReadOnlyMemory<byte> prefix,
+        ObjectPutOptions options,
+        CancellationToken cancellationToken)
+    {
         var stagingPath = NewStagingPath();
-        var metaStagingPath = NewStagingPath();
+        var metaStagingPath = options.SkipSidecar ? null : NewStagingPath();
+        var stagingMoved = false;
+        var metaStagingMoved = false;
         var rented = ArrayPool<byte>.Shared.Rent(StorageStreams.BufferBytes);
         try
         {
@@ -66,15 +140,33 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
             long size = 0;
             uint crc32C = 0;
             string sha;
-            await using (var output = new FileStream(
+            var prealloc = options.ContentLength is > 0 ? options.ContentLength.Value : 0L;
+            using (var handle = File.OpenHandle(
                 stagingPath,
                 FileMode.CreateNew,
                 FileAccess.Write,
                 FileShare.None,
-                StorageStreams.BufferBytes,
-                useAsync: true))
+                FileOptions.SequentialScan,
+                preallocationSize: prealloc))
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
+                if (!prefix.IsEmpty)
+                {
+                    if (prefix.Length > options.MaxBytes)
+                    {
+                        return StorageError.TooLarge(options.MaxBytes);
+                    }
+
+                    hash.AppendData(prefix.Span);
+                    if (options.ComputeCrc32C)
+                    {
+                        crc32C = Crc32C.Append(crc32C, prefix.Span);
+                    }
+
+                    RandomAccess.Write(handle, prefix.Span, 0);
+                    size = prefix.Length;
+                }
+
                 int read;
                 while ((read = await content.ReadAsync(rented.AsMemory(0, StorageStreams.BufferBytes), cancellationToken)
                     .ConfigureAwait(false)) > 0)
@@ -84,19 +176,21 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
                         return StorageError.TooLarge(options.MaxBytes);
                     }
 
-                    hash.AppendData(rented, 0, read);
+                    var chunk = rented.AsSpan(0, read);
+                    hash.AppendData(chunk);
                     if (options.ComputeCrc32C)
                     {
-                        crc32C = Crc32C.Append(crc32C, rented.AsSpan(0, read));
+                        crc32C = Crc32C.Append(crc32C, chunk);
                     }
 
-                    await output.WriteAsync(rented.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    RandomAccess.Write(handle, chunk, size);
                     size += read;
                 }
 
-                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                output.Flush(flushToDisk: true);
-                sha = Convert.ToHexStringLower(hash.GetCurrentHash());
+                RandomAccess.FlushToDisk(handle);
+                Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
+                hash.GetHashAndReset(hashBytes);
+                sha = Convert.ToHexStringLower(hashBytes);
             }
 
             if (!string.IsNullOrEmpty(options.ExpectedSha256)
@@ -106,20 +200,31 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
             }
 
             uint? finalCrc = options.ComputeCrc32C ? crc32C : null;
+            if (options.SkipSidecar)
+            {
+                DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
+                CommitDurable(stagingPath, path);
+                stagingMoved = true;
+                return new ObjectPutResult(key, size, QuoteETag(sha), sha, finalCrc);
+            }
+
+            var contentType = string.IsNullOrWhiteSpace(options.ContentType) ? StorageStreams.DefaultContentType : options.ContentType;
             var sidecar = new LocalSidecar(
-                options.ContentType,
+                contentType,
                 size,
                 sha,
                 finalCrc,
                 _timeProvider.GetUtcNow(),
                 options.Metadata is null ? [] : new Dictionary<string, string>(options.Metadata, StringComparer.Ordinal));
-            await WriteSidecarAsync(metaStagingPath, sidecar, cancellationToken).ConfigureAwait(false);
+            await WriteSidecarAsync(metaStagingPath!, sidecar, cancellationToken).ConfigureAwait(false);
             DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
             DurableFiles.CreateDirectory(Path.GetDirectoryName(metaPath) ?? _metaRoot);
             StorageStreams.DeleteQuietly(metaPath);
             StorageStreams.DeleteQuietly(path + LegacySidecarSuffix);
-            DurableFiles.Commit(stagingPath, path);
-            DurableFiles.Commit(metaStagingPath, metaPath);
+            CommitDurable(stagingPath, path);
+            stagingMoved = true;
+            CommitDurable(metaStagingPath!, metaPath);
+            metaStagingMoved = true;
             return new ObjectPutResult(key, size, QuoteETag(sha), sha, finalCrc);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -129,8 +234,15 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         finally
         {
             ArrayPool<byte>.Shared.Return(rented);
-            StorageStreams.DeleteQuietly(stagingPath);
-            StorageStreams.DeleteQuietly(metaStagingPath);
+            if (!stagingMoved)
+            {
+                StorageStreams.DeleteQuietly(stagingPath);
+            }
+
+            if (!metaStagingMoved && metaStagingPath is not null)
+            {
+                StorageStreams.DeleteQuietly(metaStagingPath);
+            }
         }
     }
 
@@ -144,7 +256,13 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         FileStream stream;
         try
         {
-            stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, StorageStreams.BufferBytes, useAsync: true);
+            stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                StorageStreams.BufferBytes,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -165,8 +283,18 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         ObjectPutOptions options,
         CancellationToken cancellationToken)
     {
-        await using var stream = new MemoryStream(payload.ToArray(), writable: false);
-        return await PutStreamAsync(key, objectKey, stream, options with { ContentLength = payload.Length }, cancellationToken)
+        ArgumentNullException.ThrowIfNull(options);
+        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason))
+        {
+            return StorageError.InvalidKey(reason);
+        }
+
+        if (payload.Length > options.MaxBytes)
+        {
+            return StorageError.TooLarge(options.MaxBytes);
+        }
+
+        return await CommitBufferedPutAsync(key, path, metaPath, payload, options, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -181,22 +309,44 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
             return StorageError.InvalidKey(reason);
         }
 
+        if (options.Range is { IsValid: false } requested)
+        {
+            return StorageError.InvalidRange(requested);
+        }
+
         FileStream? fileStream = null;
         var transferred = false;
         try
         {
-            fileStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, StorageStreams.BufferBytes, useAsync: true);
+            fileStream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                StorageStreams.BufferBytes,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
             var totalLength = fileStream.Length;
-            var sidecar = await ReadSidecarWithLegacyFallbackAsync(metaPath, path, cancellationToken).ConfigureAwait(false);
-            var etag = sidecar is null ? string.Empty : QuoteETag(sidecar.Sha256);
-            if (!string.IsNullOrEmpty(options.IfMatch) && !MatchesETagCondition(options.IfMatch, etag))
+            var hasPreconditions = !string.IsNullOrEmpty(options.IfMatch) || !string.IsNullOrEmpty(options.IfNoneMatch);
+            LocalSidecar? sidecar = null;
+            string etag;
+            if (options.SkipSidecar && !hasPreconditions)
             {
-                return new ObjectPreconditionFailed(key);
+                etag = string.Empty;
             }
-
-            if (!string.IsNullOrEmpty(options.IfNoneMatch) && MatchesETagCondition(options.IfNoneMatch, etag))
+            else
             {
-                return new ObjectNotModified(key, etag);
+                sidecar = await ReadSidecarWithLegacyFallbackAsync(metaPath, path, cancellationToken).ConfigureAwait(false);
+                etag = sidecar is null ? string.Empty : QuoteETag(sidecar.Sha256);
+
+                if (!string.IsNullOrEmpty(options.IfMatch) && !MatchesETagCondition(options.IfMatch, etag))
+                {
+                    return new ObjectPreconditionFailed(key);
+                }
+
+                if (!string.IsNullOrEmpty(options.IfNoneMatch) && MatchesETagCondition(options.IfNoneMatch, etag))
+                {
+                    return new ObjectNotModified(key, etag);
+                }
             }
 
             var length = totalLength;
@@ -219,14 +369,12 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
                 return StorageError.TooLarge(maxBytes);
             }
 
-            var head = new ObjectHead(
-                key,
-                length,
-                sidecar?.ContentType ?? StorageStreams.DefaultContentType,
-                etag,
-                sidecar?.LastModified ?? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero),
-                sidecar?.Metadata ?? new Dictionary<string, string>(StringComparer.Ordinal),
-                contentRange);
+            var contentType = sidecar?.ContentType ?? StorageStreams.DefaultContentType;
+            DateTimeOffset? lastModified = options.SkipSidecar && !hasPreconditions
+                ? null
+                : sidecar?.LastModified ?? new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
+            var metadata = sidecar?.Metadata ?? EmptyMetadata;
+            var head = new ObjectHead(key, length, contentType, etag, lastModified, metadata, contentRange);
             Stream stream = contentRange is not null ? new RangeSegmentStream(fileStream, length) : fileStream;
             transferred = true;
             return new ObjectStreamReader(stream, head, owner: null);
@@ -391,7 +539,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         }
     }
 
-    private bool TryResolve(string objectKey, out string fullPath, out string metaPath, out string reason)
+    internal bool TryResolve(string objectKey, out string fullPath, out string metaPath, out string reason)
     {
         fullPath = string.Empty;
         metaPath = string.Empty;
@@ -454,6 +602,19 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return;
+        }
+    }
+
+    private static void CommitDurable(string stagingPath, string destinationPath)
+    {
+        try
+        {
+            DurableFiles.Commit(stagingPath, destinationPath);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            DurableFiles.CreateDirectory(Path.GetDirectoryName(destinationPath) ?? ".");
+            DurableFiles.Commit(stagingPath, destinationPath);
         }
     }
 

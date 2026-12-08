@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
@@ -178,13 +179,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
         await using (conn)
         {
-            var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return schemasOutcome switch
+            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return catalogOutcome switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
-                    await InsertAndCommitAsync(conn, databaseKey, schema, payload, explicitId, cancellationToken).ConfigureAwait(false),
-                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+                CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                    await InsertAndCommitAsync(conn, databaseKey, compiled, payload, explicitId, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog => new CollectionNotFound(collectionName),
             };
         }
     }
@@ -192,7 +193,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<WriteDocumentOutcome> InsertAndCommitAsync(
         SqliteConnection conn,
         string databaseKey,
-        CollectionDefinition schema,
+        CompiledCollection compiled,
         JsonElement payload,
         string? explicitId,
         CancellationToken cancellationToken)
@@ -203,8 +204,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
 
         await using var tx = opened;
-        var writeOutcome = await InsertInTransactionAsync(conn, tx, schema, payload, explicitId, cancellationToken).ConfigureAwait(false);
-        return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentInsert, writeOutcome, cancellationToken).ConfigureAwait(false);
+        var writeOutcome = await InsertInTransactionAsync(conn, tx, compiled, payload, explicitId, cancellationToken).ConfigureAwait(false);
+        return await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentInsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> RunUpdateAsync(
@@ -218,13 +219,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
         await using (conn)
         {
-            var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return schemasOutcome switch
+            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return catalogOutcome switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
-                    await UpdateAndCommitAsync(conn, databaseKey, schema, id, payload, partial, cancellationToken).ConfigureAwait(false),
-                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+                CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                    await UpdateAndCommitAsync(conn, databaseKey, catalog, compiled, id, payload, partial, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog => new CollectionNotFound(collectionName),
             };
         }
     }
@@ -232,7 +233,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<WriteDocumentOutcome> UpdateAndCommitAsync(
         SqliteConnection conn,
         string databaseKey,
-        CollectionDefinition schema,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         string id,
         JsonElement payload,
         bool partial,
@@ -243,9 +245,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return refused;
         }
 
+        var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
-        var writeOutcome = await UpdateInTransactionAsync(conn, tx, schema, id, payload, partial, cancellationToken).ConfigureAwait(false);
-        return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpdate, writeOutcome, cancellationToken).ConfigureAwait(false);
+        var writeOutcome = await UpdateInTransactionAsync(conn, tx, slot, catalog, compiled, id, payload, partial, cancellationToken).ConfigureAwait(false);
+        return await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpdate, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> RunUpsertAsync(
@@ -258,13 +261,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
         await using (conn)
         {
-            var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return schemasOutcome switch
+            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return catalogOutcome switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
-                    await UpsertAndCommitAsync(conn, databaseKey, schema, id, payload, cancellationToken).ConfigureAwait(false),
-                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+                CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                    await UpsertAndCommitAsync(conn, databaseKey, catalog, compiled, id, payload, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog => new CollectionNotFound(collectionName),
             };
         }
     }
@@ -272,7 +275,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<WriteDocumentOutcome> UpsertAndCommitAsync(
         SqliteConnection conn,
         string databaseKey,
-        CollectionDefinition schema,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         string id,
         JsonElement payload,
         CancellationToken cancellationToken)
@@ -282,27 +286,110 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return refused;
         }
 
+        var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
-        var writeOutcome = await UpsertInTransactionAsync(conn, tx, schema, id, payload, cancellationToken).ConfigureAwait(false);
-        return await CommitWriteAsync(conn, tx, databaseKey, schema.Name, OpLogKinds.DocumentUpsert, writeOutcome, cancellationToken).ConfigureAwait(false);
+        var writeOutcome = await UpsertInTransactionAsync(conn, tx, slot, catalog, compiled, id, payload, cancellationToken).ConfigureAwait(false);
+        return await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<WriteDocumentOutcome> UpsertInTransactionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        CollectionDefinition schema,
+        DbLeaseSlot? slot,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         string id,
         JsonElement payload,
         CancellationToken cancellationToken)
     {
-        var existingOutcome = await FetchExistingAsync(conn, tx, schema, id, cancellationToken).ConfigureAwait(false);
+        if (!Identifiers.IsValidDocumentId(id))
+        {
+            return new EngineValidationFailure("Invalid document id.");
+        }
+
+        var probe = ProbeCreatedAtAndRowid(conn, compiled, id);
+        if (probe.Failure is { } probeFailure)
+        {
+            return probeFailure;
+        }
+
+        if (!probe.Found)
+        {
+            return await InsertInTransactionAsync(conn, tx, compiled, payload, id, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!compiled.HasSearchableFields)
+        {
+            if (CheckPayloadText(payload) is { } badText)
+            {
+                return badText;
+            }
+
+            var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, id, payload, isPartialUpdate: false, existingData: null, timeProvider);
+            return preparedOutcome switch
+            {
+                DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
+                PreparedDocument prepared when CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul => nul,
+                PreparedDocument prepared => await ExecuteUpdatePreparedAsync(
+                    conn, tx, slot, catalog, compiled, prepared, probe.CreatedAt, existingData: null, knownRowid: probe.Rowid, cancellationToken).ConfigureAwait(false),
+            };
+        }
+
+        var existingOutcome = await FetchSingleAsync(conn, tx, compiled, id, cancellationToken).ConfigureAwait(false);
         return existingOutcome switch
         {
-            ExistingRow existing => await ExecuteUpdateWithExistingAsync(conn, tx, schema, payload, partial: false, existing, cancellationToken).ConfigureAwait(false),
-            DocumentNotFound => await InsertInTransactionAsync(conn, tx, schema, payload, id, cancellationToken).ConfigureAwait(false),
+            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial: false, existing, cancellationToken).ConfigureAwait(false),
+            DocumentNotFound => await InsertInTransactionAsync(conn, tx, compiled, payload, id, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
+
+    private readonly record struct CreatedAtProbe(bool Found, DateTimeOffset CreatedAt, long Rowid, StorageFailure? Failure);
+
+    private static CreatedAtProbe ProbeCreatedAtAndRowid(SqliteConnection conn, CompiledCollection compiled, string id)
+    {
+        var db = SqliteRaw.GetHandle(conn);
+        if (SqliteRaw.RentStatement(db, compiled.SelectCreatedAtPositionalSql, out var lease) is { } prepErr)
+        {
+            return new CreatedAtProbe(false, default, 0, new StorageFailure(ExtractWriteErrorDetail(prepErr)));
+        }
+
+        var healthy = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                var createdAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0));
+                var rowid = raw.sqlite3_column_int64(stmt, 1);
+                healthy = true;
+                return new CreatedAtProbe(true, createdAt, rowid, null);
+            }
+            if (rc == raw.SQLITE_DONE)
+            {
+                healthy = true;
+                return new CreatedAtProbe(false, default, 0, null);
+            }
+
+            return new CreatedAtProbe(false, default, 0, new StorageFailure(ExtractWriteErrorDetail(SqliteRaw.MapError(db, rc))));
+        }
+        finally
+        {
+            lease.Return(healthy);
+        }
+    }
+
+    private static string ExtractWriteErrorDetail(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => "Unexpected SQLite error.",
+        SqliteUniqueViolation u => u.Detail,
+        SqliteForeignKeyViolation fk => fk.Detail,
+        SqliteConstraintViolation c => c.Detail,
+        SqliteBusy b => b.Detail,
+        SqliteStorageFailure f => f.Detail,
+    };
 
     private async ValueTask<WriteDocumentOutcome> CommitWriteAsync(
         SqliteConnection conn,
@@ -364,13 +451,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
         await using (conn)
         {
-            var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return schemasOutcome switch
+            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return catalogOutcome switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
-                    await DeleteAndCommitAsync(conn, databaseKey, schemas, schema, id, cancellationToken).ConfigureAwait(false),
-                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+                CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                    await DeleteAndCommitAsync(conn, databaseKey, catalog, compiled, id, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog => new CollectionNotFound(collectionName),
             };
         }
     }
@@ -378,8 +465,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<DeleteDocumentOutcome> DeleteAndCommitAsync(
         SqliteConnection conn,
         string databaseKey,
-        Dictionary<string, CollectionDefinition> schemas,
-        CollectionDefinition schema,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         string id,
         CancellationToken cancellationToken)
     {
@@ -388,12 +475,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return refused;
         }
 
+        var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
         var deleteHlc = Clock.Next();
-        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, id, deleteHlc, cancellationToken).ConfigureAwait(false);
+        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken).ConfigureAwait(false);
         if (deleteOutcome is DocumentDeleted deleted)
         {
-            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(schema.Name, deleted, deleteHlc)], cancellationToken).ConfigureAwait(false);
+            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(compiled.Schema.Name, deleted, deleteHlc)], cancellationToken).ConfigureAwait(false);
             return commitOutcome switch
             {
                 int => deleted,
@@ -416,11 +504,11 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
         await using (conn)
         {
-            var schemasOutcome = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            return schemasOutcome switch
+            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return catalogOutcome switch
             {
                 StorageFailure f => f,
-                Dictionary<string, CollectionDefinition> schemas => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, schemas, cancellationToken).ConfigureAwait(false),
+                CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, cancellationToken).ConfigureAwait(false),
             };
         }
     }
@@ -429,7 +517,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         SqliteConnection conn,
         string databaseKey,
         TransactionRequest request,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         CancellationToken cancellationToken)
     {
         if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
@@ -437,23 +525,53 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return refused;
         }
 
+        var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
         var results = new List<TransactionResultItem>(request.Operations.Count);
         var pendingOps = new List<PendingOp>(request.Operations.Count);
 
-        for (var i = 0; i < request.Operations.Count; i++)
+        var operations = request.Operations;
+        for (var i = 0; i < operations.Count; i++)
         {
-            var op = request.Operations[i];
+            var op = operations[i];
             if (op is null || op.Collection is null || !Enum.IsDefined(op.Op))
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return new EngineValidationFailure($"Operation {i} must declare a valid op and collection.");
             }
 
-            TransactionOutcome? stepFailure = schemas.TryGetValue(op.Collection, out var schema)
-                ? await ExecuteTransactionOperationAsync(conn, tx, schemas, schema, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false)
-                : new CollectionNotFound(op.Collection);
+            if (!catalog.TryGetCollection(op.Collection, out var compiled))
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new CollectionNotFound(op.Collection);
+            }
 
+            if (op.Op == TransactionOpKind.Create)
+            {
+                var runEnd = i + 1;
+                while (runEnd < operations.Count
+                    && operations[runEnd] is { Op: TransactionOpKind.Create } nextOp
+                    && string.Equals(nextOp.Collection, op.Collection, StringComparison.Ordinal))
+                {
+                    runEnd++;
+                }
+
+                var runCount = runEnd - i;
+                if (runCount >= 2)
+                {
+                    var batchFailure = ExecuteBulkCreateRun(conn, compiled, operations, i, runCount, results, pendingOps, cancellationToken);
+                    if (batchFailure is { } failedBatch)
+                    {
+                        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                        return failedBatch;
+                    }
+
+                    i = runEnd - 1;
+                    continue;
+                }
+            }
+
+            var stepFailure = await ExecuteTransactionOperationAsync(conn, tx, slot, catalog, compiled, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false);
             if (stepFailure is { } failed)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -476,8 +594,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<TransactionOutcome?> ExecuteTransactionOperationAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        CollectionDefinition schema,
+        DbLeaseSlot? slot,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         TransactionOperation op,
         int index,
         List<TransactionResultItem> results,
@@ -487,16 +606,16 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return op.Op switch
         {
             TransactionOpKind.Create => op.Data is { } createData
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentInsert, op, await InsertInTransactionAsync(conn, tx, schema, createData, op.Id, cancellationToken).ConfigureAwait(false), Clock.Next())
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentInsert, op, await InsertInTransactionAsync(conn, tx, compiled, createData, op.Id, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Create) requires data."),
             TransactionOpKind.Update => op is { Id: { } updateId, Data: { } updateData }
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpdate, op, await UpdateInTransactionAsync(conn, tx, schema, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false), Clock.Next())
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpdate, op, await UpdateInTransactionAsync(conn, tx, slot, catalog, compiled, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Update) requires id and data."),
             TransactionOpKind.Upsert => op is { Id: { } upsertId, Data: { } upsertData }
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, schema, upsertId, upsertData, cancellationToken).ConfigureAwait(false), Clock.Next())
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, slot, catalog, compiled, upsertId, upsertData, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Upsert) requires id and data."),
             TransactionOpKind.Delete => op.Id is { } deleteId
-                ? await DeleteTransactionStepAsync(conn, tx, schemas, schema, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
+                ? await DeleteTransactionStepAsync(conn, tx, slot, catalog, compiled, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
                 : new EngineValidationFailure($"Operation {index} (Delete) requires id."),
             _ => throw new UnreachableException(),
         };
@@ -526,8 +645,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private async ValueTask<TransactionOutcome?> DeleteTransactionStepAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        CollectionDefinition schema,
+        DbLeaseSlot? slot,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         TransactionOperation op,
         string deleteId,
         List<TransactionResultItem> results,
@@ -535,7 +655,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         var deleteHlc = Clock.Next();
-        var outcome = await DeleteInTransactionAsync(conn, tx, schemas, schema, deleteId, deleteHlc, cancellationToken).ConfigureAwait(false);
+        var outcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, deleteId, deleteHlc, cancellationToken).ConfigureAwait(false);
         return RecordDelete(results, pendingOps, op, outcome, deleteHlc);
     }
 

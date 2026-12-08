@@ -105,10 +105,18 @@ internal static partial class SqliteAdapter
         }
     }
 
+    public static ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
+        SqliteConnection source,
+        string destinationPath,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken) =>
+        BackupSteppedAsync(source, destinationPath, timeProvider, durable: true, cancellationToken);
+
     public static async ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
         SqliteConnection source,
         string destinationPath,
         TimeProvider timeProvider,
+        bool durable,
         CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(destinationPath);
@@ -124,6 +132,13 @@ internal static partial class SqliteAdapter
             await using (var destination = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate)))
             {
                 await destination.OpenAsync(cancellationToken).ConfigureAwait(false);
+                if (!durable)
+                {
+                    using var syncOff = destination.CreateCommand();
+                    syncOff.CommandText = "PRAGMA synchronous = OFF;";
+                    await syncOff.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 var stepped = await StepBackupAsync(source, destination, timeProvider, cancellationToken).ConfigureAwait(false);
                 if (stepped is { } failure)
                 {
@@ -135,7 +150,11 @@ internal static partial class SqliteAdapter
                 await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            FlushToDisk(tempPath);
+            if (durable)
+            {
+                FlushToDisk(tempPath);
+            }
+
             File.Move(tempPath, fullPath, overwrite: true);
             completed = true;
             return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);

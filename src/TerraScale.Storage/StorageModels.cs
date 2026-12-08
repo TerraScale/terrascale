@@ -81,7 +81,8 @@ public sealed record ObjectPutOptions(
     long MaxBytes = long.MaxValue,
     string? ExpectedSha256 = null,
     IReadOnlyDictionary<string, string>? Metadata = null,
-    bool ComputeCrc32C = false)
+    bool ComputeCrc32C = false,
+    bool SkipSidecar = false)
 {
     public static ObjectPutOptions Default { get; } = new();
 }
@@ -91,7 +92,8 @@ public sealed record ObjectGetOptions(
     string? IfMatch = null,
     string? IfNoneMatch = null,
     long? MaxBytes = null,
-    TimeSpan? IdleTimeout = null)
+    TimeSpan? IdleTimeout = null,
+    bool SkipSidecar = false)
 {
     public static ObjectGetOptions Default { get; } = new();
 }

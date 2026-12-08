@@ -45,7 +45,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: false, expected, cancellationToken);
             return conditional switch
             {
-                StoredDocument doc => Results.Json(doc, ServerJson.Options),
+                StoredDocument doc => DirectJson.Document(doc),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -59,7 +59,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.UpsertDocumentAsync(dbKey, collection, id, payload, cancellationToken);
         return res switch
         {
-            StoredDocument doc => Results.Json(doc, ServerJson.Options),
+            StoredDocument doc => DirectJson.Document(doc),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

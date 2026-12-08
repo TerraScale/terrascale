@@ -264,19 +264,38 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 LogPumpFailed(_logger, ex);
             }
 
-            wake ??= _wakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
-            using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            var delay = Task.Delay(WaitFor(_time.GetUtcNow()), _time, delayCancellation.Token);
-            var completed = await Task.WhenAny(wake, delay);
-            if (ReferenceEquals(completed, wake))
+            if (wake is null && _wakeup.Reader.TryRead(out _))
             {
-                wake = null;
                 while (_wakeup.Reader.TryRead(out _))
                 {
                 }
+
+                continue;
             }
 
-            await delayCancellation.CancelAsync();
+            wake ??= _wakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            if (!wake.IsCompleted)
+            {
+                var wait = WaitFor(_time.GetUtcNow());
+                if (wait <= TimeSpan.Zero)
+                {
+                    continue;
+                }
+
+                using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                var delay = Task.Delay(wait, _time, delayCancellation.Token);
+                var completed = await Task.WhenAny(wake, delay);
+                await delayCancellation.CancelAsync();
+                if (!ReferenceEquals(completed, wake))
+                {
+                    continue;
+                }
+            }
+
+            wake = null;
+            while (_wakeup.Reader.TryRead(out _))
+            {
+            }
         }
     }
 

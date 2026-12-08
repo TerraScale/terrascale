@@ -27,6 +27,16 @@ public sealed class ObjectStoreClient : IDisposable
 
     public StorageConfig Config => _config;
 
+    public bool TryGetLocalPath(string key, out string localPath)
+    {
+        localPath = string.Empty;
+        if (_backend is not LocalDiskBackend local || ValidateKey(key, out var objectKey) is not null)
+        {
+            return false;
+        }
+
+        return local.TryResolve(objectKey, out localPath, out _, out _);
+    }
     public ValueTask<ObjectPutOutcome> PutStreamAsync(
         string key,
         Stream content,

@@ -37,7 +37,7 @@ public static class ObjectHttp
     {
         ArgumentNullException.ThrowIfNull(response);
         ArgumentNullException.ThrowIfNull(info);
-        response.Headers.ETag = EntityTag(info).ToString();
+        response.Headers.ETag = $"\"{info.Sha256}\"";
         response.Headers.LastModified = info.UpdatedAt.ToString("R", CultureInfo.InvariantCulture);
         response.Headers[Sha256Header] = info.Sha256;
     }
@@ -160,7 +160,8 @@ public static class ObjectHttp
     }
 
     private static bool WantsInline(HttpRequest request) =>
-        request.Query.TryGetValue("disposition", out var values)
+        request.QueryString.HasValue
+        && request.Query.TryGetValue("disposition", out var values)
         && values.Count == 1
         && string.Equals(values[0], InlineDisposition, StringComparison.OrdinalIgnoreCase);
 

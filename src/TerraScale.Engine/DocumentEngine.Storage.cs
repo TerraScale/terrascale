@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
@@ -246,7 +247,7 @@ public sealed partial class DocumentEngine
         SqliteOpenOutcome opened;
         try
         {
-            opened = await SqliteAdapter.OpenAsync(slot.Path, cancellationToken).ConfigureAwait(false);
+            opened = await SqliteAdapter.OpenPooledAsync(slot.ConnectionString, slot.Path, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -280,7 +281,7 @@ public sealed partial class DocumentEngine
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, bootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
-            int => await BootstrapReplicationAsync(conn, new PendingAdmission(databaseKey, path, hydrated), cancellationToken).ConfigureAwait(false),
+            int => await BootstrapReplicationAsync(conn, new PendingAdmission(databaseKey, path, hydrated, fresh), cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
             SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
             SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
@@ -289,7 +290,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private readonly record struct PendingAdmission(string DatabaseKey, string Path, bool Hydrated);
+    private readonly record struct PendingAdmission(string DatabaseKey, string Path, bool Hydrated, bool Fresh);
 
     private async ValueTask<SqliteOpenOutcome> AdmitHotAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
@@ -309,6 +310,10 @@ public sealed partial class DocumentEngine
         {
             var evicted = new List<DbLeaseSlot>();
             admitted = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
+            if (admission.Fresh)
+            {
+                admitted.SetDisplacedUniquesState(1);
+            }
             admitted.Track(conn);
             tracked = true;
             ReleaseEvicted(evicted);
@@ -401,6 +406,53 @@ public sealed partial class DocumentEngine
 
     internal readonly union LoadSchemasOutcome(Dictionary<string, CollectionDefinition>, StorageFailure);
 
+    internal readonly union LoadCatalogOutcome(CompiledSchemaCatalog, StorageFailure);
+
+    internal void InvalidateCatalog(string databaseKey)
+    {
+        if (_hot.Peek(databaseKey) is { } slot)
+        {
+            slot.InvalidateCatalog();
+            SqliteAdapter.ClearCollectionStatements(slot.Path);
+        }
+    }
+
+    internal ValueTask<LoadCatalogOutcome> LoadCatalogAsync(
+        string databaseKey,
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        var slot = _hot.Peek(databaseKey);
+        if (slot?.Catalog is { } cached)
+        {
+            return ValueTask.FromResult<LoadCatalogOutcome>(cached);
+        }
+
+        return LoadCatalogSlowAsync(slot, conn, transaction, cancellationToken);
+    }
+
+    private static async ValueTask<LoadCatalogOutcome> LoadCatalogSlowAsync(
+        DbLeaseSlot? slot,
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        var loaded = await LoadCatalogSnapshotAsync(conn, transaction, cancellationToken).ConfigureAwait(false);
+        return loaded switch
+        {
+            Dictionary<string, CollectionDefinition> schemas => CacheCatalog(slot, schemas),
+            StorageFailure f => f,
+        };
+    }
+
+    private static CompiledSchemaCatalog CacheCatalog(DbLeaseSlot? slot, Dictionary<string, CollectionDefinition> schemas)
+    {
+        var catalog = CompiledSchemaCatalog.Build(schemas);
+        slot?.SetCatalog(catalog);
+        return catalog;
+    }
+
     internal static async ValueTask<LoadSchemasOutcome> LoadSchemasAsync(
         SqliteConnection conn,
         SqliteTransaction? transaction,
@@ -483,6 +535,114 @@ public sealed partial class DocumentEngine
     }
 
     private readonly union FetchSingleOutcome(StoredDocument, DocumentNotFound, StorageFailure);
+
+    private readonly record struct VersionAndRowid(DateTimeOffset UpdatedAt, long Rowid);
+
+    private readonly union FetchVersionAndRowidOutcome(VersionAndRowid, DocumentNotFound, StorageFailure);
+
+    private static ValueTask<FetchSingleOutcome> FetchSingleAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        CompiledCollection compiled,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        _ = tx;
+        cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(conn);
+        if (SqliteRaw.RentStatement(db, compiled.SelectByIdPositionalSql, out var lease) is { } prepErr)
+        {
+            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
+        }
+
+        var healthy = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                var doc = DocumentCodec.ReadRowRaw(compiled.Schema, stmt);
+                healthy = true;
+                return ValueTask.FromResult<FetchSingleOutcome>(doc);
+            }
+            if (rc == raw.SQLITE_DONE)
+            {
+                healthy = true;
+                return ValueTask.FromResult<FetchSingleOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
+            }
+
+            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
+        }
+        finally
+        {
+            lease.Return(healthy);
+        }
+    }
+
+    private static ValueTask<FetchSingleOutcome> FetchSingleProjectedAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        CompiledCollection compiled,
+        ProjectedSelectPlan plan,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        _ = tx;
+        cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(conn);
+        var selectCols = DocumentCodec.BuildProjectedSelectColumns(plan, "t0");
+        var sql = $"SELECT {selectCols} FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 LIMIT 1;";
+        if (SqliteRaw.Prepare(db, sql, out var stmt) is { } prepErr)
+        {
+            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
+        }
+
+        try
+        {
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                return ValueTask.FromResult<FetchSingleOutcome>(DocumentCodec.ReadProjectedRowRaw(plan, stmt));
+            }
+            if (rc == raw.SQLITE_DONE)
+            {
+                return ValueTask.FromResult<FetchSingleOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
+            }
+
+            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
+        }
+        finally
+        {
+            stmt.Dispose();
+        }
+    }
+
+    private static async ValueTask<FetchVersionAndRowidOutcome> FetchVersionAndRowidAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        CompiledCollection compiled,
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var query = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"SELECT _updated_at, rowid FROM {compiled.QuotedTable} WHERE id = @id LIMIT 1;",
+            [("@id", id)],
+            static reader => new VersionAndRowid(QueryCompiler.ParseTimestamp(reader.GetString(0)), reader.GetInt64(1)),
+            cancellationToken).ConfigureAwait(false);
+
+        return query switch
+        {
+            IReadOnlyList<VersionAndRowid> rows when rows.Count > 0 => rows[0],
+            IReadOnlyList<VersionAndRowid> => new DocumentNotFound(compiled.Schema.Name, id),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
 
     private static async ValueTask<FetchSingleOutcome> FetchSingleAsync(
         SqliteConnection conn,

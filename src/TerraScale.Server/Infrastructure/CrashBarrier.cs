@@ -1,3 +1,6 @@
+using System.Runtime.ExceptionServices;
+using TerraScale.Endpoints;
+
 namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger)
@@ -6,41 +9,88 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
     public const string ErrorMessage = "An unexpected error occurred. Quote the request id when contacting support.";
     public const string NoStore = "no-store";
 
-    public async Task InvokeAsync(HttpContext context)
+    public const string FrameAncestorsNone = "frame-ancestors 'none'";
+
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         try
         {
-            await next(context);
+            var task = next(context);
+            return task.IsCompletedSuccessfully ? Task.CompletedTask : AwaitAsync(context, task);
         }
-        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        catch (Exception exception)
+        {
+            return HandleExceptionAsync(context, exception);
+        }
+    }
+
+    private async Task AwaitAsync(HttpContext context, Task pending)
+    {
+        try
+        {
+            await pending;
+        }
+        catch (Exception exception)
+        {
+            await HandleExceptionAsync(context, exception);
+        }
+    }
+
+    private Task HandleExceptionAsync(HttpContext context, Exception exception)
+    {
+        if (exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
         {
             LogClientDisconnected(logger, context.Request.Method, context.Request.Path.Value ?? "/");
+            return Task.CompletedTask;
         }
-        catch (BadHttpRequestException rejected) when (!context.Response.HasStarted)
+
+        if (exception is BadHttpRequestException rejected && !context.Response.HasStarted)
         {
             LogRejected(logger, context.Request.Method, context.Request.Path.Value ?? "/", rejected.StatusCode, rejected.Message, context.TraceIdentifier);
-            context.Response.Clear();
-            context.Response.StatusCode = rejected.StatusCode;
-            context.Response.Headers.CacheControl = NoStore;
-            await context.Response.WriteAsJsonAsync(
+            ResetErrorResponse(context, rejected.StatusCode);
+            return context.Response.WriteAsJsonAsync(
                 new ApiError(RejectedCode(rejected.StatusCode), RejectedMessage(rejected.StatusCode), context.TraceIdentifier),
                 ServerJson.Options,
                 contentType: "application/json; charset=utf-8",
                 cancellationToken: CancellationToken.None);
         }
-        catch (Exception exception) when (!context.Response.HasStarted)
+
+        if (!context.Response.HasStarted)
         {
             LogUnhandled(logger, exception, context.Request.Method, context.Request.Path.Value ?? "/", context.TraceIdentifier);
-            context.Response.Clear();
-            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-            context.Response.Headers.CacheControl = NoStore;
-            await context.Response.WriteAsJsonAsync(
+            ResetErrorResponse(context, StatusCodes.Status500InternalServerError);
+            return context.Response.WriteAsJsonAsync(
                 new ApiError(ErrorCode, ErrorMessage, context.TraceIdentifier),
                 ServerJson.Options,
                 contentType: "application/json; charset=utf-8",
                 cancellationToken: CancellationToken.None);
         }
+
+        ExceptionDispatchInfo.Capture(exception).Throw();
+        return Task.CompletedTask;
+    }
+
+    private static void ResetErrorResponse(HttpContext context, int statusCode)
+    {
+        var headers = context.Response.Headers;
+        var hsts = headers.StrictTransportSecurity;
+        var referrer = headers["Referrer-Policy"];
+        var frameOptions = headers.XFrameOptions;
+        var csp = headers.ContentSecurityPolicy;
+        context.Response.Clear();
+        context.Response.StatusCode = statusCode;
+        headers[RequestIdentity.Header] = context.TraceIdentifier;
+        headers.XContentTypeOptions = "nosniff";
+        headers["Referrer-Policy"] = referrer.Count > 0 ? referrer : "strict-origin-when-cross-origin";
+        if (hsts.Count > 0)
+        {
+            headers.StrictTransportSecurity = hsts;
+        }
+
+        headers.XFrameOptions = frameOptions.Count > 0 ? frameOptions : "DENY";
+        headers.ContentSecurityPolicy = csp.Count > 0 ? csp : FrameAncestorsNone;
+        headers.CacheControl = NoStore;
     }
 
     public static string RejectedCode(int statusCode) => statusCode switch

@@ -1,0 +1,19 @@
+{
+  "name": "terrascale-feature-bench-competitors",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@libsql/client": "0.18.0",
+    "@tursodatabase/database": "0.8.4",
+    "@tursodatabase/sync": "0.8.4",
+    "eventsource": "4.0.0",
+    "mongodb": "7.10.0",
+    "pg": "8.23.1",
+    "pocketbase": "0.29.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.9.0"
+  }
+}

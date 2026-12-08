@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -9,17 +11,18 @@ public sealed partial class DocumentEngine
 {
     private readonly record struct AggregateColumn(string Output, string Sql, bool IsBool);
 
-    private static async ValueTask<AggregateDocumentsOutcome> LoadAndAggregateAsync(
+    private async ValueTask<AggregateDocumentsOutcome> LoadAndAggregateAsync(
+        string databaseKey,
         ReadScope scope,
         string collectionName,
         AggregateRequest request,
         CancellationToken cancellationToken)
     {
-        var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
-            Dictionary<string, CollectionDefinition> schemas => await ExecuteAggregateAsync(scope, collectionName, request, schemas, cancellationToken).ConfigureAwait(false),
+            CompiledSchemaCatalog catalog => await ExecuteAggregateAsync(scope, collectionName, request, catalog.Schemas, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -157,24 +160,12 @@ public sealed partial class DocumentEngine
         var selectSql = string.Join(", ", columns.Select(static c => c.Sql));
         var sql = $"SELECT {selectSql} FROM {table} t0 WHERE {compiled.Sql}{groupSql}{orderSql} LIMIT {QueryLimits.MaxAggregateRows + 1};";
 
-        var rowsOutcome = await SqliteAdapter.QueryAsync(
+        var rowsOutcome = await SqliteAdapter.QueryAsync<IReadOnlyDictionary<string, JsonElement>>(
             scope.Conn,
             scope.Tx,
             sql,
             compiled.Parameters,
-            reader =>
-            {
-                var row = new Dictionary<string, JsonElement>(columns.Count, StringComparer.Ordinal);
-                for (var i = 0; i < columns.Count; i++)
-                {
-                    row[columns[i].Output] = reader.IsDBNull(i)
-                        ? EngineJson.ToElement(null)
-                        : columns[i].IsBool && reader.GetValue(i) is long flag
-                            ? EngineJson.ToElement(flag != 0)
-                            : EngineJson.ToElement(reader.GetValue(i));
-                }
-                return (IReadOnlyDictionary<string, JsonElement>)row;
-            },
+            reader => ReadAggregateRow(columns, reader),
             cancellationToken).ConfigureAwait(false);
 
         return rowsOutcome switch
@@ -185,5 +176,98 @@ public sealed partial class DocumentEngine
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private static Dictionary<string, JsonElement> ReadAggregateRow(
+        List<AggregateColumn> columns,
+        SqliteDataReader reader)
+    {
+        var count = columns.Count;
+        var row = new Dictionary<string, JsonElement>(count, StringComparer.Ordinal);
+        ArrayBufferWriter<byte>? buffer = null;
+        Utf8JsonWriter? writer = null;
+        int[]? pendingCols = null;
+        var pendingCount = 0;
+
+        try
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (reader.IsDBNull(i))
+                {
+                    row[columns[i].Output] = EngineJson.NullElement;
+                    continue;
+                }
+
+                var val = reader.GetValue(i);
+                if (columns[i].IsBool && val is long flag)
+                {
+                    row[columns[i].Output] = flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement;
+                    continue;
+                }
+
+                if (val is bool b)
+                {
+                    row[columns[i].Output] = b ? EngineJson.TrueElement : EngineJson.FalseElement;
+                    continue;
+                }
+
+                if (writer is null)
+                {
+                    buffer = EngineJson.AcquireBuffer();
+                    writer = new Utf8JsonWriter(buffer);
+                    writer.WriteStartArray();
+                    pendingCols = ArrayPool<int>.Shared.Rent(count - i);
+                }
+
+                pendingCols![pendingCount++] = i;
+                switch (val)
+                {
+                    case long l:
+                        writer.WriteNumberValue(l);
+                        break;
+                    case double d:
+                        writer.WriteNumberValue(d);
+                        break;
+                    case string s:
+                        writer.WriteStringValue(s);
+                        break;
+                    case int iv:
+                        writer.WriteNumberValue(iv);
+                        break;
+                    default:
+                        writer.WriteStringValue(val.ToString() ?? string.Empty);
+                        break;
+                }
+            }
+
+            if (writer is not null && buffer is not null && pendingCols is not null)
+            {
+                writer.WriteEndArray();
+                writer.Dispose();
+                writer = null;
+
+                using var doc = JsonDocument.Parse(buffer.WrittenMemory);
+                var idx = 0;
+                foreach (var element in doc.RootElement.EnumerateArray())
+                {
+                    row[columns[pendingCols[idx++]].Output] = element.Clone();
+                }
+            }
+        }
+        finally
+        {
+            writer?.Dispose();
+            if (pendingCols is not null)
+            {
+                ArrayPool<int>.Shared.Return(pendingCols);
+            }
+            if (buffer is not null)
+            {
+                EngineJson.ReleaseBuffer(buffer);
+            }
+        }
+
+        return row;
     }
 }

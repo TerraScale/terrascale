@@ -2,6 +2,8 @@ using System.Buffers;
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -16,6 +18,14 @@ namespace TerraScale.Endpoints;
 internal sealed class RequestBinder<TRequest>
     where TRequest : notnull
 {
+    private const int MaxPooledBufferCapacity = 65_536;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? sharedBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? sharedWriter;
+
     private readonly JsonTypeInfo<TRequest> typeInfo;
     private readonly JsonPropertyInfo[]? properties;
     private readonly Dictionary<string, ParameterPlan>? exact;
@@ -25,6 +35,8 @@ internal sealed class RequestBinder<TRequest>
     private readonly ParameterPlan[] queryOnly = [];
     private readonly IValidatableTypeInfo? validator;
     private readonly ValidationOptions? validationOptions;
+    private readonly bool hasCachedEmpty;
+    private readonly Bound<TRequest> cachedEmpty;
 
     internal RequestBinder(IServiceProvider services)
     {
@@ -69,6 +81,8 @@ internal sealed class RequestBinder<TRequest>
                     folded.TryAdd(plan.Name, plan);
                 }
             }
+
+            hasCachedEmpty = TryBuildCachedEmpty(typeInfo, out cachedEmpty);
         }
 
         if (services.GetService<IOptions<ValidationOptions>>()?.Value is { } options
@@ -92,7 +106,7 @@ internal sealed class RequestBinder<TRequest>
 
         var request = context.Request;
         var hasBody = HasBody(context);
-        var hasJson = hasBody && request.HasJsonContentType();
+        var hasJson = hasBody && (EndpointJson.IsUtf8JsonContentType(request.ContentType) || request.HasJsonContentType());
         if (hasBody && !hasJson)
         {
             if (string.IsNullOrEmpty(request.ContentType) && request.ContentLength is null)
@@ -104,9 +118,14 @@ internal sealed class RequestBinder<TRequest>
         }
 
         var parameters = CollectParameters(request);
-        return hasJson && queryOnly.Length == 0 && parameters is null
+        if (!hasJson)
+        {
+            return ValueTask.FromResult(parameters is null ? BindEmpty() : MergeJson(null, parameters, typeInfo.Options));
+        }
+
+        return queryOnly.Length == 0 && parameters is null
             ? EndpointJson.ReadJsonAsync(context, typeInfo, cancellationToken)
-            : MergeAsync(request, hasJson, parameters, cancellationToken);
+            : MergeAsync(request, parameters, cancellationToken);
     }
 
     private async ValueTask<Bound<TRequest>> BindEmptyOrUnsupportedAsync(HttpRequest request, CancellationToken cancellationToken)
@@ -117,7 +136,8 @@ internal sealed class RequestBinder<TRequest>
             return new UnsupportedMediaType("Expected a JSON request body.");
         }
 
-        return await MergeAsync(request, hasJson: false, CollectParameters(request), cancellationToken).ConfigureAwait(false);
+        var parameters = CollectParameters(request);
+        return parameters is null ? BindEmpty() : MergeJson(null, parameters, typeInfo.Options);
     }
 
     internal async ValueTask<bool> ValidateAsync(
@@ -189,30 +209,31 @@ internal sealed class RequestBinder<TRequest>
         messages.Add(message);
     }
 
-    private async ValueTask<Bound<TRequest>> MergeAsync(HttpRequest request, bool hasJson, ParameterValues? parameters, CancellationToken cancellationToken)
+    private Bound<TRequest> BindEmpty() => hasCachedEmpty ? cachedEmpty : DeserializeEmpty(typeInfo);
+
+    private async ValueTask<Bound<TRequest>> MergeAsync(HttpRequest request, ParameterValues? parameters, CancellationToken cancellationToken)
     {
         var options = typeInfo.Options;
-        if (hasJson)
+        var body = await ReadDocumentAsync(request, options, cancellationToken).ConfigureAwait(false);
+        return body switch
         {
-            var body = await ReadDocumentAsync(request, options, cancellationToken).ConfigureAwait(false);
-            return body switch
-            {
-                Validation invalid => invalid,
-                UnsupportedMediaType unsupported => unsupported,
-                JsonDocument parsed => MergeJson(parsed, parameters, options),
-            };
-        }
-
-        return MergeJson(null, parameters, options);
+            Validation invalid => invalid,
+            UnsupportedMediaType unsupported => unsupported,
+            JsonDocument parsed => MergeJson(parsed, parameters, options),
+        };
     }
 
     private Bound<TRequest> MergeJson(JsonDocument? parsedBody, ParameterValues? parameters, JsonSerializerOptions options)
     {
         var comparison = options.PropertyNameCaseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var buffer = new ArrayBufferWriter<byte>();
-        using (parsedBody)
+        var buffer = RentBuffer();
+        var useSharedWriter = options.MaxDepth == 0;
+        var writer = useSharedWriter
+            ? RentWriter(buffer)
+            : new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = options.MaxDepth });
+        try
         {
-            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = options.MaxDepth }))
+            using (parsedBody)
             {
                 writer.WriteStartObject();
                 if (parsedBody is not null)
@@ -248,12 +269,75 @@ internal sealed class RequestBinder<TRequest>
                 }
 
                 writer.WriteEndObject();
+                writer.Flush();
             }
+
+            return DeserializeBuffer(buffer.WrittenSpan, typeInfo);
+        }
+        finally
+        {
+            if (useSharedWriter)
+            {
+                ReturnWriter(writer);
+            }
+            else
+            {
+                writer.Dispose();
+            }
+
+            ReturnBuffer(buffer);
+        }
+    }
+
+    private static ArrayBufferWriter<byte> RentBuffer()
+    {
+        var buffer = sharedBuffer;
+        if (buffer is not null)
+        {
+            sharedBuffer = null;
+            buffer.ResetWrittenCount();
+            return buffer;
         }
 
+        return new ArrayBufferWriter<byte>(256);
+    }
+
+    private static void ReturnBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        buffer.ResetWrittenCount();
+        if (buffer.Capacity <= MaxPooledBufferCapacity)
+        {
+            sharedBuffer = buffer;
+        }
+    }
+
+    private static Utf8JsonWriter RentWriter(ArrayBufferWriter<byte> buffer)
+    {
+        var writer = sharedWriter;
+        if (writer is not null)
+        {
+            sharedWriter = null;
+            writer.Reset(buffer);
+            return writer;
+        }
+
+        return new Utf8JsonWriter(buffer);
+    }
+
+    private static void ReturnWriter(Utf8JsonWriter writer)
+    {
+        writer.Reset();
+        sharedWriter = writer;
+    }
+
+    private static Bound<TRequest> DeserializeEmpty(JsonTypeInfo<TRequest> info) =>
+        DeserializeBuffer("{}"u8, info);
+
+    private static Bound<TRequest> DeserializeBuffer(ReadOnlySpan<byte> utf8Json, JsonTypeInfo<TRequest> info)
+    {
         try
         {
-            var parsed = JsonSerializer.Deserialize(buffer.WrittenSpan, typeInfo);
+            var parsed = JsonSerializer.Deserialize(utf8Json, info);
             return parsed is null ? new Validation("A request is required.") : parsed;
         }
         catch (JsonException exception)
@@ -269,8 +353,91 @@ internal sealed class RequestBinder<TRequest>
         }
     }
 
+    private static bool TryBuildCachedEmpty(JsonTypeInfo<TRequest> info, out Bound<TRequest> result)
+    {
+        var bound = DeserializeEmpty(info);
+        if (bound is Validation or UnsupportedMediaType)
+        {
+            result = bound;
+            return true;
+        }
+
+        if (bound is TRequest instance && IsSafeImmutableInstance(info, instance))
+        {
+            result = bound;
+            return true;
+        }
+
+        result = default;
+        return false;
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Conservative immutability check before caching a shared default request instance.")]
+    private static bool IsSafeImmutableInstance(JsonTypeInfo<TRequest> info, TRequest instance)
+    {
+        for (var i = 0; i < info.Properties.Count; i++)
+        {
+            if (info.Properties[i].IsExtensionData)
+            {
+                return false;
+            }
+        }
+
+        var type = typeof(TRequest);
+        foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (!field.IsInitOnly && !field.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+            {
+                return false;
+            }
+
+            if (!IsImmutableValue(field.FieldType, field.GetValue(instance)))
+            {
+                return false;
+            }
+        }
+
+        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (property.SetMethod is { } setter
+                && !setter.ReturnParameter.GetRequiredCustomModifiers().Contains(typeof(IsExternalInit)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsImmutableValue(Type declaredType, object? value)
+    {
+        if (value is null || value is string)
+        {
+            return true;
+        }
+
+        var type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+        return type.IsPrimitive
+            || type.IsEnum
+            || type == typeof(decimal)
+            || type == typeof(DateTime)
+            || type == typeof(DateTimeOffset)
+            || type == typeof(TimeSpan)
+            || type == typeof(Guid)
+            || type == typeof(DateOnly)
+            || type == typeof(TimeOnly)
+            || type == typeof(Half)
+            || type == typeof(Int128)
+            || type == typeof(UInt128);
+    }
+
     private ParameterValues? CollectParameters(HttpRequest request)
     {
+        if (plans.Length == 0)
+        {
+            return null;
+        }
+
         ParameterValues? collected = null;
         if (request.HttpContext.Features.Get<IRouteValuesFeature>()?.RouteValues is { Count: > 0 } routeValues)
         {

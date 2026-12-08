@@ -23,18 +23,36 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
 
     private const string CallerItem = "ts.auth.caller";
 
-    public async ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
+    public ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (context.Items.TryGetValue(CallerItem, out var cached) && cached is CachedCaller hit)
         {
-            return hit.Identity;
+            return ValueTask.FromResult(hit.Identity);
         }
 
         var token = ExtractToken(context);
-        CallerIdentity caller = token is null
-            ? new UnauthorizedCaller("Missing authentication credentials.")
-            : await systemStore.AuthenticateBearerAsync(token, cancellationToken);
+        if (token is null)
+        {
+            CallerIdentity missing = new UnauthorizedCaller("Missing authentication credentials.");
+            context.Items[CallerItem] = new CachedCaller(missing);
+            return ValueTask.FromResult(missing);
+        }
+
+        var authTask = systemStore.AuthenticateBearerAsync(token, cancellationToken);
+        if (authTask.IsCompletedSuccessfully)
+        {
+            var caller = authTask.Result;
+            context.Items[CallerItem] = new CachedCaller(caller);
+            return ValueTask.FromResult(caller);
+        }
+
+        return FinishResolveCallerAsync(context, authTask);
+    }
+
+    private static async ValueTask<CallerIdentity> FinishResolveCallerAsync(HttpContext context, ValueTask<CallerIdentity> pending)
+    {
+        var caller = await pending;
         context.Items[CallerItem] = new CachedCaller(caller);
         return caller;
     }
@@ -136,19 +154,25 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
 
     public static string? ExtractToken(HttpContext context)
     {
-        var header = context.Request.Headers.Authorization.ToString();
-        if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        var authValues = context.Request.Headers.Authorization;
+        if (authValues.Count > 0)
         {
-            var token = header["Bearer ".Length..].Trim();
-            if (token.Length > 0)
+            var header = authValues.ToString();
+            if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             {
-                return token;
+                var token = header.AsSpan("Bearer ".Length).Trim();
+                if (token.Length > 0)
+                {
+                    return token.ToString();
+                }
             }
         }
+
         if (context.Request.Cookies.TryGetValue(SessionCookieName, out var cookie) && cookie.Length > 0)
         {
             return cookie;
         }
+
         return null;
     }
 
@@ -181,7 +205,19 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
 
     private sealed record CachedCaller(CallerIdentity Identity);
 
-    private async ValueTask<ProjectAccessOutcome> LookupProjectForKeyAsync(
+    private ValueTask<ProjectAccessOutcome> LookupProjectForKeyAsync(
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        if (systemStore.TryGetCachedProject(projectId, out var project))
+        {
+            return ValueTask.FromResult<ProjectAccessOutcome>(new AuthorizedProjectAccess(project));
+        }
+
+        return LookupProjectForKeySlowAsync(projectId, cancellationToken);
+    }
+
+    private async ValueTask<ProjectAccessOutcome> LookupProjectForKeySlowAsync(
         string projectId,
         CancellationToken cancellationToken)
     {

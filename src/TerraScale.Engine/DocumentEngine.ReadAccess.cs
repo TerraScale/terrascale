@@ -7,7 +7,7 @@ public readonly record struct DatabaseAbsent(string DatabaseKey);
 
 internal readonly union OpenExistingOutcome(SqliteConnection, DatabaseAbsent, SqliteBusy, SqliteStorageFailure);
 
-internal readonly record struct ReadScope(SqliteConnection Conn, SqliteTransaction Tx, CancellationToken Token);
+internal readonly record struct ReadScope(SqliteConnection Conn, SqliteTransaction? Tx, CancellationToken Token);
 
 public sealed partial class DocumentEngine
 {
@@ -16,6 +16,17 @@ public sealed partial class DocumentEngine
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return new DatabaseAbsent(databaseKey);
+        }
+
+        if (_hot.TryEnterReader(databaseKey) is { } hotSlot)
+        {
+            var fastOpened = await OpenTrackedAsync(hotSlot, cancellationToken).ConfigureAwait(false);
+            return fastOpened switch
+            {
+                SqliteConnection conn => conn,
+                SqliteBusy b => b,
+                SqliteStorageFailure f => f,
+            };
         }
 
         if (!DatabaseExists(databaseKey))
@@ -85,6 +96,29 @@ public sealed partial class DocumentEngine
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
+    }
+
+    private async ValueTask<T> RunSingleReadAsync<T>(
+        SqliteConnection conn,
+        Func<ReadScope, ValueTask<T>> body,
+        Func<StorageFailure, T> fail,
+        bool useDeadline,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            if (!useDeadline)
+            {
+                return await body(new ReadScope(conn, null, cancellationToken)).ConfigureAwait(false);
+            }
+
+            return await WithinDeadlineAsync(
+                conn,
+                SqliteAdapter.ReadCommandTimeout,
+                token => body(new ReadScope(conn, null, token)),
+                budget => fail(StorageFailure.TimedOut(budget)),
+                cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async ValueTask<T> RunReadAsync<T>(

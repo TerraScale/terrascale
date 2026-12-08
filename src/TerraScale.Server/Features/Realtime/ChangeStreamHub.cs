@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using TerraScale.Engine;
@@ -10,7 +12,14 @@ namespace TerraScale.Server.Features.Realtime;
 
 public sealed partial class ChangeStreamHub : IDisposable
 {
-    private const char TopicSeparator = '\u001f';
+    private const string CollectionTopicPrefix = "c\u001f";
+    private const string DatabaseTopicPrefix = "d\u001f";
+    private const string ProjectTopicPrefix = "p\u001f";
+    private const string TopicSeparatorText = "\u001f";
+    private const int MaxRetainedBufferBytes = 64 * 1024;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _tlsSerializeBuffer;
 
     private readonly RealtimeAdmission _admission;
     private readonly TimeProvider _timeProvider;
@@ -22,6 +31,9 @@ public sealed partial class ChangeStreamHub : IDisposable
     private readonly Channel<CommittedDispatch> _dispatch;
     private readonly AuthCache _authCache;
     private int _activeSubscribers;
+    private int _collectionSubscribers;
+    private int _databaseSubscribers;
+    private int _projectSubscribers;
     private long _published;
     private long _rejected;
     private long _listenerFailures;
@@ -123,12 +135,13 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public static string DatabaseNameOf(string databaseKey)
     {
-        if (ProjectIdOf(databaseKey) is not { } projectId)
+        if (!databaseKey.StartsWith("p_", StringComparison.Ordinal))
         {
             return databaseKey;
         }
 
-        return databaseKey[(projectId.Length + 3)..];
+        var end = databaseKey.IndexOf('_', 2);
+        return end > 2 ? databaseKey[(end + 1)..] : databaseKey;
     }
 
     public RealtimeChangePayload? ToPayload(string databaseKey, OpLogEntry entry, bool includeDocument)
@@ -139,20 +152,52 @@ public sealed partial class ChangeStreamHub : IDisposable
             return null;
         }
 
-        var document = includeDocument && !string.Equals(eventType, RealtimeEventTypes.Delete, StringComparison.Ordinal)
-            ? ParseDocument(entry.Payload)
-            : null;
+        var includeDoc = includeDocument && !string.Equals(eventType, RealtimeEventTypes.Delete, StringComparison.Ordinal);
+        var document = includeDoc ? ParseDocument(entry.Payload) : null;
+        var databaseName = DatabaseNameOf(databaseKey);
+        var timestamp = ParseTimestamp(entry.CreatedAt);
+        var serialized = SerializePayloadUtf8(entry, eventType, databaseName, documentId, timestamp, includeDoc);
         return new RealtimeChangePayload(
             entry.Seq,
             entry.Hlc,
             entry.OpId,
             entry.OriginNode,
             eventType,
-            DatabaseNameOf(databaseKey),
+            databaseName,
             entry.Collection,
             documentId,
             document,
-            ParseTimestamp(entry.CreatedAt));
+            timestamp)
+        {
+            SerializedUtf8 = serialized,
+        };
+    }
+
+    internal RealtimeChangePayload? ToSerializedPayload(string databaseKey, OpLogEntry entry, bool includeDocument)
+    {
+        if (MapEventType(entry.Kind) is not { } eventType || entry.DocId is not { Length: > 0 } documentId)
+        {
+            return null;
+        }
+
+        var includeDoc = includeDocument && !string.Equals(eventType, RealtimeEventTypes.Delete, StringComparison.Ordinal);
+        var databaseName = DatabaseNameOf(databaseKey);
+        var timestamp = ParseTimestamp(entry.CreatedAt);
+        var serialized = SerializePayloadUtf8(entry, eventType, databaseName, documentId, timestamp, includeDoc);
+        return new RealtimeChangePayload(
+            entry.Seq,
+            entry.Hlc,
+            entry.OpId,
+            entry.OriginNode,
+            eventType,
+            databaseName,
+            entry.Collection,
+            documentId,
+            null,
+            timestamp)
+        {
+            SerializedUtf8 = serialized,
+        };
     }
 
     public void Dispose()
@@ -199,6 +244,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         {
             subscription.Lease = lease;
             Interlocked.Increment(ref _activeSubscribers);
+            AdjustScopeCount(topic, 1);
             _topics[topic] = _topics.TryGetValue(topic, out var existing) ? [.. existing, subscription] : [subscription];
             if (Volatile.Read(ref _disposed) != 0)
             {
@@ -228,6 +274,7 @@ public sealed partial class ChangeStreamHub : IDisposable
                 var index = Array.IndexOf(existing, subscription);
                 if (index >= 0)
                 {
+                    AdjustScopeCount(subscription.Topic, -1);
                     if (existing.Length == 1)
                     {
                         _topics.TryRemove(subscription.Topic, out _);
@@ -250,14 +297,35 @@ public sealed partial class ChangeStreamHub : IDisposable
         LogReleased(_logger, active, _topics.Count);
     }
 
-    private void OnCommitted(CommittedDispatch batch)
+    private void OnCommitted(CommittedDispatch item)
     {
         if (_admission.ActiveSubscribers == 0)
         {
             return;
         }
 
-        if (!_dispatch.Writer.TryWrite(batch) && Volatile.Read(ref _disposed) == 0)
+        var batch = item.Batch;
+        if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            if (_topics.IsEmpty)
+            {
+                return;
+            }
+
+            try
+            {
+                DispatchNonSystem(batch);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Interlocked.Increment(ref _listenerFailures);
+                LogDispatchFailed(_logger, batch.DatabaseKey, ex);
+            }
+
+            return;
+        }
+
+        if (!_dispatch.Writer.TryWrite(item) && Volatile.Read(ref _disposed) == 0)
         {
             Interlocked.Increment(ref _droppedBatches);
             OverflowAll();
@@ -301,6 +369,57 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public static string WatchKey(string collection, string documentId) => RealtimeAdmission.WatchKey(collection, documentId);
 
+    private void DispatchNonSystem(CommittedOpBatch batch)
+    {
+        var databaseKey = batch.DatabaseKey;
+        var hasCollectionSubscribers = Volatile.Read(ref _collectionSubscribers) > 0;
+        var databaseSubscribers = Volatile.Read(ref _databaseSubscribers) > 0 ? Lookup(DatabaseTopic(databaseKey)) : null;
+        var projectSubscribers = Volatile.Read(ref _projectSubscribers) > 0 && ProjectIdOf(databaseKey) is { } projectId
+            ? Lookup(ProjectTopic(projectId))
+            : null;
+        if (!hasCollectionSubscribers && databaseSubscribers is null && projectSubscribers is null)
+        {
+            return;
+        }
+
+        var databaseName = DatabaseNameOf(databaseKey);
+        foreach (var entry in batch.Entries)
+        {
+            if (MapEventType(entry.Kind) is not { } eventType || entry.DocId is not { Length: > 0 } documentId)
+            {
+                continue;
+            }
+
+            var collectionSubscribers = hasCollectionSubscribers ? Lookup(CollectionTopic(databaseKey, entry.Collection)) : null;
+            if (collectionSubscribers is null && databaseSubscribers is null && projectSubscribers is null)
+            {
+                continue;
+            }
+
+            var includeDoc = !string.Equals(eventType, RealtimeEventTypes.Delete, StringComparison.Ordinal);
+            var timestamp = ParseTimestamp(entry.CreatedAt);
+            var serialized = SerializePayloadUtf8(entry, eventType, databaseName, documentId, timestamp, includeDoc);
+            var payload = new RealtimeChangePayload(
+                entry.Seq,
+                entry.Hlc,
+                entry.OpId,
+                entry.OriginNode,
+                eventType,
+                databaseName,
+                entry.Collection,
+                documentId,
+                null,
+                timestamp)
+            {
+                SerializedUtf8 = serialized,
+            };
+
+            Publish(collectionSubscribers, payload);
+            Publish(databaseSubscribers, payload);
+            Publish(projectSubscribers, payload);
+        }
+    }
+
     private void Dispatch(CommittedDispatch item)
     {
         var batch = item.Batch;
@@ -327,7 +446,7 @@ public sealed partial class ChangeStreamHub : IDisposable
                 continue;
             }
 
-            if (ToPayload(databaseKey, entry, includeDocument: !isSystem) is not { } payload)
+            if (ToSerializedPayload(databaseKey, entry, includeDocument: !isSystem) is not { } payload)
             {
                 continue;
             }
@@ -366,6 +485,148 @@ public sealed partial class ChangeStreamHub : IDisposable
             ? parsed
             : _timeProvider.GetUtcNow();
 
+    private static byte[] SerializePayloadUtf8(
+        OpLogEntry entry,
+        string eventType,
+        string databaseName,
+        string documentId,
+        DateTimeOffset timestamp,
+        bool includeDocument)
+    {
+        byte[]? rentedPayload = null;
+        var rawSliceStart = 0;
+        var rawSliceLength = 0;
+        var hasRawSlice = false;
+        var needsFallbackParse = false;
+
+        if (includeDocument && !string.IsNullOrEmpty(entry.Payload))
+        {
+            var maxBytes = Encoding.UTF8.GetMaxByteCount(entry.Payload.Length);
+            rentedPayload = ArrayPool<byte>.Shared.Rent(maxBytes);
+            var payloadByteCount = Encoding.UTF8.GetBytes(entry.Payload, rentedPayload);
+            var status = TryExtractDocumentDataSlice(rentedPayload.AsSpan(0, payloadByteCount), out rawSliceStart, out rawSliceLength);
+            hasRawSlice = status == 1;
+            needsFallbackParse = status == 2;
+        }
+
+        var buffer = AcquireSerializeBuffer();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("seq"u8, entry.Seq);
+                writer.WriteNumber("hlc"u8, entry.Hlc);
+                writer.WriteString("opId"u8, entry.OpId);
+                writer.WriteString("originNode"u8, entry.OriginNode);
+                writer.WriteString("eventType"u8, eventType);
+                writer.WriteString("database"u8, databaseName);
+                writer.WriteString("collection"u8, entry.Collection);
+                writer.WriteString("documentId"u8, documentId);
+                if (hasRawSlice && rentedPayload is not null)
+                {
+                    writer.WritePropertyName("document"u8);
+                    writer.WriteRawValue(rentedPayload.AsSpan(rawSliceStart, rawSliceLength), skipInputValidation: true);
+                }
+                else if (needsFallbackParse && ParseDocument(entry.Payload) is { } doc)
+                {
+                    writer.WritePropertyName("document"u8);
+                    doc.WriteTo(writer);
+                }
+
+                writer.WriteString("timestamp"u8, timestamp);
+                writer.WriteEndObject();
+            }
+
+            return buffer.WrittenSpan.ToArray();
+        }
+        finally
+        {
+            ReleaseSerializeBuffer(buffer);
+            if (rentedPayload is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rentedPayload);
+            }
+        }
+    }
+
+    private static int TryExtractDocumentDataSlice(ReadOnlySpan<byte> payloadUtf8, out int start, out int length)
+    {
+        start = 0;
+        length = 0;
+        try
+        {
+            var reader = new Utf8JsonReader(payloadUtf8);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return 0;
+            }
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject || reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return 0;
+                }
+
+                if (reader.ValueTextEquals("data"u8))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                    {
+                        return 0;
+                    }
+
+                    var tokenStart = (int)reader.TokenStartIndex;
+                    reader.Skip();
+                    var tokenEnd = (int)reader.BytesConsumed;
+                    var sliceLength = tokenEnd - tokenStart;
+                    if (payloadUtf8.Slice(tokenStart, sliceLength).IndexOfAny((byte)'\n', (byte)'\r') >= 0)
+                    {
+                        return 2;
+                    }
+
+                    start = tokenStart;
+                    length = sliceLength;
+                    return 1;
+                }
+
+                if (!reader.Read())
+                {
+                    return 0;
+                }
+
+                reader.Skip();
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return 0;
+    }
+
+    private static ArrayBufferWriter<byte> AcquireSerializeBuffer()
+    {
+        var buffer = _tlsSerializeBuffer;
+        if (buffer is not null)
+        {
+            _tlsSerializeBuffer = null;
+            buffer.ResetWrittenCount();
+            return buffer;
+        }
+
+        return new ArrayBufferWriter<byte>(512);
+    }
+
+    private static void ReleaseSerializeBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        if (buffer.Capacity <= MaxRetainedBufferBytes)
+        {
+            buffer.ResetWrittenCount();
+            _tlsSerializeBuffer = buffer;
+        }
+    }
+
     private static JsonElement? ParseDocument(string payload)
     {
         try
@@ -383,14 +644,35 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
+    private void AdjustScopeCount(string topic, int delta)
+    {
+        if (topic.Length == 0)
+        {
+            return;
+        }
+
+        switch (topic[0])
+        {
+            case 'c':
+                Interlocked.Add(ref _collectionSubscribers, delta);
+                break;
+            case 'd':
+                Interlocked.Add(ref _databaseSubscribers, delta);
+                break;
+            case 'p':
+                Interlocked.Add(ref _projectSubscribers, delta);
+                break;
+        }
+    }
+
     private static string CollectionTopic(string databaseKey, string collection) =>
-        string.Concat("c", TopicSeparator.ToString(), databaseKey, TopicSeparator.ToString(), collection);
+        string.Concat(CollectionTopicPrefix, databaseKey, TopicSeparatorText, collection);
 
     private static string DatabaseTopic(string databaseKey) =>
-        string.Concat("d", TopicSeparator.ToString(), databaseKey);
+        string.Concat(DatabaseTopicPrefix, databaseKey);
 
     private static string ProjectTopic(string projectId) =>
-        string.Concat("p", TopicSeparator.ToString(), projectId);
+        string.Concat(ProjectTopicPrefix, projectId);
 
     private static string SystemTopic() => "s";
 

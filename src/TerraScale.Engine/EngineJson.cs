@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
@@ -6,6 +7,7 @@ using System.Text.Json.Serialization.Metadata;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
@@ -39,6 +41,23 @@ internal readonly union ParseDatabaseDeleteOutcome(DatabaseDeletePayload, JsonPa
 
 internal static class EngineJson
 {
+    private const int MaxRetainedBufferCapacity = 65536;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _writerBuffer;
+
+    public static readonly JsonElement NullElement = ParseStatic("null"u8);
+
+    public static readonly JsonElement TrueElement = ParseStatic("true"u8);
+
+    public static readonly JsonElement FalseElement = ParseStatic("false"u8);
+
+    public static readonly JsonElement EmptyObjectElement = ParseStatic("{}"u8);
+
+    public static readonly JsonElement EmptyArrayElement = ParseStatic("[]"u8);
+
+    public static readonly JsonWriterOptions FastWriterOptions = new() { SkipValidation = true };
+
     public static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -46,7 +65,54 @@ internal static class EngineJson
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
-    public static readonly JsonElement Null = JsonSerializer.SerializeToElement<object?>(null, Options);
+    public static readonly JsonElement Null = NullElement;
+
+    public static ArrayBufferWriter<byte> AcquireBuffer()
+    {
+        var buffer = _writerBuffer;
+        if (buffer is null)
+        {
+            return new ArrayBufferWriter<byte>(512);
+        }
+
+        _writerBuffer = null;
+        buffer.ResetWrittenCount();
+        return buffer;
+    }
+
+    public static void ReleaseBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        if (buffer.Capacity <= MaxRetainedBufferCapacity)
+        {
+            buffer.ResetWrittenCount();
+            _writerBuffer = buffer;
+        }
+    }
+
+    public static JsonElement CloneNormalized(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => NullElement,
+        JsonValueKind.True => TrueElement,
+        JsonValueKind.False => FalseElement,
+        _ => element.Clone(),
+    };
+
+    public static JsonElement NormalizeDetached(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => NullElement,
+        JsonValueKind.True => TrueElement,
+        JsonValueKind.False => FalseElement,
+        _ => element,
+    };
+
+    public static JsonElement ParseStandalone(ReadOnlySpan<byte> utf8)
+    {
+        var reader = new Utf8JsonReader(utf8);
+        return JsonElement.ParseValue(ref reader);
+    }
+
+    private static JsonElement ParseStatic(ReadOnlySpan<byte> utf8) =>
+        ParseStandalone(utf8);
 
     public static ParseJsonOutcome ParseElement(string json)
     {
@@ -79,22 +145,87 @@ internal static class EngineJson
     public static string SerializeSchema(CollectionDefinition schema) =>
         JsonSerializer.Serialize(schema, Options);
 
-    public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields) =>
-        JsonSerializer.Serialize(fields, Options);
+    public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields)
+    {
+        if (fields.Count == 0)
+        {
+            return "{}";
+        }
+
+        var buffer = AcquireBuffer();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer, FastWriterOptions))
+            {
+                writer.WriteStartObject();
+                foreach (var kvp in fields)
+                {
+                    writer.WritePropertyName(kvp.Key);
+                    kvp.Value.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
 
     private static readonly IReadOnlyDictionary<string, JsonElement> NoData = new Dictionary<string, JsonElement>();
 
-    private static readonly int NoDataBytes = Encoding.UTF8.GetByteCount(SerializeObject(NoData));
+    public static DocumentSnapshotJson SerializeDocumentSnapshot(DocumentSnapshotPayload payload) =>
+        SerializeDocumentSnapshot(payload.Id, payload.CreatedAt, payload.UpdatedAt, payload.Data);
 
-    public static DocumentSnapshotJson SerializeDocumentSnapshot(DocumentSnapshotPayload payload)
+    public static DocumentSnapshotJson SerializeDocumentSnapshot(
+        string id,
+        string createdAt,
+        string updatedAt,
+        IReadOnlyDictionary<string, JsonElement> data)
     {
-        var json = JsonSerializer.Serialize(payload, Options);
-        var envelopeBytes = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(payload with { Data = NoData }, Options)) - NoDataBytes;
-        return new DocumentSnapshotJson(json, Encoding.UTF8.GetByteCount(json) - envelopeBytes);
+        var buffer = AcquireBuffer();
+        try
+        {
+            int dataStart;
+            int dataEnd;
+            using (var writer = new Utf8JsonWriter(buffer, FastWriterOptions))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("id"u8, id);
+                writer.WriteString("createdAt"u8, createdAt);
+                writer.WriteString("updatedAt"u8, updatedAt);
+                writer.WritePropertyName("data"u8);
+                writer.Flush();
+                dataStart = buffer.WrittenCount;
+                writer.WriteStartObject();
+                foreach (var kvp in data)
+                {
+                    writer.WritePropertyName(kvp.Key);
+                    kvp.Value.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+                writer.Flush();
+                dataEnd = buffer.WrittenCount;
+                writer.WriteEndObject();
+            }
+
+            return new DocumentSnapshotJson(Encoding.UTF8.GetString(buffer.WrittenSpan), dataEnd - dataStart);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
     }
 
     public static long DocumentValueBytes(DocumentSnapshotPayload payload, DocumentSnapshotJson snapshot) =>
-        snapshot.DataBytes - EscapeSurplus(snapshot.Json) + EscapeSurplus(JsonSerializer.Serialize(payload with { Data = NoData }, Options));
+        DocumentValueBytes(payload.Id, payload.CreatedAt, payload.UpdatedAt, snapshot);
+
+    public static long DocumentValueBytes(string id, string createdAt, string updatedAt, DocumentSnapshotJson snapshot) =>
+        snapshot.DataBytes
+        - EscapeSurplus(snapshot.Json)
+        + EscapeSurplus(SerializeDocumentSnapshot(id, createdAt, updatedAt, NoData).Json);
 
     private static long EscapeSurplus(string json)
     {
@@ -132,6 +263,20 @@ internal static class EngineJson
         _ => 3,
     };
 
+    public static void WriteStoredDocument(Utf8JsonWriter writer, StoredDocument doc)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("id"u8, doc.Id);
+        writer.WriteString("createdAt"u8, QueryCompiler.FormatTimestamp(doc.CreatedAt));
+        writer.WriteString("updatedAt"u8, QueryCompiler.FormatTimestamp(doc.UpdatedAt));
+        foreach (var kvp in doc.Data)
+        {
+            writer.WritePropertyName(kvp.Key);
+            kvp.Value.WriteTo(writer);
+        }
+        writer.WriteEndObject();
+    }
+
     public static string SerializeCollectionAddField(CollectionAddFieldPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
 
@@ -153,8 +298,40 @@ internal static class EngineJson
     public static string SerializeCollectionDropRelation(CollectionDropRelationPayload payload) =>
         JsonSerializer.Serialize(payload, Options);
 
-    public static string SerializeDocumentDelete(DocumentDeletePayload payload) =>
-        JsonSerializer.Serialize(payload, Options);
+    public static string SerializeDocumentDelete(DocumentDeletePayload payload)
+    {
+        if (payload.Refs is null && Identifiers.IsValidDocumentId(payload.Id))
+        {
+            return string.Concat("{\"id\":\"", payload.Id, "\"}");
+        }
+
+        var buffer = AcquireBuffer();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("id"u8, payload.Id);
+                if (payload.Refs is { } refs)
+                {
+                    writer.WritePropertyName("refs"u8);
+                    writer.WriteStartObject();
+                    foreach (var kvp in refs)
+                    {
+                        writer.WriteString(kvp.Key, kvp.Value);
+                    }
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndObject();
+            }
+
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
 
     public static ParseDocumentSnapshotOutcome ParseDocumentSnapshot(string json) =>
         TryDeserialize<DocumentSnapshotPayload>(
@@ -249,17 +426,50 @@ internal static class EngineJson
             ? value
             : new JsonParseFailed(error);
 
-    public static JsonElement ToElement(object? value) => value switch
+    public static JsonElement ToElement(object? value)
     {
-        null => Null,
-        string text => JsonSerializer.SerializeToElement(text, Options),
-        long whole => JsonSerializer.SerializeToElement(whole, Options),
-        int number => JsonSerializer.SerializeToElement(number, Options),
-        double real => JsonSerializer.SerializeToElement(real, Options),
-        bool flag => JsonSerializer.SerializeToElement(flag, Options),
-        JsonElement element => JsonSerializer.SerializeToElement(element, Options),
-        _ => JsonSerializer.SerializeToElement(value.ToString() ?? string.Empty, Options),
-    };
+        switch (value)
+        {
+            case null:
+                return NullElement;
+            case bool b:
+                return b ? TrueElement : FalseElement;
+            case JsonElement e:
+                return CloneNormalized(e);
+        }
+
+        var buffer = AcquireBuffer();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                switch (value)
+                {
+                    case string s:
+                        writer.WriteStringValue(s);
+                        break;
+                    case long l:
+                        writer.WriteNumberValue(l);
+                        break;
+                    case int i:
+                        writer.WriteNumberValue(i);
+                        break;
+                    case double d:
+                        writer.WriteNumberValue(d);
+                        break;
+                    default:
+                        writer.WriteStringValue(value.ToString() ?? string.Empty);
+                        break;
+                }
+            }
+
+            return ParseStandalone(buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
 
     private static bool TryDeserialize<T>(
         string json,

@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -12,6 +14,17 @@ namespace TerraScale.Endpoints;
 
 internal static class EndpointJson
 {
+    private const string JsonContentType = "application/json; charset=utf-8";
+    private const int InitialResponseBufferCapacity = 1024;
+    private const int MaxPooledResponseBufferCapacity = 65_536;
+    private const int PipeChunkSize = 4096;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? sharedResponseBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? sharedResponseWriter;
+
     private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> Fallbacks = [];
 
     internal static JsonTypeInfo<TRequest> GetRequestTypeInfo<TRequest>(IServiceProvider services) =>
@@ -64,12 +77,18 @@ internal static class EndpointJson
         return (GetTypeInfo<TResponse>(services), null, null);
     }
 
+    internal static bool IsUtf8JsonContentType(string? contentType) =>
+        contentType is not null
+        && (contentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+            || contentType.Equals(JsonContentType, StringComparison.OrdinalIgnoreCase)
+            || contentType.Equals("application/json;charset=utf-8", StringComparison.OrdinalIgnoreCase));
+
     internal static async ValueTask<Bound<TRequest>> ReadBodyAsync<TRequest>(
         HttpContext context,
         JsonTypeInfo<TRequest> typeInfo,
         CancellationToken cancellationToken)
     {
-        if (!context.Request.HasJsonContentType())
+        if (!IsUtf8JsonContentType(context.Request.ContentType) && !context.Request.HasJsonContentType())
         {
             return new UnsupportedMediaType("Expected a JSON request body.");
         }
@@ -85,7 +104,9 @@ internal static class EndpointJson
         TRequest? request;
         try
         {
-            request = await context.Request.ReadFromJsonAsync(typeInfo, cancellationToken).ConfigureAwait(false);
+            request = context.Request.ContentLength is > 0 && IsUtf8JsonContentType(context.Request.ContentType)
+                ? await JsonSerializer.DeserializeAsync(context.Request.BodyReader, typeInfo, cancellationToken).ConfigureAwait(false)
+                : await context.Request.ReadFromJsonAsync(typeInfo, cancellationToken).ConfigureAwait(false);
         }
         catch (JsonException)
         {
@@ -176,8 +197,109 @@ internal static class EndpointJson
                 : "No response serializer is available for this endpoint.");
         }
 
-        return context.Response.WriteAsJsonAsync(response, typeInfo, contentType: null);
+        return WriteBufferedJsonAsync(context, response, typeInfo);
     }
+
+    private static Task WriteBufferedJsonAsync<TResponse>(HttpContext context, TResponse value, JsonTypeInfo<TResponse> typeInfo)
+    {
+        var options = typeInfo.Options;
+        var buffer = RentResponseBuffer();
+        var useSharedWriter = options.Encoder is null && !options.WriteIndented && options.MaxDepth == 0;
+        var writer = useSharedWriter
+            ? RentResponseWriter(buffer)
+            : new Utf8JsonWriter(buffer, new JsonWriterOptions
+            {
+                Encoder = options.Encoder,
+                Indented = options.WriteIndented,
+                IndentCharacter = options.IndentCharacter,
+                IndentSize = options.IndentSize,
+                NewLine = options.NewLine,
+                MaxDepth = options.MaxDepth,
+            });
+        PipeWriter pipe;
+        try
+        {
+            JsonSerializer.Serialize(writer, value, typeInfo);
+            writer.Flush();
+            var written = buffer.WrittenSpan;
+            var response = context.Response;
+            response.ContentType = JsonContentType;
+            response.ContentLength = written.Length;
+            pipe = response.BodyWriter;
+            CopyToPipe(pipe, written);
+        }
+        finally
+        {
+            if (useSharedWriter)
+            {
+                ReturnResponseWriter(writer);
+            }
+            else
+            {
+                writer.Dispose();
+            }
+
+            ReturnResponseBuffer(buffer);
+        }
+
+        var flush = pipe.FlushAsync(context.RequestAborted);
+        return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+    }
+
+    private static ArrayBufferWriter<byte> RentResponseBuffer()
+    {
+        var buffer = sharedResponseBuffer;
+        if (buffer is not null)
+        {
+            sharedResponseBuffer = null;
+            buffer.ResetWrittenCount();
+            return buffer;
+        }
+
+        return new ArrayBufferWriter<byte>(InitialResponseBufferCapacity);
+    }
+
+    private static void ReturnResponseBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        buffer.ResetWrittenCount();
+        if (buffer.Capacity <= MaxPooledResponseBufferCapacity)
+        {
+            sharedResponseBuffer = buffer;
+        }
+    }
+
+    private static Utf8JsonWriter RentResponseWriter(ArrayBufferWriter<byte> buffer)
+    {
+        var writer = sharedResponseWriter;
+        if (writer is not null)
+        {
+            sharedResponseWriter = null;
+            writer.Reset(buffer);
+            return writer;
+        }
+
+        return new Utf8JsonWriter(buffer);
+    }
+
+    private static void ReturnResponseWriter(Utf8JsonWriter writer)
+    {
+        writer.Reset();
+        sharedResponseWriter = writer;
+    }
+
+    private static void CopyToPipe(PipeWriter pipe, ReadOnlySpan<byte> source)
+    {
+        while (!source.IsEmpty)
+        {
+            var dest = pipe.GetSpan(Math.Min(source.Length, PipeChunkSize));
+            var toCopy = Math.Min(source.Length, dest.Length);
+            source[..toCopy].CopyTo(dest);
+            pipe.Advance(toCopy);
+            source = source[toCopy..];
+        }
+    }
+
+    private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush.ConfigureAwait(false);
 
     internal static Task WriteTextAsync(HttpContext context, string text)
     {

@@ -37,7 +37,7 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.InsertDocumentAsync(dbKey, collection, payload, cancellationToken: cancellationToken);
         return res switch
         {
-            StoredDocument doc => Results.Json(doc, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            StoredDocument doc => DirectJson.Document(doc, StatusCodes.Status201Created),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),

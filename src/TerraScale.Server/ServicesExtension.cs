@@ -1,9 +1,7 @@
-using System.IO.Compression;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Sentry;
 using TerraScale.Dashboard;
@@ -63,7 +61,6 @@ public static class ServicesExtension
             builder.Services.AddSingleton(telemetry);
             builder.Services.AddSingleton(proxies);
             builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
-            builder.Services.AddSingleton<TelemetryScopeMiddleware>();
             builder.Services.Configure<ForwardedHeadersOptions>(options =>
             {
                 options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
@@ -159,15 +156,6 @@ public static class ServicesExtension
                 options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver();
                 options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
             });
-            services.AddResponseCompression(options =>
-            {
-                options.EnableForHttps = true;
-                options.Providers.Add<BrotliCompressionProvider>();
-                options.Providers.Add<GzipCompressionProvider>();
-                options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(["text/event-stream", "image/svg+xml"]);
-            });
-            services.Configure<BrotliCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
-            services.Configure<GzipCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
             services.AddTerraScaleCors(config);
             services.AddTerraScaleEndpoints(options =>
             {
@@ -209,7 +197,6 @@ public static class ServicesExtension
             services.AddServerInitializer<BillingStore>();
             services.AddSingleton<StripeAdapter>();
             services.AddSingleton<BillingEmailService>();
-            services.AddSingleton<RequestQuotaGuard>();
             services.AddHostedService<BillingEventIndexWorker>();
             services.AddHostedService<StripeReconcileWorker>();
             return services;
@@ -276,9 +263,6 @@ public static class ServicesExtension
         public IServiceCollection AddTerraScaleSecurity()
         {
             services.AddSingleton<LocalRateLimiter>();
-            services.AddSingleton<ShutdownDrainMiddleware>();
-            services.AddSingleton<CookieCsrfMiddleware>();
-            services.AddSingleton<HttpHardeningMiddleware>();
             services.AddSingleton<OAuthConsentTokens>();
             return services;
         }
@@ -420,7 +404,11 @@ public static class ServicesExtension
             app.UseTerraScaleRequestIdentity(() => Ulid.NewUlid(timeProvider.GetUtcNow()).ToString(), null);
             app.UseMiddleware<CrashBarrier>();
             app.UseMiddleware<ShutdownDrainMiddleware>();
-            app.UseMiddleware<TelemetryScopeMiddleware>();
+            if (app.Services.GetRequiredService<TelemetryConfig>().IsEnabled)
+            {
+                app.UseMiddleware<TelemetryScopeMiddleware>();
+            }
+
             app.UseMiddleware<HttpHardeningMiddleware>();
             if (config.AllowedOrigins.Count > 0)
             {
@@ -428,12 +416,12 @@ public static class ServicesExtension
             }
 
             app.UseMiddleware<RequestMetricsMiddleware>();
-            app.UseMiddleware<LocalRateLimiter>();
+            app.UseMiddleware<LocalRateLimiterMiddleware>();
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
-            app.UseResponseCompression();
+            app.UseMiddleware<ThresholdCompressionMiddleware>();
             return app;
         }
     }

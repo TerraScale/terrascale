@@ -38,10 +38,25 @@ public sealed class KeyedGatePool : IDisposable
         }
     }
 
-    public async ValueTask<GateLease> AcquireAsync(string key, CancellationToken cancellationToken = default)
+    public ValueTask<GateLease> AcquireAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<GateLease>(cancellationToken);
+        }
+
         var entry = Reserve(key);
+        if (entry.Semaphore.Wait(0, CancellationToken.None))
+        {
+            return ValueTask.FromResult(new GateLease(this, key, entry));
+        }
+
+        return AcquireSlowAsync(key, entry, cancellationToken);
+    }
+
+    private async ValueTask<GateLease> AcquireSlowAsync(string key, GateEntry entry, CancellationToken cancellationToken)
+    {
         try
         {
             await entry.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);

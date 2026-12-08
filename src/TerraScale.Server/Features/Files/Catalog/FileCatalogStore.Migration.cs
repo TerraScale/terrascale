@@ -247,6 +247,7 @@ public sealed partial class FileCatalogStore
 
                 await WriteMetaLockedAsync(conn, tx, LegacyMigrationMetaKey, "1", ct);
                 await tx.CommitAsync(ct);
+                ClearCatalogCachesLocked();
                 return true;
             },
             ex => new FileCatalogStorageError($"Legacy file catalog migration failed: {ex.Message}"),

@@ -38,7 +38,7 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         var res = await engine.QueryAsync(dbKey, collection, request, cancellationToken);
         return res switch
         {
-            QueryResponse resp => Results.Json(resp, ServerJson.Options),
+            QueryResponse resp => DirectJson.Query(resp),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

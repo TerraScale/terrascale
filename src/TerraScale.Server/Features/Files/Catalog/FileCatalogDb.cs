@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 
 namespace TerraScale.Server.Features.Files.Catalog;
 
@@ -134,6 +136,8 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
 
         CREATE INDEX IF NOT EXISTS idx_storage_jobs_due ON storage_jobs(kind, next_attempt_ms);
 
+        CREATE INDEX IF NOT EXISTS idx_storage_jobs_kind_payload ON storage_jobs(kind, payload);
+
         CREATE TABLE IF NOT EXISTS file_oplog (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             hlc INTEGER NOT NULL,
@@ -210,6 +214,8 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
         END;
         """;
 
+    private static readonly ConditionalWeakTable<sqlite3, StrongBox<int>> ConfiguredReadHandles = new();
+
     private readonly string _writeConnectionString;
     private readonly string _readConnectionString;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -277,20 +283,24 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _writeGate.WaitAsync(cancellationToken);
+        SqliteTransaction? transaction = null;
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             var conn = await EnsureWriteConnectionLockedAsync(cancellationToken);
-            await using var tx = conn.BeginTransaction(deferred: false);
-            try
+            transaction = conn.BeginTransaction(deferred: false);
+            await using (transaction)
             {
-                var result = await operation(conn, tx, cancellationToken);
-                return result;
-            }
-            catch
-            {
-                await RollbackQuietlyAsync(tx);
-                throw;
+                try
+                {
+                    var result = await operation(conn, transaction, cancellationToken);
+                    return result;
+                }
+                catch
+                {
+                    await RollbackQuietlyAsync(transaction);
+                    throw;
+                }
             }
         }
         catch (SqliteException ex)
@@ -301,6 +311,11 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
             }
 
             return onSqliteError(ex);
+        }
+        catch (InvalidOperationException ex) when (ex is not ObjectDisposedException && TransactionDropped(transaction))
+        {
+            await ResetWriteConnectionLockedAsync();
+            return onError($"File catalog transaction ended externally: {ex.Message}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -328,7 +343,16 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
 
             await using var conn = new SqliteConnection(_readConnectionString);
             await conn.OpenAsync(cancellationToken);
-            await ExecuteNonQueryAsync(conn, null, ConnectionPragmas, cancellationToken);
+            var handle = conn.Handle;
+            if (handle is null || !ConfiguredReadHandles.TryGetValue(handle, out _))
+            {
+                await ExecuteNonQueryAsync(conn, null, ConnectionPragmas, cancellationToken);
+                if (handle is not null)
+                {
+                    ConfiguredReadHandles.AddOrUpdate(handle, new StrongBox<int>(1));
+                }
+            }
+
             return await operation(conn, cancellationToken);
         }
         catch (SqliteException ex)
@@ -520,6 +544,16 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
         cmd.CommandText = sql;
         cmd.CommandTimeout = CommandTimeoutSeconds;
         await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static bool TransactionDropped(SqliteTransaction? transaction)
+    {
+        if (transaction?.Connection is not { } connection || connection.Handle is not { } handle)
+        {
+            return false;
+        }
+
+        return raw.sqlite3_get_autocommit(handle) != 0;
     }
 
     private static async ValueTask RollbackQuietlyAsync(SqliteTransaction tx)

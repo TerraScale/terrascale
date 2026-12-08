@@ -38,6 +38,7 @@ public sealed partial class BillingStore(
     DocumentEngine engine,
     FileCatalogStore fileCatalog,
     StorageMeter storageMeter,
+    SystemStore systemStore,
     ServerConfig config,
     TimeProvider timeProvider,
     ILogger<BillingStore> logger)
@@ -69,12 +70,14 @@ public sealed partial class BillingStore(
 
     private readonly union SubscriptionDocOutcome(StoredDocument, BillingNotFound, BillingStorageError);
 
+    private readonly BillingStorageCache _cache = new(engine, timeProvider);
+
     public async ValueTask<PlanListOutcome> ListPlansAsync(CancellationToken cancellationToken)
     {
         var res = await engine.QueryAsync(
             Db,
             PlansCol,
-            new QueryRequest(Sort: [new SortSpec("monthly_price_cents")], Limit: 100),
+            new QueryRequest(Sort: [new SortSpec("monthly_price_cents")], Limit: 100, IncludeTotal: false),
             cancellationToken);
         return res switch
         {
@@ -85,8 +88,49 @@ public sealed partial class BillingStore(
         };
     }
 
-    public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken) =>
-        FindPlanAsync("slug", slug, cancellationToken);
+    public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken)
+    {
+        if (_cache.TryGetPlanBySlug(slug, out var cached))
+        {
+            return ValueTask.FromResult<PlanLookupOutcome>(cached);
+        }
+
+        return GetPlanBySlugSlowAsync(slug, cancellationToken);
+    }
+
+    private async ValueTask<PlanLookupOutcome> GetPlanBySlugSlowAsync(string slug, CancellationToken cancellationToken)
+    {
+        var epoch = _cache.CapturePlanBySlugEpoch();
+        var lookup = await FindPlanAsync("slug", slug, cancellationToken);
+        if (lookup is PlanInfo plan)
+        {
+            _cache.SetPlanBySlug(slug, plan, epoch);
+        }
+
+        return lookup;
+    }
+
+    private ValueTask<PlanLookupOutcome> ResolveEffectivePlanCachedAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (_cache.TryGetEffectivePlan(userId, out var cached))
+        {
+            return ValueTask.FromResult<PlanLookupOutcome>(cached);
+        }
+
+        return ResolveEffectivePlanSlowAsync(userId, cancellationToken);
+    }
+
+    private async ValueTask<PlanLookupOutcome> ResolveEffectivePlanSlowAsync(string userId, CancellationToken cancellationToken)
+    {
+        var epoch = _cache.CaptureEffectivePlanEpoch();
+        var lookup = await ResolveEffectivePlanAsync(userId, cancellationToken);
+        if (lookup is PlanInfo plan)
+        {
+            _cache.SetEffectivePlan(userId, plan, epoch);
+        }
+
+        return lookup;
+    }
 
     public async ValueTask<SubscriptionOutcome> GetOrCreateSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
         ToSubscriptionOutcome(await GetAccountBillingAsync(userId, provision: true, cancellationToken));
@@ -119,7 +163,7 @@ public sealed partial class BillingStore(
 
     private async ValueTask<PlanLookupOutcome> FindPlanAsync(string field, string value, CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(Db, PlansCol, new QueryRequest(Where: Eq(field, value), Limit: 1), cancellationToken);
+        var res = await engine.QueryAsync(Db, PlansCol, new QueryRequest(Where: Eq(field, value), Limit: 1, IncludeTotal: false), cancellationToken);
         return res switch
         {
             QueryResponse { Items: [var doc] } when PlanFromDocument(doc) is { } plan => plan,
@@ -138,7 +182,8 @@ public sealed partial class BillingStore(
             new QueryRequest(
                 Where: Eq(field, value),
                 Include: [new IncludeSpec("plan_id", As: PlanIncludeName)],
-                Limit: 1),
+                Limit: 1,
+                IncludeTotal: false),
             cancellationToken);
         return res switch
         {

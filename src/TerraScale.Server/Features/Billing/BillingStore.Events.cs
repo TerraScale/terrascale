@@ -32,7 +32,7 @@ public sealed partial class BillingStore
             var res = await engine.QueryAsync(
                 Db,
                 BillingEventsCol,
-                new QueryRequest(Where: filter, Sort: [new SortSpec("processed_at")], Limit: CompactionBatchSize),
+                new QueryRequest(Where: filter, Sort: [new SortSpec("processed_at")], Limit: CompactionBatchSize, IncludeTotal: false),
                 cancellationToken);
             var page = res switch
             {

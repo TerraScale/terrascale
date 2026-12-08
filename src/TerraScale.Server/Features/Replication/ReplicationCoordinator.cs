@@ -36,6 +36,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private const int HlcLogicalBits = 16;
 
     private static readonly TimeSpan MaxBookmarkSkew = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PushArrivalGrace = TimeSpan.FromMilliseconds(4);
 
     private readonly DocumentEngine _engine;
     private readonly ReplicationConfig _config;
@@ -264,6 +265,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         var started = _timeProvider.GetTimestamp();
+        var waitedForPush = false;
         TargetedPullLease? targeted = null;
         try
         {
@@ -291,6 +293,20 @@ public sealed partial class ReplicationCoordinator : IDisposable
                     if (remaining <= TimeSpan.Zero)
                     {
                         return new BookmarkTimedOut(databaseKey, bookmark);
+                    }
+
+                    if (targeted is null
+                        && !waitedForPush
+                        && !string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
+                        && _discovery.IsReachable(bookmark.OriginNode))
+                    {
+                        waitedForPush = true;
+                        var grace = remaining < PushArrivalGrace ? remaining : PushArrivalGrace;
+                        using var graceCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var graceDelay = Task.Delay(grace, _timeProvider, graceCancellation.Token);
+                        await Task.WhenAny(registration.Task, graceDelay);
+                        await graceCancellation.CancelAsync();
+                        continue;
                     }
 
                     targeted ??= AcquireTargetedPull(databaseKey, bookmark);
@@ -402,7 +418,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             RestoreEpoch = committedEpoch,
         };
-        if (afterSeq < 0 || maxSeq <= afterSeq)
+        if (afterSeq < 0 || maxSeq <= afterSeq || IsContiguousAfter(entries, afterSeq, maxSeq))
         {
             return request;
         }
@@ -414,6 +430,25 @@ public sealed partial class ReplicationCoordinator : IDisposable
             IReadOnlyList<OpLogSkip> => request,
             StorageFailure => request,
         };
+    }
+
+    private static bool IsContiguousAfter(List<OpLogEntry> entries, long afterSeq, long maxSeq)
+    {
+        var expected = maxSeq - afterSeq;
+        if (expected <= 0 || entries.Count != expected)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Seq != afterSeq + 1 + i)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async ValueTask<ApplyRemoteBatchOutcome> CompleteApplyAsync(
@@ -459,40 +494,60 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private async ValueTask PushToPeersAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
     {
         var peers = _discovery.GetPeers();
-        var targets = new List<PeerDescriptor>(peers.Count);
+        PeerDescriptor? singleTarget = null;
+        List<PeerDescriptor>? multipleTargets = null;
         for (var i = 0; i < peers.Count; i++)
         {
-            if (_discovery.IsReachable(peers[i].Node))
+            if (!_discovery.IsReachable(peers[i].Node))
             {
-                targets.Add(peers[i]);
+                continue;
+            }
+
+            if (singleTarget is null && multipleTargets is null)
+            {
+                singleTarget = peers[i];
+            }
+            else
+            {
+                multipleTargets ??= [singleTarget!];
+                multipleTargets.Add(peers[i]);
+                singleTarget = null;
             }
         }
 
-        if (targets.Count == 0)
+        if (singleTarget is { } only)
+        {
+            await PushToSinglePeerAsync(only, request, cancellationToken);
+            return;
+        }
+
+        if (multipleTargets is null)
         {
             return;
         }
 
         await Parallel.ForEachAsync(
-            targets,
+            multipleTargets,
             new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
-            async (peer, token) =>
-            {
-                var pushed = await _client.PushOpsAsync(peer, request, token);
-                switch (pushed)
-                {
-                    case ReplicationPushResponse:
-                        break;
-                    case PeerUnreachable unreachable:
-                        RecordUnreachable(unreachable);
-                        break;
-                    case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
-                        break;
-                    case PeerRejected rejected:
-                        RecordRejected(peer, rejected);
-                        break;
-                }
-            });
+            async (peer, token) => await PushToSinglePeerAsync(peer, request, token));
+    }
+
+    private async ValueTask PushToSinglePeerAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken token)
+    {
+        var pushed = await _client.PushOpsAsync(peer, request, token);
+        switch (pushed)
+        {
+            case ReplicationPushResponse:
+                break;
+            case PeerUnreachable unreachable:
+                RecordUnreachable(unreachable);
+                break;
+            case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
+                break;
+            case PeerRejected rejected:
+                RecordRejected(peer, rejected);
+                break;
+        }
     }
 
     private async ValueTask RunAntiEntropyRoundAsync(bool probeDeparted, CancellationToken cancellationToken)

@@ -112,13 +112,13 @@ internal static partial class QueryCompiler
         IReadOnlyDictionary<string, CollectionDefinition> allCollections,
         string alias = "t0")
     {
-        var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter();
         if (filter is null)
         {
-            return new CompiledWhere("1 = 1", parameters);
+            return new CompiledWhere("1 = 1", []);
         }
 
+        var parameters = new List<(string Name, object? Value)>();
+        var counter = new Counter();
         var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
         return sqlOutcome switch
         {
@@ -339,12 +339,210 @@ internal static partial class QueryCompiler
     }
 
     public static string FormatTimestamp(DateTimeOffset value) =>
-        value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);
+        string.Create(28, value.UtcDateTime, static (span, dt) =>
+        {
+            Write4(span, 0, dt.Year);
+            span[4] = '-';
+            Write2(span, 5, dt.Month);
+            span[7] = '-';
+            Write2(span, 8, dt.Day);
+            span[10] = 'T';
+            Write2(span, 11, dt.Hour);
+            span[13] = ':';
+            Write2(span, 14, dt.Minute);
+            span[16] = ':';
+            Write2(span, 17, dt.Second);
+            span[19] = '.';
+            var frac = (int)(dt.Ticks % TimeSpan.TicksPerSecond);
+            Write7(span, 20, frac);
+            span[27] = 'Z';
+        });
 
-    public static DateTimeOffset ParseTimestamp(string value) =>
-        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
+    public static DateTimeOffset ParseTimestamp(string value)
+    {
+        if (value.Length == 28
+            && value[4] == '-'
+            && value[7] == '-'
+            && value[10] == 'T'
+            && value[13] == ':'
+            && value[16] == ':'
+            && value[19] == '.'
+            && value[27] == 'Z'
+            && TryParse4(value, 0, out var year)
+            && TryParse2(value, 5, out var month)
+            && TryParse2(value, 8, out var day)
+            && TryParse2(value, 11, out var hour)
+            && TryParse2(value, 14, out var minute)
+            && TryParse2(value, 17, out var second)
+            && TryParse7(value, 20, out var frac)
+            && year is >= 1 and <= 9999
+            && month is >= 1 and <= 12
+            && day >= 1
+            && day <= DateTime.DaysInMonth(year, month)
+            && hour is >= 0 and <= 23
+            && minute is >= 0 and <= 59
+            && second is >= 0 and <= 59)
+        {
+            var dt = new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc).AddTicks(frac);
+            return new DateTimeOffset(dt, TimeSpan.Zero);
+        }
+
+        return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
             ? parsed
             : DateTimeOffset.UnixEpoch;
+    }
+
+    public static DateTimeOffset ParseTimestampUtf8(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length == 28
+            && utf8[4] == (byte)'-'
+            && utf8[7] == (byte)'-'
+            && utf8[10] == (byte)'T'
+            && utf8[13] == (byte)':'
+            && utf8[16] == (byte)':'
+            && utf8[19] == (byte)'.'
+            && utf8[27] == (byte)'Z'
+            && TryParse4Utf8(utf8, 0, out var year)
+            && TryParse2Utf8(utf8, 5, out var month)
+            && TryParse2Utf8(utf8, 8, out var day)
+            && TryParse2Utf8(utf8, 11, out var hour)
+            && TryParse2Utf8(utf8, 14, out var minute)
+            && TryParse2Utf8(utf8, 17, out var second)
+            && TryParse7Utf8(utf8, 20, out var frac)
+            && year is >= 1 and <= 9999
+            && month is >= 1 and <= 12
+            && day >= 1
+            && day <= DateTime.DaysInMonth(year, month)
+            && hour is >= 0 and <= 23
+            && minute is >= 0 and <= 59
+            && second is >= 0 and <= 59)
+        {
+            var dt = new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc).AddTicks(frac);
+            return new DateTimeOffset(dt, TimeSpan.Zero);
+        }
+
+        return ParseTimestamp(System.Text.Encoding.UTF8.GetString(utf8));
+    }
+
+    private static bool TryParse2Utf8(ReadOnlySpan<byte> s, int pos, out int value)
+    {
+        var d0 = (uint)(s[pos] - (byte)'0');
+        var d1 = (uint)(s[pos + 1] - (byte)'0');
+        if (d0 <= 9 && d1 <= 9)
+        {
+            value = (int)((d0 * 10) + d1);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryParse4Utf8(ReadOnlySpan<byte> s, int pos, out int value)
+    {
+        var d0 = (uint)(s[pos] - (byte)'0');
+        var d1 = (uint)(s[pos + 1] - (byte)'0');
+        var d2 = (uint)(s[pos + 2] - (byte)'0');
+        var d3 = (uint)(s[pos + 3] - (byte)'0');
+        if (d0 <= 9 && d1 <= 9 && d2 <= 9 && d3 <= 9)
+        {
+            value = (int)((d0 * 1000) + (d1 * 100) + (d2 * 10) + d3);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryParse7Utf8(ReadOnlySpan<byte> s, int pos, out int value)
+    {
+        var acc = 0;
+        for (var i = 0; i < 7; i++)
+        {
+            var d = (uint)(s[pos + i] - (byte)'0');
+            if (d > 9)
+            {
+                value = 0;
+                return false;
+            }
+            acc = (acc * 10) + (int)d;
+        }
+        value = acc;
+        return true;
+    }
+
+    private static void Write2(Span<char> dst, int pos, int value)
+    {
+        dst[pos] = (char)('0' + (value / 10));
+        dst[pos + 1] = (char)('0' + (value % 10));
+    }
+
+    private static void Write4(Span<char> dst, int pos, int value)
+    {
+        dst[pos] = (char)('0' + (value / 1000));
+        dst[pos + 1] = (char)('0' + ((value / 100) % 10));
+        dst[pos + 2] = (char)('0' + ((value / 10) % 10));
+        dst[pos + 3] = (char)('0' + (value % 10));
+    }
+
+    private static void Write7(Span<char> dst, int pos, int value)
+    {
+        dst[pos + 6] = (char)('0' + (value % 10));
+        value /= 10;
+        dst[pos + 5] = (char)('0' + (value % 10));
+        value /= 10;
+        dst[pos + 4] = (char)('0' + (value % 10));
+        value /= 10;
+        dst[pos + 3] = (char)('0' + (value % 10));
+        value /= 10;
+        dst[pos + 2] = (char)('0' + (value % 10));
+        value /= 10;
+        dst[pos + 1] = (char)('0' + (value % 10));
+        dst[pos] = (char)('0' + (value / 10));
+    }
+
+    private static bool TryParse2(string s, int pos, out int value)
+    {
+        var d0 = (uint)(s[pos] - '0');
+        var d1 = (uint)(s[pos + 1] - '0');
+        if (d0 <= 9 && d1 <= 9)
+        {
+            value = (int)((d0 * 10) + d1);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryParse4(string s, int pos, out int value)
+    {
+        var d0 = (uint)(s[pos] - '0');
+        var d1 = (uint)(s[pos + 1] - '0');
+        var d2 = (uint)(s[pos + 2] - '0');
+        var d3 = (uint)(s[pos + 3] - '0');
+        if (d0 <= 9 && d1 <= 9 && d2 <= 9 && d3 <= 9)
+        {
+            value = (int)((d0 * 1000) + (d1 * 100) + (d2 * 10) + d3);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryParse7(string s, int pos, out int value)
+    {
+        var acc = 0;
+        for (var i = 0; i < 7; i++)
+        {
+            var d = (uint)(s[pos + i] - '0');
+            if (d > 9)
+            {
+                value = 0;
+                return false;
+            }
+            acc = (acc * 10) + (int)d;
+        }
+        value = acc;
+        return true;
+    }
 
     public static bool TryNormalizeTimestamp(string? raw, out string normalized)
     {

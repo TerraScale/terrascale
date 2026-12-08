@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace TerraScale.Storage;
@@ -11,6 +12,96 @@ internal sealed partial class LocalDiskBackend
         string objectPrefix,
         CancellationToken cancellationToken) =>
         ValueTask.FromResult(ListPage(options, objectPrefix, _config.FromObjectKey));
+
+    private async ValueTask<ObjectPutOutcome> CommitBufferedPutAsync(
+        string key,
+        string path,
+        string metaPath,
+        ReadOnlyMemory<byte> payload,
+        ObjectPutOptions options,
+        CancellationToken cancellationToken)
+    {
+        Span<byte> shaBytes = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(payload.Span, shaBytes);
+        var sha = Convert.ToHexStringLower(shaBytes);
+        if (!string.IsNullOrEmpty(options.ExpectedSha256)
+            && !string.Equals(sha, options.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return StorageError.ChecksumMismatch(options.ExpectedSha256, sha);
+        }
+
+        uint? finalCrc = options.ComputeCrc32C ? Crc32C.Compute(payload.Span) : null;
+        var stagingPath = NewStagingPath();
+        var metaStagingPath = options.SkipSidecar ? null : NewStagingPath();
+        var stagingMoved = false;
+        var metaStagingMoved = false;
+        try
+        {
+            DurableFiles.CreateDirectory(_stagingRoot);
+            WriteFileDirect(stagingPath, payload.Span);
+
+            if (options.SkipSidecar)
+            {
+                DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
+                CommitDurable(stagingPath, path);
+                stagingMoved = true;
+                return new ObjectPutResult(key, payload.Length, QuoteETag(sha), sha, finalCrc);
+            }
+
+            var contentType = string.IsNullOrWhiteSpace(options.ContentType) ? StorageStreams.DefaultContentType : options.ContentType;
+            var meta = new LocalSidecar(
+                contentType,
+                payload.Length,
+                sha,
+                finalCrc,
+                _timeProvider.GetUtcNow(),
+                options.Metadata is null ? [] : new Dictionary<string, string>(options.Metadata, StringComparer.Ordinal));
+
+            await WriteSidecarAsync(metaStagingPath!, meta, cancellationToken).ConfigureAwait(false);
+            DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
+            DurableFiles.CreateDirectory(Path.GetDirectoryName(metaPath) ?? _metaRoot);
+            StorageStreams.DeleteQuietly(metaPath);
+            StorageStreams.DeleteQuietly(path + LegacySidecarSuffix);
+            CommitDurable(stagingPath, path);
+            stagingMoved = true;
+            CommitDurable(metaStagingPath!, metaPath);
+            metaStagingMoved = true;
+            return new ObjectPutResult(key, payload.Length, QuoteETag(sha), sha, finalCrc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return StorageError.Io(ex.Message);
+        }
+        finally
+        {
+            if (!stagingMoved)
+            {
+                StorageStreams.DeleteQuietly(stagingPath);
+            }
+
+            if (!metaStagingMoved && metaStagingPath is not null)
+            {
+                StorageStreams.DeleteQuietly(metaStagingPath);
+            }
+        }
+    }
+
+    private static void WriteFileDirect(string stagingPath, ReadOnlySpan<byte> data)
+    {
+        using var handle = File.OpenHandle(
+            stagingPath,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            FileOptions.None,
+            preallocationSize: data.Length);
+        if (!data.IsEmpty)
+        {
+            RandomAccess.Write(handle, data, 0);
+        }
+
+        RandomAccess.FlushToDisk(handle);
+    }
 
     private ObjectListPageOutcome ListPage(ObjectListOptions options, string objectPrefix, Func<string, string> fromObjectKey)
     {

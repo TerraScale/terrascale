@@ -1,0 +1,16 @@
+{
+  "name": "terrascale-feature-benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "bun run run.ts",
+    "bench:quick": "bun run run.ts --quick",
+    "bench:ts": "bun run run.ts --sdks ts-bun",
+    "bench:csharp": "bun run run.ts --sdks csharp",
+    "bench:atlas": "bun run run.ts --sdks none --features atlas",
+    "bench:competitors": "bun run competitors/run-competitors.ts --competitors turso-libsql,turso-sync,pocketbase,postgres,mongo",
+    "bench:competitors:quick": "bun run competitors/run-competitors.ts --competitors turso-libsql,turso-sync,pocketbase,postgres,mongo --quick",
+    "bench:all": "bun run run.ts --competitors turso-libsql,turso-sync,pocketbase,postgres,mongo",
+    "bench:all:quick": "bun run run.ts --quick --competitors turso-libsql,turso-sync,pocketbase,postgres,mongo"
+  }
+}

@@ -1,9 +1,5 @@
-using System.Buffers;
-using System.IO.Pipelines;
-using System.Text.Json;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Engine;
-using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -32,8 +28,7 @@ public sealed partial class CollectionExportResult(
     DocumentEngine engine,
     string dbKey,
     string collection,
-    ExportPlan plan,
-    QueryResponse first) : IResult
+    ExportPlan plan) : IResult
 {
     public async Task ExecuteAsync(HttpContext httpContext)
     {
@@ -48,86 +43,47 @@ public sealed partial class CollectionExportResult(
         disposition.SetHttpFileName($"{collection}.{plan.Format.Name}");
         response.Headers.ContentDisposition = disposition.ToString();
 
-        var pipe = response.BodyWriter;
-        await using var writer = new Utf8JsonWriter(pipe, new JsonWriterOptions());
-        if (!plan.Format.LineDelimited)
-        {
-            writer.WriteStartArray();
-        }
+        var outcome = await engine.ExportCollectionAsync(
+            dbKey,
+            collection,
+            plan.Query with { Limit = plan.Limit, IncludeTotal = false },
+            plan.Format.LineDelimited,
+            response.BodyWriter,
+            cancellationToken);
 
-        var failure = await WritePagesAsync(writer, pipe, cancellationToken);
-        if (failure is { } detail)
+        var error = outcome switch
         {
-            var logger = httpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("TerraScale.Server.Export");
-            if (logger is not null)
-            {
-                LogExportAborted(logger, collection, httpContext.TraceIdentifier, detail);
-            }
-
-            httpContext.Abort();
+            ExportCompleted => (IResult?)null,
+            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            EngineValidationFailure v => RequestAuth.MapEngineError(v),
+            StorageFailure s => RequestAuth.MapEngineError(s),
+        };
+        if (error is null)
+        {
             return;
         }
 
-        if (!plan.Format.LineDelimited)
+        if (!response.HasStarted)
         {
-            writer.WriteEndArray();
-            await writer.FlushAsync(cancellationToken);
+            response.Headers.Remove(HeaderNames.ContentDisposition);
+            await error.ExecuteAsync(httpContext);
+            return;
         }
 
-        await pipe.FlushAsync(cancellationToken);
-    }
-
-    private async ValueTask<string?> WritePagesAsync(Utf8JsonWriter writer, PipeWriter pipe, CancellationToken cancellationToken)
-    {
-        var page = first;
-        var remaining = plan.Limit;
-        while (true)
+        var detail = outcome switch
         {
-            var count = Math.Min(remaining, page.Items.Count);
-            for (var i = 0; i < count; i++)
-            {
-                WriteDocument(writer, pipe, page.Items[i]);
-            }
-
-            await writer.FlushAsync(cancellationToken);
-            var flushed = await pipe.FlushAsync(cancellationToken);
-            remaining -= count;
-            if (flushed.IsCanceled || flushed.IsCompleted || remaining <= 0 || page.NextCursor is not { Length: > 0 } cursor)
-            {
-                return null;
-            }
-
-            var next = await engine.QueryAsync(
-                dbKey,
-                collection,
-                plan.Query with { Cursor = cursor, Limit = Math.Min(plan.Query.Limit, remaining) },
-                cancellationToken);
-            if (next is not QueryResponse loaded)
-            {
-                return FailureOf(next);
-            }
-
-            page = loaded;
-        }
-    }
-
-    private static string? FailureOf(QueryDocumentsOutcome outcome) => outcome switch
-    {
-        QueryResponse => null,
-        CollectionNotFound nf => $"collection '{nf.Name}' was dropped during export",
-        EngineValidationFailure v => v.Message,
-        StorageFailure s => s.Detail,
-    };
-
-    private void WriteDocument(Utf8JsonWriter writer, PipeWriter pipe, StoredDocument document)
-    {
-        JsonSerializer.Serialize(writer, document, ServerJson.Options);
-        if (plan.Format.LineDelimited)
+            ExportCompleted => string.Empty,
+            CollectionNotFound nf => $"collection '{nf.Name}' was dropped during export",
+            EngineValidationFailure v => v.Message,
+            StorageFailure s => s.Detail,
+        };
+        var logger = httpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("TerraScale.Server.Export");
+        if (logger is not null)
         {
-            writer.Flush();
-            pipe.Write("\n"u8);
-            writer.Reset(pipe);
+            LogExportAborted(logger, collection, httpContext.TraceIdentifier, detail);
         }
+
+        httpContext.Abort();
     }
 
     [LoggerMessage(EventId = 5110, Level = LogLevel.Error, Message = "Export of {Collection} aborted mid-stream (requestId {RequestId}): {Detail}")]

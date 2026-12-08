@@ -41,7 +41,7 @@ public static class EndpointServiceCollectionExtensions
                 options.RegisterTerraScaleStandardResponses();
                 configure?.Invoke(options);
                 Validate(options);
-                catalog = new EndpointCatalog();
+                catalog = new EndpointCatalog(services);
                 services.AddSingleton(options);
                 services.AddSingleton<OpenApiDocumentCache>();
                 services.AddSingleton(catalog);

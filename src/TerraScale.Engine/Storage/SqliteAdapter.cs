@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -76,7 +77,7 @@ internal static partial class SqliteAdapter
     private const int SqliteConstraintForeignKey = 787;
     private const int SqliteInterruptCode = 9;
 
-    public const int DefaultCacheSizeKb = 512;
+    public const int DefaultCacheSizeKb = 8192;
 
     public const int CommandTimeoutSeconds = 5;
 
@@ -84,13 +85,21 @@ internal static partial class SqliteAdapter
 
     private const int MaxCachedCommands = 64;
 
-    private static readonly ConditionalWeakTable<sqlite3, ConfiguredHandle> ConfiguredHandles = new();
+    public const long DefaultMmapSizeBytes = 67108864;
 
-    private static readonly ConditionalWeakTable<SqliteConnection, CommandCache> CommandCaches = new();
+    public const int DefaultWalAutoCheckpoint = 4000;
 
     public static readonly TimeSpan ReadCommandTimeout = TimeSpan.FromSeconds(CommandTimeoutSeconds);
 
     private static int _cacheSizeKb = DefaultCacheSizeKb;
+
+    private static string _cachedPragmas = BuildConnectionPragmas(DefaultCacheSizeKb);
+
+    private static readonly ConditionalWeakTable<sqlite3, RawHandleState> ConfiguredHandles = new();
+
+    private static readonly ConditionalWeakTable<SqliteConnection, CommandCache> CommandCaches = new();
+
+    private static readonly ConcurrentDictionary<string, HandleBucket> PooledHandleBuckets = new(StringComparer.Ordinal);
 
     public const string NewDatabasePragma = "PRAGMA auto_vacuum = INCREMENTAL;";
 
@@ -100,91 +109,194 @@ internal static partial class SqliteAdapter
 
     public static int CacheSizeKb => Volatile.Read(ref _cacheSizeKb);
 
-    private static string ConnectionPragmas(int cacheSizeKb) =>
-        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{cacheSizeKb.ToString(CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;";
+    public static string ConnectionPragmas => Volatile.Read(ref _cachedPragmas);
+
+    private static string BuildConnectionPragmas(int cacheSizeKb) =>
+        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{cacheSizeKb.ToString(CultureInfo.InvariantCulture)}; PRAGMA mmap_size = {DefaultMmapSizeBytes.ToString(CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = {DefaultWalAutoCheckpoint.ToString(CultureInfo.InvariantCulture)}; PRAGMA journal_size_limit = 67108864;";
 
     public static void ConfigureCacheSizeKb(int kilobytes)
     {
         if (kilobytes > 0)
         {
             Volatile.Write(ref _cacheSizeKb, kilobytes);
+            Volatile.Write(ref _cachedPragmas, BuildConnectionPragmas(kilobytes));
         }
     }
 
+    public static RawHandleState? GetPooledHandleState(sqlite3 handle) =>
+        ConfiguredHandles.TryGetValue(handle, out var state) && state.IsPooled ? state : null;
+
     public static ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken) =>
-        OpenWithAsync(PooledConnectionString(path), cancellationToken);
+        OpenWith(BuildPooledConnectionString(path), path, cancellationToken);
+
+    public static ValueTask<SqliteOpenOutcome> OpenPooledAsync(string connectionString, CancellationToken cancellationToken) =>
+        OpenWith(connectionString, poolPath: null, cancellationToken);
+
+    public static ValueTask<SqliteOpenOutcome> OpenPooledAsync(string connectionString, string poolPath, CancellationToken cancellationToken) =>
+        OpenWith(connectionString, poolPath, cancellationToken);
 
     public static ValueTask<SqliteOpenOutcome> OpenDirectAsync(string path, CancellationToken cancellationToken) =>
-        OpenWithAsync(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite), cancellationToken);
+        OpenWith(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite), poolPath: null, cancellationToken);
 
-    private static async ValueTask<SqliteOpenOutcome> OpenWithAsync(string connectionString, CancellationToken cancellationToken)
+    private static ValueTask<SqliteOpenOutcome> OpenWith(string connectionString, string? poolPath, CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SqliteOpenOutcome>(cancellationToken);
+        }
+
         SqliteConnection? connection = null;
         try
         {
             connection = new SqliteConnection(connectionString);
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await ConfigureHandleAsync(connection, cancellationToken).ConfigureAwait(false);
+            connection.Open();
+            var cacheKb = Volatile.Read(ref _cacheSizeKb);
+            var handle = connection.Handle;
+            if (handle is null || !ConfiguredHandles.TryGetValue(handle, out var configured) || configured.CacheSizeKb != cacheKb)
+            {
+                using var pragma = connection.CreateCommand();
+                pragma.CommandText = Volatile.Read(ref _cachedPragmas);
+                pragma.ExecuteNonQuery();
+                if (handle is not null)
+                {
+                    if (ConfiguredHandles.TryGetValue(handle, out var existing))
+                    {
+                        existing.CacheSizeKb = cacheKb;
+                    }
+                    else
+                    {
+                        var state = new RawHandleState(cacheKb, isPooled: poolPath is not null);
+                        ConfiguredHandles.AddOrUpdate(handle, state);
+                        if (poolPath is not null)
+                        {
+                            RegisterPooledHandle(poolPath, state);
+                        }
+                    }
+                }
+            }
             var opened = connection;
             connection = null;
-            return opened;
+            return ValueTask.FromResult<SqliteOpenOutcome>(opened);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
-            if (connection is not null)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-            }
-            return new SqliteBusy(ex.Message);
+            connection?.Dispose();
+            return ValueTask.FromResult<SqliteOpenOutcome>(new SqliteBusy(ex.Message));
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
-            if (connection is not null)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-            }
-            return new SqliteStorageFailure(ex.Message);
+            connection?.Dispose();
+            return ValueTask.FromResult<SqliteOpenOutcome>(new SqliteStorageFailure(ex.Message));
         }
     }
 
-    private static async ValueTask ConfigureHandleAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    public static void ClearCollectionStatements(string path)
     {
-        var cacheSizeKb = CacheSizeKb;
-        var handle = connection.Handle;
-        if (handle is not null && ConfiguredHandles.TryGetValue(handle, out var configured) && configured.CacheSizeKb == cacheSizeKb)
+        var key = Path.GetFullPath(path);
+        if (PooledHandleBuckets.TryGetValue(key, out var bucket))
         {
-            return;
-        }
-
-        using var pragma = connection.CreateCommand();
-        pragma.CommandText = ConnectionPragmas(cacheSizeKb);
-        await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        if (handle is not null)
-        {
-            ConfiguredHandles.AddOrUpdate(handle, new ConfiguredHandle(cacheSizeKb));
+            bucket.DisposeCollectionStatements();
         }
     }
 
     internal static void ForgetHandleConfiguration(SqliteConnection connection)
     {
-        if (connection.Handle is { } handle)
+        if (connection.Handle is { } handle && ConfiguredHandles.TryGetValue(handle, out var state))
         {
-            ConfiguredHandles.Remove(handle);
+            state.CacheSizeKb = -1;
         }
     }
 
     public static void ClearPool(string path)
     {
-        using var connection = new SqliteConnection(PooledConnectionString(path));
+        var key = Path.GetFullPath(path);
+        if (PooledHandleBuckets.TryRemove(key, out var bucket))
+        {
+            bucket.DisposeAllStatements();
+        }
+
+        using var connection = new SqliteConnection(BuildPooledConnectionString(path));
         SqliteConnection.ClearPool(connection);
     }
 
-    private static string PooledConnectionString(string path) =>
+    private static void RegisterPooledHandle(string poolPath, RawHandleState state)
+    {
+        var key = Path.GetFullPath(poolPath);
+        var bucket = PooledHandleBuckets.GetOrAdd(key, static _ => new HandleBucket());
+        bucket.Add(state);
+    }
+
+    private sealed class HandleBucket
+    {
+        private readonly Lock _lock = new();
+        private readonly List<WeakReference<RawHandleState>> _handles = [];
+
+        public void Add(RawHandleState state)
+        {
+            lock (_lock)
+            {
+                if (_handles.Count >= 16)
+                {
+                    PruneLocked();
+                }
+
+                _handles.Add(new WeakReference<RawHandleState>(state));
+            }
+        }
+
+        public void DisposeCollectionStatements()
+        {
+            List<RawHandleState>? alive;
+            lock (_lock) { alive = CollectAliveLocked(clear: false); }
+            if (alive is null) { return; }
+            for (var i = 0; i < alive.Count; i++) { alive[i].DisposeCollectionStatements(); }
+        }
+
+        public void DisposeAllStatements()
+        {
+            List<RawHandleState>? alive;
+            lock (_lock) { alive = CollectAliveLocked(clear: true); }
+            if (alive is null) { return; }
+            for (var i = 0; i < alive.Count; i++) { alive[i].DisposeAllStatements(); }
+        }
+
+        private List<RawHandleState>? CollectAliveLocked(bool clear)
+        {
+            List<RawHandleState>? alive = null;
+            var writeIdx = 0;
+            for (var i = 0; i < _handles.Count; i++)
+            {
+                if (_handles[i].TryGetTarget(out var state))
+                {
+                    (alive ??= []).Add(state);
+                    if (!clear) { _handles[writeIdx++] = _handles[i]; }
+                }
+            }
+
+            if (clear) { _handles.Clear(); }
+            else if (writeIdx < _handles.Count) { _handles.RemoveRange(writeIdx, _handles.Count - writeIdx); }
+            return alive;
+        }
+
+        private void PruneLocked()
+        {
+            var writeIdx = 0;
+            for (var i = 0; i < _handles.Count; i++)
+            {
+                if (_handles[i].TryGetTarget(out _)) { _handles[writeIdx++] = _handles[i]; }
+            }
+
+            if (writeIdx < _handles.Count) { _handles.RemoveRange(writeIdx, _handles.Count - writeIdx); }
+        }
+    }
+
+    public static string BuildPooledConnectionString(string path) =>
         new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Default,
+            DefaultTimeout = CommandTimeoutSeconds,
         }.ToString();
 
     public static bool TryBeginImmediate(
@@ -218,19 +330,23 @@ internal static partial class SqliteAdapter
         }
     }
 
-    public static async ValueTask<SqliteWriteOutcome> ExecuteAsync(
+    public static ValueTask<SqliteWriteOutcome> ExecuteAsync(
         SqliteConnection connection,
         SqliteTransaction? transaction,
         string sql,
         IReadOnlyList<(string Name, object? Value)> parameters,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SqliteWriteOutcome>(cancellationToken);
+        }
+
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
-            var affected = await rented.Command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return affected;
+            var affected = rented.Command.ExecuteNonQuery();
+            return ValueTask.FromResult<SqliteWriteOutcome>(affected);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
         {
@@ -238,23 +354,31 @@ internal static partial class SqliteAdapter
         }
         catch (SqliteException ex)
         {
-            return MapWriteError(ex);
+            return ValueTask.FromResult(MapWriteError(ex));
+        }
+        catch (InvalidOperationException ex) when (TransactionDropped(transaction))
+        {
+            return ValueTask.FromResult<SqliteWriteOutcome>(new SqliteStorageFailure($"SQLite transaction ended externally: {ex.Message}"));
         }
     }
 
-    public static async ValueTask<SqliteScalarOutcome> ScalarAsync(
+    public static ValueTask<SqliteScalarOutcome> ScalarAsync(
         SqliteConnection connection,
         SqliteTransaction? transaction,
         string sql,
         IReadOnlyList<(string Name, object? Value)> parameters,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SqliteScalarOutcome>(cancellationToken);
+        }
+
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
-            var value = await rented.Command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            return new SqliteScalarValue(value == DBNull.Value ? null : value);
+            var value = rented.Command.ExecuteScalar();
+            return ValueTask.FromResult<SqliteScalarOutcome>(new SqliteScalarValue(value == DBNull.Value ? null : value));
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
         {
@@ -262,7 +386,11 @@ internal static partial class SqliteAdapter
         }
         catch (SqliteException ex)
         {
-            return MapScalarError(ex);
+            return ValueTask.FromResult(MapScalarError(ex));
+        }
+        catch (InvalidOperationException ex) when (TransactionDropped(transaction))
+        {
+            return ValueTask.FromResult<SqliteScalarOutcome>(new SqliteStorageFailure($"SQLite transaction ended externally: {ex.Message}"));
         }
     }
 
@@ -275,7 +403,7 @@ internal static partial class SqliteAdapter
         CancellationToken cancellationToken) =>
         QueryAsync(connection, transaction, sql, parameters, map, keepReading: null, cancellationToken);
 
-    public static async ValueTask<SqliteQueryOutcome<T>> QueryAsync<T>(
+    public static ValueTask<SqliteQueryOutcome<T>> QueryAsync<T>(
         SqliteConnection connection,
         SqliteTransaction? transaction,
         string sql,
@@ -284,13 +412,17 @@ internal static partial class SqliteAdapter
         Func<T, bool>? keepReading,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SqliteQueryOutcome<T>>(cancellationToken);
+        }
+
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
-            using var reader = await rented.Command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            using var reader = rented.Command.ExecuteReader();
             var list = new List<T>();
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (reader.Read())
             {
                 var item = map(reader);
                 list.Add(item);
@@ -299,11 +431,11 @@ internal static partial class SqliteAdapter
                     break;
                 }
             }
-            return list;
+            return ValueTask.FromResult<SqliteQueryOutcome<T>>(list);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
-            return new SqliteBusy(ex.Message);
+            return ValueTask.FromResult<SqliteQueryOutcome<T>>(new SqliteBusy(ex.Message));
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
         {
@@ -311,15 +443,19 @@ internal static partial class SqliteAdapter
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode)
         {
-            return new SqliteStorageFailure(InterruptedMessage);
+            return ValueTask.FromResult<SqliteQueryOutcome<T>>(new SqliteStorageFailure(InterruptedMessage));
         }
         catch (SqliteException ex)
         {
-            return new SqliteStorageFailure(ex.Message);
+            return ValueTask.FromResult<SqliteQueryOutcome<T>>(new SqliteStorageFailure(ex.Message));
+        }
+        catch (InvalidOperationException ex) when (TransactionDropped(transaction))
+        {
+            return ValueTask.FromResult<SqliteQueryOutcome<T>>(new SqliteStorageFailure($"SQLite transaction ended externally: {ex.Message}"));
         }
     }
 
-    public static async ValueTask<SqliteReturningOutcome<T>> ReturningAsync<T>(
+    public static ValueTask<SqliteReturningOutcome<T>> ReturningAsync<T>(
         SqliteConnection connection,
         SqliteTransaction transaction,
         string sql,
@@ -327,17 +463,21 @@ internal static partial class SqliteAdapter
         Func<SqliteDataReader, T> map,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SqliteReturningOutcome<T>>(cancellationToken);
+        }
+
         try
         {
             using var rented = RentCommand(connection, transaction, sql, parameters);
-            using var reader = await rented.Command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            using var reader = rented.Command.ExecuteReader();
             var list = new List<T>(1);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (reader.Read())
             {
                 list.Add(map(reader));
             }
-            return list;
+            return ValueTask.FromResult<SqliteReturningOutcome<T>>(list);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteInterruptCode && cancellationToken.IsCancellationRequested)
         {
@@ -345,30 +485,53 @@ internal static partial class SqliteAdapter
         }
         catch (SqliteException ex)
         {
-            return MapReturningError<T>(ex);
+            return ValueTask.FromResult(MapReturningError<T>(ex));
+        }
+        catch (InvalidOperationException ex) when (TransactionDropped(transaction))
+        {
+            return ValueTask.FromResult<SqliteReturningOutcome<T>>(new SqliteStorageFailure($"SQLite transaction ended externally: {ex.Message}"));
         }
     }
 
-    public static async ValueTask<SqliteWriteOutcome> CommitAsync(
+    public static ValueTask<SqliteWriteOutcome> CommitAsync(
         SqliteTransaction transaction,
         CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SqliteWriteOutcome>(cancellationToken);
+        }
+
         try
         {
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-            return 0;
+            transaction.Commit();
+            return ValueTask.FromResult<SqliteWriteOutcome>(0);
         }
         catch (SqliteException ex)
         {
-            return MapWriteError(ex);
+            return ValueTask.FromResult(MapWriteError(ex));
+        }
+        catch (InvalidOperationException ex) when (TransactionDropped(transaction))
+        {
+            return ValueTask.FromResult<SqliteWriteOutcome>(new SqliteStorageFailure($"SQLite transaction ended externally: {ex.Message}"));
         }
     }
 
-    public static async ValueTask RollbackQuietlyAsync(SqliteTransaction transaction)
+    private static bool TransactionDropped(SqliteTransaction? transaction)
+    {
+        if (transaction?.Connection is not { } connection || connection.Handle is not { } handle)
+        {
+            return false;
+        }
+
+        return raw.sqlite3_get_autocommit(handle) != 0;
+    }
+
+    public static ValueTask RollbackQuietlyAsync(SqliteTransaction transaction)
     {
         try
         {
-            await transaction.RollbackAsync().ConfigureAwait(false);
+            transaction.Rollback();
         }
         catch (SqliteException)
         {
@@ -376,6 +539,8 @@ internal static partial class SqliteAdapter
         catch (InvalidOperationException)
         {
         }
+
+        return ValueTask.CompletedTask;
     }
 
     public static async ValueTask<SqliteBackupOutcome> BackupToFileAsync(
@@ -485,25 +650,11 @@ internal static partial class SqliteAdapter
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists)
-            {
-                return new SqliteStorageFailure($"Snapshot file '{path}' does not exist.");
-            }
-
-            if (info.Length < SqliteHeaderMagic.Length)
-            {
-                return new SqliteStorageFailure("Snapshot file is empty or truncated.");
-            }
-
+            if (!info.Exists) { return new SqliteStorageFailure($"Snapshot file '{path}' does not exist."); }
+            if (info.Length < SqliteHeaderMagic.Length) { return new SqliteStorageFailure("Snapshot file is empty or truncated."); }
             Span<byte> header = stackalloc byte[16];
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                stream.ReadExactly(header);
-            }
-
-            return header.SequenceEqual(SqliteHeaderMagic)
-                ? null
-                : new SqliteStorageFailure("Snapshot file is not a SQLite database.");
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) { stream.ReadExactly(header); }
+            return header.SequenceEqual(SqliteHeaderMagic) ? null : new SqliteStorageFailure("Snapshot file is not a SQLite database.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -512,25 +663,13 @@ internal static partial class SqliteAdapter
     }
 
     private static string BuildDirectConnectionString(string path, SqliteOpenMode mode) =>
-        new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            Mode = mode,
-            Pooling = false,
-        }.ToString();
+        new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false }.ToString();
 
     private static void DeleteQuietly(string path)
     {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static void DeleteSidecars(string dbPath)
@@ -570,13 +709,7 @@ internal static partial class SqliteAdapter
     {
         public SqliteCommand Command { get; } = command;
 
-        public void Dispose()
-        {
-            if (owned)
-            {
-                Command.Dispose();
-            }
-        }
+        public void Dispose() { if (owned) { Command.Dispose(); } }
     }
 
     private sealed class CommandCache
@@ -600,36 +733,16 @@ internal static partial class SqliteAdapter
             _commands.Count < MaxCachedCommands && _commands.TryAdd(sql, command);
     }
 
-    private sealed record ConfiguredHandle(int CacheSizeKb);
-
-    private static SqliteWriteOutcome MapWriteError(SqliteException ex)
+    internal static SqliteWriteOutcome MapWriteError(SqliteException ex)
     {
-        if (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
-        {
-            return new SqliteBusy(ex.Message);
-        }
-        if (ex.SqliteErrorCode == SqliteInterruptCode)
-        {
-            return new SqliteStorageFailure(InterruptedMessage);
-        }
-        if (ex.SqliteExtendedErrorCode is SqliteConstraintUnique or SqliteConstraintPrimaryKey)
-        {
-            return new SqliteUniqueViolation(ex.Message);
-        }
-        if (ex.SqliteExtendedErrorCode == SqliteConstraintForeignKey)
-        {
-            return new SqliteForeignKeyViolation(ex.Message);
-        }
+        if (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode) { return new SqliteBusy(ex.Message); }
+        if (ex.SqliteErrorCode == SqliteInterruptCode) { return new SqliteStorageFailure(InterruptedMessage); }
+        if (ex.SqliteExtendedErrorCode is SqliteConstraintUnique or SqliteConstraintPrimaryKey) { return new SqliteUniqueViolation(ex.Message); }
+        if (ex.SqliteExtendedErrorCode == SqliteConstraintForeignKey) { return new SqliteForeignKeyViolation(ex.Message); }
         if (ex.SqliteErrorCode == SqliteConstraintCode)
         {
-            if (ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
-            {
-                return new SqliteUniqueViolation(ex.Message);
-            }
-            if (ex.Message.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase))
-            {
-                return new SqliteForeignKeyViolation(ex.Message);
-            }
+            if (ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)) { return new SqliteUniqueViolation(ex.Message); }
+            if (ex.Message.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase)) { return new SqliteForeignKeyViolation(ex.Message); }
             return new SqliteConstraintViolation(ex.Message);
         }
         return new SqliteStorageFailure(ex.Message);

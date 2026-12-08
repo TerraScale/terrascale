@@ -41,7 +41,9 @@ public sealed class ReplicationBookmarkMiddleware(
         var targetDatabase = shortDatabase is null
             ? ResolveTargetDatabase(context.Request.Path)
             : await ResolveShortTargetAsync(context, shortDatabase, context.RequestAborted);
-        if (context.Request.Headers[BookmarkHeader].ToString() is { Length: > 0 } raw
+        if (context.Request.Headers.TryGetValue(BookmarkHeader, out var bookmarkHeader)
+            && bookmarkHeader.Count > 0
+            && bookmarkHeader.ToString() is { Length: > 0 } raw
             && CausalBookmark.TryParse(raw, out var bookmark)
             && CarriesCredentials(context.Request))
         {
@@ -57,6 +59,12 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (targetDatabase is { } gated && await RefusedByReadGateAsync(context, gated, shortDatabase, context.RequestAborted))
         {
+            return;
+        }
+
+        if (IsReadOnlyMethod(context.Request.Method))
+        {
+            await next(context);
             return;
         }
 
@@ -118,6 +126,9 @@ public sealed class ReplicationBookmarkMiddleware(
         return true;
     }
 
+    private static bool IsReadOnlyMethod(string method) =>
+        HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method);
+
     private async ValueTask WaitAdmittedAsync(HttpContext context, string targetDatabase, CausalBookmark bookmark, CancellationToken cancellationToken)
     {
         var admission = await AdmitWaitAsync(context, targetDatabase, bookmark, cancellationToken);
@@ -125,15 +136,24 @@ public sealed class ReplicationBookmarkMiddleware(
         {
             if (admission.Admitted)
             {
-                await WaitAndReportAsync(context, targetDatabase, bookmark, cancellationToken);
+                await WaitAndReportAsync(context, targetDatabase, bookmark, admission.InvalidateCallerCache, cancellationToken);
             }
         }
     }
 
-    private async ValueTask WaitAndReportAsync(HttpContext context, string targetDatabase, CausalBookmark bookmark, CancellationToken cancellationToken)
+    private async ValueTask WaitAndReportAsync(
+        HttpContext context,
+        string targetDatabase,
+        CausalBookmark bookmark,
+        bool invalidateCallerCache,
+        CancellationToken cancellationToken)
     {
         var waited = await coordinator.WaitForBookmarkAsync(targetDatabase, bookmark, cancellationToken);
-        RequestAuth.InvalidateCallerCache(context);
+        if (invalidateCallerCache)
+        {
+            RequestAuth.InvalidateCallerCache(context);
+        }
+
         context.Response.Headers[BookmarkStatusHeader] = waited switch
         {
             BookmarkReached => "reached",
@@ -197,7 +217,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (coordinator.ShouldWaitForBookmark(target, bookmark))
         {
-            await WaitAndReportAsync(context, target, bookmark, cancellationToken);
+            await WaitAndReportAsync(context, target, bookmark, invalidateCallerCache: false, cancellationToken);
         }
 
         return target;
@@ -213,9 +233,9 @@ public sealed class ReplicationBookmarkMiddleware(
             ? SystemStore.ResolveEngineKey(projectId, database)
             : null;
 
-    private readonly record struct WaitAdmission(bool Admitted, IDisposable? Slot)
+    private readonly record struct WaitAdmission(bool Admitted, IDisposable? Slot, bool InvalidateCallerCache = false)
     {
-        public static WaitAdmission Denied => new(false, null);
+        public static WaitAdmission Denied => new(false, null, false);
     }
 
     private async ValueTask<WaitAdmission> AdmitWaitAsync(
@@ -231,7 +251,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
         {
-            return new WaitAdmission(true, null);
+            return new WaitAdmission(true, null, InvalidateCallerCache: false);
         }
 
         if (!coordinator.AdmitsUnreplicatedCaller(bookmark))
@@ -248,7 +268,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
         if (string.Equals(targetDatabase, SystemStore.SystemDb, StringComparison.Ordinal))
         {
-            return new WaitAdmission(true, slot);
+            return new WaitAdmission(true, slot, InvalidateCallerCache: true);
         }
 
         try
@@ -262,7 +282,7 @@ public sealed class ReplicationBookmarkMiddleware(
             RequestAuth.InvalidateCallerCache(context);
             if (systemCaughtUp && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken))
             {
-                return new WaitAdmission(true, slot);
+                return new WaitAdmission(true, slot, InvalidateCallerCache: false);
             }
         }
         catch
@@ -319,21 +339,38 @@ public sealed class ReplicationBookmarkMiddleware(
             return null;
         }
 
-        var segments = value.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length > 4
-            && segments[0] == "projects"
-            && segments[2] == "databases"
-            && IsKeySegment(segments[1])
-            && IsKeySegment(segments[3])
-            ? segments[1]
+        var remaining = value.AsSpan();
+        var seg0 = NextSegment(ref remaining);
+        if (!seg0.SequenceEqual("projects"))
+        {
+            return null;
+        }
+
+        var seg1 = NextSegment(ref remaining);
+        var seg2 = NextSegment(ref remaining);
+        var seg3 = NextSegment(ref remaining);
+        var seg4 = NextSegment(ref remaining);
+        return !seg4.IsEmpty
+            && seg2.SequenceEqual("databases")
+            && IsKeySegment(seg1)
+            && IsKeySegment(seg3)
+            ? seg1.ToString()
             : null;
     }
 
     public static bool CarriesCredentials(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return request.Headers.Authorization.ToString().Length > 0
-            || request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session) && !string.IsNullOrEmpty(session);
+        var authHeaders = request.Headers.Authorization;
+        for (var i = 0; i < authHeaders.Count; i++)
+        {
+            if (!string.IsNullOrEmpty(authHeaders[i]))
+            {
+                return true;
+            }
+        }
+
+        return request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session) && !string.IsNullOrEmpty(session);
     }
 
     public static string? ResolveShortRouteDatabase(PathString path)
@@ -344,12 +381,16 @@ public sealed class ReplicationBookmarkMiddleware(
             return null;
         }
 
-        var segments = value.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length > 2
-            && string.Equals(segments[0], "databases", StringComparison.OrdinalIgnoreCase)
-            && IsKeySegment(segments[1])
-            ? segments[1]
-            : null;
+        var remaining = value.AsSpan();
+        var seg0 = NextSegment(ref remaining);
+        if (!seg0.Equals("databases", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var seg1 = NextSegment(ref remaining);
+        var seg2 = NextSegment(ref remaining);
+        return !seg2.IsEmpty && IsKeySegment(seg1) ? seg1.ToString() : null;
     }
 
     public static string ResolveTargetDatabase(PathString path)
@@ -360,17 +401,51 @@ public sealed class ReplicationBookmarkMiddleware(
             return SystemStore.SystemDb;
         }
 
-        var segments = value.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length > 4
-            && segments[0] == "projects"
-            && segments[2] == "databases"
-            && IsKeySegment(segments[1])
-            && IsKeySegment(segments[3])
-            ? SystemStore.ResolveEngineKey(segments[1], segments[3])
+        var remaining = value.AsSpan();
+        var seg0 = NextSegment(ref remaining);
+        if (!seg0.SequenceEqual("projects"))
+        {
+            return SystemStore.SystemDb;
+        }
+
+        var seg1 = NextSegment(ref remaining);
+        var seg2 = NextSegment(ref remaining);
+        var seg3 = NextSegment(ref remaining);
+        var seg4 = NextSegment(ref remaining);
+        return !seg4.IsEmpty
+            && seg2.SequenceEqual("databases")
+            && IsKeySegment(seg1)
+            && IsKeySegment(seg3)
+            ? SystemStore.ResolveEngineKey(seg1.ToString(), seg3.ToString())
             : SystemStore.SystemDb;
     }
 
-    private static bool IsKeySegment(string segment) =>
+    private static ReadOnlySpan<char> NextSegment(ref ReadOnlySpan<char> remaining)
+    {
+        while (!remaining.IsEmpty && remaining[0] == '/')
+        {
+            remaining = remaining[1..];
+        }
+
+        if (remaining.IsEmpty)
+        {
+            return [];
+        }
+
+        var slash = remaining.IndexOf('/');
+        if (slash < 0)
+        {
+            var last = remaining;
+            remaining = [];
+            return last;
+        }
+
+        var segment = remaining[..slash];
+        remaining = remaining[(slash + 1)..];
+        return segment;
+    }
+
+    private static bool IsKeySegment(ReadOnlySpan<char> segment) =>
         segment.Length is > 0 and <= 128
-        && segment.AsSpan().IndexOfAnyExcept(KeySegmentChars) < 0;
+        && segment.IndexOfAnyExcept(KeySegmentChars) < 0;
 }

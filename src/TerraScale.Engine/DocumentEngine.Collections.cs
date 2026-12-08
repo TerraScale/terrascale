@@ -15,7 +15,7 @@ public sealed partial class DocumentEngine
         var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunListCollectionsAsync(conn, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunListCollectionsAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => Array.Empty<CollectionDefinition>(),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -30,7 +30,7 @@ public sealed partial class DocumentEngine
         var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunGetCollectionAsync(conn, collectionName, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunGetCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -136,33 +136,35 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<ListCollectionsOutcome> RunListCollectionsAsync(
+    private async ValueTask<ListCollectionsOutcome> RunListCollectionsAsync(
         SqliteConnection conn,
+        string databaseKey,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return loaded switch
             {
-                Dictionary<string, CollectionDefinition> map => (IReadOnlyList<CollectionDefinition>)map.Values.OrderBy(static c => c.Name, StringComparer.Ordinal).ToArray(),
+                CompiledSchemaCatalog catalog => (IReadOnlyList<CollectionDefinition>)catalog.Schemas.Values.OrderBy(static c => c.Name, StringComparer.Ordinal).ToArray(),
                 StorageFailure f => f,
             };
         }
     }
 
-    private static async ValueTask<GetCollectionOutcome> RunGetCollectionAsync(
+    private async ValueTask<GetCollectionOutcome> RunGetCollectionAsync(
         SqliteConnection conn,
+        string databaseKey,
         string collectionName,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return loaded switch
             {
-                Dictionary<string, CollectionDefinition> map when map.TryGetValue(collectionName, out var def) => def,
-                Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+                CompiledSchemaCatalog catalog when catalog.Schemas.TryGetValue(collectionName, out var def) => def,
+                CompiledSchemaCatalog => new CollectionNotFound(collectionName),
                 StorageFailure f => f,
             };
         }
@@ -241,13 +243,19 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int => schema,
+            int => OnCollectionCreated(databaseKey, schema),
             SqliteUniqueViolation => new CollectionAlreadyExists(schema.Name),
             SqliteForeignKeyViolation fk => new EngineValidationFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private CollectionDefinition OnCollectionCreated(string databaseKey, CollectionDefinition schema)
+    {
+        InvalidateCatalog(databaseKey);
+        return schema;
     }
 
     private async ValueTask<AlterCollectionOutcome> RunAddFieldAsync(
@@ -357,7 +365,7 @@ public sealed partial class DocumentEngine
         var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [op], cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int => updated,
+            int => OnCollectionCreated(databaseKey, updated),
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
@@ -569,13 +577,19 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int => new IndexDeleted(collectionName, indexName),
+            int => OnIndexDropped(databaseKey, collectionName, indexName),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private IndexDeleted OnIndexDropped(string databaseKey, string collectionName, string indexName)
+    {
+        InvalidateCatalog(databaseKey);
+        return new IndexDeleted(collectionName, indexName);
     }
 
     private async ValueTask<DropCollectionOutcome> RunDropCollectionAsync(
@@ -640,13 +654,19 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int => new CollectionDeleted(collectionName),
+            int => OnCollectionDropped(databaseKey, collectionName),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private CollectionDeleted OnCollectionDropped(string databaseKey, string collectionName)
+    {
+        InvalidateCatalog(databaseKey);
+        return new CollectionDeleted(collectionName);
     }
 
     private static CreateCollectionOutcome? MapCreateCollectionError(SchemaDdlOutcome outcome) => outcome switch

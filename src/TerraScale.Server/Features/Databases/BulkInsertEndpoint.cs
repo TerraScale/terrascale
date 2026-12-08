@@ -69,7 +69,7 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         var res = await engine.ExecuteTransactionAsync(dbKey, transaction, cancellationToken);
         return res switch
         {
-            TransactionResponse resp => Created(resp),
+            TransactionResponse resp => DirectJson.BulkInsert(resp),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -77,11 +77,5 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
-    }
-
-    private static IResult Created(TransactionResponse response)
-    {
-        var items = response.Results.Select(static result => result.Document).OfType<StoredDocument>().ToArray();
-        return Results.Json(new BulkInsertResponse(items, items.Length), ServerJson.Options, statusCode: StatusCodes.Status201Created);
     }
 }

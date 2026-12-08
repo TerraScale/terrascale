@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -129,13 +130,24 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<ProjectLookupOutcome> GetProjectAsync(string projectId, CancellationToken cancellationToken)
+    public bool TryGetCachedProject(string projectId, [NotNullWhen(true)] out ProjectInfo? project)
+    {
+        project = authCache.FindProject(projectId);
+        return project is not null;
+    }
+
+    public ValueTask<ProjectLookupOutcome> GetProjectAsync(string projectId, CancellationToken cancellationToken)
     {
         if (authCache.FindProject(projectId) is { } cached)
         {
-            return cached;
+            return ValueTask.FromResult<ProjectLookupOutcome>(cached);
         }
 
+        return GetProjectSlowAsync(projectId, cancellationToken);
+    }
+
+    private async ValueTask<ProjectLookupOutcome> GetProjectSlowAsync(string projectId, CancellationToken cancellationToken)
+    {
         var epoch = authCache.Epoch;
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
         return res switch
@@ -249,13 +261,18 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<DatabaseLookupOutcome> GetDatabaseByNameAsync(string projectId, string name, CancellationToken cancellationToken)
+    public ValueTask<DatabaseLookupOutcome> GetDatabaseByNameAsync(string projectId, string name, CancellationToken cancellationToken)
     {
         if (authCache.FindDatabase(projectId, name) is { } cached)
         {
-            return cached;
+            return ValueTask.FromResult<DatabaseLookupOutcome>(cached);
         }
 
+        return GetDatabaseByNameSlowAsync(projectId, name, cancellationToken);
+    }
+
+    private async ValueTask<DatabaseLookupOutcome> GetDatabaseByNameSlowAsync(string projectId, string name, CancellationToken cancellationToken)
+    {
         var epoch = authCache.Epoch;
         var filter = new FilterNode(
             FilterOperator.And,

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Primitives;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 using ZstdSharp;
+using ZstdSharp.Unsafe;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -33,7 +34,7 @@ public static class ReplicationCompression
     public const string Encoding = "zstd";
     public const string CodecName = "zstd-1";
     public const int Level = 1;
-    public const int ThresholdBytes = 256;
+    public const int ThresholdBytes = 2048;
 
     public const int SniffLength = 16;
 
@@ -49,11 +50,16 @@ public static class ReplicationCompression
         Math.Max(1, (MaxControlBytes - PullEnvelopeReserveBytes - ((long)MaxEncodedBytesPerDocumentByte * maxDocumentBytes)) / MaxEncodedBytesPerStoredByte);
 
     private const int StreamBufferBytes = 81920;
+    private const int MaxPooledCompressedBytes = 4 * 1024 * 1024;
+    private const ulong ContentSizeUnknown = unchecked((ulong)-1);
+    private const ulong ContentSizeError = unchecked((ulong)-2);
     private const string IdentityEncoding = "identity";
 
     private static readonly int MaxPooledCompressors = Math.Max(2, Environment.ProcessorCount);
     private static readonly ConcurrentBag<Compressor> CompressorPool = [];
+    private static readonly ConcurrentBag<Decompressor> DecompressorPool = [];
     private static int _pooledCompressors;
+    private static int _pooledDecompressors;
 
     private static readonly HashSet<string> IncompressibleTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -202,6 +208,92 @@ public static class ReplicationCompression
         long maxDecodedBytes,
         CancellationToken cancellationToken)
     {
+        if (!zstdEncoded)
+        {
+            return await DecodeStreamAsync(source, zstdEncoded: false, maxDecodedBytes, cancellationToken);
+        }
+
+        var maxBufferedWire = Math.Min(maxDecodedBytes, MaxPooledCompressedBytes);
+        var rented = ArrayPool<byte>.Shared.Rent(StreamBufferBytes);
+        var compressed = new ArrayBufferWriter<byte>(Math.Min(StreamBufferBytes, (int)Math.Max(1024, Math.Min(maxBufferedWire, StreamBufferBytes))));
+        try
+        {
+            var exceededFastBuffer = false;
+            int read;
+            while ((read = await source.ReadAsync(rented.AsMemory(0, StreamBufferBytes), cancellationToken)) > 0)
+            {
+                compressed.Write(rented.AsSpan(0, read));
+                if (compressed.WrittenCount > maxBufferedWire)
+                {
+                    exceededFastBuffer = true;
+                    break;
+                }
+            }
+
+            if (exceededFastBuffer)
+            {
+                await using var combined = new PrefixReadStream(compressed.WrittenMemory, source);
+                return await DecodeStreamAsync(combined, zstdEncoded: true, maxDecodedBytes, cancellationToken);
+            }
+
+            var wireBytes = compressed.WrittenCount;
+            if (wireBytes == 0)
+            {
+                return new DecodedPayload(ReadOnlyMemory<byte>.Empty, 0);
+            }
+
+            var compressedSpan = compressed.WrittenSpan;
+            var frameSize = Decompressor.GetDecompressedSize(compressedSpan);
+            if (frameSize != ContentSizeUnknown && frameSize != ContentSizeError)
+            {
+                if (frameSize > (ulong)maxDecodedBytes)
+                {
+                    return new ReplicationBodyTooLarge(maxDecodedBytes);
+                }
+
+                if (frameSize <= (ulong)Array.MaxLength)
+                {
+                    var decompressor = RentDecompressor();
+                    var returnToPool = true;
+                    try
+                    {
+                        var output = frameSize == 0 ? [] : new byte[(int)frameSize];
+                        if (decompressor.TryUnwrap(compressedSpan, output, out var written))
+                        {
+                            return new DecodedPayload(output.AsMemory(0, written), wireBytes);
+                        }
+                    }
+                    catch (ZstdException ex)
+                    {
+                        returnToPool = false;
+                        decompressor.Dispose();
+                        return new ReplicationBodyInvalid($"Invalid zstd payload: {ex.Message}");
+                    }
+                    finally
+                    {
+                        if (returnToPool)
+                        {
+                            ReturnDecompressor(decompressor);
+                        }
+                    }
+                }
+            }
+
+            await using var memory = new MemoryStream(compressedSpan.ToArray(), writable: false);
+            return await DecodeStreamAsync(memory, zstdEncoded: true, maxDecodedBytes, cancellationToken);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static async ValueTask<DecodePayloadOutcome> DecodeStreamAsync(
+        Stream source,
+        bool zstdEncoded,
+        long maxDecodedBytes,
+        CancellationToken cancellationToken)
+    {
         var rented = ArrayPool<byte>.Shared.Rent(StreamBufferBytes);
         try
         {
@@ -309,5 +401,90 @@ public static class ReplicationCompression
 
         Interlocked.Decrement(ref _pooledCompressors);
         compressor.Dispose();
+    }
+
+    private static Decompressor RentDecompressor()
+    {
+        if (DecompressorPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledDecompressors);
+            return pooled;
+        }
+
+        var decompressor = new Decompressor();
+        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, SnapshotStreamCodec.MaxWindowLog);
+        return decompressor;
+    }
+
+    private static void ReturnDecompressor(Decompressor decompressor)
+    {
+        if (Interlocked.Increment(ref _pooledDecompressors) <= MaxPooledCompressors)
+        {
+            DecompressorPool.Add(decompressor);
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledDecompressors);
+        decompressor.Dispose();
+    }
+
+    private sealed class PrefixReadStream(ReadOnlyMemory<byte> prefix, Stream tail) : Stream
+    {
+        private int _offset;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (_offset < prefix.Length)
+            {
+                var take = Math.Min(buffer.Length, prefix.Length - _offset);
+                prefix.Span.Slice(_offset, take).CopyTo(buffer);
+                _offset += take;
+                return take;
+            }
+
+            return tail.Read(buffer);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_offset < prefix.Length)
+            {
+                var take = Math.Min(buffer.Length, prefix.Length - _offset);
+                prefix.Span.Slice(_offset, take).CopyTo(buffer.Span);
+                _offset += take;
+                return ValueTask.FromResult(take);
+            }
+
+            return tail.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

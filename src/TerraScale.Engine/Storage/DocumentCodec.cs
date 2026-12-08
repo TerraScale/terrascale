@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 
@@ -15,13 +14,20 @@ public readonly record struct PreparedDocument(
     IReadOnlyDictionary<string, object?> Columns,
     string ExtraJson,
     string FullDataJson,
-    string SearchText);
+    string SearchText)
+{
+    internal IReadOnlyDictionary<string, JsonElement>? MaterializedData { get; init; }
+
+    internal object?[]? ColumnValues { get; init; }
+}
 
 public readonly union PrepareDocumentOutcome(PreparedDocument, DocumentValidationError);
 
-internal static class DocumentCodec
+internal static partial class DocumentCodec
 {
     public const string UnsetKey = "$unset";
+
+    private static readonly Dictionary<string, object?> EmptyColumns = new(0, StringComparer.Ordinal);
 
     public static PrepareDocumentOutcome PrepareForWrite(
         CollectionDefinition schema,
@@ -37,6 +43,195 @@ internal static class DocumentCodec
         JsonElement input,
         bool isPartialUpdate,
         IReadOnlyDictionary<string, JsonElement>? existingData,
+        TimeProvider? timeProvider) =>
+        PrepareForWriteCore(schema, null, explicitId, input, isPartialUpdate, existingData, timeProvider);
+
+    public static PrepareDocumentOutcome PrepareForWrite(
+        CompiledCollection compiled,
+        string? explicitId,
+        JsonElement input,
+        bool isPartialUpdate,
+        IReadOnlyDictionary<string, JsonElement>? existingData,
+        TimeProvider? timeProvider) =>
+        !isPartialUpdate && compiled.Schema.Mode != CollectionMode.Schemaless
+            ? PrepareTypedInsert(compiled, explicitId, input, timeProvider)
+            : PrepareForWriteCore(compiled.Schema, compiled, explicitId, input, isPartialUpdate, existingData, timeProvider);
+
+    private static PrepareDocumentOutcome PrepareTypedInsert(
+        CompiledCollection compiled,
+        string? explicitId,
+        JsonElement input,
+        TimeProvider? timeProvider)
+    {
+        if (input.ValueKind != JsonValueKind.Object)
+        {
+            return new DocumentValidationError("Document payload must be a JSON object.");
+        }
+
+        var schema = compiled.Schema;
+        var fields = schema.Fields;
+        var fieldCount = fields.Count;
+        var detachedInput = input.Clone();
+        var columnValues = new object?[fieldCount];
+        var seen = fieldCount <= 64 ? stackalloc bool[fieldCount] : new bool[fieldCount];
+        var materialized = new Dictionary<string, JsonElement>(fieldCount + 2, StringComparer.Ordinal);
+        Dictionary<string, JsonElement>? extras = null;
+        string? payloadId = null;
+
+        foreach (var prop in detachedInput.EnumerateObject())
+        {
+            if (prop.Name == "id")
+            {
+                if (prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    payloadId = prop.Value.GetString();
+                }
+                else if (prop.Value.ValueKind != JsonValueKind.Null)
+                {
+                    return new DocumentValidationError("Document field 'id' must be a string.");
+                }
+                continue;
+            }
+            if (prop.Name is "createdAt" or "updatedAt")
+            {
+                continue;
+            }
+
+            if (compiled.FieldIndexMap.TryGetValue(prop.Name, out var fIdx))
+            {
+                var fieldDef = fields[fIdx];
+                if (fieldDef.Type == FieldType.Json && !AllNumbersFinite(prop.Value, 0))
+                {
+                    return new DocumentValidationError("Document payload contains a non-finite number.");
+                }
+
+                var normalized = EngineJson.NormalizeDetached(prop.Value);
+                var coerced = CoerceField(fieldDef, normalized);
+                switch (coerced)
+                {
+                    case DocumentValidationError err:
+                        return err;
+                    case CoercedValue ok:
+                        seen[fIdx] = true;
+                        columnValues[fIdx] = ok.Value;
+                        if (ok.Value is null)
+                        {
+                            materialized[fieldDef.Name] = EngineJson.NullElement;
+                        }
+                        else if (fieldDef.Type == FieldType.Bool)
+                        {
+                            materialized[fieldDef.Name] = ok.Value is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement;
+                        }
+                        else if (fieldDef.Type == FieldType.DateTime && ok.Value is string normTs)
+                        {
+                            materialized[fieldDef.Name] = normalized.ValueKind == JsonValueKind.String && string.Equals(normalized.GetString(), normTs, StringComparison.Ordinal)
+                                ? normalized
+                                : EngineJson.ToElement(normTs);
+                        }
+                        else
+                        {
+                            materialized[fieldDef.Name] = normalized;
+                        }
+                        break;
+                }
+            }
+            else if (schema.Mode == CollectionMode.Schema)
+            {
+                return new DocumentValidationError($"Unknown field '{prop.Name}' on strict Schema collection '{schema.Name}'.");
+            }
+            else
+            {
+                if (!AllNumbersFinite(prop.Value, 0))
+                {
+                    return new DocumentValidationError("Document payload contains a non-finite number.");
+                }
+
+                var normalized = EngineJson.NormalizeDetached(prop.Value);
+                (extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[prop.Name] = normalized;
+                materialized[prop.Name] = normalized;
+            }
+        }
+
+        var id = explicitId ?? payloadId ?? (timeProvider is null ? Ulid.NewUlid() : Ulid.NewUlid(timeProvider.GetUtcNow())).ToString();
+        if (!Identifiers.IsValidDocumentId(id))
+        {
+            return new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$.");
+        }
+
+        StringBuilder? searchBuilder = compiled.HasSearchableFields ? new StringBuilder() : null;
+        for (var i = 0; i < fieldCount; i++)
+        {
+            var f = fields[i];
+            if (!seen[i])
+            {
+                if (f.DefaultValue is not null)
+                {
+                    if (compiled.HasDefault[i])
+                    {
+                        columnValues[i] = compiled.DefaultValues[i];
+                        materialized[f.Name] = compiled.DefaultElements[i];
+                    }
+                    else
+                    {
+                        var defaultOutcome = SchemaCompiler.CoerceDefault(f);
+                        switch (defaultOutcome)
+                        {
+                            case SchemaValidationError err:
+                                return new DocumentValidationError(err.Message);
+                            case DefaultLiteral literal:
+                                columnValues[i] = literal.Value;
+                                materialized[f.Name] = literal.Value is null
+                                    ? EngineJson.NullElement
+                                    : f.Type == FieldType.Bool
+                                        ? (literal.Value is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement)
+                                        : f.Type == FieldType.Json && literal.Value is string raw
+                                            ? ParseOrString(raw)
+                                            : EngineJson.ToElement(literal.Value);
+                                break;
+                        }
+                    }
+                }
+                else if (f.Required)
+                {
+                    return new DocumentValidationError($"Required field '{f.Name}' is missing.");
+                }
+                else
+                {
+                    columnValues[i] = null;
+                    materialized[f.Name] = EngineJson.NullElement;
+                }
+            }
+
+            if (searchBuilder is not null && f.Searchable)
+            {
+                AppendSearchValue(searchBuilder, materialized[f.Name], includeScalars: true);
+            }
+        }
+
+        if (searchBuilder is not null && extras is not null)
+        {
+            foreach (var kvp in extras)
+            {
+                AppendSearchValue(searchBuilder, kvp.Value, includeScalars: false);
+            }
+        }
+
+        var extraJson = extras is null || extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
+        var docSearchText = searchBuilder is null ? string.Empty : searchBuilder.ToString();
+        return new PreparedDocument(id, EmptyColumns, extraJson, "{}", docSearchText)
+        {
+            MaterializedData = materialized,
+            ColumnValues = columnValues,
+        };
+    }
+
+    private static PrepareDocumentOutcome PrepareForWriteCore(
+        CollectionDefinition schema,
+        CompiledCollection? compiled,
+        string? explicitId,
+        JsonElement input,
+        bool isPartialUpdate,
+        IReadOnlyDictionary<string, JsonElement>? existingData,
         TimeProvider? timeProvider)
     {
         if (input.ValueKind != JsonValueKind.Object)
@@ -48,8 +243,9 @@ internal static class DocumentCodec
             return new DocumentValidationError("Document payload contains a non-finite number.");
         }
 
-        var source = input.Clone();
-        var merged = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var detachedInput = input.Clone();
+        var initialCap = isPartialUpdate && existingData is not null ? existingData.Count + 4 : schema.Fields.Count + 4;
+        var merged = new Dictionary<string, JsonElement>(initialCap, StringComparer.Ordinal);
         if (isPartialUpdate && existingData is not null)
         {
             foreach (var kvp in existingData)
@@ -60,7 +256,7 @@ internal static class DocumentCodec
 
         string? payloadId = null;
         List<string>? unset = null;
-        foreach (var prop in source.EnumerateObject())
+        foreach (var prop in detachedInput.EnumerateObject())
         {
             if (prop.Name == "id")
             {
@@ -89,10 +285,10 @@ internal static class DocumentCodec
                 unset = unsetOutcome.Keys;
                 continue;
             }
-            merged[prop.Name] = prop.Value;
+            merged[prop.Name] = EngineJson.NormalizeDetached(prop.Value);
         }
 
-        if (unset is not null && ApplyUnset(schema, merged, unset) is { } unsetFailure)
+        if (unset is not null && ApplyUnset(schema, compiled?.FieldMap, merged, unset) is { } unsetFailure)
         {
             return unsetFailure;
         }
@@ -106,17 +302,13 @@ internal static class DocumentCodec
         if (schema.Mode == CollectionMode.Schemaless)
         {
             var fullJson = EngineJson.SerializeObject(merged);
-            return new PreparedDocument(id, new Dictionary<string, object?>(StringComparer.Ordinal), "{}", fullJson, ComputeSearchText(schema, merged));
+            var searchText = ComputeSearchText(schema, compiled, merged);
+            return new PreparedDocument(id, EmptyColumns, "{}", fullJson, searchText) { MaterializedData = merged };
         }
 
-        var fieldMap = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            fieldMap[schema.Fields[i].Name] = schema.Fields[i];
-        }
-
+        var fieldMap = compiled?.FieldMap ?? BuildFieldMap(schema);
         var columns = new Dictionary<string, object?>(schema.Fields.Count, StringComparer.Ordinal);
-        var extras = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        Dictionary<string, JsonElement>? extras = null;
 
         foreach (var kvp in merged)
         {
@@ -139,26 +331,39 @@ internal static class DocumentCodec
             }
             else
             {
-                extras[kvp.Key] = kvp.Value;
+                (extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[kvp.Key] = kvp.Value;
             }
         }
 
-        for (var i = 0; i < schema.Fields.Count; i++)
+        var fieldCount = schema.Fields.Count;
+        var columnValues = new object?[fieldCount];
+        var materialized = new Dictionary<string, JsonElement>(fieldCount + (extras?.Count ?? 0), StringComparer.Ordinal);
+        for (var i = 0; i < fieldCount; i++)
         {
             var f = schema.Fields[i];
             if (!columns.TryGetValue(f.Name, out var existingVal))
             {
                 if (f.DefaultValue is not null)
                 {
-                    var defaultOutcome = SchemaCompiler.CoerceDefault(f);
-                    var defaultError = defaultOutcome switch
+                    if (compiled is not null && compiled.HasDefault[i])
                     {
-                        DefaultLiteral literal => AssignColumn(columns, f.Name, literal.Value),
-                        SchemaValidationError err => new DocumentValidationError(err.Message),
-                    };
-                    if (defaultError is { } failedDefault)
+                        var defVal = compiled.DefaultValues[i];
+                        columns[f.Name] = defVal;
+                        columnValues[i] = defVal;
+                        materialized[f.Name] = compiled.DefaultElements[i];
+                    }
+                    else
                     {
-                        return failedDefault;
+                        var defaultOutcome = SchemaCompiler.CoerceDefault(f);
+                        var defaultError = defaultOutcome switch
+                        {
+                            DefaultLiteral literal => AssignDefault(columns, columnValues, i, materialized, f, literal.Value),
+                            SchemaValidationError err => new DocumentValidationError(err.Message),
+                        };
+                        if (defaultError is { } failedDefault)
+                        {
+                            return failedDefault;
+                        }
                     }
                 }
                 else if (f.Required)
@@ -168,160 +373,41 @@ internal static class DocumentCodec
                 else
                 {
                     columns[f.Name] = null;
+                    columnValues[i] = null;
+                    materialized[f.Name] = EngineJson.NullElement;
                 }
             }
             else if (f.Required && existingVal is null)
             {
                 return new DocumentValidationError($"Required field '{f.Name}' cannot be null.");
             }
-        }
-
-        var extraJson = EngineJson.SerializeObject(extras);
-        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, merged));
-    }
-
-    public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader)
-    {
-        var id = reader.GetString(0);
-        var createdAt = QueryCompiler.ParseTimestamp(reader.GetString(1));
-        var updatedAt = QueryCompiler.ParseTimestamp(reader.GetString(2));
-        var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            var raw = reader.GetString(3);
-            MergeJsonObject(raw, data, overwrite: true);
-            return new StoredDocument(id, createdAt, updatedAt, data);
-        }
-
-        var colOffset = 3;
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            var field = schema.Fields[i];
-            var ordinal = colOffset + i;
-            if (reader.IsDBNull(ordinal))
+            else
             {
-                data[field.Name] = EngineJson.Null;
-                continue;
+                columnValues[i] = existingVal;
+                materialized[f.Name] = MaterializeWrittenField(f, existingVal, merged);
             }
+        }
 
-            data[field.Name] = field.Type switch
+        if (extras is not null)
+        {
+            foreach (var kvp in extras)
             {
-                FieldType.Text or FieldType.DateTime or FieldType.Ref => EngineJson.ToElement(reader.GetString(ordinal)),
-                FieldType.Whole => EngineJson.ToElement(reader.GetInt64(ordinal)),
-                FieldType.Real => EngineJson.ToElement(reader.GetDouble(ordinal)),
-                FieldType.Bool => EngineJson.ToElement(reader.GetInt64(ordinal) != 0),
-                FieldType.Json => ParseOrString(reader.GetString(ordinal)),
-                _ => throw new UnreachableException(),
-            };
+                materialized[kvp.Key] = kvp.Value;
+            }
         }
 
-        if (schema.Mode == CollectionMode.Hybrid)
+        var extraJson = extras is null || extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
+        var docSearchText = ComputeSearchText(schema, compiled, materialized);
+        return new PreparedDocument(id, columns, extraJson, "{}", docSearchText)
         {
-            var extraRaw = reader.GetString(colOffset + schema.Fields.Count);
-            MergeJsonObject(extraRaw, data, overwrite: false);
-        }
-
-        return new StoredDocument(id, createdAt, updatedAt, data);
-    }
-
-    public static string BuildSelectColumns(CollectionDefinition schema, string alias) =>
-        BuildColumns(schema, $"{alias}.");
-
-    public static string BuildReturningColumns(CollectionDefinition schema) =>
-        BuildColumns(schema, string.Empty);
-
-    private static string BuildColumns(CollectionDefinition schema, string prefix)
-    {
-        var sb = new StringBuilder();
-        sb.Append(prefix).Append("id, ").Append(prefix).Append("_created_at, ").Append(prefix).Append("_updated_at");
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            sb.Append(", ").Append(prefix).Append("_data");
-            return sb.ToString();
-        }
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            sb.Append(", ").Append(prefix).Append(Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name)));
-        }
-        if (schema.Mode == CollectionMode.Hybrid)
-        {
-            sb.Append(", ").Append(prefix).Append("_extra");
-        }
-        return sb.ToString();
-    }
-
-    public static long DeclaredFieldBytes(CollectionDefinition schema)
-    {
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            return 0;
-        }
-
-        var total = 0L;
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            total += Encoding.UTF8.GetByteCount(schema.Fields[i].Name) + QueryLimits.IncludedFieldChargeBytes;
-        }
-
-        return total;
-    }
-
-    public static string BuildStoredSizeExpression(CollectionDefinition schema, string alias)
-    {
-        var sb = new StringBuilder();
-        sb.Append("octet_length(").Append(alias).Append(".id)");
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            sb.Append(" + IFNULL(octet_length(").Append(alias).Append("._data), 0)");
-            return sb.ToString();
-        }
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            sb.Append(" + IFNULL(octet_length(").Append(alias).Append('.').Append(Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name))).Append("), 0)");
-        }
-        if (schema.Mode == CollectionMode.Hybrid)
-        {
-            sb.Append(" + IFNULL(octet_length(").Append(alias).Append("._extra), 0)");
-        }
-        return sb.ToString();
-    }
-
-    public static int SelectColumnCount(CollectionDefinition schema) =>
-        schema.Mode switch
-        {
-            CollectionMode.Schemaless => 4,
-            CollectionMode.Schema => 3 + schema.Fields.Count,
-            CollectionMode.Hybrid => 4 + schema.Fields.Count,
-            _ => 3 + schema.Fields.Count,
+            MaterializedData = materialized,
+            ColumnValues = columnValues,
         };
-
-    public static StoredDocument ApplySelect(StoredDocument doc, IReadOnlyList<string>? select)
-    {
-        if (select is null || select.Count == 0)
-        {
-            return doc;
-        }
-        var allowed = new HashSet<string>(select, StringComparer.Ordinal);
-        if (doc.Data is IncludedDataDictionary included)
-        {
-            return doc with { Data = included.Select(allowed) };
-        }
-
-        var filtered = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var kvp in doc.Data)
-        {
-            if (allowed.Contains(kvp.Key))
-            {
-                filtered[kvp.Key] = kvp.Value;
-            }
-        }
-        return doc with { Data = filtered };
     }
 
-    private readonly record struct CoercedValue(object? Value);
+    internal readonly record struct CoercedValue(object? Value);
 
-    private readonly union CoerceOutcome(CoercedValue, DocumentValidationError);
+    internal readonly union CoerceOutcome(CoercedValue, DocumentValidationError);
 
     private const int MaxFiniteScanDepth = 64;
 
@@ -359,7 +445,7 @@ internal static class DocumentCodec
         }
     }
 
-    private static CoerceOutcome CoerceField(FieldDefinition field, JsonElement value)
+    internal static CoerceOutcome CoerceField(FieldDefinition field, JsonElement value)
     {
         if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
@@ -399,53 +485,111 @@ internal static class DocumentCodec
         };
     }
 
+    private static Dictionary<string, FieldDefinition> BuildFieldMap(CollectionDefinition schema)
+    {
+        var map = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            map[schema.Fields[i].Name] = schema.Fields[i];
+        }
+        return map;
+    }
+
     private static DocumentValidationError? AssignColumn(Dictionary<string, object?> columns, string name, object? value)
     {
         columns[name] = value;
         return null;
     }
 
-    private static int MergeJsonObject(string json, Dictionary<string, JsonElement> target, bool overwrite)
+    private static DocumentValidationError? AssignDefault(
+        Dictionary<string, object?> columns,
+        object?[] columnValues,
+        int index,
+        Dictionary<string, JsonElement> materialized,
+        FieldDefinition field,
+        object? value)
     {
-        var parsed = EngineJson.ParseElement(json);
-        return parsed switch
-        {
-            JsonElement element when element.ValueKind == JsonValueKind.Object => CopyObject(element, target, overwrite),
-            JsonElement => 0,
-            JsonParseFailed => 0,
-        };
+        columns[field.Name] = value;
+        columnValues[index] = value;
+        materialized[field.Name] = value is null
+            ? EngineJson.NullElement
+            : field.Type == FieldType.Bool
+                ? (value is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement)
+                : field.Type == FieldType.Json && value is string raw
+                    ? ParseOrString(raw)
+                    : EngineJson.ToElement(value);
+        return null;
     }
 
-    private static int CopyObject(JsonElement element, Dictionary<string, JsonElement> target, bool overwrite)
+    private static JsonElement MaterializeWrittenField(
+        FieldDefinition field,
+        object? coercedValue,
+        Dictionary<string, JsonElement> merged)
     {
-        var copied = 0;
-        foreach (var prop in element.EnumerateObject())
+        if (coercedValue is null)
         {
-            if (overwrite)
-            {
-                target[prop.Name] = prop.Value.Clone();
-                copied++;
-            }
-            else if (target.TryAdd(prop.Name, prop.Value.Clone()))
-            {
-                copied++;
-            }
+            return EngineJson.NullElement;
         }
-        return copied;
+
+        if (field.Type == FieldType.Bool)
+        {
+            return coercedValue is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement;
+        }
+
+        if (field.Type == FieldType.DateTime && coercedValue is string normalized)
+        {
+            if (merged.TryGetValue(field.Name, out var existing)
+                && existing.ValueKind == JsonValueKind.String
+                && string.Equals(existing.GetString(), normalized, StringComparison.Ordinal))
+            {
+                return existing;
+            }
+
+            return EngineJson.ToElement(normalized);
+        }
+
+        if (merged.TryGetValue(field.Name, out var orig))
+        {
+            return orig;
+        }
+
+        return EngineJson.ToElement(coercedValue);
     }
 
     private static JsonElement ParseOrString(string raw)
     {
-        var parsed = EngineJson.ParseElement(raw);
-        return parsed switch
+        try
         {
-            JsonElement elem => elem,
-            JsonParseFailed => EngineJson.ToElement(raw),
-        };
+            var utf8 = Encoding.UTF8.GetBytes(raw);
+            return EngineJson.NormalizeDetached(EngineJson.ParseStandalone(utf8));
+        }
+        catch (JsonException)
+        {
+            return EngineJson.ToElement(raw);
+        }
     }
 
-    public static string ComputeSearchText(CollectionDefinition schema, IReadOnlyDictionary<string, JsonElement> data)
+    public static string ComputeSearchText(CollectionDefinition schema, IReadOnlyDictionary<string, JsonElement> data) =>
+        ComputeSearchText(schema, null, data);
+
+    public static string ComputeSearchText(CompiledCollection compiled, IReadOnlyDictionary<string, JsonElement> data) =>
+        ComputeSearchText(compiled.Schema, compiled, data);
+
+    private static string ComputeSearchText(
+        CollectionDefinition schema,
+        CompiledCollection? compiled,
+        IReadOnlyDictionary<string, JsonElement> data)
     {
+        if (compiled is not null && !compiled.HasSearchableFields)
+        {
+            return string.Empty;
+        }
+
+        if (data.Count == 0)
+        {
+            return string.Empty;
+        }
+
         var sb = new StringBuilder();
         if (schema.Mode == CollectionMode.Schemaless)
         {
@@ -457,11 +601,7 @@ internal static class DocumentCodec
             return sb.ToString();
         }
 
-        var declared = new Dictionary<string, FieldDefinition>(schema.Fields.Count, StringComparer.Ordinal);
-        for (var i = 0; i < schema.Fields.Count; i++)
-        {
-            declared[schema.Fields[i].Name] = schema.Fields[i];
-        }
+        var declared = compiled?.FieldMap ?? BuildFieldMap(schema);
 
         foreach (var kvp in data)
         {
@@ -481,9 +621,9 @@ internal static class DocumentCodec
         return sb.ToString();
     }
 
-    private readonly record struct UnsetRead(List<string>? Keys, DocumentValidationError? Error);
+    internal readonly record struct UnsetRead(List<string>? Keys, DocumentValidationError? Error);
 
-    private static UnsetRead ReadUnset(JsonElement value)
+    internal static UnsetRead ReadUnset(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Array)
         {
@@ -509,12 +649,25 @@ internal static class DocumentCodec
         return new UnsetRead(keys, null);
     }
 
-    private static DocumentValidationError? ApplyUnset(CollectionDefinition schema, Dictionary<string, JsonElement> merged, List<string> keys)
+    private static DocumentValidationError? ApplyUnset(
+        CollectionDefinition schema,
+        Dictionary<string, FieldDefinition>? fieldMap,
+        Dictionary<string, JsonElement> merged,
+        List<string> keys)
     {
         for (var i = 0; i < keys.Count; i++)
         {
             var key = keys[i];
-            var declared = schema.Fields.FirstOrDefault(f => string.Equals(f.Name, key, StringComparison.Ordinal));
+            FieldDefinition? declared;
+            if (fieldMap is not null)
+            {
+                fieldMap.TryGetValue(key, out declared);
+            }
+            else
+            {
+                declared = schema.Fields.FirstOrDefault(f => string.Equals(f.Name, key, StringComparison.Ordinal));
+            }
+
             if (declared is not null)
             {
                 if (declared.Required)
@@ -522,7 +675,7 @@ internal static class DocumentCodec
                     return new DocumentValidationError($"Required field '{key}' cannot be unset.");
                 }
 
-                merged[key] = EngineJson.Null;
+                merged[key] = EngineJson.NullElement;
                 continue;
             }
 
@@ -537,7 +690,7 @@ internal static class DocumentCodec
         return null;
     }
 
-    private static void AppendSearchValue(StringBuilder sb, JsonElement element, bool includeScalars)
+    internal static void AppendSearchValue(StringBuilder sb, JsonElement element, bool includeScalars)
     {
         switch (element.ValueKind)
         {
@@ -568,7 +721,7 @@ internal static class DocumentCodec
         }
     }
 
-    private static void AppendToken(StringBuilder sb, string? value)
+    internal static void AppendToken(StringBuilder sb, string? value)
     {
         if (string.IsNullOrEmpty(value))
         {

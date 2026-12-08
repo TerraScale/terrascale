@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
@@ -45,6 +46,12 @@ public sealed class SnapshotStreamCodec
 
     private const int PipePauseBytes = 4 * BufferBytes;
 
+    private const long SmallSnapshotFastPathBytes = 4L * 1024 * 1024;
+
+    private static readonly int MaxPooledCompressors = Math.Max(2, Environment.ProcessorCount);
+    private static readonly ConcurrentBag<Compressor> CompressorPool = [];
+    private static int _pooledCompressors;
+
     private readonly TimeProvider _timeProvider;
 
     public SnapshotStreamCodec(TimeProvider timeProvider)
@@ -73,9 +80,16 @@ public sealed class SnapshotStreamCodec
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentException.ThrowIfNullOrEmpty(rawPath);
-        if (!File.Exists(rawPath))
+        var info = new FileInfo(rawPath);
+        if (!info.Exists)
         {
             return new SnapshotCodecError($"Snapshot source '{rawPath}' does not exist.");
+        }
+
+        if (info.Length <= SmallSnapshotFastPathBytes)
+        {
+            return await CompressAndUploadSmallAsync(store, key, rawPath, options ?? ObjectPutOptions.Default, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var putOptions = (options ?? ObjectPutOptions.Default) with { ContentLength = null };
@@ -128,6 +142,77 @@ public sealed class SnapshotStreamCodec
         };
     }
 
+    private static async ValueTask<UploadSnapshotOutcome> CompressAndUploadSmallAsync(
+        ObjectStoreClient store,
+        string key,
+        string rawPath,
+        ObjectPutOptions options,
+        CancellationToken cancellationToken)
+    {
+        byte[] rawBytes;
+        try
+        {
+            rawBytes = await File.ReadAllBytesAsync(rawPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new SnapshotCodecError(ex.Message);
+        }
+
+        if (rawBytes.Length < MagicLength)
+        {
+            return new SnapshotCodecError("Snapshot source is shorter than the SQLite header.");
+        }
+
+        if (!rawBytes.AsSpan(0, MagicLength).SequenceEqual(SqliteMagic))
+        {
+            return new SnapshotCodecError("Snapshot source is not a SQLite database.");
+        }
+
+        var rawSha = SigV4Signer.HexSha256(rawBytes);
+        var maxCompressed = Compressor.GetCompressBound(rawBytes.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(maxCompressed);
+        try
+        {
+            int compressedLength;
+            var compressor = RentCompressor();
+            try
+            {
+                compressedLength = compressor.Wrap(rawBytes, rented);
+            }
+            catch (ZstdException ex)
+            {
+                return new SnapshotCodecError(ex.Message);
+            }
+            finally
+            {
+                ReturnCompressor(compressor);
+            }
+
+            var putOutcome = await store.PutBytesAsync(
+                key,
+                rented.AsMemory(0, compressedLength),
+                options with { ContentLength = compressedLength },
+                cancellationToken).ConfigureAwait(false);
+            return putOutcome switch
+            {
+                ObjectPutResult ok => new UploadedSnapshotInfo(
+                    ok.Key,
+                    ok.ETag,
+                    rawBytes.Length,
+                    ok.SizeBytes,
+                    rawSha,
+                    ok.Sha256,
+                    ok.Crc32C),
+                StorageError err => err,
+            };
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
     public async ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressAsync(
         ObjectStoreClient store,
         string key,
@@ -146,7 +231,7 @@ public sealed class SnapshotStreamCodec
 
         var streamOutcome = await store.OpenReadAsync(
             key,
-            new ObjectGetOptions(MaxBytes: maxCompressedBytes),
+            new ObjectGetOptions(MaxBytes: maxCompressedBytes, SkipSidecar: true),
             cancellationToken).ConfigureAwait(false);
 
         var reader = streamOutcome switch
@@ -281,7 +366,13 @@ public sealed class SnapshotStreamCodec
         try
         {
             long rawBytes = 0;
-            await using var input = new FileStream(rawPath, FileMode.Open, FileAccess.Read, FileShare.Read, BufferBytes, useAsync: true);
+            await using var input = new FileStream(
+                rawPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                BufferBytes,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
             await using var output = writer.AsStream(leaveOpen: true);
             using var rawHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var foreign = false;
@@ -336,6 +427,29 @@ public sealed class SnapshotStreamCodec
         await linkedCts.CancelAsync().ConfigureAwait(false);
         await writer.CompleteAsync(new IOException(reason)).ConfigureAwait(false);
         return new ProducerResult(0, string.Empty, new SnapshotCodecError(reason));
+    }
+
+    private static Compressor RentCompressor()
+    {
+        if (CompressorPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledCompressors);
+            return pooled;
+        }
+
+        return new Compressor(Level);
+    }
+
+    private static void ReturnCompressor(Compressor compressor)
+    {
+        if (Interlocked.Increment(ref _pooledCompressors) <= MaxPooledCompressors)
+        {
+            CompressorPool.Add(compressor);
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledCompressors);
+        compressor.Dispose();
     }
 
     private static bool MagicPrefixMatches(ReadOnlySpan<byte> chunk, long offset)

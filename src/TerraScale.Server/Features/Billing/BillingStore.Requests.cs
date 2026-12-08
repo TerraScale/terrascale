@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -33,12 +34,55 @@ public sealed partial class BillingStore
 
     private static readonly TimeSpan RequestQuotaCacheTtl = TimeSpan.FromSeconds(20);
 
-    private readonly SingleFlightCache<QuotaCheckOutcome> _requestQuotaCache = new(timeProvider, RequestQuotaCacheTtl, MaxCachedQuotaEntries, IsCacheableQuota);
-    private readonly SingleFlightCache<QuotaCheckOutcome> _storageQuotaCache = new(timeProvider, RequestQuotaCacheTtl, MaxCachedQuotaEntries, IsCacheableQuota);
-    private readonly SingleFlightCache<ProjectOwnerOutcome> _projectOwnerCache = new(timeProvider, RequestQuotaCacheTtl, MaxCachedQuotaEntries, static outcome => outcome is ProjectOwner);
+    private readonly KeyedGatePool _requestQuotaMissGates = new();
+    private readonly KeyedGatePool _storageQuotaMissGates = new();
 
-    public ValueTask<ProjectOwnerOutcome> ResolveProjectOwnerAsync(string projectId, CancellationToken cancellationToken) =>
-        _projectOwnerCache.GetAsync(projectId, () => LoadProjectOwnerAsync(projectId), cancellationToken);
+    public bool TryGetCachedProjectOwner(string projectId, [NotNullWhen(true)] out string? ownerId)
+    {
+        if (systemStore.TryGetCachedProject(projectId, out var project))
+        {
+            ownerId = project.OwnerId;
+            return true;
+        }
+
+        ownerId = null;
+        return false;
+    }
+
+    public bool TryGetCachedMonthlyRequestQuota(string ownerId, string projectId, out QuotaCheckOutcome outcome)
+    {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            outcome = PlatformExempt(MonthlyRequestsResource);
+            return true;
+        }
+
+        return _cache.TryGetRequestQuota((ownerId, projectId), out outcome);
+    }
+
+    public bool TryGetCachedStorageQuota(string ownerId, out QuotaCheckOutcome outcome) =>
+        _cache.TryGetStorageQuota(ownerId, out outcome);
+
+    public ValueTask<ProjectOwnerOutcome> ResolveProjectOwnerAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (systemStore.TryGetCachedProject(projectId, out var cached))
+        {
+            return ValueTask.FromResult<ProjectOwnerOutcome>(new ProjectOwner(cached.OwnerId));
+        }
+
+        return ResolveProjectOwnerSlowAsync(projectId, cancellationToken);
+    }
+
+    private async ValueTask<ProjectOwnerOutcome> ResolveProjectOwnerSlowAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var found = await systemStore.GetProjectAsync(projectId, cancellationToken);
+        return found switch
+        {
+            ProjectInfo project => new ProjectOwner(project.OwnerId),
+            SystemNotFound nf => new BillingNotFound(nf.Message),
+            SystemStorageError s => new BillingStorageError(s.Message),
+        };
+    }
 
     public ValueTask<QuotaCheckOutcome> CheckMonthlyRequestQuotaAsync(
         string ownerId,
@@ -50,14 +94,80 @@ public sealed partial class BillingStore
             return ValueTask.FromResult<QuotaCheckOutcome>(PlatformExempt(MonthlyRequestsResource));
         }
 
-        return _requestQuotaCache.GetAsync(
-            string.Concat(ownerId, "/", projectId),
-            () => EvaluateMonthlyRequestsAsync(ownerId, projectId),
-            cancellationToken);
+        var key = (ownerId, projectId);
+        if (_cache.TryGetRequestQuota(key, out var cached))
+        {
+            return ValueTask.FromResult(cached);
+        }
+
+        return CheckMonthlyRequestQuotaSlowAsync(ownerId, projectId, key, cancellationToken);
     }
 
-    public ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(string ownerId, CancellationToken cancellationToken) =>
-        _storageQuotaCache.GetAsync(ownerId, () => CheckStorageQuotaAsync(ownerId, CancellationToken.None), cancellationToken);
+    private async ValueTask<QuotaCheckOutcome> CheckMonthlyRequestQuotaSlowAsync(
+        string ownerId,
+        string projectId,
+        (string OwnerId, string ProjectId) key,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _requestQuotaMissGates.AcquireAsync(string.Concat(ownerId, "/", projectId), cancellationToken);
+        if (_cache.TryGetRequestQuota(key, out var refreshed))
+        {
+            return refreshed;
+        }
+
+        var epoch = _cache.CaptureRequestQuotaEpoch();
+        var now = timeProvider.GetUtcNow();
+        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
+        var outcome = plan switch
+        {
+            PlanInfo info => Evaluate(
+                MonthlyRequestsResource,
+                info,
+                info.Limits.MaxMonthlyRequests,
+                await SumProjectRequestsAsync(projectId, CurrentPeriod(), cancellationToken)),
+            BillingNotFound nf => new BillingStorageError(nf.Message),
+            BillingStorageError s => s,
+        };
+        if (IsCacheableQuota(outcome))
+        {
+            _cache.SetRequestQuota(key, outcome, now + RequestQuotaCacheTtl, epoch);
+        }
+
+        return outcome;
+    }
+
+    public ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(
+        string ownerId,
+        CancellationToken cancellationToken)
+    {
+        if (_cache.TryGetStorageQuota(ownerId, out var cached))
+        {
+            return ValueTask.FromResult(cached);
+        }
+
+        return CheckStorageQuotaSlowAsync(ownerId, cancellationToken);
+    }
+
+    private async ValueTask<QuotaCheckOutcome> CheckStorageQuotaSlowAsync(
+        string ownerId,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _storageQuotaMissGates.AcquireAsync(ownerId, cancellationToken);
+        if (_cache.TryGetStorageQuota(ownerId, out var refreshed))
+        {
+            return refreshed;
+        }
+
+        var epoch = _cache.CaptureStorageQuotaEpoch();
+        var now = timeProvider.GetUtcNow();
+        var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
+        if (IsCacheableQuota(outcome))
+        {
+            _cache.SetStorageQuota(ownerId, outcome, now + RequestQuotaCacheTtl, epoch);
+        }
+
+        return outcome;
+    }
 
     private static bool IsCacheableQuota(QuotaCheckOutcome outcome) =>
         outcome switch
@@ -66,34 +176,6 @@ public sealed partial class BillingStore
             PlanLimitExceeded => true,
             BillingStorageError => false,
         };
-
-    private async ValueTask<ProjectOwnerOutcome> LoadProjectOwnerAsync(string projectId)
-    {
-        var found = await engine.GetDocumentAsync(Db, ProjectsCol, projectId, cancellationToken: CancellationToken.None);
-        return found switch
-        {
-            StoredDocument doc => new ProjectOwner(RequiredString(doc.Data, "owner_id")),
-            DocumentNotFound => new BillingNotFound($"Project '{projectId}' not found."),
-            EngineValidationFailure => new BillingNotFound($"Project '{projectId}' not found."),
-            CollectionNotFound nf => Failed(nf),
-            StorageFailure s => Failed(s),
-        };
-    }
-
-    private async ValueTask<QuotaCheckOutcome> EvaluateMonthlyRequestsAsync(string ownerId, string projectId)
-    {
-        var plan = await ResolveEffectivePlanAsync(ownerId, CancellationToken.None);
-        return plan switch
-        {
-            PlanInfo info => Evaluate(
-                MonthlyRequestsResource,
-                info,
-                info.Limits.MaxMonthlyRequests,
-                await SumProjectRequestsAsync(projectId, CurrentPeriod(), CancellationToken.None)),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
-            BillingStorageError s => s,
-        };
-    }
 
     private string CurrentPeriod() =>
         timeProvider.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);

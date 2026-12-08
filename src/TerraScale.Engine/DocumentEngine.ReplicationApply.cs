@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -36,7 +37,7 @@ public sealed partial class DocumentEngine
 
                 var outcome = tombstoneHlc > 0 && entry.Hlc <= tombstoneHlc
                     ? new RemoteOpSuperseded(entry.OpId, 0, tombstoneHlc, OpLogKinds.DatabaseDelete)
-                    : await ApplyRemoteEntryAsync(conn, entry, cancellationToken).ConfigureAwait(false);
+                    : await ApplyRemoteEntryAsync(conn, databaseKey, entry, cancellationToken).ConfigureAwait(false);
                 var step = outcome switch
                 {
                     RemoteOpApplied applied => AppliedRemote(tally, entry, applied),
@@ -56,7 +57,7 @@ public sealed partial class DocumentEngine
             if (tally.Failure is null && tally.Waiters && tally.AppliedEntries.Count > appliedBefore)
             {
                 var wake = WakeKeys(tally.AppliedEntries.GetRange(appliedBefore, tally.AppliedEntries.Count - appliedBefore));
-                tally.MoreDue |= await RetryParkedOpsAsync(conn, tally, wake, HoldRetryOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                tally.MoreDue |= await RetryParkedOpsAsync(conn, databaseKey, tally, wake, HoldRetryOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
             }
 
             if (tally.MoreDue)
@@ -399,19 +400,34 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private ValueTask<StorageFailure?> AdvancePeerCursorAsync(
+        SqliteConnection conn,
+        string sourcePeerNode,
+        long seq,
+        CancellationToken cancellationToken) =>
+        AdvancePeerCursorAsync(conn, tx: null, sourcePeerNode, seq, cancellationToken);
+
     private async ValueTask<StorageFailure?> AdvancePeerCursorAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         string sourcePeerNode,
         long seq,
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var cursor = await OpLogWriter.UpsertPeerCursorAsync(conn, null, sourcePeerNode, seq, now, cancellationToken).ConfigureAwait(false);
+        var cursor = await OpLogWriter.UpsertPeerCursorAsync(conn, tx, sourcePeerNode, seq, now, cancellationToken).ConfigureAwait(false);
         return MapReplicationWriteFailure(cursor);
     }
 
+    private ValueTask<ApplyRemoteOpOutcome> ApplyRemoteEntryAsync(
+        SqliteConnection conn,
+        OpLogEntry entry,
+        CancellationToken cancellationToken) =>
+        ApplyRemoteEntryAsync(conn, databaseKey: null, entry, cancellationToken);
+
     private async ValueTask<ApplyRemoteOpOutcome> ApplyRemoteEntryAsync(
         SqliteConnection conn,
+        string? databaseKey,
         OpLogEntry entry,
         CancellationToken cancellationToken)
     {
@@ -424,7 +440,36 @@ public sealed partial class DocumentEngine
         BumpTombstoneEpoch(entry);
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         await using var tx = conn.BeginTransaction();
-        var staged = await OpLogApplier.StageAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+        var presence = await OpLogApplier.OpExistsAsync(conn, tx, entry.OpId, cancellationToken).ConfigureAwait(false);
+        var duplicateCheck = presence switch
+        {
+            bool exists when exists => (ApplyRemoteOpOutcome?)new RemoteOpDuplicate(entry.OpId),
+            bool => null,
+            StorageFailure f => f,
+        };
+        if (duplicateCheck is { } done)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            BumpTombstoneEpoch(entry);
+            return done;
+        }
+
+        var catalogOutcome = databaseKey is not null
+            ? await LoadCatalogAsync(databaseKey, conn, tx, cancellationToken).ConfigureAwait(false)
+            : await LoadCatalogFromDbAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+        if (catalogOutcome is StorageFailure catalogFailure)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            BumpTombstoneEpoch(entry);
+            return catalogFailure;
+        }
+
+        var catalog = catalogOutcome switch
+        {
+            CompiledSchemaCatalog c => c,
+            StorageFailure => null!,
+        };
+        var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, now, cancellationToken).ConfigureAwait(false);
         ApplyRemoteOpOutcome outcome = staged switch
         {
             RemoteOpApplied => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
@@ -434,8 +479,34 @@ public sealed partial class DocumentEngine
             RemoteOpInvalid => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
             StorageFailure => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
         };
+        if (databaseKey is not null && outcome is RemoteOpApplied or RemoteOpSuperseded)
+        {
+            var localSeq = outcome switch
+            {
+                RemoteOpApplied applied => applied.LocalSeq,
+                RemoteOpSuperseded superseded => superseded.LocalSeq,
+                RemoteOpDuplicate => 0L,
+                RemoteOpDeferred => 0L,
+                RemoteOpInvalid => 0L,
+                StorageFailure => 0L,
+            };
+            RefreshHotSlotForRemoteOp(databaseKey, entry, outcome is RemoteOpApplied, localSeq);
+        }
         BumpTombstoneEpoch(entry);
         return outcome;
+    }
+
+    private static async ValueTask<LoadCatalogOutcome> LoadCatalogFromDbAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken cancellationToken)
+    {
+        var schemasOutcome = await LoadSchemasAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+        return schemasOutcome switch
+        {
+            Dictionary<string, CollectionDefinition> schemas => CompiledSchemaCatalog.Build(schemas),
+            StorageFailure f => f,
+        };
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> CommitRemoteAsync(
@@ -461,4 +532,59 @@ public sealed partial class DocumentEngine
         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
         return outcome;
     }
+
+    private void RefreshHotSlotForRemoteOp(string databaseKey, OpLogEntry entry, bool applied, long localSeq)
+    {
+        if (IsSchemaOpKind(entry.Kind))
+        {
+            SqliteAdapter.ClearCollectionStatements(DatabasePath(databaseKey));
+        }
+
+        if (_hot.Peek(databaseKey) is not { } slot)
+        {
+            return;
+        }
+
+        if (IsSchemaOpKind(entry.Kind))
+        {
+            slot.InvalidateCatalog();
+        }
+        else if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+        {
+            if (slot.DisplacedUniquesState == 1)
+            {
+                slot.SetDisplacedUniquesState(0);
+            }
+        }
+        else if (applied
+            && string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+            && string.Equals(entry.Kind, OpLogKinds.DatabaseDelete, StringComparison.Ordinal)
+            && EngineJson.ParseDatabaseDelete(entry.Payload) is DatabaseDeletePayload payload)
+        {
+            slot.UpsertTombstone(payload.DatabaseKey, entry.Hlc, entry.OriginNode);
+        }
+
+        if (localSeq > 0)
+        {
+            slot.UpdateOriginWatermark(entry.OriginNode, localSeq, entry.Hlc);
+        }
+    }
+
+    private void RefreshHotSlotForRemoteOps(string databaseKey, IReadOnlyList<OpLogEntry> applied)
+    {
+        for (var i = 0; i < applied.Count; i++)
+        {
+            RefreshHotSlotForRemoteOp(databaseKey, applied[i], applied: true, localSeq: 0L);
+        }
+    }
+
+    private static bool IsSchemaOpKind(string kind) =>
+        kind is OpLogKinds.CollectionCreate
+            or OpLogKinds.CollectionAddField
+            or OpLogKinds.CollectionAddRelation
+            or OpLogKinds.IndexCreate
+            or OpLogKinds.IndexDrop
+            or OpLogKinds.CollectionDrop
+            or OpLogKinds.CollectionDropField
+            or OpLogKinds.CollectionDropRelation;
 }

@@ -43,14 +43,19 @@ function isUnicodeSpace(code: number): boolean {
   );
 }
 
+export function emptyResponseError(status: number): SdkError {
+  return createSdkError('parse', 'empty_response', 'Expected a JSON response body but the body was empty.', status);
+}
+
+export function invalidJsonError(status: number, cause: unknown): SdkError {
+  return createSdkError('parse', 'invalid_json', `Failed to parse JSON response: ${describe(cause)}`, status, cause);
+}
+
 export function parseJson<T>(text: string, status: number): SdkResult<T> {
-  if (isBlank(text)) {
-    return fail(createSdkError('parse', 'empty_response', 'Expected a JSON response body but the body was empty.', status));
-  }
   try {
     return ok(JSON.parse(text) as T);
   } catch (cause) {
-    return fail(createSdkError('parse', 'invalid_json', `Failed to parse JSON response: ${describe(cause)}`, status, cause));
+    return fail(isBlank(text) ? emptyResponseError(status) : invalidJsonError(status, cause));
   }
 }
 
@@ -254,4 +259,22 @@ export function withRedactedHeaders<T extends { readonly headers: Headers }>(tar
   Object.defineProperty(target, INSPECT, { value: display, enumerable: false });
   Object.defineProperty(target, DENO_INSPECT, { value: display, enumerable: false });
   return target;
+}
+
+export function unwrapItems<T>(result: SdkResult<unknown>, key = 'items'): SdkResult<T[]> {
+  if (!result.ok) {
+    return result;
+  }
+  const body = result.data;
+  if (isRecord(body) && Array.isArray(body[key])) {
+    return ok(body[key] as T[]);
+  }
+  return fail(createSdkError('parse', 'parse_error', `Expected a JSON object with a "${key}" array.`, null, body));
+}
+
+export function unwrapItemsOrArray<T>(result: SdkResult<unknown>): SdkResult<T[]> {
+  if (result.ok && Array.isArray(result.data)) {
+    return ok(result.data as T[]);
+  }
+  return unwrapItems<T>(result);
 }

@@ -28,7 +28,7 @@ public sealed partial class SystemStore(
     }
 
     internal const string UsersCol = "users";
-    private const string SessionsCol = "sessions";
+    internal const string SessionsCol = "sessions";
     internal const string ProjectsCol = "projects";
     public const string ApiKeysCol = "api_keys";
     internal const string DatabasesCol = "databases";
@@ -139,7 +139,8 @@ public sealed partial class SystemStore(
 
         var query = new QueryRequest(
             Where: new FilterNode(FilterOperator.Eq, "email", ToElement(email)),
-            Limit: 1);
+            Limit: 1,
+            IncludeTotal: false);
         var result = await engine.QueryAsync(SystemDb, UsersCol, query, cancellationToken);
         return result switch
         {
@@ -231,7 +232,7 @@ public sealed partial class SystemStore(
         var found = await engine.QueryAsync(
             SystemDb,
             SessionsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(tokenHash)), Limit: 1),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(tokenHash)), Limit: 1, IncludeTotal: false),
             cancellationToken);
         return found switch
         {
@@ -243,17 +244,17 @@ public sealed partial class SystemStore(
         };
     }
 
-    public async ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
+    public ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
     {
         var tokenHash = crypto.HashToken(token);
         var cached = authCache.FindCredential(tokenHash);
         return cached switch
         {
-            CachedApiKey key => AdmitApiKey(key),
-            CachedSession session => AdmitSession(session),
-            UnknownApiKey unknown => new UnauthorizedCaller(unknown.Reason),
-            UnknownSession unknown => new UnauthorizedCaller(unknown.Reason),
-            CredentialNotCached => await ResolveCredentialAsync(token, tokenHash, cancellationToken),
+            CachedApiKey key => ValueTask.FromResult(AdmitApiKey(key)),
+            CachedSession session => ValueTask.FromResult(AdmitSession(session)),
+            UnknownApiKey unknown => ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason)),
+            UnknownSession unknown => ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason)),
+            CredentialNotCached => ResolveCredentialAsync(token, tokenHash, cancellationToken),
         };
     }
 

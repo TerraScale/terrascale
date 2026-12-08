@@ -41,7 +41,7 @@ public sealed record LiveConfig
 
     public TimeSpan TickSlice { get; init; } = TimeSpan.FromMilliseconds(50);
 
-    public TimeSpan MinTickInterval { get; init; } = TimeSpan.FromMilliseconds(10);
+    public TimeSpan MinTickInterval { get; init; } = TimeSpan.FromMilliseconds(1);
 
     public TimeSpan MaxTickInterval { get; init; } = TimeSpan.FromSeconds(2);
 

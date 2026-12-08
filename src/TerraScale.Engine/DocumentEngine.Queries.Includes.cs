@@ -99,9 +99,10 @@ public sealed partial class DocumentEngine
         IReadOnlyList<StoredDocument> documents,
         IReadOnlyList<IncludeSpec> includes,
         Dictionary<string, CollectionDefinition> schemas,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CompiledSchemaCatalog? catalog = null)
     {
-        var level = await HydrateIncludeLevelAsync(scope, schema, documents, includes, schemas, 0, new IncludeBudget(), cancellationToken).ConfigureAwait(false);
+        var level = await HydrateIncludeLevelAsync(scope, schema, documents, includes, schemas, 0, new IncludeBudget(), catalog, cancellationToken).ConfigureAwait(false);
         return level switch
         {
             HydratedLevel hydrated => hydrated.Documents,
@@ -118,6 +119,7 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         int depth,
         IncludeBudget budget,
+        CompiledSchemaCatalog? catalog,
         CancellationToken cancellationToken)
     {
         if (depth >= QueryLimits.MaxRelationDepth)
@@ -141,7 +143,7 @@ public sealed partial class DocumentEngine
             {
                 QueryCompileError err => (LevelOutcome?)new EngineValidationFailure(err.Message),
                 IncludePlan plan when IsShadowed(includes, incIdx) => ShadowInclude(plan, include, working, schemas),
-                IncludePlan plan => await ApplyIncludeAsync(scope, plan, include, documents, working, costs, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
+                IncludePlan plan => await ApplyIncludeAsync(scope, plan, include, documents, working, costs, schemas, depth, budget, catalog, cancellationToken).ConfigureAwait(false),
             };
             if (stepOutcome is { } failed)
             {
@@ -303,6 +305,7 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         int depth,
         IncludeBudget budget,
+        CompiledSchemaCatalog? catalog,
         CancellationToken cancellationToken)
     {
         var localValues = new List<IncludeKey>();
@@ -326,13 +329,13 @@ public sealed partial class DocumentEngine
             return null;
         }
 
-        var fetched = await FetchRelatedAsync(scope, plan, localValues, budget, cancellationToken).ConfigureAwait(false);
+        var fetched = await FetchRelatedAsync(scope, plan, localValues, budget, catalog, cancellationToken).ConfigureAwait(false);
         return fetched switch
         {
             StorageFailure f => (LevelOutcome?)f,
             EngineValidationFailure v => v,
             IReadOnlyList<FetchedRow> rows => await HydrateAndMapRelatedAsync(
-                scope, plan, include, documents, working, costs, rows, schemas, depth, budget, cancellationToken).ConfigureAwait(false),
+                scope, plan, include, documents, working, costs, rows, schemas, depth, budget, catalog, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -341,20 +344,27 @@ public sealed partial class DocumentEngine
         IncludePlan plan,
         List<IncludeKey> keys,
         IncludeBudget budget,
+        CompiledSchemaCatalog? catalog,
         CancellationToken cancellationToken)
     {
-        var targetTable = Identifiers.Quote(Identifiers.CollectionTable(plan.TargetSchema.Name));
-        var selectCols = DocumentCodec.BuildSelectColumns(plan.TargetSchema, "t0");
+        var targetCompiled = catalog is not null && catalog.TryGetCollection(plan.TargetSchema.Name, out var found) ? found : null;
+        var targetTable = targetCompiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(plan.TargetSchema.Name));
+        var selectCols = targetCompiled?.SelectColumnsT0 ?? DocumentCodec.BuildSelectColumns(plan.TargetSchema, "t0");
         var sizeExpr = DocumentCodec.BuildStoredSizeExpression(plan.TargetSchema, "t0");
-        var rankOrdinal = DocumentCodec.SelectColumnCount(plan.TargetSchema);
+        var rankOrdinal = targetCompiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(plan.TargetSchema);
         var collected = new List<FetchedRow>();
+        var isDirectPkLookup = !plan.Relation.Many && string.Equals(plan.Relation.TargetField, "id", StringComparison.Ordinal);
+        var hasWhere = !string.Equals(plan.Where.Sql, "1 = 1", StringComparison.Ordinal);
 
         for (var offset = 0; offset < keys.Count; offset += IncludeKeyBatchSize)
         {
             var count = Math.Min(IncludeKeyBatchSize, keys.Count - offset);
-            var parameters = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + count + 1);
+            var parameters = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + count + (isDirectPkLookup ? 0 : 1));
             parameters.AddRange(plan.Where.Parameters);
-            parameters.Add(("@_ilimit", plan.PerParentLimit));
+            if (!isDirectPkLookup)
+            {
+                parameters.Add(("@_ilimit", plan.PerParentLimit));
+            }
             var placeholders = new string[count];
             for (var i = 0; i < count; i++)
             {
@@ -363,16 +373,27 @@ public sealed partial class DocumentEngine
                 parameters.Add((pName, keys[offset + i].Value));
             }
 
-            var sql = $"""
-                WITH _ts_ranked AS (
-                    SELECT t0.id AS _ts_id, ROW_NUMBER() OVER (PARTITION BY {plan.TargetExpression} ORDER BY {plan.OrderBy}) AS _ts_rn
-                    FROM {targetTable} t0
-                    WHERE {plan.TargetExpression} IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql})
-                )
-                SELECT {selectCols}, r._ts_rn, {sizeExpr}
-                FROM _ts_ranked r CROSS JOIN {targetTable} t0
-                WHERE r._ts_rn <= @_ilimit AND t0.id = r._ts_id;
-                """;
+            string sql;
+            if (isDirectPkLookup)
+            {
+                sql = hasWhere
+                    ? $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE t0.id IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql});"
+                    : $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE t0.id IN ({string.Join(", ", placeholders)});";
+            }
+            else
+            {
+                sql = $"""
+                    WITH _ts_ranked AS (
+                        SELECT t0.id AS _ts_id, ROW_NUMBER() OVER (PARTITION BY {plan.TargetExpression} ORDER BY {plan.OrderBy}) AS _ts_rn
+                        FROM {targetTable} t0
+                        WHERE {plan.TargetExpression} IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql})
+                    )
+                    SELECT {selectCols}, r._ts_rn, {sizeExpr}
+                    FROM _ts_ranked r CROSS JOIN {targetTable} t0
+                    WHERE r._ts_rn <= @_ilimit AND t0.id = r._ts_id;
+                    """;
+            }
+
             var batch = await SqliteAdapter.QueryAsync(
                 scope.Conn,
                 scope.Tx,
@@ -394,7 +415,14 @@ public sealed partial class DocumentEngine
                         return IncludeBudgetExceeded(budget.Fetched, atLeast: true);
                     }
 
-                    collected.AddRange(rows.OrderBy(static row => row.Rank));
+                    if (isDirectPkLookup)
+                    {
+                        collected.AddRange(rows);
+                    }
+                    else
+                    {
+                        collected.AddRange(rows.OrderBy(static row => row.Rank));
+                    }
                     break;
                 case SqliteBusy b:
                     return StorageFailure.Busy(b.Detail);
@@ -417,6 +445,7 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         int depth,
         IncludeBudget budget,
+        CompiledSchemaCatalog? catalog,
         CancellationToken cancellationToken)
     {
         var rel = plan.Relation;
@@ -430,7 +459,7 @@ public sealed partial class DocumentEngine
 
         if (include.Include is { Count: > 0 } nested && relatedDocs.Length > 0)
         {
-            var nestedOutcome = await HydrateIncludeLevelAsync(scope, plan.TargetSchema, relatedDocs, nested, schemas, depth + 1, budget, cancellationToken).ConfigureAwait(false);
+            var nestedOutcome = await HydrateIncludeLevelAsync(scope, plan.TargetSchema, relatedDocs, nested, schemas, depth + 1, budget, catalog, cancellationToken).ConfigureAwait(false);
             switch (nestedOutcome)
             {
                 case HydratedLevel expanded:

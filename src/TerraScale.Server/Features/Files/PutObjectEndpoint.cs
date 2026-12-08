@@ -81,49 +81,49 @@ public sealed class PutObjectEndpoint(
             return TooLarge(security.MaxObjectBytes);
         }
 
-        var bucket = await catalog.GetBucketByNameAsync(project.Id, bucketName, cancellationToken);
-        return bucket switch
+        var lookup = await catalog.GetBucketAndObjectAsync(project.Id, bucketName, key, cancellationToken);
+        return lookup switch
         {
-            FileBucketRecord rec => await ResolvePriorAsync(
-                new UploadTarget(project, rec, key, ObjectHttp.IsCreateOnly(HttpContext.Request)),
+            CatalogUploadTarget found => await CheckPriorAndQuotaAsync(
+                new UploadTarget(project, found.Bucket, key, ObjectHttp.IsCreateOnly(HttpContext.Request)),
+                found.ExistingObjectSizeBytes,
                 cancellationToken),
             FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> ResolvePriorAsync(UploadTarget target, CancellationToken cancellationToken)
-    {
-        var prior = await catalog.GetObjectAsync(target.Bucket.Id, target.Key, cancellationToken);
-        return prior switch
-        {
-            FileObjectRecord when target.CreateOnly => PreconditionFailed(target.Key),
-            FileObjectRecord existing => await CheckQuotaAsync(target, existing.SizeBytes, cancellationToken),
-            FileCatalogNotFound => await CheckQuotaAsync(target, 0L, cancellationToken),
-            FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
-        };
-    }
+    private ValueTask<IResult> CheckPriorAndQuotaAsync(UploadTarget target, long? existingSizeBytes, CancellationToken cancellationToken) =>
+        existingSizeBytes is { } existing
+            ? target.CreateOnly
+                ? ValueTask.FromResult(PreconditionFailed(target.Key))
+                : ReserveAsync(target, existing, cancellationToken)
+            : ReserveAsync(target, 0L, cancellationToken);
 
-    private async ValueTask<IResult> CheckQuotaAsync(UploadTarget target, long priorBytes, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReserveAsync(UploadTarget target, long priorBytes, CancellationToken cancellationToken)
     {
         if (PlatformIdentity.IsPlatformProject(target.Project.Id))
         {
             return await UploadUnmeteredAsync(target, cancellationToken);
         }
 
-        var quota = await billingStore.CheckStorageQuotaAsync(target.Project.OwnerId, cancellationToken);
-        return quota switch
+        var declared = HttpContext.Request.ContentLength;
+        var reserved = await billingStore.ReserveUploadStorageAsync(
+            target.Project.OwnerId,
+            declared,
+            security.MaxObjectBytes,
+            QuotaReservingStream.SliceBytes,
+            priorBytes,
+            cancellationToken);
+        return reserved switch
         {
-            QuotaAvailable available => await ReserveAsync(
+            UploadStorageReservation granted => await UploadAsync(
                 target,
-                priorBytes,
-                new QuotaWindow(available.Resource, available.PlanSlug, available.Limit, available.Used),
+                granted.Reservation,
+                declared is null,
+                new QuotaWindow(granted.Resource, granted.PlanSlug, granted.Limit, granted.Used),
                 cancellationToken),
-            PlanLimitExceeded exceeded => await ReserveAsync(
-                target,
-                priorBytes,
-                new QuotaWindow(exceeded.Resource, exceeded.PlanSlug, exceeded.Limit, exceeded.Used),
-                cancellationToken),
+            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
@@ -161,25 +161,6 @@ public sealed class PutObjectEndpoint(
                 ex.StatusCode == StatusCodes.Status408RequestTimeout ? "request_timeout" : "client_disconnected",
                 ex.Message);
         }
-    }
-
-    private async ValueTask<IResult> ReserveAsync(UploadTarget target, long priorBytes, QuotaWindow window, CancellationToken cancellationToken)
-    {
-        var remaining = Math.Max(0L, window.Limit - window.Used + priorBytes);
-        var declared = HttpContext.Request.ContentLength;
-        if (declared is { } length && length > remaining)
-        {
-            return PlanQuotaHttp.Exceeded(new PlanLimitExceeded(window.Resource, window.PlanSlug, window.Limit, window.Used + length));
-        }
-
-        var reserveBytes = declared ?? Math.Min(remaining, Math.Min(security.MaxObjectBytes, QuotaReservingStream.SliceBytes));
-        var reserved = await billingStore.ReserveStorageAsync(target.Project.OwnerId, reserveBytes, priorBytes, cancellationToken);
-        return reserved switch
-        {
-            StorageReservation reservation => await UploadAsync(target, reservation, declared is null, window, cancellationToken),
-            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
-            BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
-        };
     }
 
     private async ValueTask<IResult> UploadAsync(

@@ -31,8 +31,40 @@ internal static partial class QueryCompiler
         };
     }
 
+    public static string KeyColumnsSql(IReadOnlyList<SortKey> keys)
+    {
+        if (keys.Count == 1)
+        {
+            return keys[0].Sql;
+        }
+        if (keys.Count == 2)
+        {
+            return string.Concat(keys[0].Sql, ", ", keys[1].Sql);
+        }
+
+        var parts = new string[keys.Count];
+        for (var i = 0; i < keys.Count; i++)
+        {
+            parts[i] = keys[i].Sql;
+        }
+        return string.Join(", ", parts);
+    }
+
     public static string OrderBySql(IReadOnlyList<SortKey> keys)
     {
+        if (keys.Count == 1)
+        {
+            return string.Concat(keys[0].Sql, keys[0].Descending ? " DESC" : " ASC");
+        }
+        if (keys.Count == 2)
+        {
+            return string.Concat(
+                keys[0].Sql,
+                keys[0].Descending ? " DESC, " : " ASC, ",
+                keys[1].Sql,
+                keys[1].Descending ? " DESC" : " ASC");
+        }
+
         var parts = new string[keys.Count];
         for (var i = 0; i < keys.Count; i++)
         {
@@ -92,20 +124,27 @@ internal static partial class QueryCompiler
 
     public static string EncodeCursor(IReadOnlyList<SortKey> keys, IReadOnlyList<object?> values)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        var buffer = EngineJson.AcquireBuffer();
+        try
         {
-            writer.WriteStartObject();
-            writer.WriteString(CursorSortProperty, SortFingerprint(keys));
-            writer.WriteStartArray(CursorValuesProperty);
-            for (var i = 0; i < values.Count; i++)
+            using (var writer = new Utf8JsonWriter(buffer, EngineJson.FastWriterOptions))
             {
-                WriteCursorValue(writer, values[i]);
+                writer.WriteStartObject();
+                writer.WriteString(CursorSortProperty, SortFingerprint(keys));
+                writer.WriteStartArray(CursorValuesProperty);
+                for (var i = 0; i < values.Count; i++)
+                {
+                    WriteCursorValue(writer, values[i]);
+                }
+                writer.WriteEndArray();
+                writer.WriteEndObject();
             }
-            writer.WriteEndArray();
-            writer.WriteEndObject();
+            return Base64Url.EncodeToString(buffer.WrittenSpan);
         }
-        return Base64Url.EncodeToString(buffer.ToArray());
+        finally
+        {
+            EngineJson.ReleaseBuffer(buffer);
+        }
     }
 
     private static void WriteCursorValue(Utf8JsonWriter writer, object? value)
@@ -143,13 +182,42 @@ internal static partial class QueryCompiler
             return new QueryCompileError("Cursor is invalid.");
         }
 
-        var json = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(cursor));
-        var parsed = EngineJson.ParseElement(json);
-        return parsed switch
+        var maxDecodedLen = Base64Url.GetMaxDecodedLength(cursor.Length);
+        byte[]? rented = null;
+        Span<byte> decoded = maxDecodedLen <= 512
+            ? stackalloc byte[512]
+            : (rented = System.Buffers.ArrayPool<byte>.Shared.Rent(maxDecodedLen));
+        try
         {
-            JsonParseFailed => new QueryCompileError("Cursor is invalid."),
-            JsonElement root => BuildCursorPredicate(root, keys),
-        };
+            if (!Base64Url.TryDecodeFromChars(cursor, decoded, out var written))
+            {
+                return new QueryCompileError("Cursor is invalid.");
+            }
+
+            JsonElement root;
+            try
+            {
+                var reader = new Utf8JsonReader(decoded[..written]);
+                root = JsonElement.ParseValue(ref reader);
+                if (reader.Read())
+                {
+                    return new QueryCompileError("Cursor is invalid.");
+                }
+            }
+            catch (JsonException)
+            {
+                return new QueryCompileError("Cursor is invalid.");
+            }
+
+            return BuildCursorPredicate(root, keys);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 
     private static DecodeCursorOutcome BuildCursorPredicate(JsonElement root, IReadOnlyList<SortKey> keys)
@@ -208,6 +276,19 @@ internal static partial class QueryCompiler
 
     private static string SortFingerprint(IReadOnlyList<SortKey> keys)
     {
+        if (keys.Count == 1)
+        {
+            return string.Concat(keys[0].Field, keys[0].Descending ? ":d;" : ":a;");
+        }
+        if (keys.Count == 2)
+        {
+            return string.Concat(
+                keys[0].Field,
+                keys[0].Descending ? ":d;" : ":a;",
+                keys[1].Field,
+                keys[1].Descending ? ":d;" : ":a;");
+        }
+
         var sb = new StringBuilder();
         for (var i = 0; i < keys.Count; i++)
         {

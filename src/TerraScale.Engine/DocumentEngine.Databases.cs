@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -132,7 +133,19 @@ public sealed partial class DocumentEngine
 
     public async ValueTask<DatabaseTombstoneOutcome> GetDatabaseTombstoneAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
-        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal) || !File.Exists(DatabasePath(SystemDatabaseKey)))
+        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            return new DatabaseTombstoneMissing(databaseKey);
+        }
+
+        if (_hot.Peek(SystemDatabaseKey) is { State: HotState.Hot } slot && slot.Tombstones is { } cached)
+        {
+            return cached.TryGetValue(databaseKey, out var found)
+                ? found
+                : new DatabaseTombstoneMissing(databaseKey);
+        }
+
+        if (_hot.Peek(SystemDatabaseKey) is null && !File.Exists(DatabasePath(SystemDatabaseKey)))
         {
             return new DatabaseTombstoneMissing(databaseKey);
         }
@@ -146,25 +159,44 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<DatabaseTombstoneOutcome> RunReadTombstoneAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<DatabaseTombstoneOutcome> RunReadTombstoneAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
     {
         await using (conn)
         {
+            var systemSlot = _hot.Peek(SystemDatabaseKey);
+            var version = systemSlot?.TombstoneVersion ?? 0;
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                "SELECT hlc, origin_node FROM _ts_db_tombstones WHERE database_key = @key LIMIT 1;",
-                [("@key", databaseKey)],
-                reader => new DatabaseTombstone(databaseKey, reader.GetInt64(0), reader.GetString(1)),
+                "SELECT database_key, hlc, origin_node FROM _ts_db_tombstones;",
+                [],
+                static reader => new DatabaseTombstone(reader.GetString(0), reader.GetInt64(1), reader.GetString(2)),
                 cancellationToken).ConfigureAwait(false);
             return rows switch
             {
-                IReadOnlyList<DatabaseTombstone> found when found.Count > 0 => found[0],
-                IReadOnlyList<DatabaseTombstone> => new DatabaseTombstoneMissing(databaseKey),
+                IReadOnlyList<DatabaseTombstone> all => InstallAndLookupTombstone(systemSlot, version, all, databaseKey),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
+    }
+
+    private static DatabaseTombstoneOutcome InstallAndLookupTombstone(
+        DbLeaseSlot? systemSlot,
+        long expectedVersion,
+        IReadOnlyList<DatabaseTombstone> all,
+        string databaseKey)
+    {
+        var map = new ConcurrentDictionary<string, DatabaseTombstone>(StringComparer.Ordinal);
+        for (var i = 0; i < all.Count; i++)
+        {
+            map[all[i].DatabaseKey] = all[i];
+        }
+
+        systemSlot?.TryInstallTombstones(expectedVersion, map);
+        return map.TryGetValue(databaseKey, out var found)
+            ? found
+            : new DatabaseTombstoneMissing(databaseKey);
     }
 
     private async ValueTask<PeerCursorOutcome> RecordDatabaseTombstoneAsync(string databaseKey, CancellationToken cancellationToken)
@@ -237,15 +269,7 @@ public sealed partial class DocumentEngine
             var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
             return commit switch
             {
-                int rows => RaiseLocalCommit(SystemDatabaseKey, [recorded], rows, 0L) switch
-                {
-                    int => recorded.Hlc,
-                    SqliteUniqueViolation u => new StorageFailure(u.Detail),
-                    SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
-                    SqliteConstraintViolation c => new StorageFailure(c.Detail),
-                    SqliteBusy b => new StorageFailure(b.Detail),
-                    SqliteStorageFailure f => new StorageFailure(f.Detail),
-                },
+                int rows => OnLocalTombstoneCommitted(databaseKey, recorded, rows),
                 SqliteUniqueViolation u => new StorageFailure(u.Detail),
                 SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
                 SqliteConstraintViolation c => new StorageFailure(c.Detail),
@@ -255,6 +279,24 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private PeerCursorOutcome OnLocalTombstoneCommitted(string databaseKey, OpLogEntry recorded, int rows)
+    {
+        if (_hot.Peek(SystemDatabaseKey) is { } systemSlot)
+        {
+            systemSlot.UpsertTombstone(databaseKey, recorded.Hlc, nodeId);
+            systemSlot.UpdateOriginWatermark(nodeId, recorded.Seq, recorded.Hlc);
+        }
+
+        return RaiseLocalCommit(SystemDatabaseKey, [recorded], rows, 0L) switch
+        {
+            int => recorded.Hlc,
+            SqliteUniqueViolation u => new StorageFailure(u.Detail),
+            SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+            SqliteConstraintViolation c => new StorageFailure(c.Detail),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
     public ValueTask<PeerCursorOutcome> GetTombstoneHlcAsync(string databaseKey, CancellationToken cancellationToken = default) =>
         string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
             ? ValueTask.FromResult<PeerCursorOutcome>(0L)

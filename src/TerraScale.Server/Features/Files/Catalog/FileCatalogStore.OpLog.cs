@@ -205,6 +205,7 @@ public sealed partial class FileCatalogStore
                     op.PayloadJson,
                     ct);
                 await tx.CommitAsync(ct);
+                ClearCatalogCachesLocked();
                 return true;
             },
             ex => new FileCatalogStorageError($"Failed to apply remote file op {op.Seq}: {ex.Message}"),

@@ -96,20 +96,21 @@ public sealed partial class ReplicationCoordinator
         await Task.Yield();
         try
         {
-            var system = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
             if (databaseKey == SystemStore.SystemDb)
             {
+                var system = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
                 return system.CaughtUp ? new TargetedPullResult(system.OriginMaxHlc, system.Authoritative) : TargetedPullResult.Failed;
             }
 
             if (!HoldsCopy(databaseKey))
             {
+                _ = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
                 await SharedCatchUp(databaseKey).WaitAsync(cancellationToken);
                 return TargetedPullResult.Failed;
             }
 
             var target = await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken);
-            return system.CaughtUp && target.CaughtUp
+            return target.CaughtUp
                 ? new TargetedPullResult(target.OriginMaxHlc, target.Authoritative)
                 : TargetedPullResult.Failed;
         }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
@@ -109,16 +110,50 @@ public sealed class CryptoService(ServerConfig config) : IDisposable
     }
 
     public string HashToken(string token) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(_tokenHashKey, Encoding.UTF8.GetBytes(token)));
+        HashTokenWithKey(_tokenHashKey, token);
 
     public string LegacyHashToken(string token) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(config.MasterKey, Encoding.UTF8.GetBytes(token)));
+        HashTokenWithKey(config.MasterKey, token);
+
+    private static string HashTokenWithKey(byte[] key, string token)
+    {
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(token.Length);
+        Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        if (maxBytes <= 512)
+        {
+            Span<byte> utf8 = stackalloc byte[maxBytes];
+            var written = Encoding.UTF8.GetBytes(token, utf8);
+            HMACSHA256.HashData(key, utf8[..written], hash);
+            return Convert.ToHexStringLower(hash);
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+        try
+        {
+            var written = Encoding.UTF8.GetBytes(token, rented);
+            HMACSHA256.HashData(key, rented.AsSpan(0, written), hash);
+            return Convert.ToHexStringLower(hash);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(rented.AsSpan(0, maxBytes));
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
 
     public byte[] SignConsent(ReadOnlySpan<byte> payload) => HMACSHA256.HashData(_consentSigningKey, payload);
 
-    public bool VerifyConsentSignature(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature) =>
-        signature.Length == HMACSHA256.HashSizeInBytes
-        && CryptographicOperations.FixedTimeEquals(SignConsent(payload), signature);
+    public bool VerifyConsentSignature(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature)
+    {
+        if (signature.Length != HMACSHA256.HashSizeInBytes)
+        {
+            return false;
+        }
+
+        Span<byte> expected = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        HMACSHA256.HashData(_consentSigningKey, payload, expected);
+        return CryptographicOperations.FixedTimeEquals(expected, signature);
+    }
 
     public string GenerateUrlSafeToken(int byteLength = 32)
     {

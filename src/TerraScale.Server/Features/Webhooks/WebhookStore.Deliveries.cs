@@ -10,6 +10,14 @@ public sealed partial class WebhookStore
 {
     public const int MaxDeliveriesListed = 100;
 
+    private static readonly JsonElement TerminalStatusesElement = JsonSerializer.SerializeToElement(
+        new[] { WebhookDeliveryStatus.Delivered, WebhookDeliveryStatus.Failed },
+        ServerJson.Options);
+
+    private static readonly SortSpec[] IdDescSort = [new SortSpec("id", SortDirection.Desc)];
+
+    private static readonly string[] IdOnlySelect = ["id"];
+
     public async ValueTask<WebhookDeliveryOutcome> InsertDeliveryAsync(NewWebhookDelivery delivery, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(delivery);
@@ -59,8 +67,9 @@ public sealed partial class WebhookStore
             DeliveriesCollection,
             new QueryRequest(
                 Where: where,
-                Sort: [new SortSpec("id", SortDirection.Desc)],
-                Limit: Math.Clamp(limit, 1, MaxDeliveriesListed)),
+                Sort: IdDescSort,
+                Limit: Math.Clamp(limit, 1, MaxDeliveriesListed),
+                IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
@@ -77,16 +86,14 @@ public sealed partial class WebhookStore
             FilterOperator.And,
             Children:
             [
-                new FilterNode(FilterOperator.In, "status", JsonSerializer.SerializeToElement(
-                    new[] { WebhookDeliveryStatus.Delivered, WebhookDeliveryStatus.Failed },
-                    ServerJson.Options)),
+                new FilterNode(FilterOperator.In, "status", TerminalStatusesElement),
                 new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
                 Eq("origin_node", originNode),
             ]);
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
-            new QueryRequest(Where: filter, Select: ["id"], Limit: Math.Max(1, limit), IncludeTotal: false),
+            new QueryRequest(Where: filter, Select: IdOnlySelect, Limit: Math.Max(1, limit), IncludeTotal: false),
             cancellationToken);
         return listed switch
         {

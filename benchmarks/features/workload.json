@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "categories": 8,
+  "docs": {
+    "insert": 100,
+    "getInclude": 200,
+    "updateCas": 100,
+    "upsertDelete": 60,
+    "concurrentWorkers": 32,
+    "concurrentTotal": 320,
+    "casContentionWorkers": 8,
+    "casContentionOps": 40,
+    "largeDocBytes": 32768,
+    "largeDocRuns": 30,
+    "bulkBatches": 4,
+    "bulkBatchSize": 250,
+    "bulkUpdateDeleteCount": 120,
+    "exportLimit": 1000,
+    "queryCount": 120,
+    "queryLimit": 20,
+    "cursorPageSize": 100,
+    "complexFilterCount": 60,
+    "searchCount": 60,
+    "aggregateCount": 60,
+    "txCount": 50
+  },
+  "realtime": {
+    "liveInserts": 30,
+    "liveUpdates": 30,
+    "liveOptimistic": 20,
+    "liveFanoutSubs": 6,
+    "liveFanoutWrites": 20,
+    "sseEvents": 40,
+    "sseResumeEvents": 15,
+    "timeoutMs": 30000
+  },
+  "storage": {
+    "backupDocs": 400,
+    "backupRuns": 3,
+    "tieringDocs": 250,
+    "tieringRuns": 3,
+    "filesSmallCount": 40,
+    "filesSmallBytes": 16384,
+    "filesLargeCount": 8,
+    "filesLargeBytes": 524288,
+    "filesParallelWorkers": 8,
+    "filesParallelUploads": 32
+  },
+  "webhooks": {
+    "deliveries": 25,
+    "timeoutMs": 25000
+  },
+  "replication": {
+    "causalReads": 25,
+    "bidirectional": 20,
+    "crossNodeLive": 15,
+    "lwwConflicts": 15,
+    "offlineCatchupDocs": 25,
+    "timeoutMs": 25000
+  },
+  "platform": {
+    "logins": 20,
+    "discoveryCount": 60,
+    "analyticsCount": 40
+  },
+  "atlas": {
+    "publishRuns": 40,
+    "discoveryRequests": 300,
+    "discoveryConcurrency": 16,
+    "resolveRequests": 200,
+    "resolveConcurrency": 16,
+    "geoSteerRequests": 80,
+    "edgeConcurrentWriters": 16,
+    "edgeConcurrentTotal": 160,
+    "edgeSdkReads": 120,
+    "edgeSdkWrites": 40,
+    "failoverProbes": 15
+  }
+}

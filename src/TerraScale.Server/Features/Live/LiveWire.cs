@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using TerraScale.Endpoints;
 using TerraScale.Engine.Live;
 using TerraScale.Engine.Query;
 
@@ -77,6 +78,10 @@ public static class LiveWire
 {
     private const string SetOp = "=";
     private const string UnsetOp = "-";
+    private const int MaxRetainedBufferBytes = 64 * 1024;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _tlsBuffer;
 
     private static readonly JsonWriterOptions WriterOptions = new()
     {
@@ -128,9 +133,41 @@ public static class LiveWire
         ArgumentNullException.ThrowIfNull(watermark);
         ArgumentNullException.ThrowIfNull(cuts);
         ArgumentNullException.ThrowIfNull(queries);
-        var buffer = new ArrayBufferWriter<byte>(256);
-        WriteFrame(buffer, watermark, cuts, streamId, queries, null);
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        var buffer = AcquireBuffer(256);
+        try
+        {
+            WriteFrame(buffer, watermark, cuts, streamId, queries, null);
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
+
+    public static async ValueTask<long> SendLiveFrameAsync(
+        SseClient sse,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        string? streamId,
+        IReadOnlyList<LiveFrameQuery> queries,
+        string? eventId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sse);
+        ArgumentNullException.ThrowIfNull(watermark);
+        ArgumentNullException.ThrowIfNull(cuts);
+        ArgumentNullException.ThrowIfNull(queries);
+        var (rented, length) = SerializePooled(256, buffer => WriteFrame(buffer, watermark, cuts, streamId, queries, null));
+        try
+        {
+            await sse.SendEventUtf8Async(LiveEvents.Live, rented.AsMemory(0, length), eventId, cancellationToken: cancellationToken);
+            return EventBytes(LiveEvents.Live, eventId, length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public static LiveFrameBuild BuildFrame(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId, IReadOnlyList<LiveFrameQuery> queries)
@@ -156,36 +193,50 @@ public static class LiveWire
         ArgumentNullException.ThrowIfNull(watermark);
         ArgumentNullException.ThrowIfNull(cuts);
         ArgumentNullException.ThrowIfNull(entries);
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        var buffer = AcquireBuffer(256);
+        try
         {
-            WriteHead(writer, watermark, cuts, streamId);
-            for (var i = 0; i < entries.Count; i++)
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
             {
-                writer.WritePropertyName(entries[i].Alias);
-                writer.WriteRawValue(entries[i].Value.Span, skipInputValidation: true);
+                WriteHead(writer, watermark, cuts, streamId);
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    writer.WritePropertyName(entries[i].Alias);
+                    writer.WriteRawValue(entries[i].Value.Span, skipInputValidation: true);
+                }
+
+                writer.WriteEndObject();
+                writer.WriteEndObject();
             }
 
-            writer.WriteEndObject();
-            writer.WriteEndObject();
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
-
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
     }
 
     public static long EmptyFrameBytes(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId)
     {
         ArgumentNullException.ThrowIfNull(watermark);
         ArgumentNullException.ThrowIfNull(cuts);
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        var buffer = AcquireBuffer(256);
+        try
         {
-            WriteHead(writer, watermark, cuts, streamId);
-            writer.WriteEndObject();
-            writer.WriteEndObject();
-        }
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+            {
+                WriteHead(writer, watermark, cuts, streamId);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
 
-        return buffer.WrittenCount;
+            return buffer.WrittenCount;
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
     }
 
     public static long EntryBytes(LiveFrameEntry entry, bool first) => (first ? 0 : 1) + entry.Alias.Length + 3 + entry.Value.Length;
@@ -227,18 +278,37 @@ public static class LiveWire
     {
         ArgumentNullException.ThrowIfNull(alias);
         ArgumentNullException.ThrowIfNull(error);
-        var buffer = new ArrayBufferWriter<byte>(128);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        var buffer = AcquireBuffer(128);
+        try
         {
-            writer.WriteStartObject();
-            writer.WriteString("q", alias);
-            writer.WriteString("code", error.Code);
-            writer.WriteString("message", error.Message);
-            writer.WriteBoolean("retryable", error.Retryable);
-            writer.WriteEndObject();
+            WriteError(buffer, alias, error);
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
 
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    public static async ValueTask<long> SendErrorAsync(
+        SseClient sse,
+        string alias,
+        LiveQueryError error,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sse);
+        ArgumentNullException.ThrowIfNull(alias);
+        ArgumentNullException.ThrowIfNull(error);
+        var (rented, length) = SerializePooled(128, buffer => WriteError(buffer, alias, error));
+        try
+        {
+            await sse.SendEventUtf8Async(LiveEvents.Error, rented.AsMemory(0, length), cancellationToken: cancellationToken);
+            return EventBytes(LiveEvents.Error, null, length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public static LiveQueryError EventTooLarge(long limit) => new(
@@ -249,36 +319,127 @@ public static class LiveWire
     public static string Termination(string reason)
     {
         ArgumentException.ThrowIfNullOrEmpty(reason);
-        var buffer = new ArrayBufferWriter<byte>(64);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        var buffer = AcquireBuffer(64);
+        try
         {
-            writer.WriteStartObject();
-            writer.WriteString("reason", reason);
-            writer.WriteEndObject();
+            WriteTermination(buffer, reason);
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
 
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    public static async ValueTask<long> SendTerminationAsync(
+        SseClient sse,
+        string eventType,
+        string reason,
+        TimeSpan? retry = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sse);
+        ArgumentException.ThrowIfNullOrEmpty(eventType);
+        ArgumentException.ThrowIfNullOrEmpty(reason);
+        var (rented, length) = SerializePooled(64, buffer => WriteTermination(buffer, reason));
+        try
+        {
+            await sse.SendEventUtf8Async(eventType, rented.AsMemory(0, length), retry: retry, cancellationToken: cancellationToken);
+            return EventBytes(eventType, null, length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public static string Serialize(Action<Utf8JsonWriter> write)
     {
         ArgumentNullException.ThrowIfNull(write);
-        var buffer = new ArrayBufferWriter<byte>(128);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        var buffer = AcquireBuffer(128);
+        try
         {
-            write(writer);
-        }
+            using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+            {
+                write(writer);
+            }
 
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
     }
 
     public static long FrameBytes(string eventType, string? eventId, string data) =>
         EventBytes(eventType, eventId, Encoding.UTF8.GetByteCount(data));
 
+    public static long FrameBytes(string eventType, string? eventId, int utf8DataBytes) =>
+        EventBytes(eventType, eventId, utf8DataBytes);
+
     public static long EventBytes(string eventType, string? eventId, long dataBytes) =>
         7 + Encoding.UTF8.GetByteCount(eventType) + 1
         + (eventId is null ? 0 : 4 + Encoding.UTF8.GetByteCount(eventId) + 1)
         + 6 + dataBytes + 2;
+
+    private static ArrayBufferWriter<byte> AcquireBuffer(int initialCapacity)
+    {
+        var buffer = _tlsBuffer;
+        if (buffer is not null)
+        {
+            _tlsBuffer = null;
+            buffer.ResetWrittenCount();
+            return buffer;
+        }
+
+        return new ArrayBufferWriter<byte>(initialCapacity);
+    }
+
+    private static void ReleaseBuffer(ArrayBufferWriter<byte> buffer)
+    {
+        if (buffer.Capacity <= MaxRetainedBufferBytes)
+        {
+            buffer.ResetWrittenCount();
+            _tlsBuffer = buffer;
+        }
+    }
+
+    private static (byte[] Buffer, int Length) SerializePooled(int initialCapacity, Action<ArrayBufferWriter<byte>> write)
+    {
+        var buffer = AcquireBuffer(initialCapacity);
+        try
+        {
+            write(buffer);
+            var span = buffer.WrittenSpan;
+            var rented = ArrayPool<byte>.Shared.Rent(span.Length);
+            span.CopyTo(rented);
+            return (rented, span.Length);
+        }
+        finally
+        {
+            ReleaseBuffer(buffer);
+        }
+    }
+
+    private static void WriteError(ArrayBufferWriter<byte> buffer, string alias, LiveQueryError error)
+    {
+        using var writer = new Utf8JsonWriter(buffer, WriterOptions);
+        writer.WriteStartObject();
+        writer.WriteString("q", alias);
+        writer.WriteString("code", error.Code);
+        writer.WriteString("message", error.Message);
+        writer.WriteBoolean("retryable", error.Retryable);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteTermination(ArrayBufferWriter<byte> buffer, string reason)
+    {
+        using var writer = new Utf8JsonWriter(buffer, WriterOptions);
+        writer.WriteStartObject();
+        writer.WriteString("reason", reason);
+        writer.WriteEndObject();
+    }
 
     public static void WriteRow(Utf8JsonWriter writer, LiveRowSnapshot row)
     {

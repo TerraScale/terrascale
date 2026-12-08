@@ -1,11 +1,13 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Files;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
-public sealed class BackupDownload(Stream content, long length, string sha256, string fileName, IAsyncDisposable? owner = null)
-    : IEndpointResponse<BackupDownload>, IAsyncDisposable
+public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDisposable
 {
     public const string ContentType = "application/zstd";
 
@@ -13,13 +15,38 @@ public sealed class BackupDownload(Stream content, long length, string sha256, s
 
     private const int CopyBufferBytes = 81920;
 
-    public long Length => length;
+    private readonly IAsyncDisposable? _owner;
+    private Stream? _content;
 
-    public string Sha256 => sha256;
+    public BackupDownload(Stream content, long length, string sha256, string fileName, IAsyncDisposable? owner = null)
+    {
+        _content = content ?? throw new ArgumentNullException(nameof(content));
+        Length = length;
+        Sha256 = sha256;
+        FileName = fileName;
+        _owner = owner;
+    }
 
-    public string FileName => fileName;
+    private BackupDownload(string localFilePath, long length, string sha256, string fileName)
+    {
+        LocalFilePath = localFilePath;
+        Length = length;
+        Sha256 = sha256;
+        FileName = fileName;
+    }
 
-    public Stream Content => content;
+    public static BackupDownload ForLocalFile(string localFilePath, long length, string sha256, string fileName) =>
+        new(localFilePath, length, sha256, fileName);
+
+    public long Length { get; }
+
+    public string Sha256 { get; }
+
+    public string FileName { get; }
+
+    public string? LocalFilePath { get; }
+
+    public Stream Content => _content ??= OpenLocalStream();
 
     public bool? Verified { get; private set; }
 
@@ -34,13 +61,20 @@ public sealed class BackupDownload(Stream content, long length, string sha256, s
             var response = httpContext.Response;
             response.StatusCode = StatusCodes.Status200OK;
             response.ContentType = ContentType;
-            response.ContentLength = length;
-            response.Headers[Sha256Header] = sha256;
+            response.ContentLength = Length;
+            response.Headers[Sha256Header] = Sha256;
             response.Headers.CacheControl = "no-store";
             response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
             var disposition = new ContentDispositionHeaderValue("attachment");
-            disposition.SetHttpFileName(fileName);
+            disposition.SetHttpFileName(FileName);
             response.Headers.ContentDisposition = disposition.ToString();
+            if (LocalFilePath is { } localPath)
+            {
+                await LocalFileResponseWriter.WriteAsync(httpContext, localPath, 0, Length, httpContext.RequestAborted);
+                Verified = true;
+                return;
+            }
+
             Verified = await CopyVerifiedAsync(response.Body, httpContext.RequestAborted);
             if (Verified != true)
             {
@@ -51,37 +85,59 @@ public sealed class BackupDownload(Stream content, long length, string sha256, s
 
     public async ValueTask DisposeAsync()
     {
-        await content.DisposeAsync();
-        if (owner is not null)
+        if (_content is not null)
         {
-            await owner.DisposeAsync();
+            await _content.DisposeAsync();
+        }
+
+        if (_owner is not null)
+        {
+            await _owner.DisposeAsync();
         }
     }
+
+    private FileStream OpenLocalStream() =>
+        new(
+            LocalFilePath!,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read | FileShare.Delete,
+            StorageStreams.BufferBytes,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
 
     private async Task<bool> CopyVerifiedAsync(Stream destination, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[CopyBufferBytes];
-        long copied = 0;
-        while (true)
+        var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferBytes);
+        try
         {
-            var read = await content.ReadAsync(buffer, cancellationToken);
-            if (read == 0)
+            long copied = 0;
+            while (true)
             {
-                break;
+                var read = await Content.ReadAsync(buffer.AsMemory(0, CopyBufferBytes), cancellationToken);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                copied += read;
+                if (copied > Length)
+                {
+                    return false;
+                }
+
+                hash.AppendData(buffer, 0, read);
+                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
             }
 
-            copied += read;
-            if (copied > length)
-            {
-                return false;
-            }
-
-            hash.AppendData(buffer, 0, read);
-            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            hash.GetHashAndReset(digest);
+            return copied == Length
+                && string.Equals(Convert.ToHexStringLower(digest), Sha256, StringComparison.OrdinalIgnoreCase);
         }
-
-        return copied == length
-            && string.Equals(Convert.ToHexStringLower(hash.GetHashAndReset()), sha256, StringComparison.OrdinalIgnoreCase);
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

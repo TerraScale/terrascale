@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -15,7 +16,27 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private const int BlobStatePendingDelete = 3;
     private const int StatsChunkSize = 500;
     private const int DefaultOpLogKeepMinRows = 10_000;
+    private const int MaxCachedProjectStats = 16_384;
+    private const int MaxCachedBuckets = 8_192;
+    private const int MaxCachedObjects = 65_536;
+    private const int MaxTrackedTombstones = 4_096;
     private static readonly TimeSpan DefaultOpLogRetention = TimeSpan.FromDays(7);
+
+    private readonly record struct ObjectNameKey(string ProjectId, string BucketName, string Key) : IEquatable<ObjectNameKey>
+    {
+        public bool Equals(ObjectNameKey other) =>
+            string.Equals(ProjectId, other.ProjectId, StringComparison.Ordinal)
+            && string.Equals(BucketName, other.BucketName, StringComparison.Ordinal)
+            && string.Equals(Key, other.Key, StringComparison.Ordinal);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(ProjectId),
+                StringComparer.Ordinal.GetHashCode(BucketName),
+                StringComparer.Ordinal.GetHashCode(Key));
+    }
+
+    private sealed record CachedBucketState(FileBucketRecord Identity, bool ObjectsComplete);
 
     private readonly ServerConfig _serverConfig;
     private readonly FileCatalogDb _db;
@@ -28,6 +49,19 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private readonly HybridLogicalClock _clock;
     private readonly string _nodeId;
     private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly ConcurrentDictionary<string, ProjectFileStats> _projectStatsCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string ProjectId, string BucketName), CachedBucketState> _bucketsByName =
+        new(OrdinalPairComparer.Instance);
+    private readonly ConcurrentDictionary<string, (string ProjectId, string BucketName)> _bucketKeyById =
+        new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ObjectNameKey, FileObjectRecord> _objectsByName = new();
+    private readonly ConcurrentDictionary<(string BucketId, string Key), FileObjectRecord> _objectsByBucketId =
+        new(OrdinalPairComparer.Instance);
+    private readonly HashSet<(string BucketId, string Key)> _tombstones = new(OrdinalPairComparer.Instance);
+    private long _projectStatsEpoch;
+    private long _catalogCacheEpoch;
+    private int _cachedObjectCount;
+    private bool _tombstonesTracked;
     private IDisposable? _eventSubscription;
     private Action? _jobSignal;
     private int _disposed;
@@ -125,10 +159,36 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         return await _db.CheckpointAsync(cancellationToken, truncate);
     }
 
+    public bool TryGetCachedProjectsBytes(IReadOnlyList<string> projectIds, out long totalBytes)
+    {
+        ArgumentNullException.ThrowIfNull(projectIds);
+        long sum = 0;
+        for (var i = 0; i < projectIds.Count; i++)
+        {
+            if (!_projectStatsCache.TryGetValue(projectIds[i], out var stats))
+            {
+                totalBytes = 0;
+                return false;
+            }
+
+            sum += stats.TotalBytes;
+        }
+
+        totalBytes = sum;
+        return true;
+    }
+
     public ValueTask<CatalogProjectStatsOutcome> GetProjectStatsAsync(
         string projectId,
-        CancellationToken cancellationToken) =>
-        _db.ReadAsync<CatalogProjectStatsOutcome>(
+        CancellationToken cancellationToken)
+    {
+        if (_projectStatsCache.TryGetValue(projectId, out var cached))
+        {
+            return ValueTask.FromResult<CatalogProjectStatsOutcome>(cached);
+        }
+
+        var epoch = Interlocked.Read(ref _projectStatsEpoch);
+        return _db.ReadAsync<CatalogProjectStatsOutcome>(
             async (conn, ct) =>
             {
                 await using var cmd = conn.CreateCommand();
@@ -141,12 +201,15 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                     """;
                 cmd.Parameters.AddWithValue("@projectId", projectId);
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
-                return await reader.ReadAsync(ct)
+                var stats = await reader.ReadAsync(ct)
                     ? new ProjectFileStats(projectId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2))
                     : new ProjectFileStats(projectId, 0, 0, 0);
+                StoreProjectStatsOnRead(stats, epoch);
+                return stats;
             },
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
+    }
 
     public ValueTask<CatalogProjectsStatsOutcome> GetProjectsStatsAsync(
         IReadOnlyList<string> projectIds,
@@ -158,6 +221,27 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             return ValueTask.FromResult<CatalogProjectsStatsOutcome>(Array.Empty<ProjectFileStats>());
         }
 
+        var allCached = true;
+        var cachedResults = new ProjectFileStats[projectIds.Count];
+        for (var i = 0; i < projectIds.Count; i++)
+        {
+            if (_projectStatsCache.TryGetValue(projectIds[i], out var item))
+            {
+                cachedResults[i] = item;
+            }
+            else
+            {
+                allCached = false;
+                break;
+            }
+        }
+
+        if (allCached)
+        {
+            return ValueTask.FromResult<CatalogProjectsStatsOutcome>(cachedResults);
+        }
+
+        var epoch = Interlocked.Read(ref _projectStatsEpoch);
         return _db.ReadAsync<CatalogProjectsStatsOutcome>(
             async (conn, ct) =>
             {
@@ -193,7 +277,9 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                 for (var i = 0; i < projectIds.Count; i++)
                 {
                     var id = projectIds[i];
-                    results[i] = found.TryGetValue(id, out var stats) ? stats : new ProjectFileStats(id, 0, 0, 0);
+                    var stats = found.TryGetValue(id, out var existing) ? existing : new ProjectFileStats(id, 0, 0, 0);
+                    results[i] = stats;
+                    StoreProjectStatsOnRead(stats, epoch);
                 }
 
                 return results;
@@ -239,29 +325,44 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
 
     private async ValueTask SeedClockAsync(CancellationToken cancellationToken)
     {
-        var maxHlc = await _db.ReadAsync(
+        var (maxHlc, hasTombstones) = await _db.ReadAsync<(long, bool)>(
             async (conn, ct) =>
             {
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText =
-                    """
-                    SELECT MAX(hlc) FROM (
-                        SELECT COALESCE(MAX(hlc), 0) AS hlc FROM file_oplog
-                        UNION ALL
-                        SELECT COALESCE(MAX(hlc), 0) AS hlc FROM objects
-                        UNION ALL
-                        SELECT COALESCE(MAX(hlc), 0) AS hlc FROM object_tombstones
-                    );
-                    """;
-                var scalar = await cmd.ExecuteScalarAsync(ct);
-                return scalar is null or DBNull ? 0L : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
+                long hlc;
+                await using (var cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText =
+                        """
+                        SELECT MAX(hlc) FROM (
+                            SELECT COALESCE(MAX(hlc), 0) AS hlc FROM file_oplog
+                            UNION ALL
+                            SELECT COALESCE(MAX(hlc), 0) AS hlc FROM objects
+                            UNION ALL
+                            SELECT COALESCE(MAX(hlc), 0) AS hlc FROM object_tombstones
+                        );
+                        """;
+                    var scalar = await cmd.ExecuteScalarAsync(ct);
+                    hlc = scalar is null or DBNull ? 0L : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
+                }
+
+                var tombstonesPresent = true;
+                await using (var tombCmd = conn.CreateCommand())
+                {
+                    tombCmd.CommandText = "SELECT EXISTS(SELECT 1 FROM object_tombstones LIMIT 1);";
+                    var tombScalar = await tombCmd.ExecuteScalarAsync(ct);
+                    tombstonesPresent = tombScalar is not null and not DBNull && Convert.ToInt64(tombScalar, CultureInfo.InvariantCulture) != 0;
+                }
+
+                return (hlc, tombstonesPresent);
             },
-            static _ => 0L,
+            static _ => (0L, true),
             cancellationToken);
         if (maxHlc > 0)
         {
             _clock.SeedFrom(maxHlc);
         }
+
+        _tombstonesTracked = !hasTombstones;
     }
 
     private void NotifyJobsEnqueued()

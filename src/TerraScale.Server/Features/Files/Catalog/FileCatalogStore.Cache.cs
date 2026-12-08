@@ -272,4 +272,259 @@ public sealed partial class FileCatalogStore
             }
         }
     }
+
+    private void StoreProjectStatsOnRead(ProjectFileStats stats, long epoch)
+    {
+        if (Volatile.Read(ref _projectStatsEpoch) != epoch)
+        {
+            return;
+        }
+
+        if (_projectStatsCache.Count >= MaxCachedProjectStats && !_projectStatsCache.ContainsKey(stats.ProjectId))
+        {
+            _projectStatsCache.Clear();
+        }
+
+        _projectStatsCache[stats.ProjectId] = stats;
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref _projectStatsEpoch) != epoch)
+        {
+            _projectStatsCache.TryRemove(stats.ProjectId, out _);
+        }
+    }
+
+    private void CacheBucketOnRead(FileBucketRecord bucket, bool objectsComplete, long epoch)
+    {
+        if (Volatile.Read(ref _catalogCacheEpoch) != epoch)
+        {
+            return;
+        }
+
+        var nameKey = (bucket.ProjectId, bucket.Name);
+        if (_bucketsByName.Count >= MaxCachedBuckets && !_bucketsByName.ContainsKey(nameKey))
+        {
+            ClearMetadataCachesOnly();
+            return;
+        }
+
+        _bucketsByName.TryAdd(nameKey, new CachedBucketState(bucket, objectsComplete));
+        _bucketKeyById[bucket.Id] = nameKey;
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref _catalogCacheEpoch) != epoch)
+        {
+            _bucketsByName.TryRemove(nameKey, out _);
+            _bucketKeyById.TryRemove(bucket.Id, out _);
+        }
+    }
+
+    private void CacheObjectOnRead(FileObjectRecord obj, long epoch)
+    {
+        if (Volatile.Read(ref _catalogCacheEpoch) != epoch)
+        {
+            return;
+        }
+
+        var nameKey = new ObjectNameKey(obj.ProjectId, obj.BucketName, obj.Key);
+        if (_objectsByName.TryAdd(nameKey, obj))
+        {
+            if (Interlocked.Increment(ref _cachedObjectCount) > MaxCachedObjects)
+            {
+                EvictObjectCache();
+                return;
+            }
+        }
+        else
+        {
+            _objectsByName[nameKey] = obj;
+        }
+
+        _objectsByBucketId[(obj.BucketId, obj.Key)] = obj;
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref _catalogCacheEpoch) != epoch)
+        {
+            if (_objectsByName.TryRemove(nameKey, out _))
+            {
+                Interlocked.Decrement(ref _cachedObjectCount);
+            }
+
+            _objectsByBucketId.TryRemove((obj.BucketId, obj.Key), out _);
+        }
+    }
+
+    private void OnBucketCreatedLocked(FileBucketRecord bucket)
+    {
+        Interlocked.Increment(ref _projectStatsEpoch);
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        if (_projectStatsCache.TryGetValue(bucket.ProjectId, out var stats))
+        {
+            _projectStatsCache[bucket.ProjectId] = stats with { BucketCount = stats.BucketCount + 1 };
+        }
+
+        var nameKey = (bucket.ProjectId, bucket.Name);
+        if (_bucketsByName.Count >= MaxCachedBuckets && !_bucketsByName.ContainsKey(nameKey))
+        {
+            ClearMetadataCachesOnly();
+        }
+
+        _bucketsByName[nameKey] = new CachedBucketState(bucket, ObjectsComplete: true);
+        _bucketKeyById[bucket.Id] = nameKey;
+    }
+
+    private void OnObjectCommittedLocked(FileObjectRecord record, bool wasExisting, long previousSizeBytes)
+    {
+        Interlocked.Increment(ref _projectStatsEpoch);
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        if (_projectStatsCache.TryGetValue(record.ProjectId, out var stats))
+        {
+            _projectStatsCache[record.ProjectId] = wasExisting
+                ? stats with { TotalBytes = Math.Max(0L, stats.TotalBytes - previousSizeBytes + record.SizeBytes) }
+                : stats with { ObjectCount = stats.ObjectCount + 1, TotalBytes = stats.TotalBytes + record.SizeBytes };
+        }
+
+        var nameKey = new ObjectNameKey(record.ProjectId, record.BucketName, record.Key);
+        if (_objectsByName.TryAdd(nameKey, record))
+        {
+            if (Interlocked.Increment(ref _cachedObjectCount) > MaxCachedObjects)
+            {
+                EvictObjectCache();
+                if (_objectsByName.TryAdd(nameKey, record))
+                {
+                    Interlocked.Increment(ref _cachedObjectCount);
+                }
+            }
+        }
+        else
+        {
+            _objectsByName[nameKey] = record;
+        }
+
+        _objectsByBucketId[(record.BucketId, record.Key)] = record;
+    }
+
+    private void OnObjectDeletedLocked(string projectId, string bucketId, string bucketName, string key, long sizeBytes)
+    {
+        Interlocked.Increment(ref _projectStatsEpoch);
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        if (_projectStatsCache.TryGetValue(projectId, out var stats))
+        {
+            _projectStatsCache[projectId] = stats with
+            {
+                ObjectCount = Math.Max(0L, stats.ObjectCount - 1),
+                TotalBytes = Math.Max(0L, stats.TotalBytes - sizeBytes),
+            };
+        }
+
+        if (_objectsByName.TryRemove(new ObjectNameKey(projectId, bucketName, key), out _))
+        {
+            Interlocked.Decrement(ref _cachedObjectCount);
+        }
+
+        _objectsByBucketId.TryRemove((bucketId, key), out _);
+        TrackTombstoneLocked(bucketId, key);
+    }
+
+    private void OnBucketDeletedLocked(string projectId, string bucketId, string bucketName)
+    {
+        Interlocked.Increment(ref _projectStatsEpoch);
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        _projectStatsCache.TryRemove(projectId, out _);
+        _bucketsByName.TryRemove((projectId, bucketName), out _);
+        _bucketKeyById.TryRemove(bucketId, out _);
+        foreach (var pair in _objectsByBucketId)
+        {
+            if (string.Equals(pair.Key.BucketId, bucketId, StringComparison.Ordinal))
+            {
+                _objectsByBucketId.TryRemove(pair.Key, out _);
+                if (_objectsByName.TryRemove(new ObjectNameKey(pair.Value.ProjectId, pair.Value.BucketName, pair.Value.Key), out _))
+                {
+                    Interlocked.Decrement(ref _cachedObjectCount);
+                }
+            }
+        }
+
+        if (_tombstonesTracked && _tombstones.Count > 0)
+        {
+            _tombstones.RemoveWhere(item => string.Equals(item.BucketId, bucketId, StringComparison.Ordinal));
+        }
+    }
+
+    private void InvalidateProjectCachesLocked(string projectId)
+    {
+        Interlocked.Increment(ref _projectStatsEpoch);
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        _projectStatsCache.TryRemove(projectId, out _);
+        foreach (var pair in _bucketsByName)
+        {
+            if (string.Equals(pair.Key.ProjectId, projectId, StringComparison.Ordinal)
+                && _bucketsByName.TryRemove(pair.Key, out var removed))
+            {
+                _bucketKeyById.TryRemove(removed.Identity.Id, out _);
+            }
+        }
+
+        foreach (var pair in _objectsByName)
+        {
+            if (string.Equals(pair.Key.ProjectId, projectId, StringComparison.Ordinal)
+                && _objectsByName.TryRemove(pair.Key, out var removed))
+            {
+                Interlocked.Decrement(ref _cachedObjectCount);
+                _objectsByBucketId.TryRemove((removed.BucketId, removed.Key), out _);
+            }
+        }
+
+        _tombstonesTracked = false;
+        _tombstones.Clear();
+    }
+
+    private void ClearCatalogCachesLocked()
+    {
+        Interlocked.Increment(ref _projectStatsEpoch);
+        _projectStatsCache.Clear();
+        ClearMetadataCachesOnly();
+        _tombstonesTracked = false;
+        _tombstones.Clear();
+    }
+
+    private void ClearMetadataCachesOnly()
+    {
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        _bucketsByName.Clear();
+        _bucketKeyById.Clear();
+        _objectsByName.Clear();
+        _objectsByBucketId.Clear();
+        Volatile.Write(ref _cachedObjectCount, 0);
+    }
+
+    private void EvictObjectCache()
+    {
+        Interlocked.Increment(ref _catalogCacheEpoch);
+        foreach (var pair in _bucketsByName)
+        {
+            if (pair.Value.ObjectsComplete)
+            {
+                _bucketsByName[pair.Key] = pair.Value with { ObjectsComplete = false };
+            }
+        }
+
+        _objectsByName.Clear();
+        _objectsByBucketId.Clear();
+        Volatile.Write(ref _cachedObjectCount, 0);
+    }
+
+    private void TrackTombstoneLocked(string bucketId, string key)
+    {
+        if (!_tombstonesTracked)
+        {
+            return;
+        }
+
+        if (_tombstones.Count >= MaxTrackedTombstones)
+        {
+            _tombstonesTracked = false;
+            _tombstones.Clear();
+            return;
+        }
+
+        _tombstones.Add((bucketId, key));
+    }
 }

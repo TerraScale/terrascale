@@ -57,11 +57,11 @@ public static class RequestBodyLimits
     {
         ArgumentNullException.ThrowIfNull(request);
         var path = request.Path.Value ?? string.Empty;
-        if (IsUploadRoute(request))
-        {
-            return UploadBytes(maxObjectBytes);
-        }
+        return IsUploadRoute(request) ? UploadBytes(maxObjectBytes) : NonUploadLimit(path);
+    }
 
+    internal static long NonUploadLimit(string path)
+    {
         if (StartsWith(path, "/billing/webhook"))
         {
             return StripeWebhookBytes;
@@ -86,31 +86,40 @@ public static class RequestBodyLimits
 
     private static bool IsObjectPath(string path)
     {
-        var segments = path.Split('/', 6, StringSplitOptions.None);
-        if (segments.Length < 4 || segments[0].Length != 0)
+        var span = path.AsSpan();
+        if (span.IsEmpty || span[0] != '/')
         {
             return false;
         }
 
-        if (string.Equals(segments[1], "buckets", StringComparison.OrdinalIgnoreCase))
+        Span<Range> segments = stackalloc Range[6];
+        var count = span.Split(segments, '/', StringSplitOptions.None);
+        if (count < 4 || !span[segments[0]].IsEmpty)
         {
-            var shortSegments = path.Split('/', 4, StringSplitOptions.None);
-            return shortSegments[2].Length > 0
-                && shortSegments[3].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
+            return false;
         }
 
-        return segments.Length == 6
-            && string.Equals(segments[1], "projects", StringComparison.OrdinalIgnoreCase)
-            && segments[2].Length > 0
-            && string.Equals(segments[3], "buckets", StringComparison.OrdinalIgnoreCase)
-            && segments[4].Length > 0
-            && segments[5].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
+        if (span[segments[1]].Equals("buckets", StringComparison.OrdinalIgnoreCase))
+        {
+            Span<Range> shortSegments = stackalloc Range[4];
+            var shortCount = span.Split(shortSegments, '/', StringSplitOptions.None);
+            return shortCount == 4
+                && !span[shortSegments[2]].IsEmpty
+                && span[shortSegments[3]].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return count == 6
+            && span[segments[1]].Equals("projects", StringComparison.OrdinalIgnoreCase)
+            && !span[segments[2]].IsEmpty
+            && span[segments[3]].Equals("buckets", StringComparison.OrdinalIgnoreCase)
+            && !span[segments[4]].IsEmpty
+            && span[segments[5]].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool StartsWith(string path, string prefix) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig security) : IMiddleware
+public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig config, SecurityConfig security)
 {
     public const string CorsPolicyName = "terrascale";
 
@@ -130,10 +139,9 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
     private const string FrameAncestorsNone = "frame-ancestors 'none'";
     private const string HstsValue = "max-age=31536000; includeSubDomains";
 
-    public Task InvokeAsync(HttpContext context, RequestDelegate next)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(next);
         var request = context.Request;
         var path = request.Path.Value ?? "/";
         if (config.InternalPort is { } internalPort
@@ -143,27 +151,71 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
             return RejectAsync(context, StatusCodes.Status404NotFound, "not_found", "The resource was not found.");
         }
 
-        var limit = RequestBodyLimits.For(request, security.MaxObjectBytes);
-        if (request.ContentLength is { } declared && declared > limit && !RequestBodyLimits.IsUploadRoute(request))
+        var isUpload = RequestBodyLimits.IsUploadRoute(request);
+        var limit = isUpload
+            ? RequestBodyLimits.UploadBytes(security.MaxObjectBytes)
+            : RequestBodyLimits.NonUploadLimit(path);
+        if (request.ContentLength is { } declared && declared > limit && !isUpload)
         {
             return RejectAsync(context, StatusCodes.Status413PayloadTooLarge, "payload_too_large", "The request body is larger than this endpoint accepts.");
         }
 
-        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize)
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize
+            && bodySize.MaxRequestBodySize != limit)
         {
             bodySize.MaxRequestBodySize = limit;
         }
 
+        if (IsNonHtmlApiRoute(path))
+        {
+            ApplyBaselineHeaders(context.Response, "strict-origin-when-cross-origin");
+            var headers = context.Response.Headers;
+            headers.XFrameOptions = "DENY";
+            headers.ContentSecurityPolicy = FrameAncestorsNone;
+            if (HasAuthOrSessionCookie(request))
+            {
+                headers.CacheControl = NoStore;
+            }
+            else
+            {
+                context.Response.OnStarting(static state =>
+                {
+                    var response = (HttpResponse)state;
+                    if (response.StatusCode >= StatusCodes.Status500InternalServerError)
+                    {
+                        response.Headers.CacheControl = NoStore;
+                    }
+
+                    return Task.CompletedTask;
+                }, context.Response);
+            }
+
+            return next(context);
+        }
+
         var sensitiveRequest = IsSensitiveRequest(request, path);
         var framedRoute = IsFrameProtectedRoute(path);
-        var referrerPolicy = IsAuthRoute(path) ? "no-referrer" : IsAccountEmailPage(path) ? "same-origin" : "strict-origin-when-cross-origin";
         context.Response.OnStarting(() =>
         {
-            ApplyHeaders(context.Response, sensitiveRequest, framedRoute, referrerPolicy);
+            ApplyHeaders(context.Response, sensitiveRequest, framedRoute, ReferrerPolicyFor(path));
             return Task.CompletedTask;
         });
         return next(context);
     }
+
+    private void ApplyBaselineHeaders(HttpResponse response, string referrerPolicy)
+    {
+        var headers = response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers["Referrer-Policy"] = referrerPolicy;
+        if (config.PublicUrlIsHttps)
+        {
+            headers.StrictTransportSecurity = HstsValue;
+        }
+    }
+
+    private static string ReferrerPolicyFor(string path) =>
+        IsAuthRoute(path) ? "no-referrer" : IsAccountEmailPage(path) ? "same-origin" : "strict-origin-when-cross-origin";
 
     private void ApplyHeaders(HttpResponse response, bool sensitiveRequest, bool framedRoute, string referrerPolicy)
     {
@@ -208,9 +260,21 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         }
     }
 
-    private static bool IsSensitiveRequest(HttpRequest request, string path) =>
+    private static bool IsNonHtmlApiRoute(string path) =>
+        path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/databases/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/buckets/", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/discovery", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/ready", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/regions", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasAuthOrSessionCookie(HttpRequest request) =>
         request.Headers.ContainsKey("Authorization")
-        || request.Cookies.ContainsKey(RequestAuth.SessionCookieName)
+        || (request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName));
+
+    private static bool IsSensitiveRequest(HttpRequest request, string path) =>
+        HasAuthOrSessionCookie(request)
         || IsAuthRoute(path)
         || IsAccountEmailPage(path)
         || path.StartsWith("/billing/", StringComparison.OrdinalIgnoreCase)
@@ -243,10 +307,11 @@ public sealed class HttpHardeningMiddleware(ServerConfig config, SecurityConfig 
         || string.Equals(path, "/security", StringComparison.OrdinalIgnoreCase)
         || IsAuthRoute(path);
 
-    private static async Task RejectAsync(HttpContext context, int statusCode, string code, string message)
+    private async Task RejectAsync(HttpContext context, int statusCode, string code, string message)
     {
         context.Response.StatusCode = statusCode;
         context.Response.Headers.CacheControl = NoStore;
+        ApplyBaselineHeaders(context.Response, ReferrerPolicyFor(context.Request.Path.Value ?? "/"));
         await context.Response.WriteAsJsonAsync(
             new ApiError(code, message, context.TraceIdentifier),
             ServerJson.Options,

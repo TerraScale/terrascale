@@ -136,13 +136,27 @@ public sealed partial class BackupService
 
     private async ValueTask<BackupCreateOutcome?> CheckPerDatabaseCapAsync(string projectId, string databaseName, CancellationToken cancellationToken)
     {
-        var listed = await _store.ListAsync(projectId, databaseName, cancellationToken);
-        return listed switch
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
+                new FilterNode(FilterOperator.Eq, "database_name", SystemDocuments.ToElement(databaseName)),
+                new FilterNode(FilterOperator.Eq, "status", SystemDocuments.ToElement(BackupStatus.Completed)),
+            ]);
+        var queried = await _engine.QueryAsync(
+            SystemStore.SystemDb,
+            BackupStore.BackupsCollection,
+            new QueryRequest(Where: filter, Limit: 1, IncludeTotal: true),
+            cancellationToken);
+        return queried switch
         {
-            BackupListResponse response when response.Items.Count(static b => b.Status == BackupStatus.Completed) >= _config.MaxPerDatabase =>
+            QueryResponse response when response.Total >= _config.MaxPerDatabase =>
                 new BackupConflict($"Database already has {_config.MaxPerDatabase} backups (TS_BACKUPS_MAX_PER_DB); delete an older backup first."),
-            BackupListResponse => null,
-            BackupStorageFailure failure => failure,
+            QueryResponse => null,
+            CollectionNotFound => null,
+            EngineValidationFailure v => new BackupStorageFailure(v.Message),
+            StorageFailure s => new BackupStorageFailure(s.Detail),
         };
     }
 

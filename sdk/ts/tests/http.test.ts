@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { isNewerBookmark, parseBookmark, type ParsedBookmark } from '../src/bookmark.js';
 import { createClient } from '../src/client.js';
-import { buildUrl, keyPath, pathOf } from '../src/http.js';
+import { buildUrl, keyPath, pathOf, Transport } from '../src/http.js';
 
 interface Captured {
   readonly url: string;
@@ -155,6 +155,19 @@ describe('transport', () => {
     expect(headerOf(fake.calls[0], 'content-type')).toBe('application/json');
     expect(fake.calls[0]?.init.method).toBe('POST');
     expect(result.ok ? null : [result.error.code, result.error.status, result.error.requestId]).toEqual(['conflict', 409, 'r1']);
+  });
+
+  test('blank bodies with a positive content length are empty responses, never invalid JSON', async () => {
+    const blank = () => new Response('   ', { headers: { 'content-type': 'application/json', 'content-length': '3' } });
+    const client = createClient({ url: 'http://sdk.invalid', apiKey: 'k', fetch: recorder(blank).fetch });
+    const streamed = await client.db('p', 'd').collection('c').get('a');
+    expect(streamed.ok ? null : streamed.error.code).toBe('empty_response');
+    const transport = new Transport({ baseUrl: 'http://sdk.invalid', fetch: recorder(blank).fetch }, { token: null, apiKey: 'k', bookmark: null });
+    const direct = await transport.jsonWithHeaders('GET', '/p/d/collections/c/documents/a');
+    expect(direct.ok ? null : direct.error.code).toBe('empty_response');
+    const malformed = createClient({ url: 'http://sdk.invalid', apiKey: 'k', fetch: recorder(() => new Response('{"id":')).fetch });
+    const broken = await malformed.db('p', 'd').collection('c').get('a');
+    expect(broken.ok ? null : broken.error.code).toBe('invalid_json');
   });
 
   test('path helpers reject traversal and encode segments', () => {

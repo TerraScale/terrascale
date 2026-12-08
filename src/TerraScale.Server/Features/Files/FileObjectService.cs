@@ -24,34 +24,99 @@ public sealed class OpenedFileBlob(Stream content, long length, byte[] head, IAs
 }
 
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Domain handle wrapping a streaming download response and its lifetime.")]
-public sealed class FileDownloadStream(
-    Stream content,
-    long contentLength,
-    long totalLength,
-    ContentRangeInfo? contentRange,
-    bool isPartial,
-    bool isSeekableLocal,
-    IAsyncDisposable? owner) : IAsyncDisposable
+public sealed class FileDownloadStream : IAsyncDisposable
 {
-    public Stream Content => content;
+    private readonly IAsyncDisposable? _owner;
+    private Stream? _content;
 
-    public long ContentLength => contentLength;
+    public FileDownloadStream(
+        Stream content,
+        long contentLength,
+        long totalLength,
+        ContentRangeInfo? contentRange,
+        bool isPartial,
+        bool isSeekableLocal,
+        IAsyncDisposable? owner)
+    {
+        _content = content ?? throw new ArgumentNullException(nameof(content));
+        ContentLength = contentLength;
+        TotalLength = totalLength;
+        ContentRange = contentRange;
+        IsPartial = isPartial;
+        IsSeekableLocal = isSeekableLocal;
+        _owner = owner;
+    }
 
-    public long TotalLength => totalLength;
+    private FileDownloadStream(
+        string localFilePath,
+        long offset,
+        long contentLength,
+        long totalLength,
+        ContentRangeInfo? contentRange,
+        bool isPartial)
+    {
+        LocalFilePath = localFilePath;
+        Offset = offset;
+        ContentLength = contentLength;
+        TotalLength = totalLength;
+        ContentRange = contentRange;
+        IsPartial = isPartial;
+        IsSeekableLocal = true;
+    }
 
-    public ContentRangeInfo? ContentRange => contentRange;
+    public static FileDownloadStream ForLocalFile(
+        string localFilePath,
+        long offset,
+        long contentLength,
+        long totalLength,
+        ContentRangeInfo? contentRange,
+        bool isPartial) =>
+        new(localFilePath, offset, contentLength, totalLength, contentRange, isPartial);
 
-    public bool IsPartial => isPartial;
+    public Stream Content => _content ??= OpenLocalStream();
 
-    public bool IsSeekableLocal => isSeekableLocal;
+    public string? LocalFilePath { get; }
+
+    public long Offset { get; }
+
+    public long ContentLength { get; }
+
+    public long TotalLength { get; }
+
+    public ContentRangeInfo? ContentRange { get; }
+
+    public bool IsPartial { get; }
+
+    public bool IsSeekableLocal { get; }
 
     public async ValueTask DisposeAsync()
     {
-        await content.DisposeAsync();
-        if (owner is not null)
+        if (_content is not null)
         {
-            await owner.DisposeAsync();
+            await _content.DisposeAsync();
         }
+
+        if (_owner is not null)
+        {
+            await _owner.DisposeAsync();
+        }
+    }
+
+    private FileStream OpenLocalStream()
+    {
+        var stream = new FileStream(
+            LocalFilePath!,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read | FileShare.Delete,
+            StorageStreams.BufferBytes,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (Offset > 0)
+        {
+            stream.Seek(Offset, SeekOrigin.Begin);
+        }
+
+        return stream;
     }
 }
 
@@ -101,6 +166,7 @@ public sealed partial class FileObjectService : IDisposable
     private readonly FileCatalogStore _catalog;
     private readonly ObjectStoreClient _blobClient;
     private readonly bool _ownsBlobClient;
+    private readonly string? _localBucketRoot;
     private readonly string _cacheDirectory;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<FileObjectService> _logger;
@@ -144,6 +210,10 @@ public sealed partial class FileObjectService : IDisposable
             _ownsBlobClient = true;
             IsRemoteEnabled = false;
         }
+
+        _localBucketRoot = _blobClient.Mode == StorageBackendMode.LocalDisk
+            ? Path.Combine(Path.GetFullPath(_blobClient.Config.LocalDirectory), _blobClient.Config.Bucket)
+            : null;
 
         catalog.SetJobSignal(SignalJobs);
     }
@@ -247,7 +317,8 @@ public sealed partial class FileObjectService : IDisposable
             declaredLength,
             maxBytes,
             Metadata: null,
-            ComputeCrc32C: true);
+            ComputeCrc32C: true,
+            SkipSidecar: true);
 
         ObjectPutOutcome uploaded;
         try
@@ -285,14 +356,18 @@ public sealed partial class FileObjectService : IDisposable
 
         if (IsRemoteEnabled)
         {
-            var cachedStream = await TryOpenCachedAsync(obj, cancellationToken);
-            if (cachedStream is not null)
+            var cachedOutcome = await TryOpenCachedAsync(obj, range, cancellationToken);
+            if (cachedOutcome is { } cachedResult)
             {
-                return cachedStream;
+                return cachedResult;
             }
         }
+        else if (_localBucketRoot is { } localRoot)
+        {
+            return OpenLocalDiskFile(localRoot, obj, range);
+        }
 
-        var opened = await _blobClient.OpenReadAsync(obj.StorageKey, new ObjectGetOptions(Range: range), cancellationToken);
+        var opened = await _blobClient.OpenReadAsync(obj.StorageKey, new ObjectGetOptions(Range: range, SkipSidecar: true), cancellationToken);
         return opened switch
         {
             ObjectStreamReader reader => BuildDownloadStream(obj, range, reader),
@@ -334,7 +409,8 @@ public sealed partial class FileObjectService : IDisposable
             contentType,
             contentLength,
             long.MaxValue,
-            ExpectedSha256: expectedSha256);
+            ExpectedSha256: expectedSha256,
+            SkipSidecar: true);
         var put = await _blobClient.PutStreamAsync(storageKey, content, options, cancellationToken);
         return put switch
         {
@@ -418,7 +494,7 @@ public sealed partial class FileObjectService : IDisposable
             IsRemoteEnabled,
             createOnly);
 
-        var committed = await _catalog.CommitObjectAsync(input, CancellationToken.None);
+        var committed = await _catalog.CommitObjectAsync(input, isFreshBlob: true, CancellationToken.None);
         return committed switch
         {
             CommitObjectResult res => FinishCommit(res),
@@ -483,8 +559,53 @@ public sealed partial class FileObjectService : IDisposable
         return new FileBlobIoFailure(reason);
     }
 
-    private async ValueTask<FileDownloadStream?> TryOpenCachedAsync(
+    private FileStreamReadOutcome OpenLocalDiskFile(string bucketRoot, FileObjectRecord obj, ByteRange? range)
+    {
+        if (StorageKeyRules.ValidateKey(obj.StorageKey) is { } keyReason)
+        {
+            return new FileBlobInvalidKey(keyReason);
+        }
+
+        var objectKey = _blobClient.Config.ToObjectKey(obj.StorageKey);
+        if (StorageKeyRules.ValidateKey(objectKey) is { } fullReason)
+        {
+            return new FileBlobInvalidKey(fullReason);
+        }
+
+        var fullPath = Path.GetFullPath(Path.Combine(bucketRoot, objectKey));
+        if (!fullPath.StartsWith(bucketRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            return new FileBlobInvalidKey($"Object key escapes bucket '{_blobClient.Config.Bucket}'.");
+        }
+
+        if (range is { } requested && !requested.IsValid)
+        {
+            return new FileBlobInvalidKey("Byte range is invalid.");
+        }
+
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (!info.Exists)
+            {
+                return new FileBlobNotFound(obj.Key);
+            }
+
+            return BuildLocalFileDownload(fullPath, info.Length, range);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new FileBlobNotFound(obj.Key);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new FileBlobIoFailure(ex.Message);
+        }
+    }
+
+    private async ValueTask<FileStreamReadOutcome?> TryOpenCachedAsync(
         FileObjectRecord obj,
+        ByteRange? range,
         CancellationToken cancellationToken)
     {
         var cachedOutcome = await _catalog.TryGetCachedBlobAsync(obj.BlobId, cancellationToken);
@@ -494,43 +615,58 @@ public sealed partial class FileObjectService : IDisposable
             FileCatalogNotFound => null,
             FileCatalogStorageError => null,
         };
-        if (cached is null || !File.Exists(cached.LocalPath))
+        if (cached is null)
         {
             return null;
         }
 
-        FileStream? fs = null;
         try
         {
-            fs = new FileStream(
-                cached.LocalPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read | FileShare.Delete,
-                StorageStreams.BufferBytes,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            if (fs.Length != obj.SizeBytes)
+            var info = new FileInfo(cached.LocalPath);
+            if (!info.Exists)
             {
-                await fs.DisposeAsync();
-                fs = null;
+                return null;
+            }
+
+            if (info.Length != obj.SizeBytes)
+            {
                 DeleteLocalCacheFile(cached.LocalPath);
                 _ = await _catalog.RemoveCachedBlobAsync(obj.BlobId, CancellationToken.None);
                 AdjustCachedBytesEstimate(-cached.SizeBytes);
                 return null;
             }
 
+            if (range is { } requested && !requested.IsValid)
+            {
+                return new FileBlobInvalidKey("Byte range is invalid.");
+            }
+
             _catalog.TouchCachedBlob(obj.BlobId);
-            return new FileDownloadStream(fs, fs.Length, fs.Length, null, isPartial: false, isSeekableLocal: true, owner: null);
+            return BuildLocalFileDownload(cached.LocalPath, info.Length, range);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
         {
-            if (fs is not null)
-            {
-                await fs.DisposeAsync();
-            }
-
             return null;
         }
+    }
+
+    private static FileStreamReadOutcome BuildLocalFileDownload(string localPath, long totalLength, ByteRange? range)
+    {
+        if (range is { } r)
+        {
+            if (totalLength == 0 || r.Start >= totalLength)
+            {
+                return new FileBlobRangeNotSatisfiable(totalLength);
+            }
+
+            var start = r.Start;
+            var end = r.End is { } requestedEnd ? Math.Min(requestedEnd, totalLength - 1) : totalLength - 1;
+            var length = (end - start) + 1;
+            var contentRange = new ContentRangeInfo(start, end, totalLength);
+            return FileDownloadStream.ForLocalFile(localPath, start, length, totalLength, contentRange, isPartial: true);
+        }
+
+        return FileDownloadStream.ForLocalFile(localPath, 0, totalLength, totalLength, null, isPartial: false);
     }
 
     private FileDownloadStream BuildDownloadStream(FileObjectRecord obj, ByteRange? range, ObjectStreamReader reader)

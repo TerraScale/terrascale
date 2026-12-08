@@ -1,0 +1,6 @@
+.cache/
+results.json
+results-competitors.json
+ts/node_modules/
+competitors/node_modules/
+results-*.json

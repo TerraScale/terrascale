@@ -107,6 +107,12 @@ internal static partial class OpLogApplier
                 };
                 if (evictedRow is { } displacedRow)
                 {
+                    var marked = await MarkDisplacedUniquesAsync(conn, tx, slot: null, cancellationToken).ConfigureAwait(false);
+                    if (MapSavepointFailure(entry, marked) is { } markFailure)
+                    {
+                        return markFailure;
+                    }
+
                     (displaced ??= []).Add(displacedRow);
                     continue;
                 }
@@ -115,6 +121,15 @@ internal static partial class OpLogApplier
                 if (rolledBack is { } rollbackFailure)
                 {
                     return rollbackFailure;
+                }
+
+                if (resolution is UniqueIncomingLost && replayDepth == 0)
+                {
+                    var markedLost = await MarkDisplacedUniquesAsync(conn, tx, slot: null, cancellationToken).ConfigureAwait(false);
+                    if (MapSavepointFailure(entry, markedLost) is { } markLostFailure)
+                    {
+                        return markLostFailure;
+                    }
                 }
 
                 return resolution switch
@@ -197,13 +212,15 @@ internal static partial class OpLogApplier
         }
         else
         {
+            var colValues = prepared.ColumnValues;
             for (var i = 0; i < schema.Fields.Count; i++)
             {
                 var field = schema.Fields[i];
                 var pName = $"@c{i}";
                 columns.Add(Identifiers.Quote(Identifiers.FieldColumn(field.Name)));
                 values.Add(pName);
-                parameters.Add((pName, prepared.Columns.GetValueOrDefault(field.Name)));
+                var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(field.Name);
+                parameters.Add((pName, val));
             }
             if (schema.Mode == CollectionMode.Hybrid)
             {

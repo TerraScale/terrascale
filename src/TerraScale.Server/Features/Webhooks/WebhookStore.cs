@@ -217,7 +217,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             var listed = await engine.QueryAsync(
                 SystemStore.SystemDb,
                 WebhooksCollection,
-                new QueryRequest(Where: where, Sort: [new SortSpec("id")], Select: ["id"], Limit: MaxListed, Offset: offset, IncludeTotal: false),
+                new QueryRequest(Where: where, Sort: [new SortSpec("id")], Select: IdOnlySelect, Limit: MaxListed, Offset: offset, IncludeTotal: false),
                 cancellationToken);
             (WebhookRecordsOutcome Page, int Listed) step = listed switch
             {
