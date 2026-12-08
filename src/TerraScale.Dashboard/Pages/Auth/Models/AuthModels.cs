@@ -6,7 +6,8 @@ public sealed record LoginPageModel(
     DashboardOptions Options,
     string Next,
     string? Email = null,
-    DashboardError? Error = null);
+    DashboardError? Error = null,
+    bool SessionEnded = false);
 
 public sealed record RegisterPageModel(
     DashboardOptions Options,

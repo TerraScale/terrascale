@@ -51,7 +51,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         return outcome switch
         {
             DashboardTabScope scope => await onScope(scope),
-            DashboardAnonymous => DashboardResponses.SignInRedirect(DashboardTabs.PageUrl(tabKey, ProjectIdOf(context))),
+            DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(DashboardTabs.PageUrl(tabKey, ProjectIdOf(context)), anonymous.SessionEnded),
             DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable).Then(DashboardResponses.TabLoadedAsync),
             DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view").Then(DashboardResponses.TabLoadedAsync),
         };
@@ -63,9 +63,27 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         Func<DashboardTabScope, ValueTask<DatastarResponse>> onScope,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(onScope);
+        return RespondFeedAsync(context, tabKey, scope => AuthorizeStreamAsync(context, scope, onScope, cancellationToken), cancellationToken);
+    }
+
+    public async ValueTask<DatastarResponse> RespondFeedAsync(
+        HttpContext context,
+        string tabKey,
+        Func<DashboardTabScope, ValueTask<DatastarResponse>> onScope,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(onScope);
-        return RespondAsync(context, tabKey, scope => AuthorizeStreamAsync(context, scope, onScope, cancellationToken), cancellationToken);
+        var outcome = await ResolveAsync(context, tabKey, cancellationToken);
+        var pageUrl = DashboardTabs.PageUrl(tabKey, ProjectIdOf(context));
+        return outcome switch
+        {
+            DashboardTabScope scope => await onScope(scope),
+            DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(pageUrl, anonymous.SessionEnded),
+            DashboardUnavailable unavailable => TabFailed(DashboardErrorMapper.Map(unavailable.Failure), pageUrl),
+            DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view").Then(DashboardResponses.TabLoadedAsync),
+        };
     }
 
     private static async ValueTask<DatastarResponse> AuthorizeStreamAsync(
@@ -87,6 +105,9 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
             ApiFailure => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
         };
     }
+
+    private static DatastarResponse TabFailed(DashboardError error, string retryUrl) =>
+        DatastarResults.Stream((writer, cancellationToken) => DashboardResponses.TabFailedAsync(writer, error, retryUrl, stopStream: true, cancellationToken));
 
     public static string? ProjectIdOf(HttpContext context)
     {

@@ -23,9 +23,6 @@ public sealed record ShellNavigationModel(
 
 public sealed record ShellMessageModel(
     string Heading,
-    string? Message,
-    DashboardError? Error,
+    DashboardError Error,
     string PrimaryUrl,
-    string PrimaryLabel,
-    string? SecondaryUrl = null,
-    string? SecondaryLabel = null);
+    string PrimaryLabel);

@@ -28,6 +28,18 @@ public sealed record MfaPanelModel(string UserId, string? ProjectId, MfaStatus? 
 
 public sealed record MfaSetupModalModel(MfaSetup Setup, string ConfirmUrl, string Busy)
 {
+    public QrCode? Qr { get; } = QrCode.Encode(Setup.OtpauthUri) switch
+    {
+        QrCode code => code,
+        QrTooLong => null,
+    };
+
+    public string SecretGroups => string.Join(' ', Setup.Secret.Chunk(4).Select(static group => new string(group)));
+
+    public string SecretCopyExpression => DashboardResponses.CopyString(DashboardJson.JsString(Setup.Secret));
+
+    public string LinkCopyExpression => DashboardResponses.CopyString(DashboardJson.JsString(Setup.OtpauthUri));
+
     public string RecoveryCopyExpression =>
         DashboardResponses.CopyString(DashboardJson.JsString(string.Join('\n', Setup.RecoveryCodes)), "Copy codes");
 }
@@ -85,6 +97,19 @@ public sealed record AccountTabModel(
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         AccountRoutes.Busy(User.Id, action, keys);
+
+    public string Since(DateTimeOffset at) => $"{Span(RenderedAt - at)} ago";
+
+    public string Until(DateTimeOffset at) => at > RenderedAt ? $"in {Span(at - RenderedAt)}" : "expired";
+
+    private static string Span(TimeSpan span) =>
+        span.TotalMinutes < 1 ? "under a minute"
+        : span.TotalHours < 1 ? Plural((int)span.TotalMinutes, "minute")
+        : span.TotalDays < 1 ? Plural((int)span.TotalHours, "hour")
+        : Plural((int)span.TotalDays, "day");
+
+    private static string Plural(int count, string unit) =>
+        count == 1 ? $"1 {unit}" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{count} {unit}s");
 
     public static string ShortSessionId(string id)
     {

@@ -18,12 +18,15 @@ public readonly record struct AccountValidationFailed(string Message);
 
 public readonly record struct AccountApiFailed(ApiFailure Failure, bool RefreshTab = true);
 
+public readonly record struct AccountRevokePartlyFailed(ApiFailure Failure, int Revoked, int Total);
+
 public readonly union AccountCommandOutcome(
     AccountMutated,
     AccountRedirected,
     AccountMfaSetupOpened,
     AccountValidationFailed,
-    AccountApiFailed);
+    AccountApiFailed,
+    AccountRevokePartlyFailed);
 
 public readonly record struct AccountExportReady(AccountDataExport Document, string FileName);
 

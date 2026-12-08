@@ -25,17 +25,7 @@ public static class AccountRoutes
     public const string ExportFileName = "terrascale-account-export.json";
     public const int MaxNameLength = 100;
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "sessions", "users", "user_mfa", "social_accounts" };
-
     public static string ExportUrl { get; } = DashboardTabs.ActionUrl(Key, ExportAction, null);
-
-    public static bool Relevant(DashboardLiveEvent live)
-    {
-        ArgumentNullException.ThrowIfNull(live);
-        return string.Equals(live.Kind, DashboardLiveKinds.SystemChange, StringComparison.Ordinal)
-            && live.Collection is { } collection
-            && Collections.Contains(collection);
-    }
 
     public static string PageUrl(string? projectId) => DashboardTabs.PageUrl(Key, projectId);
 

@@ -1,4 +1,4 @@
-<main id="@DashboardTabs.MainId" class="workspace" data-tab="@Tab.Key" data-attr:inert="@($"${DashboardConfirm.OpenSignal}")">
+<main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-attr:inert="@InertExpression">
     <header class="workspace-header" id="ts-header">
         <div class="workspace-heading">
             <h1 class="workspace-title">@Tab.Label</h1>
@@ -18,6 +18,13 @@
                     <span>Idle</span>
                 </span>
             }
+            else if (!Tab.Live)
+            {
+                <span class="live-pill" role="status" title="This view shows what was true when it loaded. Reload the page to refresh it.">
+                    <span class="live-dot" aria-hidden="true"></span>
+                    <span>Not live</span>
+                </span>
+            }
             else
             {
                 <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
@@ -32,14 +39,21 @@
             <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
             <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
         </div>
-        <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" PreserveContent="true">
+        <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)" PreserveContent="true">
             @if (NeedsProject)
             {
                 <NoProjectState />
             }
             else
             {
-                <div class="tab-loading" aria-busy="true">
+                <div class="alert alert-danger error-banner tab-failed" id="ts-tab-failed" role="alert" style="display: none" data-show="@($"${DashboardTabs.FailedSignal}")">
+                    <div class="stack-sm">
+                        <strong>This view could not load</strong>
+                        <span>The console could not reach the server or the request failed. It keeps retrying in the background.</span>
+                    </div>
+                    <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
+                </div>
+                <div class="tab-loading" aria-busy="true" data-show="@($"!${DashboardTabs.FailedSignal}")">
                     <div class="skeleton skeleton-title"></div>
                     <div class="grid-3">
                         <div class="skeleton skeleton-card"></div>
@@ -54,6 +68,8 @@
 </main>
 
 @code {
+    public static readonly string InertExpression = $"${DashboardConfirm.OpenSignal} || ${DashboardTabs.DialogSignal}";
+
     [Parameter, EditorRequired]
     public DashboardTab Tab { get; set; } = DashboardTabs.Default;
 

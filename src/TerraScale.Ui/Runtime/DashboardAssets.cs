@@ -5,9 +5,7 @@ namespace TerraScale.Ui.Runtime;
 
 public sealed class DashboardAssets(IServiceProvider services)
 {
-    public const string DatastarCdnOrigin = "https://cdn.jsdelivr.net";
-    public const string DatastarCdnUrl = "https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js";
-    public const string DatastarCdnIntegrity = "sha384-I5ZBss7tGk4woQRId7UUph5fK/sRNd610VQSd68g7pwCBr4VnUB9GwSvBez2roGF";
+    public const string Datastar = "vendor/datastar/datastar.js";
 
     private const string LabelProperty = "label";
     private const string FingerprintProperty = "fingerprint";

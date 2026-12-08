@@ -4,7 +4,7 @@
     <div class="grid-3">
         <StatCard Label="Signed in as" Value="@Model.User.DisplayName" Subtitle="@Model.User.Email" Tone="@DashboardTones.Accent" Id="account-user" />
         <StatCard Label="Active sessions" Value="@DashboardFormat.Count(Model.Sessions.Count)" Subtitle="@($"{Model.OtherSessions} besides this browser")" Tone="@(Model.OtherSessions > 0 ? DashboardTones.Warn : DashboardTones.Ok)" Id="account-sessions-count" />
-        <StatCard Label="Last refresh" Value="@DashboardFormat.Time(Model.RenderedAt)" Subtitle="Sessions update as they change" Tone="@DashboardTones.Muted" Id="account-rendered" />
+        <StatCard Label="Last refresh" Value="@DashboardFormat.Time(Model.RenderedAt)" Subtitle="Reload to see changes made elsewhere" Tone="@DashboardTones.Muted" Id="account-rendered" />
     </div>
 
     <div class="grid-2">
@@ -48,7 +48,7 @@
     <ConnectedAccountsPanel Model="@Model.Social" />
 
     <section class="card stack" id="account-sessions">
-        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider.">
+        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider, newest first. Sessions are told apart by when they signed in.">
             <Actions>
                 <form action="@Model.RevokeOtherSessionsUrl" method="post" data-indicator="@Model.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in.", "Sign out other sessions?", "Sign out others", danger: false)">
                     <SubmitButton Busy="@Model.Busy("revoke-others")" Class="btn btn-secondary btn-sm" Disabled="@(Model.OtherSessions == 0)">Sign out other sessions</SubmitButton>
@@ -69,15 +69,19 @@
                 <tr data-session-id="@session.Id">
                     <td>
                         <span class="row">
-                            <span class="mono">@AccountTabModel.ShortSessionId(session.Id)</span>
                             @if (session.Current)
                             {
                                 <Badge Tone="@DashboardTones.Ok" Dot="true" Text="This browser" />
                             }
+                            else
+                            {
+                                <span>Other session</span>
+                            }
+                            <span class="mono muted" title="Session id">@AccountTabModel.ShortSessionId(session.Id)</span>
                         </span>
                     </td>
-                    <td class="muted">@DashboardFormat.Date(session.CreatedAt)</td>
-                    <td class="muted">@DashboardFormat.Date(session.ExpiresAt)</td>
+                    <td><span class="stack-xs"><span>@Model.Since(session.CreatedAt)</span><span class="muted">@DashboardFormat.Date(session.CreatedAt)</span></span></td>
+                    <td><span class="stack-xs"><span>@Model.Until(session.ExpiresAt)</span><span class="muted">@DashboardFormat.Date(session.ExpiresAt)</span></span></td>
                     <td>
                         @if (!session.Current)
                         {
@@ -95,7 +99,7 @@
     <section class="card stack" id="account-export">
         <SectionHeader Title="Your data" Kicker="Privacy" Subtitle="Download a JSON copy of your account, sessions, projects, keys, databases, buckets, webhooks, OAuth clients, subscription and usage (GDPR / LGPD). Passwords, secrets and hashes are never included.">
             <Actions>
-                <a class="btn btn-secondary btn-sm" href="@AccountRoutes.ExportUrl" download="@AccountRoutes.ExportFileName" id="account-export-download">Export account data (JSON)</a>
+                <a class="btn btn-secondary btn-sm" href="@AccountRoutes.ExportUrl" id="account-export-download">Export account data (JSON)</a>
             </Actions>
         </SectionHeader>
     </section>

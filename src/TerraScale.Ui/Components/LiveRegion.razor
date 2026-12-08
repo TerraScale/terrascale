@@ -4,7 +4,7 @@
         <div class="live-region-progress" aria-hidden="true"></div>
     }
     <div id="@Id" class="live-region-body" data-ignore-morph="@PreserveContent">@ChildContent</div>
-    <LiveLink Id="@($"{Id}-link")" StreamUrl="@StreamUrl" IndicatorSignal="@IndicatorSignal" LoadingSignal="@LoadingSignal" />
+    <LiveLink Id="@($"{Id}-link")" StreamUrl="@StreamUrl" IndicatorSignal="@IndicatorSignal" LoadingSignal="@LoadingSignal" FailedSignal="@FailedSignal" Once="@Once" />
     @if (PollAttributes is { } poll)
     {
         <div class="live-region-poll" @attributes="poll"></div>
@@ -29,6 +29,12 @@
 
     [Parameter]
     public string? LoadingSignal { get; set; }
+
+    [Parameter]
+    public string? FailedSignal { get; set; }
+
+    [Parameter]
+    public bool Once { get; set; }
 
     [Parameter]
     public bool PreserveContent { get; set; }

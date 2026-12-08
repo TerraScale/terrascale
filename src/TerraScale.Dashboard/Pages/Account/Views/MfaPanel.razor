@@ -34,7 +34,7 @@
     }
     else
     {
-        <span class="muted">Scan a QR-compatible secret with Google Authenticator, 1Password, Authy or any TOTP app, confirm one code, and keep the 8 single-use recovery codes somewhere safe.</span>
+        <span class="muted">Scan a QR code with Google Authenticator, 1Password, Authy or any TOTP app (or type its setup key), confirm one code, and keep the 8 single-use recovery codes somewhere safe.</span>
         <form action="@Model.SetupUrl" method="post" data-indicator="@Model.SetupBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.SetupUrl)">
             <SubmitButton Busy="@Model.SetupBusy" Class="btn btn-primary btn-sm">Set up authenticator app</SubmitButton>
         </form>

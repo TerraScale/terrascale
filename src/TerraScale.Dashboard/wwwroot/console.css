@@ -170,6 +170,49 @@
   min-height: 100vh;
 }
 
+.workspace:focus,
+.workspace:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  transform: translateY(-200%);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: none;
+}
+
+.tab-failed {
+  margin-bottom: 16px;
+}
+
+.qr-code {
+  width: 208px;
+  height: 208px;
+  border-radius: var(--radius-sm);
+}
+
+.secret-box ol.mono {
+  margin: 0;
+  padding-left: 36px;
+}
+
+.secret-box details > summary {
+  cursor: pointer;
+}
+
 .workspace-header {
   position: sticky;
   top: 0;

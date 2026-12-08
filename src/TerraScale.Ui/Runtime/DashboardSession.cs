@@ -25,7 +25,7 @@ public sealed record DashboardUser(UserInfo Info, string Token)
     }
 }
 
-public readonly record struct DashboardAnonymous(string Reason);
+public readonly record struct DashboardAnonymous(bool SessionEnded);
 
 public readonly record struct DashboardUnavailable(ApiFailure Failure);
 
@@ -66,7 +66,7 @@ public sealed class DashboardSession(DashboardSdkFactory sdk)
     {
         if (DashboardSdkFactory.SessionToken(context) is not { } token)
         {
-            return new DashboardAnonymous("No dashboard session cookie was sent.");
+            return new DashboardAnonymous(SessionEnded: false);
         }
 
         var client = sdk.ForToken(context, token);
@@ -80,8 +80,8 @@ public sealed class DashboardSession(DashboardSdkFactory sdk)
 
     private static DashboardSessionOutcome FromFailure(HttpContext context, ApiFailure failure) => failure switch
     {
-        Unauthorized expired => Expire(context, expired.Message),
-        Forbidden forbidden => Expire(context, forbidden.Message),
+        Unauthorized => Expire(context),
+        Forbidden => Expire(context),
         ValidationFailed => new DashboardUnavailable(failure),
         PlanLimitExceeded => new DashboardUnavailable(failure),
         NotFound => new DashboardUnavailable(failure),
@@ -95,13 +95,13 @@ public sealed class DashboardSession(DashboardSdkFactory sdk)
         RequestTimedOut => new DashboardUnavailable(failure),
     };
 
-    private static DashboardAnonymous Expire(HttpContext context, string reason)
+    private static DashboardAnonymous Expire(HttpContext context)
     {
         if (!context.Response.HasStarted)
         {
             SignOut(context);
         }
 
-        return new DashboardAnonymous(reason);
+        return new DashboardAnonymous(SessionEnded: true);
     }
 }

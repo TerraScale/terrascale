@@ -172,7 +172,7 @@
 }
 
 .section-kicker {
-  color: var(--accent-hover);
+  color: var(--link);
   font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -224,7 +224,7 @@
   height: 36px;
   border-radius: var(--radius-sm);
   background: var(--accent-soft);
-  color: var(--accent-hover);
+  color: var(--link);
   font-weight: 700;
 }
 
@@ -400,9 +400,9 @@
 }
 
 .legal-prose :where(a:not(.btn)) {
-  color: var(--accent-hover);
+  color: var(--link);
   text-decoration: underline;
-  text-decoration-color: rgba(53, 105, 240, 0.4);
+  text-decoration-color: rgba(124, 159, 255, 0.4);
   text-underline-offset: 3px;
 }
 
@@ -507,6 +507,10 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.social-grid:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .btn-social {

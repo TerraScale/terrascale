@@ -48,7 +48,11 @@ public static class DashboardUrls
     public static string WithNext(string path, string next) =>
         string.Equals(next, AppHome, StringComparison.Ordinal) ? path : $"{path}?next={Uri.EscapeDataString(next)}";
 
-    public static string LoginFor(string next) => $"{Login}?next={Uri.EscapeDataString(SafeNext(next))}";
+    public const string ReasonQuery = "reason";
+    public const string SessionEndedReason = "expired";
+
+    public static string LoginFor(string next, bool sessionEnded = false) =>
+        $"{Login}?next={Uri.EscapeDataString(SafeNext(next))}{(sessionEnded ? $"&{ReasonQuery}={SessionEndedReason}" : string.Empty)}";
 
     public static string SocialStart(string provider, string next) =>
         $"/auth/social/{Uri.EscapeDataString(provider)}/start?next={Uri.EscapeDataString(SafeNext(next))}";

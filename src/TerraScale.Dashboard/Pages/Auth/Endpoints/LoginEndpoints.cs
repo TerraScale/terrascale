@@ -21,7 +21,10 @@ public sealed class LoginEndpoint(DashboardSession session, DashboardOptions opt
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser => Results.Redirect(next),
-            DashboardAnonymous => AuthRenderer.Login(new LoginPageModel(options, next)),
+            DashboardAnonymous => AuthRenderer.Login(new LoginPageModel(
+                options,
+                next,
+                SessionEnded: string.Equals(DashboardUrls.Query(HttpContext, DashboardUrls.ReasonQuery), DashboardUrls.SessionEndedReason, StringComparison.Ordinal))),
             DashboardUnavailable unavailable => AuthRenderer.Login(new LoginPageModel(
                 options,
                 next,

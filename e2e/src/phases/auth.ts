@@ -24,9 +24,12 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       const res = await http.get(route);
       expectStatus(res, 200, `GET ${route}`);
       ok(res.text.length > 0, `${route} body`);
-      if (route === "/" || route === "/docs") {
-        ok(res.text.includes("https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js"), `${route} datastar cdn`);
-        ok(res.text.includes('integrity="sha384-'), `${route} datastar sri`);
+      if (route === "/" || route === "/login" || route === "/docs") {
+        const script = /<script type="module" src="(\/vendor\/datastar\/datastar[^"]*\.js)"><\/script>/.exec(res.text);
+        ok(script !== null && !res.text.includes("cdn.jsdelivr.net"), `${route} loads datastar from the application only`);
+        const bundle = await http.get(script?.[1] ?? "");
+        expectStatus(bundle, 200, `${route} vendored datastar`);
+        ok(bundle.text.startsWith("// Datastar v1.0.5"), `${route} datastar 1.0.5`);
       }
       if (route === "/") {
         ok(res.text.includes('href="/docs"'), "landing links to /docs");

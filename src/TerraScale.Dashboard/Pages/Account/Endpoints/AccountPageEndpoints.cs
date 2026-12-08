@@ -33,11 +33,14 @@ internal static class AccountRenderer
             cancellationToken);
     }
 
-    public static ValueTask CloseMfaSetupAsync(DatastarWriter writer, CancellationToken cancellationToken)
+    public static async ValueTask CloseMfaSetupAsync(DatastarWriter writer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        return writer.ExecuteScriptAsync($"document.getElementById({DashboardJson.JsString(AccountRoutes.MfaSetupModalId)})?.remove();", autoRemove: true, cancellationToken);
+        await writer.PatchSignalsAsync(DialogClosedSignals, cancellationToken: cancellationToken);
+        await writer.ExecuteScriptAsync(DashboardDialog.DismissScript(AccountRoutes.MfaSetupModalId), autoRemove: true, cancellationToken);
     }
+
+    private static readonly string DialogClosedSignals = $"{{\"{DashboardTabs.DialogSignal}\":false}}";
 }
 
 public sealed class AccountTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, AccountViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
@@ -45,21 +48,5 @@ public sealed class AccountTabEndpoint(DashboardTabScopes scopes, DashboardLiveF
     protected override string TabKey => AccountRoutes.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AccountRenderer.RenderAsync(viewModel, writer, scope, null, cancellationToken);
-}
-
-public sealed class AccountStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, AccountViewModel viewModel)
-    : WorkspaceStreamEndpoint(scopes, live)
-{
-    protected override string TabKey => AccountRoutes.Key;
-
-    protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) => AccountRoutes.Relevant(live);
-
-    protected override ValueTask RenderAsync(
-        DatastarWriter writer,
-        DashboardTabScope scope,
-        WorkspaceView view,
-        DashboardLiveEvent? trigger,
-        CancellationToken cancellationToken) =>
         AccountRenderer.RenderAsync(viewModel, writer, scope, null, cancellationToken);
 }

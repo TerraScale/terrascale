@@ -93,6 +93,48 @@ public static class DashboardConfirm
     private static string Wrap(string statements) => $"(() => {{ {statements}; }})()";
 }
 
+public static class DashboardDialog
+{
+    private const string Focusable =
+        "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])";
+
+    private static readonly string Restore =
+        $"const back = window.__tsDialogReturn; window.__tsDialogReturn = null; "
+        + $"requestAnimationFrame(() => (back && back.isConnected ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
+
+    public const string TrackFocus = "window.__tsLastFocus = evt.target";
+
+    public static readonly string Dismiss =
+        $"el.closest('[role=dialog]').remove(); ${DashboardTabs.DialogSignal} = false; {Restore}";
+
+    public const string TrapFocus =
+        "evt.key === 'Tab' && (() => { const items = [...el.querySelectorAll('" + Focusable + "')].filter(item => item.getClientRects().length > 0); "
+        + "if (items.length === 0) { evt.preventDefault(); return; } const first = items[0], last = items[items.length - 1]; "
+        + "if (!el.contains(document.activeElement)) { evt.preventDefault(); first.focus(); } "
+        + "else if (evt.shiftKey && document.activeElement === first) { evt.preventDefault(); last.focus(); } "
+        + "else if (!evt.shiftKey && document.activeElement === last) { evt.preventDefault(); first.focus(); } })()";
+
+    public static string Open(string focusSelector)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(focusSelector);
+        return "window.__tsDialogReturn = document.activeElement && document.activeElement !== document.body ? document.activeElement : window.__tsLastFocus; "
+            + $"${DashboardTabs.DialogSignal} = true; "
+            + $"requestAnimationFrame(() => el.querySelector({DashboardJson.JsString(focusSelector)})?.focus())";
+    }
+
+    public static string EscapeFocuses(string dismissSelector)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dismissSelector);
+        return $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector({DashboardJson.JsString(dismissSelector)})?.focus())";
+    }
+
+    public static string DismissScript(string dialogId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dialogId);
+        return $"document.getElementById({DashboardJson.JsString(dialogId)})?.remove(); {Restore};";
+    }
+}
+
 public static class DashboardBusy
 {
     public static string Signal(params ReadOnlySpan<string?> parts)

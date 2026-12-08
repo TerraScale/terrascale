@@ -29,7 +29,7 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await NavigateAsync(user, tab, target, cancellationToken),
-            DashboardAnonymous => DashboardResponses.SignInRedirect(target.Path),
+            DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(target.Path, anonymous.SessionEnded),
             DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable),
         };
     }

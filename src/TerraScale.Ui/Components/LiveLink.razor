@@ -20,11 +20,20 @@ else
     [Parameter]
     public string? LoadingSignal { get; set; }
 
-    private string StreamExpression =>
-        $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retry: 'always', retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 100000, requestCancellation: 'cleanup'}})";
+    [Parameter]
+    public string? FailedSignal { get; set; }
+
+    [Parameter]
+    public bool Once { get; set; }
+
+    private string StreamExpression => Once
+        ? $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retry: 'error', retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 5, requestCancellation: 'cleanup'}})"
+        : $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retry: 'always', retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 100000, requestCancellation: 'cleanup'}})";
 
     private string RetryExpression =>
-        $"evt.detail.el === el && (evt.detail.type === 'retrying' || evt.detail.type === 'retries-failed') && (${IndicatorSignal} = false{ClearLoading})";
+        $"evt.detail.el === el && (evt.detail.type === 'retrying' || evt.detail.type === 'retries-failed') && (${IndicatorSignal} = false{ClearLoading}{MarkFailed})";
 
     private string ClearLoading => LoadingSignal is { Length: > 0 } loading ? $", ${loading} = false" : string.Empty;
+
+    private string MarkFailed => FailedSignal is { Length: > 0 } failed ? $", ${failed} = true" : string.Empty;
 }

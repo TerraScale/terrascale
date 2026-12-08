@@ -2,7 +2,7 @@ using System.Collections.Frozen;
 
 namespace TerraScale.Ui.Runtime;
 
-public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped);
+public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped, bool Live = true);
 
 public static class DashboardTabs
 {
@@ -19,6 +19,8 @@ public static class DashboardTabs
     public const string TabSignal = "_tab";
     public const string ProjectSignal = "_projectId";
     public const string LoadingSignal = "_tabLoading";
+    public const string FailedSignal = "_tabFailed";
+    public const string DialogSignal = "_modalOpen";
     public const string MainId = "ts-main";
     public const string MainSelector = "#ts-main";
     public const string LinkId = "ts-tab-link";
@@ -43,7 +45,7 @@ public static class DashboardTabs
         new("analytics", "Analytics", PlatformSection, "◔", "Request volume, latency and error rates per project.", true),
         new("webhooks", "Webhooks", PlatformSection, "⇄", "Signed event deliveries to your endpoints.", true),
         new("health", "Discovery & Health", PlatformSection, "♥", "Cluster regions, node health and discovery endpoints.", false),
-        new("account", "Account settings", AccountSection, "◉", "Profile, password, active sessions and account deletion.", false),
+        new("account", "Account settings", AccountSection, "◉", "Profile, password, active sessions and account deletion.", false, Live: false),
     ];
 
     public static DashboardTab Default => All[0];
@@ -94,10 +96,19 @@ public static class DashboardTabs
         DashboardSdkFactory.BookmarkQuery,
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    public static string StreamUrl(string tab, string? projectId, IQueryCollection query)
+    public static string StreamUrl(string tab, string? projectId, IQueryCollection query) =>
+        WithPageQuery(StreamUrl(tab, projectId), projectId, query);
+
+    public static string FeedUrl(DashboardTab tab, string? projectId, IQueryCollection query)
+    {
+        ArgumentNullException.ThrowIfNull(tab);
+        return WithPageQuery(tab.Live ? StreamUrl(tab.Key, projectId) : FragmentUrl(tab.Key, projectId), projectId, query);
+    }
+
+    private static string WithPageQuery(string url, string? projectId, IQueryCollection query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var builder = new System.Text.StringBuilder(StreamUrl(tab, projectId));
+        var builder = new System.Text.StringBuilder(url);
         var separator = projectId is { Length: > 0 } ? '&' : '?';
         foreach (var (key, values) in query)
         {

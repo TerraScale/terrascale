@@ -17,7 +17,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         var nonce = timeProvider.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         var streamUrl = needsProject
             ? null
-            : DashboardUrls.Append(DashboardTabs.StreamUrl(tab.Key, active?.Id, target.Query), DashboardTabs.NavigationQuery, nonce);
+            : DashboardUrls.Append(DashboardTabs.FeedUrl(tab, active?.Id, target.Query), DashboardTabs.NavigationQuery, nonce);
         var signals = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             [DashboardTabs.TabSignal] = tab.Key,
@@ -25,6 +25,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
             [DashboardTabs.NavSignal] = false,
             [DashboardTabs.LiveSignal] = false,
             [DashboardLiveFeed.PausedSignal] = false,
+            [DashboardTabs.FailedSignal] = false,
         };
         if (needsProject)
         {
@@ -96,25 +97,11 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         return new ShellTarget(tab, safe, query);
     }
 
-    public static ShellMessageModel SignInMessage(DashboardTab tab, string currentPathAndQuery)
-    {
-        ArgumentNullException.ThrowIfNull(tab);
-        return new ShellMessageModel(
-            "Sign in to the TerraScale console",
-            $"{tab.Label} needs a signed-in account. Your session may have expired.",
-            null,
-            DashboardUrls.LoginFor(currentPathAndQuery),
-            "Sign in",
-            DashboardUrls.WithNext(DashboardUrls.Register, DashboardUrls.SafeNext(currentPathAndQuery)),
-            "Create an account");
-    }
-
     public static ShellMessageModel UnavailableMessage(DashboardUnavailable unavailable, DashboardTab tab)
     {
         ArgumentNullException.ThrowIfNull(tab);
         return new ShellMessageModel(
             "Console temporarily unavailable",
-            null,
             DashboardErrorMapper.Map(unavailable.Failure),
             DashboardTabs.PageUrl(tab.Key, null),
             "Try again");

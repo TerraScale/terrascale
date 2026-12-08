@@ -26,6 +26,7 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
             AccountApiFailed failed => failed.RefreshTab
                 ? WorkspaceResponses.Failure(failed.Failure, AccountRenderer.For(viewModel, scope))
                 : DashboardErrorMapper.Toast(failed.Failure),
+            AccountRevokePartlyFailed partly => PartlyRevoked(scope, partly),
         };
     }
 
@@ -33,6 +34,18 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken);
+
+    private DatastarResponse PartlyRevoked(DashboardTabScope scope, AccountRevokePartlyFailed partly)
+    {
+        var error = DashboardErrorMapper.Map(partly.Failure);
+        return WorkspaceResponses.Failure(
+            error with
+            {
+                Title = "Some sessions are still signed in",
+                Message = $"Signed out {partly.Revoked} of {partly.Total} other sessions, then the server refused the next one: {error.Message}",
+            },
+            AccountRenderer.For(viewModel, scope));
+    }
 
     private DatastarResponse PatchMutated(DashboardTabScope scope, AccountMutated mutated) =>
         WorkspaceResponses.Success(
@@ -49,8 +62,8 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         DashboardError? error,
         CancellationToken cancellationToken)
     {
-        await AccountRenderer.CloseMfaSetupAsync(writer, cancellationToken);
         await AccountRenderer.RenderAsync(viewModel, writer, scope, error, cancellationToken);
+        await AccountRenderer.CloseMfaSetupAsync(writer, cancellationToken);
     }
 
     private DatastarResponse Redirect(AccountRedirected redirected)
@@ -164,7 +177,7 @@ public sealed class AccountExportEndpoint(DashboardSession session, DashboardSdk
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await DownloadAsync(user, cancellationToken),
-            DashboardAnonymous => Results.Redirect(DashboardUrls.LoginFor(AccountRoutes.PageUrl(null))),
+            DashboardAnonymous anonymous => Results.Redirect(DashboardUrls.LoginFor(AccountRoutes.PageUrl(null), anonymous.SessionEnded)),
             DashboardUnavailable unavailable => Results.Problem(DashboardErrorMapper.Map(unavailable.Failure).Message, statusCode: StatusCodes.Status503ServiceUnavailable),
         };
     }

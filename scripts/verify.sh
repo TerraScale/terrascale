@@ -54,6 +54,9 @@ AWK
 comment_hits=()
 for file in "${files[@]}"; do
   name="${file##*/}"
+  case "$file" in
+    src/*/wwwroot/vendor/*) continue ;;
+  esac
   case "$name" in
     *.lock|package-lock.json|*.md|*.svg) continue ;;
   esac

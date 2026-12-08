@@ -12,9 +12,7 @@
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
     }
-    <link rel="preconnect" href="@DashboardAssets.DatastarCdnOrigin" crossorigin="anonymous" />
-    <link rel="modulepreload" href="@DashboardAssets.DatastarCdnUrl" integrity="@DashboardAssets.DatastarCdnIntegrity" crossorigin="anonymous" />
-    <script type="module" src="@DashboardAssets.DatastarCdnUrl" integrity="@DashboardAssets.DatastarCdnIntegrity" crossorigin="anonymous"></script>
+    <script type="module" src="@StaticAssets[DashboardAssets.Datastar]"></script>
     @HeadContent
 </head>
 <body class="@BodyClass">

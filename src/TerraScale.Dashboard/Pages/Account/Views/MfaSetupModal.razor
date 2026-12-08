@@ -1,4 +1,4 @@
-<div class="modal-backdrop" id="@AccountRoutes.MfaSetupModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-setup-title" data-on:keydown__window="@DashboardResponses.EscapeCloses">
+<div class="modal-backdrop" id="@AccountRoutes.MfaSetupModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-setup-title" aria-describedby="ts-mfa-setup-help" data-init="@OpenExpression" data-on:keydown__window="@KeyExpression">
     <div class="modal">
         <div class="modal-header">
             <strong id="ts-mfa-setup-title">Set up two-factor authentication</strong>
@@ -6,17 +6,28 @@
         </div>
         <div class="modal-body stack">
             <div class="secret-box">
-                <span>Add this account to your authenticator app with the secret key or the otpauth:// link, then enter the 6-digit code it shows.</span>
+                @if (Model.Qr is { } qr)
+                {
+                    <span id="ts-mfa-setup-help">Scan this QR code with your authenticator app, or enter the setup key by hand, then type the 6-digit code it shows.</span>
+                    <svg class="qr-code" id="ts-mfa-qr" viewBox="@($"0 0 {qr.ViewSize} {qr.ViewSize}")" role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges">
+                        <rect width="@qr.ViewSize" height="@qr.ViewSize" fill="#ffffff" />
+                        <path d="@qr.SvgPath()" fill="#000000" />
+                    </svg>
+                }
+                else
+                {
+                    <span id="ts-mfa-setup-help">Enter the setup key in your authenticator app, then type the 6-digit code it shows.</span>
+                }
                 <div class="stack-sm">
-                    <span class="field-label">Secret key</span>
-                    <code class="mono" id="ts-mfa-secret">@Model.Setup.Secret</code>
-                    <button type="button" class="btn btn-ghost btn-sm secret-copy" aria-label="Copy secret key" data-on:click="@DetailCopyExpression">Copy</button>
+                    <span class="field-label">Setup key · time-based, 6 digits, 30 seconds</span>
+                    <code class="mono" id="ts-mfa-secret">@Model.SecretGroups</code>
+                    <button type="button" class="btn btn-ghost btn-sm secret-copy" aria-label="Copy setup key" data-on:click="@Model.SecretCopyExpression">Copy</button>
                 </div>
-                <div class="stack-sm">
-                    <span class="field-label">Authenticator link</span>
+                <details class="stack-sm">
+                    <summary class="field-label">Authenticator link (otpauth://)</summary>
                     <code class="mono" id="ts-mfa-uri">@Model.Setup.OtpauthUri</code>
-                    <button type="button" class="btn btn-ghost btn-sm secret-copy" aria-label="Copy authenticator link" data-on:click="@DetailCopyExpression">Copy</button>
-                </div>
+                    <button type="button" class="btn btn-ghost btn-sm secret-copy" aria-label="Copy authenticator link" data-on:click="@Model.LinkCopyExpression">Copy</button>
+                </details>
                 <div class="stack-sm">
                     <span class="field-label">Recovery codes · each works once</span>
                     <ol class="mono" id="ts-mfa-recovery">
@@ -32,11 +43,11 @@
             <form action="@Model.ConfirmUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaConfirmFormId" data-indicator="@Model.Busy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ConfirmUrl)">
                 <label class="field">
                     <span class="field-label">6-digit code</span>
-                    <input class="input mono" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required autofocus />
+                    <input class="input mono" id="ts-mfa-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required />
                 </label>
                 <div class="row">
                     <SubmitButton Busy="@Model.Busy" Class="btn btn-primary btn-sm">Verify and enable</SubmitButton>
-                    <button type="button" class="btn btn-secondary btn-sm" data-on:click="el.closest('.modal-backdrop').remove()">Cancel</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ts-mfa-cancel" data-on:click="@DashboardDialog.Dismiss">Cancel</button>
                 </div>
             </form>
         </div>
@@ -44,7 +55,9 @@
 </div>
 
 @code {
-    private static readonly string DetailCopyExpression = DashboardResponses.CopyText("el.previousElementSibling");
+    private static readonly string OpenExpression = DashboardDialog.Open("#ts-mfa-code");
+
+    private static readonly string KeyExpression = $"{DashboardDialog.EscapeFocuses("#ts-mfa-cancel")}; {DashboardDialog.TrapFocus}";
 
     [Parameter, EditorRequired]
     public MfaSetupModalModel Model { get; set; } = default!;

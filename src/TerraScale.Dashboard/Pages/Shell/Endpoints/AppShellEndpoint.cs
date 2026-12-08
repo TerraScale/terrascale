@@ -32,7 +32,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await RenderAsync(user, tab, cancellationToken),
-            DashboardAnonymous => RenderMessage(ShellViewModel.SignInMessage(tab, DashboardUrls.CurrentPathAndQuery(HttpContext))),
+            DashboardAnonymous anonymous => Results.Redirect(DashboardUrls.LoginFor(DashboardUrls.CurrentPathAndQuery(HttpContext), anonymous.SessionEnded)),
             DashboardUnavailable unavailable => RenderMessage(ShellViewModel.UnavailableMessage(unavailable, tab), StatusCodes.Status503ServiceUnavailable),
         };
     }
@@ -53,10 +53,10 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.ActiveProjectId), state.ActiveProject?.Id),
             (nameof(AppShell.ProjectsError), state.ProjectsError),
             (nameof(AppShell.Summary), state.Summary),
-            (nameof(AppShell.StreamUrl), DashboardTabs.StreamUrl(tab.Key, state.ActiveProject?.Id, HttpContext.Request.Query))));
+            (nameof(AppShell.StreamUrl), DashboardTabs.FeedUrl(tab, state.ActiveProject?.Id, HttpContext.Request.Query))));
     }
 
-    private static RazorComponentResult<ShellMessagePage> RenderMessage(ShellMessageModel model, int statusCode = StatusCodes.Status200OK) =>
+    private static RazorComponentResult<ShellMessagePage> RenderMessage(ShellMessageModel model, int statusCode) =>
         RazorResults.Page<ShellMessagePage>(
             DashboardResponses.Parameters((nameof(ShellMessagePage.Model), model)),
             statusCode);

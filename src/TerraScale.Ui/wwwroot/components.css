@@ -83,7 +83,7 @@ body:has(.modal-backdrop) .toast-region {
   margin-top: 1px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent-hover);
+  color: var(--link);
   font-size: 12px;
   font-weight: 700;
 }
@@ -100,7 +100,7 @@ body:has(.modal-backdrop) .toast-region {
 
 .toast-danger .toast-icon {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .toast .toast-body {
@@ -196,14 +196,14 @@ body:has(.modal-backdrop) .toast-region {
   height: 38px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent-hover);
+  color: var(--link);
   font-size: 16px;
   font-weight: 750;
 }
 
 .confirm-dialog-danger .confirm-icon {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .confirm-copy {
@@ -496,7 +496,7 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .status-danger {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .hero-status {
@@ -778,7 +778,7 @@ body:has(.modal-backdrop) .toast-region {
 
 .chart-tone-accent,
 .chart-tone-info {
-  color: var(--accent-hover);
+  color: var(--link);
 }
 
 .chart-tone-ok {
@@ -790,7 +790,7 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .chart-tone-danger {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .chart-tone-muted {

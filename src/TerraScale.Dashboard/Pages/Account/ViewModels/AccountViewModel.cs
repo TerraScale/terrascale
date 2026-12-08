@@ -199,12 +199,13 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         IReadOnlyList<AccountSession> sessions,
         CancellationToken cancellationToken)
     {
+        var others = sessions.Where(static session => !session.Current).ToArray();
         var revoked = 0;
-        foreach (var session in sessions.Where(static session => !session.Current))
+        foreach (var session in others)
         {
             if (FailureOf(await sdk.Auth.RevokeSessionAsync(session.Id, cancellationToken)) is { } failure)
             {
-                return new AccountApiFailed(failure);
+                return new AccountRevokePartlyFailed(failure, revoked, others.Length);
             }
 
             revoked++;

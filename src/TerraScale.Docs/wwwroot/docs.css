@@ -200,7 +200,7 @@
 }
 
 .docs-search-hit-meta {
-  color: var(--accent-hover);
+  color: var(--link);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -404,7 +404,7 @@
 }
 
 .docs-anchor:hover {
-  color: var(--accent-hover);
+  color: var(--link);
 }
 
 .docs-prose p {
@@ -418,9 +418,9 @@
 }
 
 .docs-prose :where(a:not(.btn):not(.docs-feature-card):not(.docs-anchor)) {
-  color: var(--accent-hover);
+  color: var(--link);
   text-decoration: underline;
-  text-decoration-color: rgba(53, 105, 240, 0.4);
+  text-decoration-color: rgba(124, 159, 255, 0.4);
   text-underline-offset: 3px;
 }
 
@@ -581,7 +581,7 @@
 }
 
 .docs-feature-link {
-  color: var(--accent-hover);
+  color: var(--link);
   font-size: 13px;
   font-weight: 600;
 }
@@ -627,7 +627,7 @@
 }
 
 .docs-pager-title {
-  color: var(--accent-hover);
+  color: var(--link);
   font-size: 14.5px;
   font-weight: 650;
 }

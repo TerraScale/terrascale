@@ -4,8 +4,9 @@
         <link rel="stylesheet" href="@StaticAssets["console.css"]" />
     </HeadContent>
     <ChildContent>
-    <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState">
-        <aside class="sidebar" id="ts-sidebar" data-attr:inert="@($"${DashboardConfirm.OpenSignal}")">
+    <a class="skip-link" href="#@DashboardTabs.MainId">Skip to content</a>
+    <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState" data-on:focusin__window="@DashboardDialog.TrackFocus">
+        <aside class="sidebar" id="ts-sidebar" data-attr:inert="@WorkspaceMain.InertExpression">
             <div class="sidebar-top">
                 <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
                 <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
@@ -73,7 +74,7 @@
                 </div>
             </div>
         </aside>
-        <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@(StreamUrl ?? DashboardTabs.StreamUrl(Tab.Key, ActiveProjectId))" />
+        <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@StreamUrl" />
     </div>
     <Toast />
     <ConfirmModal />
@@ -105,8 +106,8 @@
     [Parameter]
     public DashboardError? ProjectsError { get; set; }
 
-    [Parameter]
-    public string? StreamUrl { get; set; }
+    [Parameter, EditorRequired]
+    public string StreamUrl { get; set; } = string.Empty;
 
     [Parameter]
     public AccountSummary? Summary { get; set; }
@@ -121,6 +122,8 @@
                 [DashboardLiveFeed.PausedSignal] = false,
                 [DashboardTabs.NavSignal] = false,
                 [DashboardTabs.LoadingSignal] = false,
+                [DashboardTabs.FailedSignal] = false,
+                [DashboardTabs.DialogSignal] = false,
                 [DashboardTabs.ProjectSignal] = ActiveProjectId ?? string.Empty,
                 [DashboardTabs.TabSignal] = Tab.Key,
             };

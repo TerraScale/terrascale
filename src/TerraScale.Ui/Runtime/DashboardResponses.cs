@@ -13,7 +13,8 @@ public static class DashboardResponses
     public static DatastarResponse ClearToast() =>
         DatastarResults.Patch<Toast>(Parameters((nameof(Components.Toast.Message), string.Empty)), DashboardTabs.ToastSelector);
 
-    public static DatastarResponse SignInRedirect(string returnPath) => DatastarResults.Redirect(DashboardUrls.LoginFor(returnPath));
+    public static DatastarResponse SignInRedirect(string returnPath, bool sessionEnded = false) =>
+        DatastarResults.Redirect(DashboardUrls.LoginFor(returnPath, sessionEnded));
 
     public static DatastarResponse Unavailable(DashboardUnavailable unavailable) => DashboardErrorMapper.Toast(unavailable.Failure);
 
@@ -23,7 +24,7 @@ public static class DashboardResponses
         return outcome switch
         {
             DashboardUser user => onUser(user),
-            DashboardAnonymous => SignInRedirect(returnPath),
+            DashboardAnonymous anonymous => SignInRedirect(returnPath, anonymous.SessionEnded),
             DashboardUnavailable unavailable => Unavailable(unavailable),
         };
     }
@@ -72,7 +73,8 @@ public static class DashboardResponses
             Parameters(
                 (nameof(LiveLink.Id), DashboardTabs.LinkId),
                 (nameof(LiveLink.StreamUrl), streamUrl),
-                (nameof(LiveLink.LoadingSignal), DashboardTabs.LoadingSignal)),
+                (nameof(LiveLink.LoadingSignal), DashboardTabs.LoadingSignal),
+                (nameof(LiveLink.FailedSignal), DashboardTabs.FailedSignal)),
             DashboardTabs.LinkSelector,
             DatastarPatchMode.Outer,
             cancellationToken);
@@ -85,12 +87,27 @@ public static class DashboardResponses
         return writer.ExecuteScriptAsync($"history.replaceState(null, '', {DashboardJson.JsString(url)});", autoRemove: true, cancellationToken);
     }
 
-    private static readonly string RenderedSignals = $"{{\"{DashboardTabs.LoadingSignal}\":false}}";
+    private static readonly string RenderedSignals = $"{{\"{DashboardTabs.LoadingSignal}\":false,\"{DashboardTabs.FailedSignal}\":false}}";
 
     public static ValueTask TabLoadedAsync(DatastarWriter writer, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(writer);
         return writer.PatchSignalsAsync(RenderedSignals, cancellationToken: cancellationToken);
+    }
+
+    public static async ValueTask TabFailedAsync(DatastarWriter writer, DashboardError error, string retryUrl, bool stopStream, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(error);
+        await PatchTabAsync<ErrorBanner>(
+            writer,
+            Parameters((nameof(ErrorBanner.Error), error), (nameof(ErrorBanner.RetryUrl), retryUrl), (nameof(ErrorBanner.Id), "ts-tab-error")),
+            cancellationToken);
+        await TabLoadedAsync(writer, cancellationToken);
+        if (stopStream)
+        {
+            await RepointStreamAsync(writer, null, cancellationToken);
+        }
     }
 
     public static DatastarResponse ThenReset(DatastarResponse response, string formId)
