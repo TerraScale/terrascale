@@ -9,11 +9,12 @@ public sealed class RemoveProjectMemberEndpoint(
     RequestAuth auth,
     ProjectTeamStore team,
     AuditStore audit,
+    AuthLedger ledger,
     MemberCredentialOffboarding offboarding) : EndpointWithoutRequest<IResult>
 {
     private const int MaxKept = 100;
 
-    private readonly record struct RemovalRequest(IReadOnlySet<string> Keep);
+    private readonly record struct RemovalRequest(IReadOnlySet<string> Keep, bool DryRun);
 
     private readonly union RemovalRequestOutcome(RemovalRequest, Validation);
 
@@ -25,7 +26,7 @@ public sealed class RemoveProjectMemberEndpoint(
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Remove project member");
-        Description("Removes a member from the project. The owner or an admin can remove members, only the owner can remove admins, and any member can remove themselves to leave the project. The owner cannot be removed. Removal revokes everything the member created or knows the secret of: their API keys, their OAuth clients with every code and refresh token those clients issued, their webhooks (deleted, so the target URL and signing secret they know stop working), and the pending invites they sent. An owner or admin removing someone else can keep specific credentials by listing their ids in ?keep=id1,id2 (API key ids, webhook ids or OAuth client ids); any other id is a 400. The response lists every credential revoked and every credential kept. Revocations are recorded in replicated ledgers, so no later write on another node brings them back. The membership and the revocations commit together; repeating the call finishes an interrupted removal and returns 404 only once nothing is left to revoke.");
+        Description("Removes a member from the project. The owner or an admin can remove members, only the owner can remove admins, and any member can remove themselves to leave the project. The owner cannot be removed. Removal revokes everything the member created or knows the secret of: their API keys, their OAuth clients with every code and refresh token those clients issued, their webhooks (deleted, so the target URL and signing secret they know stop working), and the pending invites they sent. An owner or admin removing someone else can keep specific credentials by listing their ids in ?keep=id1,id2 (API key ids, webhook ids or OAuth client ids); any other id is a 400. The response lists every credential revoked and every credential kept. Revocations are recorded in replicated ledgers, so no later write on another node brings them back. The kept ids are recorded with the removal: repeating the call finishes an interrupted removal, keeps what the removal kept, and returns 404 only once nothing is left to revoke. A credential the member created on another node that had not yet seen the removal is revoked on every node once the removal reaches it, unless the removal kept it; credentials created after the member is invited back are untouched. With ?dryRun=true the call changes nothing and returns, with removed=false, the revoked and kept lists the same call would return now.");
         Produces<RemovedProjectMemberResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -42,7 +43,7 @@ public sealed class RemoveProjectMemberEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message);
         }
 
-        var request = parsed is RemovalRequest valid ? valid : new RemovalRequest(new HashSet<string>(StringComparer.Ordinal));
+        var request = parsed is RemovalRequest valid ? valid : new RemovalRequest(new HashSet<string>(StringComparer.Ordinal), false);
         var access = await auth.AuthorizeUserRoleAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
@@ -95,11 +96,16 @@ public sealed class RemoveProjectMemberEndpoint(
             return UnknownKept(split.Unknown);
         }
 
-        var committed = await offboarding.CommitAsync(HttpContext, member, split.Revoke, cancellationToken);
+        if (request.DryRun)
+        {
+            return Preview(member.UserId, credentials, split);
+        }
+
+        var committed = await offboarding.CommitAsync(HttpContext, member, split.Revoke, request.Keep, cancellationToken);
         return committed switch
         {
             MemberOffboardingApplied applied => await CompleteAsync(member.ProjectId, member.UserId, ProjectRoles.Name(member.Role), leaving, credentials, split, applied, resumed: false),
-            OffboardingDeferred => await SequentialAsync(member, leaving, credentials, split, cancellationToken),
+            OffboardingDeferred => await SequentialAsync(member, leaving, credentials, split, request.Keep, cancellationToken),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
@@ -109,9 +115,10 @@ public sealed class RemoveProjectMemberEndpoint(
         bool leaving,
         MemberCredentials credentials,
         MemberCredentialSplit split,
+        IReadOnlySet<string> keep,
         CancellationToken cancellationToken)
     {
-        var removed = await team.RemoveAsync(member, cancellationToken);
+        var removed = await team.RemoveAsync(member, keep, cancellationToken);
         if (removed is SystemStorageError removeFailure)
         {
             return RequestAuth.StorageErrorResult(removeFailure.Message);
@@ -120,14 +127,14 @@ public sealed class RemoveProjectMemberEndpoint(
         var revoked = await offboarding.RevokeAsync(HttpContext, member.ProjectId, member.UserId, split.Revoke, cancellationToken);
         return revoked switch
         {
-            MemberOffboardingApplied applied => await CompleteAsync(
+            MemberOffboardingApplied => await CompleteAsync(
                 member.ProjectId,
                 member.UserId,
                 ProjectRoles.Name(member.Role),
                 leaving,
                 credentials,
                 split,
-                applied,
+                new MemberOffboardingApplied(split.Revoke.Entries),
                 resumed: removed is SystemNotFound),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
@@ -141,22 +148,46 @@ public sealed class RemoveProjectMemberEndpoint(
             return RequestAuth.StorageErrorResult(findFailure.Message);
         }
 
-        var credentials = found is MemberCredentials remaining ? remaining : MemberCredentials.None;
-        var split = credentials.Split(request.Keep);
-        if (split.Unknown.Count > 0 && !credentials.IsEmpty)
+        var recorded = await ledger.RemovalAsync(granted.Project.Id, userId, cancellationToken);
+        if (recorded is SystemStorageError recordFailure)
         {
-            return UnknownKept(split.Unknown);
+            return RequestAuth.StorageErrorResult(recordFailure.Message);
         }
 
+        var credentials = found is MemberCredentials remaining ? remaining : MemberCredentials.None;
+        var unknown = credentials.Split(request.Keep).Unknown;
+        if (unknown.Count > 0 && !credentials.IsEmpty)
+        {
+            return UnknownKept(unknown);
+        }
+
+        var keep = new HashSet<string>(request.Keep, StringComparer.Ordinal);
+        if (recorded is MemberRemovalRecord removal)
+        {
+            keep.UnionWith(removal.Keep);
+        }
+
+        var split = credentials.Split(keep);
         if (split.Revoke.IsEmpty)
         {
             return ProjectTeamHttp.MemberNotFound(userId);
         }
 
+        if (request.DryRun)
+        {
+            return Preview(userId, credentials, split);
+        }
+
+        if ((recorded is not MemberRemovalRecord previous || !previous.Keep.IsSupersetOf(keep))
+            && await ledger.WriteAsync([ledger.RecordRemoval(granted.Project.Id, userId, keep)], cancellationToken) is { } keepFailure)
+        {
+            return RequestAuth.StorageErrorResult(keepFailure.Message);
+        }
+
         var revoked = await offboarding.RevokeAsync(HttpContext, granted.Project.Id, userId, split.Revoke, cancellationToken);
         return revoked switch
         {
-            MemberOffboardingApplied applied => await CompleteAsync(granted.Project.Id, userId, null, leaving: false, credentials, split, applied, resumed: true),
+            MemberOffboardingApplied => await CompleteAsync(granted.Project.Id, userId, null, leaving: false, credentials, split, new MemberOffboardingApplied(split.Revoke.Entries), resumed: true),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }
@@ -192,8 +223,23 @@ public sealed class RemoveProjectMemberEndpoint(
         return ProjectTeamHttp.Json(new RemovedProjectMemberResponse(true, userId, created.Counts, revoked, applied.Revoked, kept));
     }
 
+    private static IResult Preview(string userId, MemberCredentials created, MemberCredentialSplit split) =>
+        ProjectTeamHttp.Json(new RemovedProjectMemberResponse(
+            false,
+            userId,
+            created.Counts,
+            MemberRevokedCredentials.Of(split.Revoke.Entries),
+            split.Revoke.Entries,
+            split.Keep.Entries));
+
     private static RemovalRequestOutcome ParseRequest(IQueryCollection query)
     {
+        var dryRun = query["dryRun"].ToString();
+        if (dryRun.Length > 0 && dryRun is not ("1" or "true" or "True" or "0" or "false" or "False"))
+        {
+            return new Validation("dryRun must be true or false.");
+        }
+
         var revokeCreated = query["revokeCreated"].ToString();
         if (revokeCreated is "false" or "False" or "0")
         {
@@ -216,7 +262,7 @@ public sealed class RemoveProjectMemberEndpoint(
 
         return keep.Count > MaxKept
             ? new Validation($"keep lists at most {MaxKept} credential ids.")
-            : new RemovalRequest(keep);
+            : new RemovalRequest(keep, dryRun is "1" or "true" or "True");
     }
 
     private static IResult UnknownKept(IReadOnlyList<string> unknown) =>

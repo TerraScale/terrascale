@@ -83,6 +83,7 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(RemovedMemberResponse))]
 [JsonSerializable(typeof(MemberCreatedCredentials))]
 [JsonSerializable(typeof(MemberRevokedCredentials))]
+[JsonSerializable(typeof(MemberCredentialEntry))]
 [JsonSerializable(typeof(AuditLogEntry))]
 [JsonSerializable(typeof(CreateOAuthClientRequest))]
 [JsonSerializable(typeof(UpdateOAuthClientRequest))]

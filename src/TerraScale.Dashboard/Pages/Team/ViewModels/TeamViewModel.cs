@@ -114,6 +114,34 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         };
     }
 
+    public static async ValueTask<RemovePreviewOutcome> PreviewRemovalAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string currentUserId,
+        RemoveMemberPreviewInput input,
+        string removeUrl,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.UserId.Length == 0)
+        {
+            return new ConsoleInvalid("Member required", "Choose the member to remove.");
+        }
+
+        return await sdk.Projects.PreviewRemoveMemberAsync(projectId, input.UserId, cancellationToken) switch
+        {
+            RemovedMemberResponse preview => new RemoveMemberPreview(
+                input.UserId,
+                input.Email,
+                string.Equals(input.UserId, currentUserId, StringComparison.Ordinal),
+                preview.Revoked,
+                preview.Kept,
+                removeUrl),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
+    }
+
     public static async ValueTask<ConsoleCommandOutcome> RevokeInviteAsync(
         TerraScaleClient sdk,
         string projectId,

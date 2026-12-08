@@ -56,6 +56,13 @@ public sealed record MemberCredentials(
         .. PendingInvites.Select(static invite => Entry(invite)),
     ];
 
+    public MemberCredentials CreatedBefore(DateTimeOffset cut) =>
+        new(
+            [.. ApiKeys.Where(key => key.CreatedAt < cut)],
+            [.. Webhooks.Where(hook => hook.UpdatedAt < cut)],
+            [.. OAuthClients.Where(client => client.CreatedAt < cut)],
+            [.. PendingInvites.Where(invite => invite.CreatedAt < cut)]);
+
     public MemberCredentialSplit Split(IReadOnlySet<string> keep)
     {
         ArgumentNullException.ThrowIfNull(keep);

@@ -11,6 +11,8 @@ public static class TeamRoutes
     public const int AuditPageSize = 50;
     public const int MaxEmailLength = 254;
     public const string AcceptInviteRoute = "/invites/accept";
+    public const string RemoveAction = "members/remove";
+    public const string PreviewRemoveAction = "members/remove-preview";
     public const string TokenField = "token";
     public const int MaxTokenLength = 128;
 
@@ -64,6 +66,14 @@ public static class TeamRoutes
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "audit_logs", "projects" };
 
+    private static readonly Dictionary<string, string> CredentialKinds = new(StringComparer.Ordinal)
+    {
+        ["api_key"] = "API key",
+        ["webhook"] = "Webhook",
+        ["oauth_client"] = "OAuth application",
+        ["invite"] = "Pending invite",
+    };
+
     private static readonly Dictionary<string, string> RoleTones = new(StringComparer.Ordinal)
     {
         [ProjectRoles.Owner] = DashboardTones.Accent,
@@ -115,6 +125,14 @@ public static class TeamRoutes
             ? string.Join(" · ", metadata.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => $"{pair.Key}={pair.Value}"))
             : string.Empty;
     }
+
+    public static string RemoveActionUrl(string projectId, WorkspaceView view) =>
+        WorkspaceExpressions.WithQuery(
+            DashboardTabs.ActionUrl(Key, RemoveAction, projectId),
+            (ActionQuery, ActionOf(view)),
+            (AuditCursorQuery, CursorOf(view)));
+
+    public static string CredentialKindLabel(string kind) => CredentialKinds.TryGetValue(kind, out var label) ? label : kind;
 
     public static string AcceptInviteReturnPath(string token) => $"{AcceptInviteRoute}?{TokenField}={Uri.EscapeDataString(token)}";
 

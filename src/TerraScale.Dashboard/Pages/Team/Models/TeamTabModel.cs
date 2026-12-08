@@ -28,7 +28,7 @@ public sealed record TeamTabModel(
 
     public string UpdateRoleUrl => ActionUrl("members/role");
 
-    public string RemoveUrl => ActionUrl("members/remove");
+    public string PreviewRemoveUrl => ActionUrl(TeamRoutes.PreviewRemoveAction);
 
     public string RevokeInviteUrl => ActionUrl("invites/revoke");
 
@@ -41,14 +41,6 @@ public sealed record TeamTabModel(
 
     public string AuditFragmentUrl(string? cursor) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
-
-    public static string RemoveQuestion(ProjectMemberInfo member, bool self)
-    {
-        ArgumentNullException.ThrowIfNull(member);
-        var who = self ? "You lose" : $"{member.Email} loses";
-        var whose = self ? "you" : "they";
-        return $"{who} access to this project immediately. Everything {whose} created here is revoked: API keys stop working, OAuth applications are deleted with every token they issued, webhooks are deleted, and pending invites {whose} sent stop working. Databases, documents and files stay.";
-    }
 
     private string ActionUrl(string action) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(TeamRoutes.Key, action, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, AuditCursor));

@@ -373,6 +373,29 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal((await h1.binary(`${bucket}/objects/docs/a.bin`, token)).status, 404, "deleted object stays gone on gru-1");
   });
 
+  await step("an API key a removed member creates on fra-1 during a split stops working on both nodes after the heal", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const memberEmail = `repl-member-${randomBytes(4).toString("hex")}@example.com`;
+    const member = expectJson(await h1.post("/auth/register", { email: memberEmail, password: "correct-horse-battery-staple", name: "Member" }), 201, "register member on gru-1");
+    const memberToken = str(member["token"], "member token");
+    const memberId = str(obj(member["user"], "member.user")["id"], "member id");
+    const invited = expectJson(await h1.post(`${projectBase}/members/invite`, { email: memberEmail, role: "admin" }, { token }), 201, "invite member");
+    expectJson(await h1.post("/projects/invites/accept", { token: str(invited["token"], "invite token") }, { token: memberToken }), 200, "member accepts");
+    await eventually("fra-1 sees the member", 10_000, async () => expectStatus(await h2.get(`${projectBase}/keys`, { token: memberToken }), 200, "member lists keys on fra-1"), 50);
+    let secret = "";
+    await setPeers("[]", 0);
+    try {
+      expectJson(await h1.delete(`${projectBase}/members/${memberId}`, { token }), 200, "owner removes member on gru-1");
+      secret = str(expectJson(await h2.post(`${projectBase}/keys`, { name: "made-during-split" }, { token: memberToken }), 201, "member creates a key on fra-1")["secret"], "key secret");
+      expectStatus(await h2.get(`${projectBase}/databases`, { token: secret }), 200, "the key works on fra-1 before the heal");
+    } finally {
+      await setPeers(linked, linkedPeers);
+    }
+    for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
+      await eventually(`${name} refuses the key`, 10_000, async () => expectStatus(await http.get(`${projectBase}/databases`, { token: secret }), 401, `${name} refuses the removed member's key`), 50);
+    }
+  });
+
   await step("restarted peer serves writes it missed on its first read (change index walk + read gate)", async () => {
     await n2.stop();
     await write(h1, { id: "o_offline", from: "gru-while-fra-down" });

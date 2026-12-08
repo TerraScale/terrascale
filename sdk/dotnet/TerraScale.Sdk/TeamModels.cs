@@ -53,11 +53,18 @@ public sealed record MemberCreatedCredentials(int ApiKeys, int Webhooks, int OAu
 
 public sealed record MemberRevokedCredentials(int ApiKeys, int Webhooks, int OAuthClients);
 
+public sealed record MemberCredentialEntry(string Kind, string Id, string Name);
+
 public sealed record RemovedMemberResponse(
     bool Removed,
     string UserId,
     MemberCreatedCredentials CreatedCredentials,
-    MemberRevokedCredentials RevokedCredentials);
+    MemberRevokedCredentials RevokedCredentials)
+{
+    public IReadOnlyList<MemberCredentialEntry> Revoked { get; init; } = [];
+
+    public IReadOnlyList<MemberCredentialEntry> Kept { get; init; } = [];
+}
 
 public sealed record AuditLogEntry(
     string Id,

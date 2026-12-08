@@ -182,6 +182,8 @@ public static class ServicesExtension
             services.AddSingleton<AccountExportBuilder>();
             services.AddSingleton<AccountTakeoverRecovery>();
             services.AddSingleton<MemberCredentialOffboarding>();
+            services.AddServerInitializer<MemberRemovalSweeper>();
+            services.AddHostedService(static sp => sp.GetRequiredService<MemberRemovalSweeper>());
             services.AddServerInitializer<OidcKeyService>();
             services.AddServerInitializer<PlatformBootstrap>();
             services.AddSingleton<SocialAuthAdapter>();

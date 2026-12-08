@@ -138,12 +138,13 @@ public sealed partial class ProjectTeamStore(
         };
     }
 
-    public async ValueTask<DeleteRecordOutcome> RemoveAsync(ProjectMembership membership, CancellationToken cancellationToken)
+    public async ValueTask<DeleteRecordOutcome> RemoveAsync(ProjectMembership membership, IReadOnlyCollection<string> keep, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(membership);
         var written = await ledger.WriteAsync(
             [
                 ledger.DenyMembership(membership.Grant, membership.UserId),
+                ledger.RecordRemoval(membership.ProjectId, membership.UserId, keep),
                 new TransactionOperation(TransactionOpKind.Delete, MembersCollection, membership.Id),
             ],
             cancellationToken);

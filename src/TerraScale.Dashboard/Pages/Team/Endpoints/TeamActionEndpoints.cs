@@ -1,5 +1,6 @@
 using TerraScale.Dashboard.Pages.Team.Models;
 using TerraScale.Dashboard.Pages.Team.ViewModels;
+using TerraScale.Dashboard.Pages.Team.Views;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints.Datastar;
 
@@ -31,7 +32,7 @@ public sealed class UpdateMemberRoleActionEndpoint(DashboardTabScopes scopes, Te
 
 public sealed class RemoveMemberActionEndpoint(DashboardTabScopes scopes, TeamViewModel viewModel) : TeamActionEndpoint(scopes, viewModel)
 {
-    protected override string ActionPath => "members/remove";
+    protected override string ActionPath => TeamRoutes.RemoveAction;
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
         TeamViewModel.RemoveMemberAsync(scope.Client, projectId, scope.User.Id, new RemoveMemberInput(form["userId"]), cancellationToken);
@@ -43,4 +44,42 @@ public sealed class RevokeInviteActionEndpoint(DashboardTabScopes scopes, TeamVi
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
         TeamViewModel.RevokeInviteAsync(scope.Client, projectId, form["inviteId"], cancellationToken);
+}
+
+public sealed class PreviewRemoveMemberActionEndpoint(DashboardTabScopes scopes) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => TeamRoutes.Key;
+
+    protected override string ActionPath => TeamRoutes.PreviewRemoveAction;
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken)
+    {
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            return NeedProject();
+        }
+
+        var outcome = await TeamViewModel.PreviewRemovalAsync(
+            scope.Client,
+            projectId,
+            scope.User.Id,
+            new RemoveMemberPreviewInput(form["userId"], form["email"]),
+            TeamRoutes.RemoveActionUrl(projectId, view),
+            cancellationToken);
+        return outcome switch
+        {
+            RemoveMemberPreview preview => DatastarResults.Stream(async (writer, ct) =>
+                await writer.PatchComponentAsync<RemoveMemberDialog>(
+                    DashboardResponses.Parameters((nameof(RemoveMemberDialog.Preview), preview)),
+                    DashboardTabs.ModalSelector,
+                    DatastarPatchMode.Inner,
+                    ct)),
+            ConsoleInvalid invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),
+            ConsoleApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
+        };
+    }
 }

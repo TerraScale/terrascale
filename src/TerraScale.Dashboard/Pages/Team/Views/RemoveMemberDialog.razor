@@ -1,0 +1,52 @@
+<div class="modal-backdrop" id="team-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-on:keydown__window="@DashboardResponses.EscapeCloses">
+    <form class="modal" method="post" action="@Preview.RemoveUrl" data-on:submit__prevent="@SubmitExpression">
+        <input type="hidden" name="userId" value="@Preview.UserId" />
+        <div class="modal-header">
+            <strong id="team-remove-title">@(Preview.Self ? "Leave this project?" : $"Remove {Who}?")</strong>
+            <Badge Tone="@DashboardTones.Danger" Text="Cannot be undone" Dot="true" />
+        </div>
+        <div class="modal-body stack-sm" id="team-remove-message">
+            <span>@(Preview.Self ? "You lose" : $"{Who} loses") access to this project immediately. Databases, documents and files stay.</span>
+            @if (Preview.Revoked.Count > 0)
+            {
+                <span>@(Preview.Self ? "Revoked because you created or last changed them:" : "Revoked because they created or last changed them:")</span>
+                <ul class="danger-list" id="team-remove-revoked">
+                    @foreach (var entry in Preview.Revoked)
+                    {
+                        <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span> <span class="muted mono">@entry.Id</span></li>
+                    }
+                </ul>
+                <span class="muted">API keys stop working, OAuth applications are deleted with every token they issued, webhooks are deleted with their delivery history, and pending invites stop working.</span>
+            }
+            else
+            {
+                <span class="muted" id="team-remove-revoked">Nothing @(Preview.Self ? "you" : "they") created here is revoked.</span>
+            }
+            @if (Preview.Kept.Count > 0)
+            {
+                <span>Kept:</span>
+                <ul class="danger-list" id="team-remove-kept">
+                    @foreach (var entry in Preview.Kept)
+                    {
+                        <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span> <span class="muted mono">@entry.Id</span></li>
+                    }
+                </ul>
+            }
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-ghost btn-sm" data-on:click="el.closest('.modal-backdrop').remove()" autofocus>Cancel</button>
+            <button type="submit" class="btn btn-danger btn-sm">@(Preview.Self ? "Leave project" : "Remove member")</button>
+        </div>
+    </form>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public RemoveMemberPreview Preview { get; set; } = default!;
+
+    private string Who => Preview.Email.Length > 0 ? Preview.Email : "this member";
+
+    private string SubmitExpression => $"{ConsoleActions.Submit(Preview.RemoveUrl)}; el.closest('.modal-backdrop').remove()";
+
+    private static string Label(MemberCredentialEntry entry) => entry.Name.Length > 0 ? entry.Name : "(no name)";
+}

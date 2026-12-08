@@ -78,10 +78,11 @@ public sealed class MemberCredentialOffboarding(
         HttpContext context,
         ProjectMembership membership,
         MemberCredentials revoke,
+        IReadOnlyCollection<string> keep,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(revoke);
-        var planned = await PlanAsync(membership, revoke, cancellationToken);
+        var planned = await PlanAsync(membership, revoke, keep, cancellationToken);
         return planned switch
         {
             SystemStorageError planFailure => planFailure,
@@ -315,6 +316,7 @@ public sealed class MemberCredentialOffboarding(
     private async ValueTask<OffboardingPlanOutcome> PlanAsync(
         ProjectMembership membership,
         MemberCredentials revoke,
+        IReadOnlyCollection<string> keep,
         CancellationToken cancellationToken)
     {
         var operations = new List<TransactionOperation>
@@ -366,6 +368,7 @@ public sealed class MemberCredentialOffboarding(
             }
         }
 
+        operations.Add(ledger.RecordRemoval(membership.ProjectId, membership.UserId, keep));
         return new OffboardingPlan([.. operations], operations.Count > DocumentEngine.MaxTransactionOperations);
     }
 

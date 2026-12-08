@@ -58,8 +58,9 @@
                     <td>
                         @if (Model.CanRemove(member))
                         {
-                            <form class="row" method="post" action="@Model.RemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RemoveUrl, TeamTabModel.RemoveQuestion(member, Model.IsSelf(member)), Model.IsSelf(member) ? "Leave this project?" : "Remove this member?", Model.IsSelf(member) ? "Leave project" : "Remove member")">
+                            <form class="row" method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)">
                                 <input type="hidden" name="userId" value="@member.UserId" />
+                                <input type="hidden" name="email" value="@member.Email" />
                                 <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
                             </form>
                         }

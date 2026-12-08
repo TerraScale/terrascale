@@ -52,6 +52,13 @@ public sealed partial class ProjectsClient
             static body => body,
             cancellationToken);
 
+    public Task<RemoveMemberOutcome> PreviewRemoveMemberAsync(string projectId, string userId, CancellationToken cancellationToken = default) =>
+        _transport.DeleteAsync<RemovedMemberResponse, RemoveMemberOutcome>(
+            $"{ProjectPath(projectId)}/members/{SdkPath.Segment(userId)}?dryRun=true",
+            SdkWireJsonContext.Default.RemovedMemberResponse,
+            static body => body,
+            cancellationToken);
+
     public Task<RevokeInviteOutcome> RevokeInviteAsync(string projectId, string inviteId, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, RevokeInviteOutcome>(
             $"{ProjectPath(projectId)}/invites/{SdkPath.Segment(inviteId)}",
