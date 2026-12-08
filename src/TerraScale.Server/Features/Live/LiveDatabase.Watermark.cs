@@ -49,6 +49,48 @@ public sealed partial class LiveDatabase
         return cut;
     }
 
+    private static bool Covered(LiveStreamSession stream, long seq)
+    {
+        foreach (var query in stream.Shared)
+        {
+            if (query.CurrentThrough is not { } through || through.Seq < seq)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private HashSet<LiveStreamSession>? Answer(HashSet<LiveStreamSession>? notify)
+    {
+        List<LiveStreamSession>? done = null;
+        foreach (var (stream, target) in _awaiting)
+        {
+            if (!_streams.Contains(stream) || Covered(stream, target))
+            {
+                (done ??= []).Add(stream);
+            }
+        }
+
+        if (done is null)
+        {
+            return notify;
+        }
+
+        notify ??= new HashSet<LiveStreamSession>(ReferenceEqualityComparer.Instance);
+        foreach (var stream in done)
+        {
+            _awaiting.Remove(stream);
+            if (_streams.Contains(stream))
+            {
+                notify.Add(stream);
+            }
+        }
+
+        return notify;
+    }
+
     private bool Stalled()
     {
         var now = _timeProvider.GetTimestamp();

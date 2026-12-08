@@ -30,6 +30,7 @@ public sealed partial class LiveDatabase : IDisposable
     private readonly HashSet<LiveStreamSession> _streams = new(ReferenceEqualityComparer.Instance);
     private HashSet<LiveStreamSession> _prompt = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<LiveStreamSession> _opening = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LiveStreamSession, long> _awaiting = new(ReferenceEqualityComparer.Instance);
     private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
@@ -157,6 +158,7 @@ public sealed partial class LiveDatabase : IDisposable
         {
             _streams.Remove(stream);
             _prompt.Remove(stream);
+            _awaiting.Remove(stream);
             _opening.Remove(stream);
             for (var i = 0; i < shared.Count; i++)
             {
@@ -234,9 +236,10 @@ public sealed partial class LiveDatabase : IDisposable
                 return;
             }
 
-            current = _watermark is { } cut && cut.Seq >= _notifiedSeq && _broadcastSeq >= 0;
+            current = _broadcastSeq >= 0 && Covered(stream, _notifiedSeq);
             if (!current)
             {
+                _awaiting[stream] = _notifiedSeq;
                 _prompt.Add(stream);
             }
         }
@@ -317,6 +320,7 @@ public sealed partial class LiveDatabase : IDisposable
             _restoreGen++;
             _notifiedSeq = restored.LastSeq;
             _broadcastSeq = -1;
+            _awaiting.Clear();
             _dependenciesStale = true;
             MarkAllDirty(0, force: true);
             ReleaseSeqWaiter();

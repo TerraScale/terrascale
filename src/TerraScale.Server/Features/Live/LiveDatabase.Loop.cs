@@ -102,7 +102,7 @@ public sealed partial class LiveDatabase
 
             if (_dirty > 0)
             {
-                var opening = Opening();
+                var opening = Pressing();
                 foreach (var query in _queries.Values)
                 {
                     if (query.Dirty && DueAt(query, opening) is var queryDue && (due is null || queryDue < due))
@@ -203,7 +203,7 @@ public sealed partial class LiveDatabase
             var stale = _dependenciesStale;
             _dependenciesStale = false;
             var lightDue = now >= _lightNotBefore;
-            var opening = Opening();
+            var opening = Pressing();
             foreach (var query in _queries.Values)
             {
                 if (stale || !query.DependenciesResolved)
@@ -331,15 +331,20 @@ public sealed partial class LiveDatabase
         tick.Carried |= tick.RoundOpen;
     }
 
-    private HashSet<LiveSharedQuery>? Opening()
+    private HashSet<LiveSharedQuery>? Pressing()
     {
-        if (_opening.Count == 0)
+        if (_opening.Count == 0 && _awaiting.Count == 0)
         {
             return null;
         }
 
         var queries = new HashSet<LiveSharedQuery>(ReferenceEqualityComparer.Instance);
         foreach (var stream in _opening)
+        {
+            queries.UnionWith(stream.Shared);
+        }
+
+        foreach (var stream in _awaiting.Keys)
         {
             queries.UnionWith(stream.Shared);
         }
@@ -621,9 +626,9 @@ public sealed partial class LiveDatabase
             }
         }
 
-        if (tick.Synthetic && tick.Prompt is { } prompted)
+        if (tick.Synthetic)
         {
-            foreach (var stream in prompted)
+            foreach (var stream in _awaiting.Keys)
             {
                 foreach (var query in stream.Shared)
                 {
@@ -638,6 +643,8 @@ public sealed partial class LiveDatabase
                 notify = Current(query, watermark, notify);
             }
         }
+
+        notify = Answer(notify);
 
         if (tick.Synthetic || !WatermarkPending || (_lastBroadcast != 0 && now < _lastBroadcast + Ticks(_config.WatermarkInterval)))
         {
