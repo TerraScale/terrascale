@@ -63,9 +63,14 @@ public sealed partial class StripeAdapter
         IReadOnlyList<string> left = [.. sessions.Where(session => SessionOwner(session) is null && !includeUnlabelled).Select(static session => session.Id)];
         foreach (var session in owned)
         {
-            if (await ExpireSessionAsync(session.Id, cancellationToken) is StripeApiFailure failed)
+            var failure = await ExpireSessionAsync(session.Id, cancellationToken) switch
             {
-                return failed;
+                SessionClosed => (StripeApiFailure?)null,
+                StripeApiFailure failed => failed,
+            };
+            if (failure is { } stop)
+            {
+                return stop;
             }
         }
 

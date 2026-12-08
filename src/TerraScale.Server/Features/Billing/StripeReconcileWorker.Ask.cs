@@ -106,7 +106,13 @@ public sealed partial class StripeReconcileWorker
         var marked = new List<string>();
         foreach (var target in targets)
         {
-            if (target.Cadence is AskAtOnce { TieAt: var tie })
+            var tieAt = target.Cadence switch
+            {
+                AskAtOnce atOnce => (long?)atOnce.TieAt,
+                AskHourly => null,
+                AskDaily => null,
+            };
+            if (tieAt is { } tie)
             {
                 _tiesAsked[target.SubscriptionId] = new AskedTie(tie, now);
                 marked.Add(target.SubscriptionId);

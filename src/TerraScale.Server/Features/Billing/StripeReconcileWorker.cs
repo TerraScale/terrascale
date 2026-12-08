@@ -179,12 +179,30 @@ public sealed partial class StripeReconcileWorker(
 
     private int? PriorityOf(ReconcileOwner owner, DateTimeOffset from, DateTimeOffset to) =>
         owner.CheckoutCustomers.Count > 0 || owner.Targets.Any(TieUnasked) ? AtOnce
-        : owner.Targets.Any(target => target.Cadence is not AskDaily) && InWindow(owner.UserId, HourlyPeriod, from, to) ? Hourly
-        : owner.Targets.Any(static target => target.Cadence is AskDaily) && InWindow(owner.UserId, DailyPeriod, from, to) ? Daily
+        : owner.Targets.Any(IsHourlyTarget) && InWindow(owner.UserId, HourlyPeriod, from, to) ? Hourly
+        : owner.Targets.Any(IsDailyTarget) && InWindow(owner.UserId, DailyPeriod, from, to) ? Daily
         : null;
 
-    private bool TieUnasked(ReconcileTarget target) =>
-        target.Cadence is AskAtOnce { TieAt: var tie } && (!_tiesAsked.TryGetValue(target.SubscriptionId, out var asked) || asked.Tie < tie);
+    private static bool IsHourlyTarget(ReconcileTarget target) => target.Cadence switch
+    {
+        AskHourly => true,
+        AskAtOnce => true,
+        AskDaily => false,
+    };
+
+    private static bool IsDailyTarget(ReconcileTarget target) => target.Cadence switch
+    {
+        AskDaily => true,
+        AskHourly => false,
+        AskAtOnce => false,
+    };
+
+    private bool TieUnasked(ReconcileTarget target) => target.Cadence switch
+    {
+        AskAtOnce tie => !_tiesAsked.TryGetValue(target.SubscriptionId, out var asked) || asked.Tie < tie.TieAt,
+        AskHourly => false,
+        AskDaily => false,
+    };
 
     private bool InWindow(string userId, TimeSpan period, DateTimeOffset from, DateTimeOffset to)
     {
