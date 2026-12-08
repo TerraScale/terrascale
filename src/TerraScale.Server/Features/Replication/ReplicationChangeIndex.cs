@@ -37,6 +37,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
     private readonly HashSet<string> _dirtyPeers = new(StringComparer.Ordinal);
     private Action<string>? _behindCleared;
     private int _ready;
+    private int _fenceHeld;
     private int _closed;
 
     public string Incarnation { get; private set; } = string.Empty;
@@ -54,6 +55,10 @@ public sealed partial class ReplicationChangeIndex : IDisposable
     public ICollection<string> BehindKeys => _behindKeys.Keys;
 
     public void MarkReady() => Volatile.Write(ref _ready, 1);
+
+    public void HoldFence() => Volatile.Write(ref _fenceHeld, 1);
+
+    public void ReleaseFence() => Volatile.Write(ref _fenceHeld, 0);
 
     public ChangeIndexView Peek(string databaseKey) =>
         _rows.TryGetValue(databaseKey, out var entry)

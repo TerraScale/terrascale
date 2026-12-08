@@ -124,7 +124,7 @@ public sealed partial class ReplicationChangeIndex
         try
         {
             Volatile.Write(ref _closed, 1);
-            if (await FlushLockedAsync() && _dirty.IsEmpty)
+            if (await FlushLockedAsync() && _dirty.IsEmpty && Ready && Volatile.Read(ref _fenceHeld) == 0)
             {
                 WriteFence();
                 if (Volatile.Read(ref _closed) != 1 || !_dirty.IsEmpty)

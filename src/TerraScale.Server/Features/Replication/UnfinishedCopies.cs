@@ -15,7 +15,11 @@ public readonly record struct LedgerCreated(string LedgerPath);
 
 public readonly record struct LedgerLost(string LedgerPath);
 
-public readonly union LedgerStart(LedgerOpened, LedgerCreated, LedgerLost);
+public readonly record struct LedgerSetAside(string LedgerPath, string CorruptPath, string Detail);
+
+public readonly record struct LedgerUnusable(string LedgerPath, string Detail);
+
+public readonly union LedgerStart(LedgerOpened, LedgerCreated, LedgerLost, LedgerSetAside, LedgerUnusable);
 
 public sealed class UnfinishedCopies
 {
@@ -37,45 +41,19 @@ public sealed class UnfinishedCopies
     private readonly string _connectionString;
     private int _count;
 
-    public UnfinishedCopies(string stateDirectory)
+    public UnfinishedCopies(string stateDirectory, DateTimeOffset now)
     {
         Directory.CreateDirectory(stateDirectory);
         var path = Path.Combine(stateDirectory, FileName);
         var formatPath = Path.Combine(stateDirectory, FormatFileName);
         var existed = File.Exists(path);
         var formatKnown = File.Exists(formatPath);
-        Start = existed ? new LedgerOpened(path) : formatKnown ? new LedgerLost(path) : new LedgerCreated(path);
         _connectionString = new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = true }.ToString();
-        try
-        {
-            using var connection = new SqliteConnection(_connectionString);
-            connection.Open();
-            using (var setup = connection.CreateCommand())
-            {
-                setup.CommandText = ConnectionPragmas + SchemaSql;
-                setup.ExecuteNonQuery();
-            }
-
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT db_key, record_id FROM unfinished;";
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                _keys[reader.GetString(0)] = reader.GetString(1);
-            }
-
-            _count = _keys.Count;
-        }
-        catch (SqliteException ex)
-        {
-            throw new InvalidOperationException(
-                $"The unfinished copy ledger at '{path}' cannot be read: {ex.Message.TrimEnd('.')}. To start this node, move the ledger aside: rename '{path}' "
-                + $"(and '{path}-wal' and '{path}-shm' if present) within the same directory. On the next start the node treats every local database copy "
-                + "it cannot prove complete as unfinished and fetches it again from its peers.",
-                ex);
-        }
-
-        if (!formatKnown)
+        var failure = Load();
+        Start = failure is null
+            ? existed ? new LedgerOpened(path) : formatKnown ? new LedgerLost(path) : new LedgerCreated(path)
+            : formatKnown ? SetAside(path, $"{path}.corrupt-{now.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}", failure) : new LedgerUnusable(path, failure);
+        if (!formatKnown && Start is not LedgerUnusable)
         {
             FormatWriteFailure = WriteFormat(formatPath);
         }
@@ -126,6 +104,65 @@ public sealed class UnfinishedCopies
 
             return written;
         }
+    }
+
+    private string? Load()
+    {
+        try
+        {
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+            using (var setup = connection.CreateCommand())
+            {
+                setup.CommandText = ConnectionPragmas + SchemaSql;
+                setup.ExecuteNonQuery();
+            }
+
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT db_key, record_id FROM unfinished;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                _keys[reader.GetString(0)] = reader.GetString(1);
+            }
+
+            _count = _keys.Count;
+            return null;
+        }
+        catch (SqliteException ex)
+        {
+            _keys.Clear();
+            _count = 0;
+            return ex.Message.TrimEnd('.');
+        }
+    }
+
+    private LedgerStart SetAside(string path, string corruptPath, string detail)
+    {
+        using (var pooled = new SqliteConnection(_connectionString))
+        {
+            SqliteConnection.ClearPool(pooled);
+        }
+
+        try
+        {
+            File.Move(path, corruptPath);
+            foreach (var suffix in (ReadOnlySpan<string>)["-wal", "-shm"])
+            {
+                if (File.Exists(path + suffix))
+                {
+                    File.Move(path + suffix, corruptPath + suffix);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new LedgerUnusable(path, $"{detail}; it could not be set aside at '{corruptPath}': {ex.Message.TrimEnd('.')}");
+        }
+
+        return Load() is { } again
+            ? new LedgerUnusable(path, $"{detail}; it was set aside at '{corruptPath}' but a new ledger cannot be created: {again}")
+            : new LedgerSetAside(path, corruptPath, detail);
     }
 
     private static string? WriteFormat(string formatPath)

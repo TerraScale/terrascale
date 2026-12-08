@@ -71,6 +71,7 @@ public sealed partial class AnalyticsPeerClient : IDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(peer);
+        var started = _timeProvider.GetTimestamp();
         var gate = _gates.GetOrAdd(peer.Node, static _ => new PeerGate());
         if (gate.Closed)
         {
@@ -79,7 +80,7 @@ public sealed partial class AnalyticsPeerClient : IDisposable
                 _ = ReopenAsync(peer, gate);
             }
 
-            return new PeerUnreachable(peer.Node, $"the node failed to answer recently; it is asked again at most every {RetryAfter.TotalSeconds:0} s");
+            return new PeerUnreachable(peer.Node, $"the node failed to answer recently; it is asked again at most every {RetryAfter.TotalSeconds:0} s", started);
         }
 
         var shared = budget < AnalyticsConfig.PeerTimeout;
@@ -99,7 +100,7 @@ public sealed partial class AnalyticsPeerClient : IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, $"more than {MaxCallsPerPeer} analytics reads to the node were waiting");
+            return new PeerUnreachable(peer.Node, $"more than {MaxCallsPerPeer} analytics reads to the node were waiting", started);
         }
 
         try
@@ -127,6 +128,7 @@ public sealed partial class AnalyticsPeerClient : IDisposable
     public async ValueTask<AnalyticsProbeOutcome> ProbeAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(peer);
+        var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(AnalyticsConfig.PeerTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
@@ -136,21 +138,21 @@ public sealed partial class AnalyticsPeerClient : IDisposable
             return response.StatusCode switch
             {
                 HttpStatusCode.NoContent => new AnalyticsPeerReady(peer.Node),
-                HttpStatusCode.NotFound => new PeerRejected(peer.Node, (int)response.StatusCode, OlderBuild),
-                var other => new PeerRejected(peer.Node, (int)other, $"the peer answered {(int)other} to the analytics probe"),
+                HttpStatusCode.NotFound => new PeerRejected(peer.Node, (int)response.StatusCode, OlderBuild, started),
+                var other => new PeerRejected(peer.Node, (int)other, $"the peer answered {(int)other} to the analytics probe", started),
             };
         }
         catch (HttpRequestException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, "the peer did not answer in time");
+            return new PeerUnreachable(peer.Node, "the peer did not answer in time", started);
         }
         catch (IOException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
     }
 
@@ -193,6 +195,7 @@ public sealed partial class AnalyticsPeerClient : IDisposable
 
     private async ValueTask<AnalyticsPartialOutcome> SendAsync(PeerDescriptor peer, string path, CancellationToken caller, CancellationToken deadline)
     {
+        var started = _timeProvider.GetTimestamp();
         try
         {
             using var message = Request(peer, path);
@@ -201,27 +204,27 @@ public sealed partial class AnalyticsPeerClient : IDisposable
             {
                 return new PeerRejected(peer.Node, (int)response.StatusCode, response.StatusCode == HttpStatusCode.NotFound
                     ? OlderBuild
-                    : $"the peer answered {(int)response.StatusCode}");
+                    : $"the peer answered {(int)response.StatusCode}", started);
             }
 
             var body = await response.Content.ReadFromJsonAsync<AnalyticsPartialResponse>(ServerJson.Options, deadline);
-            return body is null ? new PeerRejected(peer.Node, (int)response.StatusCode, "the peer sent an empty body") : body;
+            return body is null ? new PeerRejected(peer.Node, (int)response.StatusCode, "the peer sent an empty body", started) : body;
         }
         catch (HttpRequestException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
         catch (OperationCanceledException) when (!caller.IsCancellationRequested)
         {
-            return new PeerUnreachable(peer.Node, "the peer did not answer in time");
+            return new PeerUnreachable(peer.Node, "the peer did not answer in time", started);
         }
         catch (JsonException ex)
         {
-            return new PeerRejected(peer.Node, 0, ex.Message);
+            return new PeerRejected(peer.Node, 0, ex.Message, started);
         }
         catch (IOException ex)
         {
-            return new PeerUnreachable(peer.Node, ex.Message);
+            return new PeerUnreachable(peer.Node, ex.Message, started);
         }
     }
 

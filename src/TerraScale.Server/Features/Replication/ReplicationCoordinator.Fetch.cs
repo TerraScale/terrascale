@@ -25,6 +25,7 @@ public sealed partial class ReplicationCoordinator
     public static readonly TimeSpan HoldsQuestionTimeout = TimeSpan.FromSeconds(2);
 
     private readonly UnfinishedCopies _unfinished;
+    private string? _startupFailure;
     private readonly ConcurrentDictionary<string, StrongBox<int>> _fetchDeletes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, long>> _refusedPushes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PeerSystemSeen> _peerSystemSeq = new(StringComparer.Ordinal);
@@ -32,7 +33,7 @@ public sealed partial class ReplicationCoordinator
 
     public bool IsUnfinished(string databaseKey) => _unfinished.Contains(databaseKey);
 
-    public bool HoldsCompleteCopy(string databaseKey) => !IsTenantKey(databaseKey) || HoldsCopy(databaseKey);
+    public bool HoldsCompleteCopy(string databaseKey) => !IsTenantKey(databaseKey) || (Volatile.Read(ref _startupFailure) is null && HoldsCopy(databaseKey));
 
     public bool RefusePush(string databaseKey, string sourceNode, long throughSeq)
     {
@@ -61,6 +62,8 @@ public sealed partial class ReplicationCoordinator
             ? await checker(databaseKey, cancellationToken)
             : new DatabaseRecorded(databaseKey, string.Empty);
 
+    public string? StartupFailure => Volatile.Read(ref _startupFailure);
+
     private void AccountForLedger()
     {
         if (_unfinished.FormatWriteFailure is { } formatFailure)
@@ -73,6 +76,12 @@ public sealed partial class ReplicationCoordinator
             LedgerOpened => null,
             LedgerCreated created => NoteLedgerCreated(created),
             LedgerLost lost => lost.LedgerPath,
+            LedgerSetAside aside => NoteLedgerSetAside(aside),
+            LedgerUnusable unusable => FailStartup(
+                $"the unfinished copy ledger at '{unusable.LedgerPath}' cannot be read ({unusable.Detail}) and the format marker '{UnfinishedCopies.FormatFileName}' "
+                + "that proves this node kept a ledger before is missing, so partial copies cannot be told from complete ones. Rename the ledger (and its -wal and -shm) "
+                + $"within the same directory, create an empty file named '{UnfinishedCopies.FormatFileName}' next to it, and start the node again; it then fetches "
+                + "every local copy it cannot prove complete from its peers"),
         };
         if (lostAt is null)
         {
@@ -87,15 +96,31 @@ public sealed partial class ReplicationCoordinator
                 continue;
             }
 
-            marked += _unfinished.Mark(databaseKey, UnfinishedCopies.UnknownRecord) switch
+            if (_unfinished.Mark(databaseKey, UnfinishedCopies.UnknownRecord) is UnfinishedWriteFailed failed)
             {
-                UnfinishedRecorded => 1,
-                UnfinishedWriteFailed failed => throw new InvalidOperationException(
-                    $"The unfinished copy ledger at '{lostAt}' was missing and {databaseKey} could not be recorded as unfinished: {failed.Detail}"),
-            };
+                FailStartup(
+                    $"the unfinished copy ledger at '{lostAt}' was missing and {databaseKey} could not be recorded as unfinished ({failed.Detail}). "
+                    + "Make the replication state directory writable (disk space, permissions) and start the node again; it then records the copies again");
+                return;
+            }
+
+            marked++;
         }
 
         LogLedgerLost(_logger, lostAt, marked);
+    }
+
+    private string? NoteLedgerSetAside(LedgerSetAside aside)
+    {
+        LogLedgerSetAside(_logger, aside.LedgerPath, aside.Detail, aside.CorruptPath);
+        return aside.LedgerPath;
+    }
+
+    private string? FailStartup(string detail)
+    {
+        Volatile.Write(ref _startupFailure, detail);
+        LogStartupFailed(_logger, detail);
+        return null;
     }
 
     private string? NoteLedgerCreated(LedgerCreated created)
@@ -566,6 +591,12 @@ public sealed partial class ReplicationCoordinator
 
     [LoggerMessage(EventId = 7122, Level = LogLevel.Information, Message = "Replication created the unfinished copy ledger at {LedgerPath}; database files already on this node are adopted as complete copies")]
     private static partial void LogLedgerCreated(ILogger logger, string ledgerPath);
+
+    [LoggerMessage(EventId = 7127, Level = LogLevel.Error, Message = "Replication could not read the unfinished copy ledger at {LedgerPath} ({Detail}); it was set aside at {CorruptPath} and every local copy this node cannot prove complete is fetched again from its peers")]
+    private static partial void LogLedgerSetAside(ILogger logger, string ledgerPath, string detail, string corruptPath);
+
+    [LoggerMessage(EventId = 7128, Level = LogLevel.Critical, Message = "Replication cannot start and the node is stopping: {Detail}")]
+    private static partial void LogStartupFailed(ILogger logger, string detail);
 
     [LoggerMessage(EventId = 7123, Level = LogLevel.Warning, Message = "Replication could not write the unfinished copy ledger format marker: {Detail}")]
     private static partial void LogLedgerFormatFailed(ILogger logger, string detail);

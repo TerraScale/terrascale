@@ -37,9 +37,6 @@ public sealed partial class ReplicationCoordinator
     private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
     private readonly Lock _settleLock = new();
     private readonly HashSet<string> _systemSettled = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _verifiedPeers = new(StringComparer.Ordinal);
-    private readonly bool _uncleanStart;
-    private int _allVerified;
     private Func<string?, CancellationToken, ValueTask<ColdListOutcome>>? _coldLister;
     private bool _systemPulled;
     private int _systemFresh = -1;
@@ -175,59 +172,6 @@ public sealed partial class ReplicationCoordinator
             UnfinishedCopies = _unfinished.Count,
             UnverifiedPeers = unverified,
         };
-    }
-
-    private bool Unverified()
-    {
-        if (!_uncleanStart || Volatile.Read(ref _allVerified) == 1)
-        {
-            return false;
-        }
-
-        var peers = _discovery.GetPeers();
-        for (var i = 0; i < peers.Count; i++)
-        {
-            if (!_verifiedPeers.ContainsKey(peers[i].Node))
-            {
-                return true;
-            }
-        }
-
-        Volatile.Write(ref _allVerified, 1);
-        return false;
-    }
-
-    private List<string> UnverifiedPeers()
-    {
-        var pending = new List<string>();
-        if (!_uncleanStart || Volatile.Read(ref _allVerified) == 1)
-        {
-            return pending;
-        }
-
-        var peers = _discovery.GetPeers();
-        for (var i = 0; i < peers.Count; i++)
-        {
-            if (!_verifiedPeers.ContainsKey(peers[i].Node))
-            {
-                pending.Add(peers[i].Node);
-            }
-        }
-
-        if (pending.Count == 0)
-        {
-            Volatile.Write(ref _allVerified, 1);
-        }
-
-        return pending;
-    }
-
-    private void NoteVerified(string node)
-    {
-        if (_uncleanStart && _index.Ready && _verifiedPeers.TryAdd(node, 0))
-        {
-            LogPeerVerified(_logger, node);
-        }
     }
 
     private async ValueTask<ChangeIndexMark?> ProbeIndexMarkAsync(PeerDescriptor peer, CancellationToken cancellationToken)
@@ -611,9 +555,6 @@ public sealed partial class ReplicationCoordinator
 
     [LoggerMessage(EventId = 7117, Level = LogLevel.Warning, Message = "Replication change index recovery could not read {Subject}: {Detail}")]
     private static partial void LogRecoveryReadFailed(ILogger logger, string subject, string detail);
-
-    [LoggerMessage(EventId = 7108, Level = LogLevel.Information, Message = "Replication verified every local copy against peer {Node} after an unclean shutdown")]
-    private static partial void LogPeerVerified(ILogger logger, string node);
 
     [LoggerMessage(EventId = 7119, Level = LogLevel.Error, Message = "Replication change index recovery failed; it restarts on the next anti-entropy tick")]
     private static partial void LogRecoveryFailed(ILogger logger, Exception exception);

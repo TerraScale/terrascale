@@ -30,6 +30,7 @@ public sealed class GetAnalyticsPartialEndpoint(
         return peerAuth.Verify(HttpContext) switch
         {
             PeerUnauthorized denied => PeerAuth.UnauthorizedResult(denied),
+            PeerRefused refused => PeerAuth.RefusedResult(refused),
             PeerAuthorized => await ServeAsync(cancellationToken),
         };
     }

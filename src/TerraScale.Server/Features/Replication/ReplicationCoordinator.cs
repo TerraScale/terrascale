@@ -89,8 +89,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _logger = logger;
         _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
         _index = new ReplicationChangeIndex(config.StateDirectory, config.TempDirectory, logger);
-        _uncleanStart = _index.NeedsRecovery && HasTenantFiles(engine);
-        _unfinished = new UnfinishedCopies(config.StateDirectory);
+        _uncleanStart = EnterUnverified(engine);
+        _unfinished = new UnfinishedCopies(config.StateDirectory, timeProvider.GetUtcNow());
         AccountForLedger();
         _index.OnBehindCleared(databaseKey => _failing.TryRemove(databaseKey, out _));
         _active.Touch(SystemStore.SystemDb);
@@ -205,6 +205,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         do
         {
             StartIndexRecovery();
+            WarnUnverified();
             await RunAntiEntropyRoundAsync(probeDeparted: tick % BlobHealEveryTicks == 0, cancellationToken);
             await _index.FlushAsync(cancellationToken);
             var healDue = tick % BlobHealEveryTicks == 0;

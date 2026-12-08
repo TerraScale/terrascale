@@ -5,8 +5,11 @@ public sealed partial class ReplicationBackgroundService(
     PeerDiscovery discovery,
     ReplicationConfig config,
     TimeProvider timeProvider,
+    IHostApplicationLifetime lifetime,
     ILogger<ReplicationBackgroundService> logger) : BackgroundService
 {
+    public const int StartupFailureExitCode = 78;
+
     private static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -25,8 +28,25 @@ public sealed partial class ReplicationBackgroundService(
         LogStopped(logger);
     }
 
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (coordinator.StartupFailure is null)
+        {
+            return base.StartAsync(cancellationToken);
+        }
+
+        Environment.ExitCode = StartupFailureExitCode;
+        lifetime.ApplicationStarted.Register(lifetime.StopApplication);
+        return Task.CompletedTask;
+    }
+
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (coordinator.StartupFailure is not null)
+        {
+            return;
+        }
+
         try
         {
             var drained = await coordinator.DrainOutboundAsync(ReplicationCoordinator.ShutdownDrainTimeout, cancellationToken);

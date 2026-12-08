@@ -31,6 +31,11 @@ public sealed partial class ReplicationCoordinator
 
     public ReadGateOutcome CheckReadGate(string databaseKey)
     {
+        if (Volatile.Read(ref _startupFailure) is not null && IsTenantKey(databaseKey))
+        {
+            return new GateUnavailable(databaseKey);
+        }
+
         if (!IsTenantKey(databaseKey))
         {
             return new GateOpen(databaseKey);
@@ -49,6 +54,11 @@ public sealed partial class ReplicationCoordinator
 
     public async ValueTask<ReadGateOutcome> PassReadGateAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref _startupFailure) is not null && IsTenantKey(databaseKey))
+        {
+            return new GateUnavailable(databaseKey);
+        }
+
         if (!CatalogCurrent)
         {
             return new GateCatchingUp(databaseKey);
@@ -252,6 +262,11 @@ public sealed partial class ReplicationCoordinator
         catch (Exception ex)
         {
             _catchUps.TryRemove(new KeyValuePair<string, Task<ReadGateOutcome>>(databaseKey, done.Task));
+            if (ex is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                LogCatchUpCrashed(_logger, databaseKey, ex);
+            }
+
             done.TrySetException(ex);
         }
     }
@@ -349,4 +364,7 @@ public sealed partial class ReplicationCoordinator
 
     [LoggerMessage(EventId = 7111, Level = LogLevel.Warning, Message = "Scheduled backup of {DatabaseKey} skipped: this node has not caught up on it from its peers")]
     private static partial void LogBackupSkipped(ILogger logger, string databaseKey);
+
+    [LoggerMessage(EventId = 7129, Level = LogLevel.Error, Message = "Replication background catch-up of {DatabaseKey} failed unexpectedly; it is retried on the next catch-up tick")]
+    private static partial void LogCatchUpCrashed(ILogger logger, string databaseKey, Exception exception);
 }
