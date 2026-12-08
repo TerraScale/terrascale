@@ -44,9 +44,17 @@ public sealed class LiveSharedQuery
 
     public long DirtyOrder { get; set; }
 
+    public long ChangedSeq { get; set; }
+
     public LiveWatermark? CurrentThrough { get; set; }
 
     public double CostMs { get; set; }
+
+    public double LastCostMs { get; private set; }
+
+    public double PriorCostMs { get; private set; }
+
+    public double SteadyMs => Math.Min(CostMs, Math.Min(LastCostMs, PriorCostMs));
 
     public long NextDue { get; set; }
 
@@ -69,6 +77,13 @@ public sealed class LiveSharedQuery
     public long Version { get; private set; }
 
     public LiveQueryState? Latest { get; private set; }
+
+    public void Sample(double cost, double weight)
+    {
+        CostMs = CostMs == 0 ? cost : (weight * cost) + ((1 - weight) * CostMs);
+        PriorCostMs = LastCostMs;
+        LastCostMs = cost;
+    }
 
     public bool Matches(LiveQueryItemOutcome outcome) => Latest is { } current && SameOutcome(current.Outcome, outcome);
 

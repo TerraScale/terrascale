@@ -19,7 +19,7 @@ public sealed partial class LiveStreamSession
 
             for (var i = 0; i < view.States.Count; i++)
             {
-                if (view.States[i] is null)
+                if (view.States[i] is null || _held[i])
                 {
                     return null;
                 }
@@ -31,7 +31,7 @@ public sealed partial class LiveStreamSession
         long bytes = 0;
         for (var i = 0; i < slots.Length; i++)
         {
-            changed[i] = view.States[i] is { } state && (initial || state.Version != slots[i].Sent?.Version);
+            changed[i] = view.States[i] is { } state && (initial || (state.Version != slots[i].Sent?.Version && !_held[i]));
             if (!changed[i])
             {
                 rows += slots[i].Rows;
@@ -71,6 +71,43 @@ public sealed partial class LiveStreamSession
         }
 
         return updates;
+    }
+
+    private bool[] Withhold(LiveView view)
+    {
+        var held = new bool[_slots.Length];
+        if (view.Split)
+        {
+            return held;
+        }
+
+        long[]? fresh = null;
+        var grew = true;
+        while (grew)
+        {
+            grew = false;
+            for (var i = 0; i < _slots.Length; i++)
+            {
+                if (held[i] || view.Changed[i] < 0 || view.States[i] is not { } state || state.Version == _slots[i].Sent?.Version)
+                {
+                    continue;
+                }
+
+                for (var j = 0; j < _slots.Length; j++)
+                {
+                    if (j != i && (fresh is null ? view.Fresh[j] : fresh[j]) < view.Changed[i])
+                    {
+                        fresh ??= [.. view.Fresh];
+                        held[i] = true;
+                        fresh[i] = _slots[i].Snapshot is null ? long.MaxValue : _slots[i].Through?.Seq ?? -1;
+                        grew = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return held;
     }
 
     private static bool Advance(

@@ -19,6 +19,7 @@ public sealed partial class LiveDatabase
         foreach (var query in _queries.Values)
         {
             ClearDirty(query);
+            query.ChangedSeq = 0;
         }
 
         MarkAllDirty(0, force: true);

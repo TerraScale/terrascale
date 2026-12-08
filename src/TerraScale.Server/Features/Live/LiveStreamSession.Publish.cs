@@ -14,12 +14,13 @@ public sealed partial class LiveStreamSession
         }
 
         var initial = !_initialSent;
-        var view = database.Read(_shared, initial && _timeProvider.GetElapsedTime(_openedTime) < _config.FirstFrameWait ? _openedAt : null);
+        var view = database.Read(this, initial && _timeProvider.GetElapsedTime(_openedTime) < _config.FirstFrameWait ? _openedAt : null);
         if (!view.EpochCurrent)
         {
             return true;
         }
 
+        _held = Withhold(view);
         var updates = Compute(view, initial);
         if (updates is null)
         {
@@ -241,7 +242,7 @@ public sealed partial class LiveStreamSession
                 continue;
             }
 
-            if (!pending.Contains(i))
+            if (!pending.Contains(i) && !_held[i])
             {
                 slot.Through = view.Through[i];
             }

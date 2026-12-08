@@ -31,6 +31,7 @@ public sealed partial class LiveStreamSession : IDisposable
     private LiveDatabase? _database;
     private IReadOnlyList<LiveSharedQuery> _shared = [];
     private Slot[] _slots = [];
+    private bool[] _held = [];
     private bool _pinned;
     private bool _initialSent;
     private long _openedAt;
@@ -53,6 +54,8 @@ public sealed partial class LiveStreamSession : IDisposable
     internal string? Owner => _request.Identity.Caller;
 
     internal IReadOnlyList<LiveSharedQuery> Shared => _shared;
+
+    internal bool Holding { get; set; }
 
     public void Signal() => _pending.Writer.TryWrite(true);
 

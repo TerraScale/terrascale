@@ -39,6 +39,8 @@ public sealed partial class LiveDatabase
 
         public bool Light { get; set; }
 
+        public bool Expanded { get; set; }
+
         public bool Carried { get; set; }
 
         public bool RoundOpen { get; set; }
@@ -128,7 +130,7 @@ public sealed partial class LiveDatabase
         ? Math.Max(Math.Max(query.NextDue, _heavyNotBefore), query.RetryAt)
         : Math.Max(Urgent(query, opening) ? _lastTickEnd + Ticks(_config.MinTickInterval) : _lightNotBefore, query.RetryAt);
 
-    private bool Heavy(LiveSharedQuery query) => query.CostMs >= _config.TickSlice.TotalMilliseconds;
+    private bool Heavy(LiveSharedQuery query) => query.SteadyMs >= _config.TickSlice.TotalMilliseconds;
 
     private TimeSpan Until(long now, long at) => at <= now ? TimeSpan.Zero : _timeProvider.GetElapsedTime(now, at);
 
@@ -156,7 +158,7 @@ public sealed partial class LiveDatabase
             var outcome = await _engine.ExecuteLiveBatchAsync(
                 DatabaseKey,
                 current.Batch,
-                _config.Limits,
+                current.Expanded ? _config.Limits with { TickSlice = _config.UnitBound } : _config.Limits,
                 (seq, token) => WaitForNotifiedSeqAsync(current, seq, token),
                 cancellationToken);
             var failure = outcome switch
@@ -254,83 +256,6 @@ public sealed partial class LiveDatabase
         return tick;
     }
 
-    private void CollectLight(LiveTick tick, List<LiveSharedQuery> due, HashSet<LiveSharedQuery>? opening)
-    {
-        if (due.Count == 0)
-        {
-            return;
-        }
-
-        var round = _round == 0 ? _dirtyOrder : _round;
-        var light = due.FindAll(query => Urgent(query, opening) || query.DirtyOrder <= round);
-        if (light.Count == 0)
-        {
-            round = _dirtyOrder;
-            light = due;
-        }
-
-        _round = round;
-        tick.Carried = light.Count < due.Count;
-        var budget = _config.TickSlice.TotalMilliseconds;
-        var total = 0.0;
-        foreach (var query in light)
-        {
-            total += Estimate(query);
-        }
-
-        if (total <= budget)
-        {
-            foreach (var query in light)
-            {
-                Add(tick, query);
-            }
-
-            return;
-        }
-
-        light.Sort((a, b) => Urgent(a, opening) != Urgent(b, opening) ? (Urgent(a, opening) ? -1 : 1) : a.DirtyOrder.CompareTo(b.DirtyOrder));
-        var waiting = new HashSet<LiveSharedQuery>(light, ReferenceEqualityComparer.Instance);
-        var spent = 0.0;
-        foreach (var query in light)
-        {
-            if (spent >= budget)
-            {
-                break;
-            }
-
-            if (!waiting.Contains(query) || (tick.Members.Count > 0 && spent + Estimate(query) > budget))
-            {
-                continue;
-            }
-
-            spent += Take(tick, waiting, query);
-            if (!_subscribers.TryGetValue(query, out var streams))
-            {
-                continue;
-            }
-
-            foreach (var stream in streams)
-            {
-                var siblings = stream.Shared;
-                for (var i = 0; i < siblings.Count && spent < budget; i++)
-                {
-                    if (waiting.Contains(siblings[i]) && spent + Estimate(siblings[i]) <= budget)
-                    {
-                        spent += Take(tick, waiting, siblings[i]);
-                    }
-                }
-
-                if (spent >= budget)
-                {
-                    break;
-                }
-            }
-        }
-
-        tick.RoundOpen = waiting.Count > 0;
-        tick.Carried |= tick.RoundOpen;
-    }
-
     private HashSet<LiveSharedQuery>? Pressing()
     {
         if (_opening.Count == 0 && _awaiting.Count == 0)
@@ -369,6 +294,8 @@ public sealed partial class LiveDatabase
     }
 
     private static double Estimate(LiveSharedQuery query) => query.CostMs > 0 ? query.CostMs : UnknownCostMs;
+
+    private static double Steady(LiveSharedQuery query) => query.SteadyMs > 0 ? query.SteadyMs : UnknownCostMs;
 
     private async ValueTask ResolveDependenciesAsync(List<LiveSharedQuery> queries, CancellationToken cancellationToken)
     {
@@ -515,7 +442,7 @@ public sealed partial class LiveDatabase
 
                 var cost = result.Costs.TryGetValue(query.Key, out var elapsed) ? elapsed.TotalMilliseconds : 0;
                 spent += cost;
-                query.CostMs = query.CostMs == 0 ? cost : (EwmaWeight * cost) + ((1 - EwmaWeight) * query.CostMs);
+                query.Sample(cost, EwmaWeight);
                 query.NextDue = now + Ticks(Pace(query.CostMs));
                 if (query.DirtySeq <= watermark.Seq)
                 {
@@ -528,9 +455,11 @@ public sealed partial class LiveDatabase
 
                 if (Store(query, outcome))
                 {
+                    query.ChangedSeq = watermark.Seq;
                     notify = SubscribersOf(query, notify);
                 }
 
+                notify = Unhold(query, notify);
                 Settle(query, now, watermark.Seq + 1);
                 query.Failing = false;
                 if (query.Dirty)
@@ -699,6 +628,7 @@ public sealed partial class LiveDatabase
                 ClearDirty(query);
                 if (Store(query, EmptySnapshot(query.Spec)))
                 {
+                    query.ChangedSeq = 0;
                     notify = SubscribersOf(query, notify);
                 }
 

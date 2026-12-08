@@ -63,6 +63,8 @@ public sealed record LiveConfig
 
     public TimeSpan FirstFrameWait => TickSlice * 2;
 
+    public TimeSpan UnitBound => TickSlice * 2;
+
     public LiveLimits Limits => new(MaxRowsPerQuery, MaxIncludeDepth, MaxIncludePerParent, MaxAggregateRows, QueryBudget, TickSlice);
 
     public static LiveConfig FromEnvironment()
