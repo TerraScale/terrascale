@@ -214,12 +214,14 @@ public sealed partial class DocumentEngine
 
         for (var i = 0; i < includes.Count; i++)
         {
-            switch (PlanInclude(schema, includes[i], schemas))
+            var failure = PlanInclude(schema, includes[i], schemas) switch
             {
-                case QueryCompileError err:
-                    return new EngineValidationFailure(err.Message);
-                case IncludePlan plan when ValidateNestedPlans(plan.TargetSchema, includes[i].Include, schemas) is { } nested:
-                    return nested;
+                QueryCompileError err => (EngineValidationFailure?)new EngineValidationFailure(err.Message),
+                IncludePlan plan => ValidateNestedPlans(plan.TargetSchema, includes[i].Include, schemas),
+            };
+            if (failure is { } invalid)
+            {
+                return invalid;
             }
         }
 
