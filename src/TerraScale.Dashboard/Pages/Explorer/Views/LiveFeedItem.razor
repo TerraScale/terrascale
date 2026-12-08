@@ -1,4 +1,4 @@
-<article class="list-item stack-sm" data-event-id="@Change.EventId" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId">
+<article class="list-item" data-event-id="@Change.EventId" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId">
     <div class="row-between">
         <div class="row">
             <Badge Tone="@Tone" Dot="true" Text="@Change.EventType" />
@@ -6,10 +6,6 @@
         </div>
         <span class="muted mono">seq @Change.Seq · @DashboardFormat.Time(Change.Timestamp) · @Change.OriginNode</span>
     </div>
-    @if (Change.Document is { } document)
-    {
-        <pre class="code-block"><code>@WorkspaceJson.Format(document)</code></pre>
-    }
 </article>
 
 @code {

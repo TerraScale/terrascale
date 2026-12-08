@@ -1,42 +1,17 @@
-<article class="@RowClass" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id">
-    <div class="row-between">
-        <div class="row">
-            <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@($"id {Document.Id}")" />
-            <Badge Tone="@DashboardTones.Muted" Mono="true" Title="createdAt" Text="@($"createdAt {DashboardFormat.Date(Document.CreatedAt)}")" />
-            <Badge Tone="@DashboardTones.Info" Mono="true" Title="updatedAt" Text="@($"updatedAt {DashboardFormat.Date(Document.UpdatedAt)}")" />
-        </div>
-        <div class="row live-row-actions">
-            <button type="button" class="btn btn-ghost btn-sm copy-btn" data-on:click="@CopyId" aria-label="@($"Copy document id {Document.Id}")">Copy ID</button>
-            <button type="button" class="btn btn-ghost btn-sm copy-btn" data-on:click="@CopyJson" aria-label="Copy document JSON">Copy JSON</button>
-            <form action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), $"Document '{Document.Id}' will be permanently deleted from '{State.Collection}'.", "Delete this document?", "Delete document")">
-                <ExplorerStateFields State="@State" />
-                <input type="hidden" name="id" value="@Document.Id" />
-                <SubmitButton Busy="@DeleteBusy" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete document {Document.Id}")">Delete</SubmitButton>
-            </form>
-        </div>
-    </div>
-    <pre class="code-block" data-document-json><code>@ExplorerSamples.Editable(Document, State.Include)</code></pre>
-    @foreach (var (name, json, count) in ExplorerSamples.Included(Document, State.Include))
-    {
-        <div class="stack-sm" data-included="@name">
-            <div class="row">
-                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="@($"included · {name}")" />
-                <span class="muted">@(count == 1 ? "1 related document" : $"{count} related documents")</span>
-            </div>
-            <pre class="code-block"><code>@json</code></pre>
-        </div>
-    }
-    <details id="@($"docedit-{Document.Id}")" data-preserve-attr="open">
+<article class="card stack-sm live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id">
+    <LiveRowView Document="@Document" ProjectId="@ProjectId" State="@State" Flash="@Flash" />
+    <details id="@($"docedit-{Document.Id}")" data-preserve-attr="open" data-on:toggle="@LoadEditor">
         <summary class="muted">Edit document</summary>
         <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
-            <ExplorerStateFields State="@State" />
+            <ExplorerTargetFields State="@State" />
             <input type="hidden" name="id" value="@Document.Id" />
             <div class="row" role="radiogroup" aria-label="Write mode">
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.PatchMode" checked /> PATCH · send only the fields you change</label>
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.ReplaceMode" /> PUT · replace the whole document</label>
             </div>
-            <ExplorerDocumentEditor Collection="@State.Collection" Editor="@(new ExplorerEditorState(Document, null, null))" Include="@State.Include" />
-            <div><SubmitButton Busy="@UpdateBusy" Class="btn btn-secondary btn-sm">Save changes</SubmitButton></div>
+            <div class="stack-sm" id="@ExplorerVersion.EditorId(State.Collection, Document.Id)" data-ignore-morph data-editor-pending>
+                <span class="muted" role="status">Loading the latest version…</span>
+            </div>
         </form>
     </details>
 </article>
@@ -54,15 +29,10 @@
     [Parameter]
     public string? Flash { get; set; }
 
-    private string RowClass => Flash is { Length: > 0 } flash ? $"card stack-sm live-row live-row-flash-{flash}" : "card stack-sm live-row";
-
     private string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
 
-    private string DeleteBusy => ExplorerRoutes.Busy(ProjectId, "delete", Document.Id);
+    private string LoadEditor =>
+        $"el.open && el.querySelector('[data-editor-pending]') && @get({DashboardJson.JsString(State.EditorUrl(ProjectId, Document.Id))}, {{requestCancellation: 'disabled', retryMaxCount: 2}})";
 
     private string UpdateBusy => ExplorerRoutes.Busy(ProjectId, "update", Document.Id);
-
-    private string CopyId => DashboardResponses.CopyString(DashboardJson.JsString(Document.Id), "Copy ID");
-
-    private static readonly string CopyJson = DashboardResponses.CopyText("el.closest('article').querySelector('[data-document-json]')", "Copy JSON");
 }

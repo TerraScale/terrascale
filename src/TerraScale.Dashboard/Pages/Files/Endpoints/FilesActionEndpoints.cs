@@ -1,5 +1,6 @@
 using TerraScale.Dashboard.Pages.Files.Models;
 using TerraScale.Dashboard.Pages.Files.ViewModels;
+using TerraScale.Dashboard.Pages.Files.Views;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints.Datastar;
 
@@ -36,6 +37,17 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
             FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetFormId),
             FilesValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             FilesApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
+            FilesOverwriteNeeded overwrite => DatastarResults.Stream(async (writer, ct) =>
+            {
+                await writer.PatchComponentAsync<FilesReplacePrompt>(
+                    DashboardResponses.Parameters(
+                        (nameof(FilesReplacePrompt.Bucket), overwrite.Bucket),
+                        (nameof(FilesReplacePrompt.Key), overwrite.Key)),
+                    $"#{FilesRoutes.ReplaceSlotId}",
+                    DatastarPatchMode.Replace,
+                    ct);
+                await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, $"{overwrite.Key} already exists in {overwrite.Bucket}. Nothing was uploaded.", "Object exists", ct);
+            }),
         };
     }
 
@@ -92,7 +104,10 @@ public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdk
         var upload = HttpContext.Request.HasFormContentType
             ? (await HttpContext.Request.ReadFormAsync(cancellationToken)).Files.GetFile("file")
             : null;
-        return await ViewModel.UploadObjectAsync(files, new UploadObjectInput(bucket, form.Raw("key"), upload), cancellationToken);
+        return await ViewModel.UploadObjectAsync(
+            files,
+            new UploadObjectInput(bucket, form.Raw("key"), FilesRoutes.PrefixOf(form[FilesRoutes.PrefixField]), form.Raw(FilesRoutes.ReplaceField), upload),
+            cancellationToken);
     }
 }
 

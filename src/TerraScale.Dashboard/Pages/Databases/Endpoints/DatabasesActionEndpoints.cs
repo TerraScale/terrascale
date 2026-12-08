@@ -23,18 +23,19 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
             return NeedProject();
         }
 
+        var collection = view[DatabasesRoutes.CollectionField] is { Length: > 0 } selected ? selected : form["collection"];
         return await RunAsync(scope, projectId, form, view, cancellationToken) switch
         {
             DatabaseRedirected redirected => DatastarResults.Redirect(redirected.Url),
             DatabaseMutated mutated => WorkspaceResponses.Success(
                 mutated.Title,
                 mutated.Message,
-                DatabasesRenderer.For(viewModel, scope, mutated.SelectedDatabase),
+                DatabasesRenderer.For(viewModel, scope, mutated.SelectedDatabase, collection),
                 mutated.ResetFormId),
             DatabaseValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             DatabaseApiFailed failed => WorkspaceResponses.Failure(
                 failed.Failure,
-                DatabasesRenderer.For(viewModel, scope, failed.SelectedDatabase)),
+                DatabasesRenderer.For(viewModel, scope, failed.SelectedDatabase, collection)),
         };
     }
 

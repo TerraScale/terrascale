@@ -997,11 +997,11 @@ body:has(.modal-backdrop) .toast-region {
   justify-content: flex-end;
 }
 
-.live-row-flash-a {
+.live-row:has(> [data-row-flash="a"]) {
   animation: live-row-flash-a 1.6s ease-out;
 }
 
-.live-row-flash-b {
+.live-row:has(> [data-row-flash="b"]) {
   animation: live-row-flash-b 1.6s ease-out;
 }
 
@@ -1056,8 +1056,7 @@ body:has(.modal-backdrop) .toast-region {
   .status-ok .live-dot,
   .skeleton,
   .live-region-progress::after,
-  .live-row-flash-a,
-  .live-row-flash-b {
+  .live-row:has(> [data-row-flash]) {
     animation: none;
   }
 }

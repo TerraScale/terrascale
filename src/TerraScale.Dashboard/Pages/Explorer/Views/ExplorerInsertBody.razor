@@ -1,0 +1,8 @@
+<textarea class="textarea mono" id="@State.InsertBodyId" name="json" rows="9" required data-ignore-morph aria-label="@($"JSON body for {State.Collection}")">@ExplorerSamples.For(Definition)</textarea>
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Definition { get; set; } = default!;
+}

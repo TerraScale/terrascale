@@ -8,6 +8,7 @@
 <input type="hidden" name="field" value="@State.FilterField" />
 <input type="hidden" name="op" value="@State.FilterOp" />
 <input type="hidden" name="value" value="@State.FilterValue" />
+<input type="hidden" name="@ExplorerRoutes.FeedQuery" value="@(State.Feed ? "1" : null)" />
 
 @code {
     [Parameter, EditorRequired]

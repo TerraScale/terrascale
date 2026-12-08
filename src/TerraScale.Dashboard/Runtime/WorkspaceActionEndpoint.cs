@@ -105,11 +105,11 @@ public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, Dashboa
                 (writer, trigger, ct) => RenderAsync(writer, scope, view, trigger, ct),
                 change => Accepts(change, view),
                 DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery),
-                FollowsDocuments)),
+                FollowsDocuments(view))),
             cancellationToken);
     }
 
-    protected virtual bool FollowsDocuments => false;
+    protected virtual bool FollowsDocuments(WorkspaceView view) => false;
 
     protected abstract bool Accepts(DashboardLiveEvent live, WorkspaceView view);
 

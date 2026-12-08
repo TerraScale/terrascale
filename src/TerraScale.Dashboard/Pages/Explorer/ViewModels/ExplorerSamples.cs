@@ -10,6 +10,14 @@ public static class ExplorerSamples
 {
     private const int MaxDocumentChars = 256 * 1024;
 
+    public const int MaxPreviewChars = 2048;
+
+    public static (string Text, bool Complete) Preview(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        return json.Length <= MaxPreviewChars ? (json, true) : (json[..MaxPreviewChars], false);
+    }
+
     public static string For(CollectionDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);

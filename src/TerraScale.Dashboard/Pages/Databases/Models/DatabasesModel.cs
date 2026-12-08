@@ -12,7 +12,8 @@ public sealed record DatabaseDetail(
     DashboardError? CollectionsError,
     IReadOnlyList<BackupInfo> Backups,
     BackupSchedule? BackupSchedule,
-    DashboardError? BackupsError)
+    DashboardError? BackupsError,
+    CollectionDefinition? Selected = null)
 {
     public bool Browsable => !Cold && CollectionsError is null;
 
@@ -124,9 +125,9 @@ public sealed record DatabasesModel(
 
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(DatabasesRoutes.Key, action, ProjectId);
 
-    public string SelectUrl(string database) => DatabasesRoutes.SelectUrl(ProjectId, database);
+    public string SelectUrl(string database, string? collection = null) => DatabasesRoutes.SelectUrl(ProjectId, database, collection);
 
-    public string FragmentUrl(string database) => DatabasesRoutes.FragmentUrl(ProjectId, database);
+    public string FragmentUrl(string database, string? collection = null) => DatabasesRoutes.FragmentUrl(ProjectId, database, collection);
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([DatabasesRoutes.Key, ProjectId, action, .. keys]);

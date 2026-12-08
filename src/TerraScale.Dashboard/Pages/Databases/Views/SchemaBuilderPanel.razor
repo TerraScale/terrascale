@@ -31,14 +31,15 @@
     @{
         var mutableCollections = Model.MutableCollections(Detail);
     }
-    @if (mutableCollections.Count > 0)
+    @if (Detail.Selected is { } selected && !Model.IsProtectedCollection(Detail.Name, selected.Name))
     {
         <div class="divider"></div>
+        <p class="muted" id="schema-target">Fields, relations and indexes below are added to <strong class="mono">@selected.Name</strong>. Pick another collection in the list above to change it.</p>
         <form action="@Model.ActionUrl("fields/add")" method="post" class="stack-sm" id="@DatabasesRoutes.FieldFormId" data-signals="{_schemaFieldType: 'Text'}" data-on:reset="$_schemaFieldType = 'Text'" data-indicator="@Model.Busy("add-field", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("fields/add"))">
-            <strong>Add field</strong>
+            <strong>Add field to <span class="mono">@selected.Name</span></strong>
             <input type="hidden" name="db" value="@Detail.Name" />
             <div class="form-grid-3">
-                <CollectionSelect Collections="@mutableCollections" />
+                <input type="hidden" name="collection" value="@selected.Name" />
                 <label class="field"><span class="field-label">Field name</span><input class="input" name="name" required placeholder="status" /></label>
                 <label class="field">
                     <span class="field-label">Type</span>
@@ -84,9 +85,9 @@
         <div class="divider"></div>
         <div class="grid-2">
             <form action="@Model.ActionUrl("relations/add")" method="post" class="stack-sm" id="@DatabasesRoutes.RelationFormId" data-indicator="@Model.Busy("add-relation", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("relations/add"))">
-                <strong>Add relation</strong>
+                <strong>Add relation from <span class="mono">@selected.Name</span></strong>
                 <input type="hidden" name="db" value="@Detail.Name" />
-                <CollectionSelect Collections="@mutableCollections" />
+                <input type="hidden" name="collection" value="@selected.Name" />
                 <label class="field"><span class="field-label">Relation name</span><input class="input" name="name" required placeholder="customer" /></label>
                 <label class="field"><span class="field-label">Target collection</span><input class="input" name="target" required placeholder="customers" /></label>
                 <label class="field"><span class="field-label">Local field</span><input class="input" name="localField" required placeholder="customer_id or meta.owner_id" title="@FieldPaths.Rule" /></label>
@@ -95,9 +96,9 @@
                 <div><SubmitButton Busy="@Model.Busy("add-relation", Detail.Name)" Class="btn btn-secondary btn-sm">Add relation</SubmitButton></div>
             </form>
             <form action="@Model.ActionUrl("indexes/create")" method="post" class="stack-sm" id="@DatabasesRoutes.IndexFormId" data-indicator="@Model.Busy("create-index", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("indexes/create"))">
-                <strong>Create index</strong>
+                <strong>Create index on <span class="mono">@selected.Name</span></strong>
                 <input type="hidden" name="db" value="@Detail.Name" />
-                <CollectionSelect Collections="@mutableCollections" />
+                <input type="hidden" name="collection" value="@selected.Name" />
                 <label class="field"><span class="field-label">Index name</span><input class="input" name="name" required placeholder="by_status" /></label>
                 <label class="field"><span class="field-label">Fields (comma separated)</span><input class="input" name="fields" required placeholder="status, createdAt" /></label>
                 <label class="checkbox-row"><input type="checkbox" name="unique" value="true" /> Unique</label>

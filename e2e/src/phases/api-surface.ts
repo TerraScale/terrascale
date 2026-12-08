@@ -271,9 +271,9 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       ok(!/id="doc-i[123]"/.test(prepend.data), "insert must not resend untouched rows");
       await live.next("total after insert", signals(4));
       expectStatus(await http.send("PATCH", `${docs}/i9`, { token: key, json: { status: "shipped" } }), 200, "PATCH i9");
-      const morph = await live.next("morph i9", (e) => e.event === "datastar-patch-elements" && lines(e).includes("selector #doc-i9"));
-      ok(!lines(morph).some((line) => line.startsWith("mode ") && line !== "mode outer"), `update must outer-morph #doc-i9: ${morph.data.slice(0, 200)}`);
-      ok(morph.data.includes("shipped") && !/id="doc-i[123]"/.test(morph.data), "update must patch only #doc-i9 with new data");
+      const morph = await live.next("replace i9 view", (e) => e.event === "datastar-patch-elements" && lines(e).includes("selector #doc-i9-view"));
+      ok(lines(morph).includes("mode replace"), `update must replace #doc-i9-view so the open editor survives: ${morph.data.slice(0, 200)}`);
+      ok(morph.data.includes("shipped") && !/id="doc-i[123]/.test(morph.data), "update must patch only #doc-i9 with new data");
       expectStatus(await http.delete(`${docs}/i9`, { token: key }), 200, "DELETE i9");
       const removed = await live.next("remove i9", (e) => e.event === "datastar-patch-elements" && lines(e).includes("mode remove"));
       ok(lines(removed).includes("selector #doc-i9"), `delete must remove #doc-i9: ${removed.data}`);

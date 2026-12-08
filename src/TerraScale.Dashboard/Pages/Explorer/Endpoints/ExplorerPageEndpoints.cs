@@ -29,19 +29,48 @@ internal static class ExplorerRenderer
 
     public static ValueTask PatchEditorAsync(
         DatastarWriter writer,
-        string collection,
-        IReadOnlyList<string> include,
+        string projectId,
+        ExplorerState state,
         ExplorerEditorState editor,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(editor);
         return writer.PatchComponentAsync<ExplorerDocumentEditor>(
             DashboardResponses.Parameters(
-                (nameof(ExplorerDocumentEditor.Collection), collection),
-                (nameof(ExplorerDocumentEditor.Editor), editor),
-                (nameof(ExplorerDocumentEditor.Include), include)),
-            $"#{ExplorerVersion.EditorId(collection, editor.Document.Id)}",
+                (nameof(ExplorerDocumentEditor.ProjectId), projectId),
+                (nameof(ExplorerDocumentEditor.State), state),
+                (nameof(ExplorerDocumentEditor.Editor), editor)),
+            $"#{ExplorerVersion.EditorId(state.Collection, editor.Document.Id)}",
+            DatastarPatchMode.Replace,
+            cancellationToken);
+    }
+
+    public static ValueTask PatchRowAsync(DatastarWriter writer, string projectId, ExplorerState state, StoredDocument document, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(document);
+        return writer.PatchComponentAsync<LiveRowView>(
+            DashboardResponses.Parameters(
+                (nameof(LiveRowView.Document), document),
+                (nameof(LiveRowView.ProjectId), projectId),
+                (nameof(LiveRowView.State), state),
+                (nameof(LiveRowView.Flash), "a")),
+            $"#{ExplorerRoutes.RowViewId(document.Id)}",
+            DatastarPatchMode.Replace,
+            cancellationToken);
+    }
+
+    public static ValueTask PatchInsertBodyAsync(DatastarWriter writer, ExplorerState state, CollectionDefinition definition, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(state);
+        return writer.PatchComponentAsync<ExplorerInsertBody>(
+            DashboardResponses.Parameters(
+                (nameof(ExplorerInsertBody.State), state),
+                (nameof(ExplorerInsertBody.Definition), definition)),
+            $"#{state.InsertBodyId}",
             DatastarPatchMode.Replace,
             cancellationToken);
     }
@@ -63,7 +92,7 @@ public sealed class ExplorerStreamEndpoint(DashboardTabScopes scopes, DashboardL
 {
     protected override string TabKey => ExplorerRoutes.Key;
 
-    protected override bool FollowsDocuments => true;
+    protected override bool FollowsDocuments(WorkspaceView view) => ExplorerRoutes.FollowsDocuments(ExplorerState.From(view));
 
     protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) =>
         ExplorerRoutes.AcceptsStreamEvent(live, ExplorerState.From(view));

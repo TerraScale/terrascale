@@ -12,6 +12,8 @@ public static class FilesRoutes
     public const int ObjectPageSize = 200;
     public const int MaxCursorLength = 1024;
     public const string UploadFormId = "files-upload";
+    public const string ReplaceSlotId = "files-upload-replace";
+    public const string ReplaceField = "replace";
     public const int MaxPrefixLength = 512;
     public const int MaxKeyLength = 512;
     public const string DefaultContentType = "application/octet-stream";
@@ -19,7 +21,12 @@ public static class FilesRoutes
     public static string PrefixOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        var prefix = view[PrefixField];
+        return PrefixOf(view[PrefixField]);
+    }
+
+    public static string PrefixOf(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
         return prefix.Length > MaxPrefixLength || prefix.Any(char.IsControl) ? string.Empty : prefix;
     }
 
@@ -52,15 +59,20 @@ public static class FilesRoutes
     public static string DownloadUrl(string projectId, string bucket, string key) =>
         $"/projects/{Uri.EscapeDataString(projectId)}/buckets/{Uri.EscapeDataString(bucket)}/objects/{WorkspaceExpressions.PathSegments(key)}";
 
-    public static string? KeyOf(string requested, string fileName)
+    public static string? KeyOf(string requested, string fileName, string prefix)
     {
-        var candidate = requested.Trim().Length > 0 ? requested.Trim() : fileName.Trim();
-        if (requested.Trim().Length == 0)
+        ArgumentNullException.ThrowIfNull(requested);
+        ArgumentNullException.ThrowIfNull(fileName);
+        ArgumentNullException.ThrowIfNull(prefix);
+        if (requested.Trim() is { Length: > 0 } explicitKey)
         {
-            var slash = candidate.LastIndexOfAny(['/', '\\']);
-            candidate = slash >= 0 ? candidate[(slash + 1)..].Trim() : candidate;
+            return IsSafeKey(explicitKey) ? explicitKey : null;
         }
 
+        var name = fileName.Trim();
+        var slash = name.LastIndexOfAny(['/', '\\']);
+        name = slash >= 0 ? name[(slash + 1)..].Trim() : name;
+        var candidate = prefix.Length == 0 || name.Length == 0 ? name : prefix.EndsWith('/') ? prefix + name : $"{prefix}/{name}";
         return IsSafeKey(candidate) ? candidate : null;
     }
 

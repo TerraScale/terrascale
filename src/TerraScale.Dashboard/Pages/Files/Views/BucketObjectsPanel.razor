@@ -23,8 +23,10 @@
         <input type="hidden" name="prefix" value="@Detail.Prefix" />
         <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
         <label class="field"><span class="field-label">File</span><input class="input" type="file" name="file" required /></label>
-        <label class="field"><span class="field-label">Object key (optional)</span><input class="input" name="key" placeholder="reports/2026/summary.pdf" maxlength="@FilesRoutes.MaxKeyLength" /></label>
+        <label class="field"><span class="field-label">Object key (optional)</span><input class="input" name="key" placeholder="@KeyPlaceholder" maxlength="@FilesRoutes.MaxKeyLength" /></label>
         <div class="field"><span class="field-label">&nbsp;</span><SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">Upload</SubmitButton></div>
+        <span class="field-hint">@UploadHint Existing objects are never replaced without asking.</span>
+        <div id="@FilesRoutes.ReplaceSlotId" hidden></div>
     </form>
     <ErrorBanner Error="@Detail.Error" />
     @if (Detail.Objects.Count > 0)
@@ -85,6 +87,12 @@
     public BucketDetailModel Detail { get; set; } = default!;
 
     private const string FilterSignal = "_objectsFilter";
+
+    private string KeyPlaceholder => Detail.Prefix.Length > 0 ? $"{Detail.Prefix.TrimEnd('/')}/summary.pdf" : "reports/2026/summary.pdf";
+
+    private string UploadHint => Detail.Prefix.Length > 0
+        ? $"Leave the key empty to store the file as {Detail.Prefix.TrimEnd('/')}/<file name>, inside the prefix you are browsing."
+        : "Leave the key empty to store the file under its own name.";
 
     private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
 

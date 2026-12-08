@@ -1,3 +1,4 @@
+using System.Globalization;
 
 namespace TerraScale.Dashboard.Pages.Explorer.Models;
 
@@ -7,7 +8,12 @@ public static class ExplorerRoutes
     public const string LiveRoute = "/app/_/explorer/live";
     public const string LiveQueryRoute = "/app/_/explorer/live-query";
     public const string ExportRoute = "/app/_/explorer/export";
+    public const string EditorRoute = "/app/_/explorer/editor";
     public const string FormatQuery = "format";
+    public const string ExportLimitQuery = "exportLimit";
+    public const string DocumentQuery = "id";
+    public const string FeedQuery = "feed";
+    public const string ExportSearchNote = "Export streams the filter and sort above; it cannot apply full-text search. Clear the search to export, or narrow the filter instead.";
     public const string DocumentsId = "explorer-documents";
     public const string DocumentsSelector = "#" + DocumentsId;
     public const string LiveTotalSignal = "_explorerLiveTotal";
@@ -19,7 +25,6 @@ public static class ExplorerRoutes
     public const int MaxFeedItems = 40;
     public const string LiveQueryName = "explorer";
     public const string FilterOpSignal = "_filterOp";
-    public const string InsertFormId = "explorer-insert";
     public const string ImportFormId = "explorer-import";
     public const string PatchMode = "patch";
     public const string ReplaceMode = "replace";
@@ -31,6 +36,8 @@ public static class ExplorerRoutes
     public static string RowId(string documentId) => $"doc-{documentId}";
 
     public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
+
+    public static string RowViewId(string documentId) => $"doc-{documentId}-view";
 
     public static string Busy(string projectId, string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([Key, projectId, action, .. keys]);
@@ -57,6 +64,19 @@ public static class ExplorerRoutes
         return !state.IsFirstPage && Touches(live, state);
     }
 
-    public static CollectionExportFormat ExportFormatOf(string raw) =>
+    public static bool FollowsDocuments(ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return !state.IsFirstPage;
+    }
+
+    public static ExplorerExportRequest ExportRequestOf(string format, string limit) =>
+        new(
+            ExportFormatOf(format),
+            int.TryParse(limit, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                ? Math.Clamp(parsed, 1, CollectionExportOptions.MaxLimit)
+                : CollectionExportOptions.DefaultLimit);
+
+    private static CollectionExportFormat ExportFormatOf(string raw) =>
         string.Equals(raw, "json", StringComparison.OrdinalIgnoreCase) ? CollectionExportFormat.Json : CollectionExportFormat.Ndjson;
 }

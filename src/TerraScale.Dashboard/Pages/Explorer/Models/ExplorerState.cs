@@ -15,7 +15,8 @@ public sealed record ExplorerState(
     int Offset,
     string FilterField,
     string FilterOp,
-    string FilterValue)
+    string FilterValue,
+    bool Feed = false)
 {
     public const string DefaultSort = "-createdAt";
     public const int DefaultLimit = 25;
@@ -122,7 +123,8 @@ public sealed record ExplorerState(
             view.Number("offset", 0, 0, 1_000_000),
             field,
             FilterOps.Any(o => string.Equals(o.Value, view["op"], StringComparison.Ordinal)) ? view["op"] : "eq",
-            view["value"])
+            view["value"],
+            view[ExplorerRoutes.FeedQuery] == "1")
         {
             InputError = problems.Count > 0 ? $"{string.Join(" ", problems)} {FieldPaths.Rule}" : null,
         };
@@ -160,10 +162,29 @@ public sealed record ExplorerState(
             ("offset", Offset == 0 ? null : Offset.ToString(CultureInfo.InvariantCulture)),
             ("field", FilterField),
             ("op", FilterField.Length > 0 ? FilterOp : null),
-            ("value", FilterField.Length > 0 ? FilterValue : null));
+            ("value", FilterField.Length > 0 ? FilterValue : null),
+            (ExplorerRoutes.FeedQuery, Feed ? "1" : null));
 
-    public string FeedId =>
-        $"{ExplorerRoutes.FeedIdPrefix}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{Database}\u001f{Collection}")))[..16]}";
+    private string TargetKey => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{Database}\u001f{Collection}")))[..16];
+
+    public string FeedId => $"{ExplorerRoutes.FeedIdPrefix}-{TargetKey}";
+
+    public string InsertFormId => $"explorer-insert-{TargetKey}";
+
+    public string InsertBodyId => $"explorer-insert-json-{TargetKey}";
+
+    public string FeedToggleUrl(string projectId) => (this with { Feed = !Feed }).PageUrl(projectId);
+
+    public string FeedToggleFragment(string projectId) => (this with { Feed = !Feed }).FragmentUrl(projectId);
+
+    public string EditorUrl(string projectId, string documentId) =>
+        WorkspaceExpressions.WithQuery(
+            ExplorerRoutes.EditorRoute,
+            (DashboardTabScopes.ProjectQuery, projectId),
+            ("db", Database),
+            ("col", Collection),
+            ("include", Include.Count > 0 ? string.Join(',', Include) : null),
+            (ExplorerRoutes.DocumentQuery, documentId));
 
     public string LiveUrl(string projectId) =>
         WorkspaceExpressions.WithQuery(
@@ -171,18 +192,6 @@ public sealed record ExplorerState(
             (DashboardTabScopes.ProjectQuery, projectId),
             ("db", Database),
             ("col", Collection));
-
-    public string ExportUrl(string projectId, string format) =>
-        WorkspaceExpressions.WithQuery(
-            ExplorerRoutes.ExportRoute,
-            (DashboardTabScopes.ProjectQuery, projectId),
-            ("db", Database),
-            ("col", Collection),
-            ("sort", Sort),
-            ("field", FilterField),
-            ("op", FilterField.Length > 0 ? FilterOp : null),
-            ("value", FilterField.Length > 0 ? FilterValue : null),
-            (ExplorerRoutes.FormatQuery, format));
 
     public string PageAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).PageUrl(projectId);
 }

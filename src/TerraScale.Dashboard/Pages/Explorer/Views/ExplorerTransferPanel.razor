@@ -1,17 +1,25 @@
 <section class="card stack-sm" id="explorer-transfer">
-    <div class="row-between">
-        <div class="stack-sm">
-            <strong>Import &amp; export</strong>
-            <span class="field-hint">Exports stream every document matching the current filter and sort through <span class="mono">GET …/collections/@Model.State.Collection/export</span>, up to @DashboardFormat.Count(CollectionExportOptions.DefaultLimit) documents.</span>
-        </div>
-        <div class="row" id="explorer-export">
-            <a class="btn btn-secondary btn-sm" href="@Model.State.ExportUrl(Model.ProjectId, "ndjson")" download="@($"{Model.State.Collection}.ndjson")" data-export-format="ndjson">Export NDJSON</a>
-            <a class="btn btn-secondary btn-sm" href="@Model.State.ExportUrl(Model.ProjectId, "json")" download="@($"{Model.State.Collection}.json")" data-export-format="json">Export JSON</a>
-        </div>
+    <div class="stack-sm">
+        <strong>Import &amp; export</strong>
+        <span class="field-hint">Exports stream the documents matching the current filter and sort through <span class="mono">GET …/collections/@Model.State.Collection/export</span>, up to the limit you set (at most @DashboardFormat.Count(CollectionExportOptions.MaxLimit)). Exported documents are stored documents only: relation includes are not expanded.</span>
     </div>
+    <form method="get" action="@ExplorerRoutes.ExportRoute" class="inline-form" id="explorer-export">
+        <input type="hidden" name="projectId" value="@Model.ProjectId" />
+        <ExplorerStateFields State="@Model.State" />
+        <label class="field">
+            <span class="field-label">Max documents</span>
+            <input class="input" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" />
+        </label>
+        <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="ndjson" disabled="@Model.State.IsSearch" data-export-format="ndjson">Export NDJSON</button>
+        <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="json" disabled="@Model.State.IsSearch" data-export-format="json">Export JSON</button>
+    </form>
+    @if (Model.State.IsSearch)
+    {
+        <span class="field-hint" data-export-search-note>@ExplorerRoutes.ExportSearchNote</span>
+    }
     <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
         <summary class="btn btn-ghost btn-sm">Import JSON / NDJSON</summary>
-        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@ExplorerRoutes.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("import"))">
+        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@ExplorerRoutes.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@ImportSubmit">
             <ExplorerStateFields State="@Model.State" />
             <label class="field">
                 <span class="field-label">Load a file</span>
@@ -21,19 +29,30 @@
                 <span class="field-label">Documents · JSON array or one JSON object per line</span>
                 <textarea class="textarea mono" name="@ExplorerImport.FieldName" rows="8" required data-ignore-morph placeholder="@Placeholder"></textarea>
             </label>
-            <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 2 MiB per import. Every document is inserted in one atomic bulk insert: all succeed or none are written.</span>
+            <div class="alert alert-warn" role="alert" data-import-too-large hidden>@TooLarge</div>
+            <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 1.9 MiB per import. Every document is inserted in one atomic bulk insert: all succeed or none are written.</span>
             <div><SubmitButton Busy="@ImportBusy" Class="btn btn-primary btn-sm">Import documents</SubmitButton></div>
         </form>
     </details>
 </section>
 
 @code {
-    private const string LoadFile = "const file = evt.target.files && evt.target.files[0]; if (file) { file.text().then(text => { el.form.querySelector('textarea').value = text }) }";
-
     private const string Placeholder = "[{\"title\": \"First\"}, {\"title\": \"Second\"}]\nor\n{\"title\": \"First\"}\n{\"title\": \"Second\"}";
+
+    private const string TooLarge = "This import is larger than 1.9 MiB, so the server would reject it. Split the file and import it in parts.";
+
+    private const string Warning = "el.form.querySelector('[data-import-too-large]')";
+
+    private static readonly string Limit = ExplorerImport.MaxBytes.ToString(CultureInfo.InvariantCulture);
+
+    private static readonly string LoadFile =
+        $"const file = evt.target.files && evt.target.files[0]; if (file) {{ {Warning}.hidden = file.size <= {Limit}; file.size <= {Limit} && file.text().then(text => {{ el.form.querySelector('textarea').value = text }}) }}";
 
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
 
     private string ImportBusy => ExplorerRoutes.Busy(Model.ProjectId, "import", Model.State.Database, Model.State.Collection);
+
+    private string ImportSubmit =>
+        $"(el.querySelector('[data-import-too-large]').hidden = new Blob([el.querySelector('textarea').value]).size <= {Limit}) && {ConsoleActions.Submit(Model.ActionUrl("import"))}";
 }

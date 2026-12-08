@@ -1,0 +1,64 @@
+<div class="stack-sm" id="@ExplorerRoutes.RowViewId(Document.Id)" data-row-flash="@Flash">
+    <div class="row-between">
+        <div class="row">
+            <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@($"id {Document.Id}")" />
+            <Badge Tone="@DashboardTones.Muted" Mono="true" Title="createdAt" Text="@($"createdAt {DashboardFormat.Date(Document.CreatedAt)}")" />
+            <Badge Tone="@DashboardTones.Info" Mono="true" Title="updatedAt" Text="@($"updatedAt {DashboardFormat.Date(Document.UpdatedAt)}")" />
+        </div>
+        <div class="row live-row-actions">
+            <button type="button" class="btn btn-ghost btn-sm copy-btn" data-on:click="@CopyId" aria-label="@($"Copy document id {Document.Id}")">Copy ID</button>
+            @if (Body.Complete)
+            {
+                <button type="button" class="btn btn-ghost btn-sm copy-btn" data-on:click="@CopyJson" aria-label="Copy document JSON">Copy JSON</button>
+            }
+            <form action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), $"Document '{Document.Id}' will be permanently deleted from '{State.Collection}'.", "Delete this document?", "Delete document")">
+                <ExplorerTargetFields State="@State" />
+                <input type="hidden" name="id" value="@Document.Id" />
+                <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Document.UpdatedAt)" />
+                <SubmitButton Busy="@DeleteBusy" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete document {Document.Id}")">Delete</SubmitButton>
+            </form>
+        </div>
+    </div>
+    <pre class="code-block" data-document-json><code>@Body.Text</code></pre>
+    @if (!Body.Complete)
+    {
+        <span class="field-hint" data-preview-truncated>Preview shows the first @DashboardFormat.Count(ExplorerSamples.MaxPreviewChars) characters. Open the editor below for the full document.</span>
+    }
+    @foreach (var (name, json, count) in ExplorerSamples.Included(Document, State.Include))
+    {
+        var included = ExplorerSamples.Preview(json);
+        <div class="stack-sm" data-included="@name">
+            <div class="row">
+                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="@($"included · {name}")" />
+                <span class="muted">@(count == 1 ? "1 related document" : $"{count} related documents")@(included.Complete ? null : " · preview truncated")</span>
+            </div>
+            <pre class="code-block"><code>@included.Text</code></pre>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public StoredDocument Document { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+
+    [Parameter]
+    public string? Flash { get; set; }
+
+    private (string Text, bool Complete) Body { get; set; }
+
+    protected override void OnParametersSet() => Body = ExplorerSamples.Preview(ExplorerSamples.Editable(Document, State.Include));
+
+    private string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
+
+    private string DeleteBusy => ExplorerRoutes.Busy(ProjectId, "delete", Document.Id);
+
+    private string CopyId => DashboardResponses.CopyString(DashboardJson.JsString(Document.Id), "Copy ID");
+
+    private static readonly string CopyJson = DashboardResponses.CopyText("el.closest('article').querySelector('[data-document-json]')", "Copy JSON");
+}

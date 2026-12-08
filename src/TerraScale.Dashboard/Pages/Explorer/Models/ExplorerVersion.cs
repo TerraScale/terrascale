@@ -42,6 +42,15 @@ public static class ExplorerVersion
             Tone = DashboardTones.Warn,
         };
 
+    public static DashboardError DeleteConflictError(ApiFailure failure, string collection, string documentId) =>
+        DashboardErrorMapper.Map(failure) with
+        {
+            Title = "Document changed elsewhere",
+            Message = $"{collection}/{documentId} was changed by another client after this row was loaded, so nothing was deleted. The row now shows the latest version; review it and delete again if it should still go.",
+            StatusCode = StatusCodes.Status409Conflict,
+            Tone = DashboardTones.Warn,
+        };
+
     private static string Describe(IReadOnlyList<string> paths) => paths.Count switch
     {
         0 => "nothing you can see in the editor",

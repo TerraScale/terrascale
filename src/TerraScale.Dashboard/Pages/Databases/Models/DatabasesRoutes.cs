@@ -6,6 +6,7 @@ public static class DatabasesRoutes
 {
     public const string Key = "databases";
     public const string DatabaseField = "db";
+    public const string CollectionField = "col";
     public const string CreateFormId = "databases-create-form";
     public const string BackupFormId = "database-backup-form";
     public const string CollectionFormId = "schema-create-collection";
@@ -13,11 +14,11 @@ public static class DatabasesRoutes
     public const string RelationFormId = "schema-add-relation";
     public const string IndexFormId = "schema-create-index";
 
-    public static string SelectUrl(string projectId, string database) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database));
+    public static string SelectUrl(string projectId, string database, string? collection = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database), (CollectionField, collection));
 
-    public static string FragmentUrl(string projectId, string database) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseField, database));
+    public static string FragmentUrl(string projectId, string database, string? collection = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseField, database), (CollectionField, collection));
 
     public static bool Relevant(DashboardLiveEvent live)
     {

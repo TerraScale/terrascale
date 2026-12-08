@@ -24,22 +24,40 @@ public sealed record ExplorerRebased(JsonObject Editor, ExplorerConflictSummary 
 
 public sealed record ExplorerEditorState(StoredDocument Document, string? EditorJson, ExplorerConflictSummary? Conflict);
 
-public readonly record struct ExplorerMutated(string Title, string Message, string? ResetFormId = null);
+public readonly record struct ExplorerRefresh(string Title, string Message);
 
-public readonly record struct ExplorerDocumentSaved(string Title, string Message, string Collection, ExplorerEditorState Editor);
+public readonly record struct ExplorerInserted(string Title, string Message, CollectionDefinition? Definition);
 
-public readonly record struct ExplorerVersionConflict(DashboardError Error, string Collection, ExplorerEditorState? Editor);
+public readonly record struct ExplorerImported(string Title, string Message);
+
+public readonly record struct ExplorerDocumentSaved(string Title, string Message, ExplorerEditorState Editor);
+
+public readonly record struct ExplorerDocumentRemoved(string Title, string Message, string DocumentId);
+
+public readonly record struct ExplorerVersionConflict(DashboardError Error, ExplorerEditorState? Editor);
+
+public readonly record struct ExplorerDeleteConflict(DashboardError Error, StoredDocument Latest);
 
 public readonly record struct ExplorerValidationFailed(string Message);
 
 public readonly record struct ExplorerApiFailed(ApiFailure Failure);
 
 public readonly union ExplorerCommandOutcome(
-    ExplorerMutated,
+    ExplorerRefresh,
+    ExplorerInserted,
+    ExplorerImported,
     ExplorerDocumentSaved,
+    ExplorerDocumentRemoved,
     ExplorerVersionConflict,
+    ExplorerDeleteConflict,
     ExplorerValidationFailed,
     ExplorerApiFailed);
+
+public readonly record struct ExplorerEditorUnavailable(string Message);
+
+public readonly union ExplorerEditorOutcome(ExplorerEditorState, ExplorerEditorUnavailable);
+
+public sealed record ExplorerExportRequest(CollectionExportFormat Format, int Limit);
 
 public readonly record struct ExplorerExportReady(DownloadedExport Download);
 

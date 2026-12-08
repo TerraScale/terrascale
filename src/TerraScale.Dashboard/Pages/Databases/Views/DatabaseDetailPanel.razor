@@ -15,6 +15,7 @@
             {
                 <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@Model.Busy("hydrate", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
                     <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
                     <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
                 </form>
             }
@@ -22,6 +23,7 @@
             {
                 <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' is snapshotted, Zstd-compressed to S3 and removed from local disk. Browsing it in the console stays cold; the next data request or Hydrate brings it back.", "Evict to cold storage?", "Evict to S3", danger: false)">
                     <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
                     <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Evict to S3</SubmitButton>
                 </form>
             }
@@ -64,10 +66,39 @@
     {
         <EmptyState Title="No collections yet" Message="Create a schema-full, hybrid or schemaless collection below." Icon="▤" />
     }
-    @foreach (var collection in Detail.Collections)
+    @if (Detail.Collections.Count > 0)
+    {
+        <div class="table-wrap">
+            <table class="table" id="database-collections-table">
+                <caption class="sr-only">Collections in @Detail.Name</caption>
+                <thead><tr><th>Collection</th><th class="sr-only">Actions</th></tr></thead>
+                <tbody>
+                    @foreach (var listed in Detail.Collections)
+                    {
+                        var active = string.Equals(listed.Name, Detail.Selected?.Name, StringComparison.Ordinal);
+                        <tr class="@(active ? "selectable active" : "selectable")" aria-selected="@(active ? "true" : "false")" data-collection-row="@listed.Name">
+                            <td>
+                                <div class="row">
+                                    <a class="row-link mono" href="@Model.SelectUrl(Detail.Name, listed.Name)" aria-current="@(active ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name, listed.Name))">@listed.Name</a>
+                                    <Badge Tone="@StorageText.ModeTone(listed.Mode)" Text="@StorageText.ModeLabel(listed.Mode)" />
+                                    @if (Model.IsProtectedCollection(Detail.Name, listed.Name))
+                                    {
+                                        <Badge Tone="@DashboardTones.Accent" Text="Core" Title="Protected core system collection schema" />
+                                    }
+                                </div>
+                                <div class="muted">@listed.Fields.Count fields · @listed.Relations.Count relations · @listed.Indexes.Count indexes</div>
+                            </td>
+                            <td><a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, listed.Name)" data-on:click="@DashboardNav.Page">Explore</a></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    @if (Detail.Selected is { } collection)
     {
         var protectedCollection = Model.IsProtectedCollection(Detail.Name, collection.Name);
-        <article class="card stack-sm" data-collection="@collection.Name">
+        <article class="card stack-sm" data-collection="@collection.Name" id="database-collection-detail">
             <div class="row-between">
                 <div class="row">
                     <strong class="mono">@collection.Name</strong>
@@ -76,7 +107,6 @@
                     {
                         <Badge Tone="@DashboardTones.Accent" Text="Core" Title="Protected core system collection schema" />
                     }
-                    <span class="muted">@collection.Fields.Count fields · @collection.Relations.Count relations · @collection.Indexes.Count indexes</span>
                 </div>
                 <div class="row">
                     <a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">Explore</a>

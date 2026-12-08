@@ -1,0 +1,8 @@
+@for (var index = Changes.Count - 1; index >= 0; index--)
+{
+    <LiveFeedItem Change="@Changes[index]" />
+}
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CollectionChangeEvent> Changes { get; set; } = [];
+}

@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text.Json.Nodes;
 using TerraScale.Dashboard.Pages.Databases.ViewModels;
 using TerraScale.Dashboard.Pages.Explorer.Models;
 using TerraScale.Dashboard.Runtime;
@@ -8,10 +6,6 @@ namespace TerraScale.Dashboard.Pages.Explorer.ViewModels;
 
 public sealed class ExplorerViewModel(TimeProvider timeProvider)
 {
-    private static readonly SubscribeOptions SubscribeOptions = new() { Reconnect = true, MaxReconnectAttempts = 10 };
-
-    private static readonly LiveSessionOptions LiveOptions = new() { MaxReconnectAttempts = 8 };
-
     public async ValueTask<ExplorerModel> LoadAsync(
         DashboardTabScope scope,
         ExplorerState state,
@@ -29,81 +23,65 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
             return empty;
         }
 
-        var databasesOutcome = await PagedListing.DatabasesAsync(scope.Client, projectId, cancellationToken);
-        var (databases, databasesError) = databasesOutcome switch
+        var listing = PagedListing.DatabasesAsync(scope.Client, projectId, cancellationToken);
+        var requested = state.Database.Length > 0 ? OpenAsync(scope.Client, projectId, state.Database, state, cancellationToken) : null;
+        var listed = await listing;
+        var (databases, databasesError) = listed switch
         {
             IReadOnlyList<DatabaseInfo> items => (items, (DashboardError?)null),
             ApiFailure failure => ((IReadOnlyList<DatabaseInfo>)[], DashboardErrorMapper.Map(failure)),
         };
-        var database = databases.FirstOrDefault(d => string.Equals(d.Name, state.Database, StringComparison.Ordinal))?.Name
-            ?? (databases.Count > 0 ? databases[0].Name : null);
+        var model = empty with { Databases = databases, Error = actionError ?? databasesError };
+        var database = DashboardSelection.RequestedOrFirst(databases, state.Database, static d => d.Name);
         if (database is null)
         {
-            return empty with { Databases = databases, Error = actionError ?? databasesError };
+            if (requested is not null)
+            {
+                await requested;
+            }
+
+            return model;
         }
 
-        var db = scope.Client.Database(projectId, database);
-        return await DatabaseTiers.ProbeAsync(db, cancellationToken) switch
-        {
-            DatabaseBrowsable => await BrowseAsync(db, state, empty with { Databases = databases }, database, cancellationToken),
-            DatabaseCold => empty with { State = state.For(database, string.Empty), Databases = databases, Cold = true },
-            DatabaseTierUnknown unknown => empty with { State = state.For(database, string.Empty), Databases = databases, Error = actionError ?? DatabaseTiers.Unknown(unknown.Error) },
-        };
+        var opened = requested is not null && string.Equals(database, state.Database, StringComparison.Ordinal)
+            ? await requested
+            : await OpenAsync(scope.Client, projectId, database, state, cancellationToken);
+        return opened.Model(model, database, state);
     }
 
-    public static async ValueTask<ExplorerCommandOutcome> HydrateAsync(
+    private static async Task<ExplorerOpened> OpenAsync(
         TerraScaleClient sdk,
         string projectId,
+        string database,
         ExplorerState state,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.Database.Length == 0)
+        var db = sdk.Database(projectId, database);
+        return await DatabaseTiers.ProbeAsync(db, cancellationToken) switch
         {
-            return new ExplorerValidationFailed("Choose a database to hydrate.");
-        }
-
-        return await sdk.Database(projectId, state.Database).HydrateAsync(cancellationToken) switch
-        {
-            HydrateDatabaseResponse result => new ExplorerMutated(
-                result.Hydrated ? "Hydrated from S3" : "Already hot",
-                result.Hydrated
-                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored to local disk."
-                    : $"{result.DatabaseName} was already on local disk."),
-            ApiFailure failure => new ExplorerApiFailed(failure),
+            DatabaseBrowsable => await BrowseAsync(db, state.For(database, state.Collection), cancellationToken),
+            DatabaseCold => new ExplorerOpened(state.For(database, string.Empty), [], null, null, null, true),
+            DatabaseTierUnknown unknown => new ExplorerOpened(state.For(database, string.Empty), [], null, null, DatabaseTiers.Unknown(unknown.Error), false),
         };
     }
 
-    private static async ValueTask<ExplorerModel> BrowseAsync(
-        DatabaseClient db,
-        ExplorerState state,
-        ExplorerModel model,
-        string database,
-        CancellationToken cancellationToken)
+    private static async Task<ExplorerOpened> BrowseAsync(DatabaseClient db, ExplorerState state, CancellationToken cancellationToken)
     {
-        var collectionsOutcome = await db.ListCollectionsAsync(cancellationToken);
-        var (collections, collectionsError) = collectionsOutcome switch
+        var listed = await db.ListCollectionsAsync(cancellationToken);
+        var (collections, collectionsError) = listed switch
         {
             IReadOnlyList<CollectionDefinition> items => (items, (DashboardError?)null),
             ApiFailure failure => ((IReadOnlyList<CollectionDefinition>)[], DashboardErrorMapper.Map(failure)),
         };
-        var definition = collections.FirstOrDefault(c => string.Equals(c.Name, state.Collection, StringComparison.Ordinal))
-            ?? (collections.Count > 0 ? collections[0] : null);
-        var resolved = state.For(database, definition?.Name ?? string.Empty);
+        var name = DashboardSelection.RequestedOrFirst(collections, state.Collection, static c => c.Name);
+        var definition = collections.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.Ordinal));
+        var resolved = state.For(state.Database, definition?.Name ?? string.Empty);
         var result = definition is null
             ? new ExplorerResult(null, collectionsError)
             : resolved.InputProblem is { } problem
                 ? new ExplorerResult(null, problem)
                 : await RunQueryAsync(db.Collection(definition.Name), resolved, definition, cancellationToken);
-        return model with
-        {
-            State = resolved,
-            Collections = collections,
-            Definition = definition,
-            Page = result.Page,
-            Error = model.Error ?? result.Error,
-        };
+        return new ExplorerOpened(resolved, collections, definition, result.Page, result.Error, false);
     }
 
     public static async Task<ExplorerResult> RunQueryAsync(
@@ -114,9 +92,10 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(collection);
         ArgumentNullException.ThrowIfNull(state);
+        var spec = ExplorerQuery.Spec(state, definition);
         if (state.IsSearch)
         {
-            var searched = await collection.SearchAsync(SearchOf(state, definition), cancellationToken);
+            var searched = await collection.SearchAsync(ExplorerQuery.Search(state, spec), cancellationToken);
             return searched switch
             {
                 QueryResponse page => new ExplorerResult(page, null),
@@ -124,19 +103,7 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
             };
         }
 
-        var query = collection.Query().Limit(state.Limit).Offset(state.Offset);
-        if (FilterOf(state, definition) is { } filter)
-        {
-            query = query.Where(filter);
-        }
-
-        foreach (var relation in state.Include)
-        {
-            query = query.Include(relation);
-        }
-
-        query = state.Sort.StartsWith('-') ? query.SortByDesc(state.Sort[1..]) : query.SortBy(state.Sort);
-        var ran = await query.RunAsync(cancellationToken);
+        var ran = await ExplorerQuery.Apply(collection.Query(), spec).RunAsync(cancellationToken);
         return ran switch
         {
             QueryResponse page => new ExplorerResult(page, null),
@@ -144,320 +111,22 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         };
     }
 
-    public static async ValueTask<ExplorerCommandOutcome> InsertAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        string jsonRaw,
-        CancellationToken cancellationToken)
+    private sealed record ExplorerOpened(
+        ExplorerState State,
+        IReadOnlyList<CollectionDefinition> Collections,
+        CollectionDefinition? Definition,
+        QueryResponse? Page,
+        DashboardError? Error,
+        bool Cold)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.Database.Length == 0 || state.Collection.Length == 0)
+        public ExplorerModel Model(ExplorerModel listed, string database, ExplorerState requested) => listed with
         {
-            return new ExplorerValidationFailed("Choose a database and collection first.");
-        }
-
-        var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
-        return ExplorerSamples.Parse(jsonRaw) switch
-        {
-            JsonObject document => MapInsert(await collection.InsertAsync(document, cancellationToken), collection.Name),
-            DocumentInputInvalid invalid => new ExplorerValidationFailed(invalid.Message),
+            State = State.Database.Length > 0 ? State : requested.For(database, string.Empty),
+            Collections = Collections,
+            Definition = Definition,
+            Page = Page,
+            Error = listed.Error ?? Error,
+            Cold = Cold,
         };
-    }
-
-    public static async ValueTask<ExplorerCommandOutcome> UpdateAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        UpdateDocumentInput input,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        ArgumentNullException.ThrowIfNull(input);
-        if (state.Database.Length == 0 || state.Collection.Length == 0)
-        {
-            return new ExplorerValidationFailed("Choose a database and collection first.");
-        }
-
-        if (input.DocumentId.Length == 0)
-        {
-            return new ExplorerValidationFailed("Choose a document to update.");
-        }
-
-        var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
-        return ExplorerVersion.Parse(input.VersionRaw) switch
-        {
-            DateTimeOffset version => await ExplorerDocumentSave.SaveAsync(collection, state.Include, input, version, cancellationToken),
-            ExplorerVersionAbsent => await ExplorerDocumentSave.SaveAsync(collection, state.Include, input, null, cancellationToken),
-            ExplorerVersionInvalid invalid => new ExplorerValidationFailed(invalid.Message),
-        };
-    }
-
-    public static async ValueTask<ExplorerCommandOutcome> DeleteAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        string documentId,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.Database.Length == 0 || state.Collection.Length == 0)
-        {
-            return new ExplorerValidationFailed("Choose a database and collection first.");
-        }
-
-        if (documentId.Length == 0)
-        {
-            return new ExplorerValidationFailed("Choose a document to delete.");
-        }
-
-        var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
-        return await collection.DeleteAsync(documentId, cancellationToken) switch
-        {
-            DeletedResponse => new ExplorerMutated("Document deleted", $"{collection.Name}/{documentId} was removed."),
-            ApiFailure failure => new ExplorerApiFailed(failure),
-        };
-    }
-
-    public static async ValueTask<ExplorerCommandOutcome> ImportAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        string rawDocuments,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.Database.Length == 0 || state.Collection.Length == 0)
-        {
-            return new ExplorerValidationFailed("Choose a database and collection first.");
-        }
-
-        var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
-        return ExplorerImport.Parse(rawDocuments) switch
-        {
-            ImportBatch batch => MapImport(await collection.BulkInsertAsync(batch.Documents, cancellationToken), collection.Name, batch),
-            DocumentInputInvalid invalid => new ExplorerValidationFailed(invalid.Message),
-        };
-    }
-
-    public static async ValueTask<ExplorerExportOutcome> ExportAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        string formatRaw,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.Database.Length == 0 || state.Collection.Length == 0)
-        {
-            return new ExplorerExportInvalid("Choose a database and collection to export.");
-        }
-
-        if (state.InputError is { } invalid)
-        {
-            return new ExplorerExportInvalid(invalid);
-        }
-
-        var collection = sdk.Database(projectId, state.Database).Collection(state.Collection);
-        CollectionDefinition? definition = state.FilterField.Length == 0
-            ? null
-            : await collection.GetDefinitionAsync(cancellationToken) switch
-            {
-                CollectionDefinition found => found,
-                ApiFailure => null,
-            };
-        var options = new CollectionExportOptions
-        {
-            Format = ExplorerRoutes.ExportFormatOf(formatRaw),
-            Where = FilterOf(state, definition),
-            Sort = [state.Sort.StartsWith('-') ? new SortSpec(state.Sort[1..], SortDirection.Desc) : new SortSpec(state.Sort)],
-        };
-        return await collection.ExportStreamAsync(options, cancellationToken) switch
-        {
-            DownloadedExport download => new ExplorerExportReady(download),
-            ApiFailure failure => new ExplorerExportFailed(DashboardErrorMapper.Map(failure)),
-        };
-    }
-
-    public static Task<SubscribeCollectionOutcome> SubscribeAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        return sdk.Database(projectId, state.Database).Collection(state.Collection).SubscribeAsync(SubscribeOptions, cancellationToken);
-    }
-
-    public static string SubscriptionEndReason(SubscriptionEnd end) => end switch
-    {
-        SubscriptionClosed closed => closed.Reason,
-        ApiFailure failure => DashboardErrorMapper.Map(failure).Message,
-    };
-
-    public static async ValueTask<ExplorerLiveQueryTarget> OpenLiveQueryTargetAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        var database = sdk.Database(projectId, state.Database);
-        var listed = await database.ListCollectionsAsync(cancellationToken);
-        CollectionDefinition? definition = listed switch
-        {
-            IReadOnlyList<CollectionDefinition> items => items.FirstOrDefault(c => string.Equals(c.Name, state.Collection, StringComparison.Ordinal)),
-            ApiFailure => null,
-        };
-        return new ExplorerLiveQueryTarget(database, definition);
-    }
-
-    public static LiveClient OpenLiveSession(DatabaseClient database)
-    {
-        ArgumentNullException.ThrowIfNull(database);
-        return database.Live(LiveOptions);
-    }
-
-    public static LiveQuery OpenLiveQuery(LiveClient session, ExplorerState state, CollectionDefinition? definition)
-    {
-        ArgumentNullException.ThrowIfNull(session);
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.IsSearch)
-        {
-            return session.Search(ExplorerRoutes.LiveQueryName, state.Collection, SearchOf(state, definition));
-        }
-
-        return session.Query(ExplorerRoutes.LiveQueryName, state.Collection, builder =>
-        {
-            var configured = builder.Limit(state.Limit).Total();
-            if (FilterOf(state, definition) is { } filter)
-            {
-                configured = configured.Where(filter);
-            }
-
-            foreach (var relation in state.Include)
-            {
-                configured = configured.Include(relation);
-            }
-
-            return state.Sort.StartsWith('-') ? configured.SortByDesc(state.Sort[1..]) : configured.SortBy(state.Sort);
-        });
-    }
-
-    public static SearchRequest SearchOf(ExplorerState state, CollectionDefinition? definition)
-    {
-        ArgumentNullException.ThrowIfNull(state);
-        return new SearchRequest(
-            state.Search,
-            state.Limit,
-            state.Offset,
-            FilterOf(state, definition),
-            state.Include.Count > 0 ? [.. state.Include.Select(static relation => new IncludeSpec(relation))] : null);
-    }
-
-    public static FilterNode? FilterOf(ExplorerState state, CollectionDefinition? definition)
-    {
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.FilterField.Length == 0)
-        {
-            return null;
-        }
-
-        var field = state.FilterField;
-        var text = state.FilterValue;
-        var type = definition?.Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal))?.Type;
-        var op = state.FilterOp;
-        return op == "neq" ? Filter.Neq(field, Value(text, type))
-            : op == "gt" ? Filter.Gt(field, Value(text, type))
-            : op == "gte" ? Filter.Gte(field, Value(text, type))
-            : op == "lt" ? Filter.Lt(field, Value(text, type))
-            : op == "lte" ? Filter.Lte(field, Value(text, type))
-            : op == "in" ? Filter.In(field, Values(text, type))
-            : op == "notIn" ? Filter.NotIn(field, Values(text, type))
-            : op == "contains" ? Filter.Contains(field, text)
-            : op == "iContains" ? Filter.IContains(field, text)
-            : op == "startsWith" ? Filter.StartsWith(field, text)
-            : op == "isNull" ? Filter.IsNull(field)
-            : op == "isNotNull" ? Filter.IsNotNull(field)
-            : Filter.Eq(field, Value(text, type));
-    }
-
-    public static FilterValue[] Values(string text, FieldType? type)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-        return [.. text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(value => Value(value, type))];
-    }
-
-    public static FilterValue Value(string text, FieldType? type)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-        if (type is FieldType.Text or FieldType.Ref or FieldType.DateTime)
-        {
-            return text;
-        }
-
-        if (type is FieldType.Bool)
-        {
-            return bool.TryParse(text, out var flag) ? flag : text;
-        }
-
-        if (type is FieldType.Whole)
-        {
-            return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole) ? whole : text;
-        }
-
-        if (type is FieldType.Real)
-        {
-            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : text;
-        }
-
-        return Guess(text);
-    }
-
-    private static ExplorerCommandOutcome MapInsert(InsertDocumentOutcome outcome, string collection) => outcome switch
-    {
-        StoredDocument document => new ExplorerMutated(
-            "Document inserted",
-            $"{collection}/{document.Id} created at {DashboardFormat.Time(document.CreatedAt)}.",
-            ExplorerRoutes.InsertFormId),
-        ApiFailure failure => new ExplorerApiFailed(failure),
-    };
-
-    private static ExplorerCommandOutcome MapImport(BulkInsertOutcome outcome, string collection, ImportBatch batch) => outcome switch
-    {
-        BulkInsertResponse inserted => new ExplorerMutated(
-            "Documents imported",
-            $"Inserted {DashboardFormat.Count(inserted.Count)} {(inserted.Count == 1 ? "document" : "documents")} from {batch.Format} into {collection} in one atomic bulk insert.",
-            ExplorerRoutes.ImportFormId),
-        ApiFailure failure => new ExplorerApiFailed(failure),
-    };
-
-    private static FilterValue Guess(string text)
-    {
-        if (string.Equals(text, "null", StringComparison.Ordinal))
-        {
-            return FilterValue.Null;
-        }
-
-        if (bool.TryParse(text, out var flag))
-        {
-            return flag;
-        }
-
-        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole))
-        {
-            return whole;
-        }
-
-        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) && double.IsFinite(real)
-            ? real
-            : text;
     }
 }

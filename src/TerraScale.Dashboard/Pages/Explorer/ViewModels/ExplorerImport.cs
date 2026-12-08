@@ -9,7 +9,7 @@ public static class ExplorerImport
 {
     public const int MaxDocuments = CollectionClient.MaxBulkInsertDocuments;
 
-    public const int MaxBytes = 2 * 1024 * 1024;
+    public const int MaxBytes = (2 * 1024 * 1024) - (64 * 1024);
 
     public const string FieldName = "documents";
 
@@ -24,7 +24,7 @@ public static class ExplorerImport
 
         if (Encoding.UTF8.GetByteCount(text) > MaxBytes)
         {
-            return new DocumentInputInvalid("Imports are limited to 2 MiB. Split the file and import it in parts.");
+            return new DocumentInputInvalid("Imports are limited to 1.9 MiB so the upload fits the 2 MiB request limit. Split the file and import it in parts.");
         }
 
         var trimmed = text.AsSpan().TrimStart();

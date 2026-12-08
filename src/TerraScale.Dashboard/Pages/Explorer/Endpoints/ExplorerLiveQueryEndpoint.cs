@@ -37,15 +37,15 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return WorkspaceResponses.Invalid(invalid);
         }
 
-        var target = await ExplorerViewModel.OpenLiveQueryTargetAsync(scope.Client, projectId, state, cancellationToken);
+        var target = await ExplorerLive.OpenTargetAsync(scope.Client, projectId, state, cancellationToken);
         var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>
         {
             DatastarLiveListOutcome outcome;
-            await using (var session = ExplorerViewModel.OpenLiveSession(target.Database))
+            await using (var session = ExplorerLive.OpenSession(target.Database))
             {
-                using var query = ExplorerViewModel.OpenLiveQuery(session, state, target.Definition);
-                outcome = await new DatastarLiveList<DocumentList, LiveRow>(writer, view, timeProvider).RunAsync(query, ct);
+                using var query = ExplorerLive.OpenQuery(session, state, target.Definition);
+                outcome = await new DatastarLiveList<DocumentList, LiveRow, LiveRowView>(writer, view, timeProvider).RunAsync(query, ct);
             }
 
             await (outcome switch
@@ -83,7 +83,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                     await target.PatchComponentAsync<DocumentList>(
                         view.ListParameters(page.Items, new Dictionary<string, string>(StringComparer.Ordinal)),
                         ExplorerRoutes.DocumentsSelector,
-                        DatastarPatchMode.Outer,
+                        DatastarPatchMode.Replace,
                         ct);
                 }
 
@@ -100,8 +100,9 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
 
     private static DatastarLiveListView View(string projectId, ExplorerState state) =>
         new(
-            ExplorerRoutes.DocumentsSelector,
-            ExplorerRoutes.RowSelector,
+            ExplorerRoutes.DocumentsId,
+            ExplorerRoutes.RowId,
+            ExplorerRoutes.RowViewId,
             (items, flash) => DashboardResponses.Parameters(
                 (nameof(DocumentList.Items), items),
                 (nameof(DocumentList.ProjectId), projectId),

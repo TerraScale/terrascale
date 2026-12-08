@@ -8,11 +8,35 @@
         <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
     </div>
     <section class="card stack-sm" id="explorer-selectors">
-        <div class="row">
-            <span class="field-label">Databases</span>
-            @foreach (var database in Model.Databases)
+        <form method="get" action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)" class="row" id="explorer-select" data-on:submit__prevent="@SelectSubmit">
+            <input type="hidden" name="projectId" value="@Model.ProjectId" />
+            @if (Model.Databases.Count > 0)
             {
-                <a class="@Chip(database.Name == Model.State.Database)" href="@SelectUrl(database.Name, string.Empty)" aria-current="@(database.Name == Model.State.Database ? "true" : null)" data-db="@database.Name" data-on:click="@SelectClick(database.Name, string.Empty)">@database.Name</a>
+                <label class="field">
+                    <span class="field-label">Database</span>
+                    <select class="select" name="db" data-on:change="@DatabaseChange">
+                        @foreach (var database in Model.Databases)
+                        {
+                            <option value="@database.Name" selected="@(database.Name == Model.State.Database)">@database.Name</option>
+                        }
+                    </select>
+                </label>
+            }
+            @if (Model.Collections.Count > 0)
+            {
+                <label class="field">
+                    <span class="field-label">Collection</span>
+                    <select class="select" name="col" data-on:change="el.form.requestSubmit()">
+                        @foreach (var collection in Model.Collections)
+                        {
+                            <option value="@collection.Name" selected="@(collection.Name == Model.State.Collection)">@collection.Name · @StorageText.ModeLabel(collection.Mode)</option>
+                        }
+                    </select>
+                </label>
+            }
+            @if (Model.Databases.Count > 0)
+            {
+                <button type="submit" class="btn btn-secondary btn-sm">Open</button>
             }
             @if (SelectedIsPlatform)
             {
@@ -22,14 +46,7 @@
             {
                 <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", Model.ProjectId)" data-on:click="@DashboardNav.Page">Seed the starter demo</a>
             }
-        </div>
-        <div class="row">
-            <span class="field-label">Collections</span>
-            @foreach (var collection in Model.Collections)
-            {
-                <a class="@Chip(collection.Name == Model.State.Collection)" href="@SelectUrl(Model.State.Database, collection.Name)" aria-current="@(collection.Name == Model.State.Collection ? "true" : null)" data-col="@collection.Name" data-on:click="@SelectClick(Model.State.Database, collection.Name)">@collection.Name · @StorageText.ModeLabel(collection.Mode)</a>
-            }
-        </div>
+        </form>
     </section>
     @if (Model.Definition is { } definition)
     {
@@ -39,6 +56,7 @@
                 <input type="hidden" name="projectId" value="@Model.ProjectId" />
                 <input type="hidden" name="db" value="@Model.State.Database" />
                 <input type="hidden" name="col" value="@Model.State.Collection" />
+                <input type="hidden" name="@ExplorerRoutes.FeedQuery" value="@(Model.State.Feed ? "1" : null)" />
                 <div class="form-grid-2">
                     <label class="field"><span class="field-label">Full-text search</span><input class="input" name="q" value="@Model.State.Search" placeholder="ada" /></label>
                     <label class="field">
@@ -95,12 +113,12 @@
                     <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)" data-on:click="@SelectClick(Model.State.Database, Model.State.Collection)">Reset</a>
                 </div>
             </form>
-            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="@ExplorerRoutes.InsertFormId" data-indicator="@InsertBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("insert"))">
+            <form action="@Model.ActionUrl("insert")" method="post" class="card stack-sm" id="@Model.State.InsertFormId" data-indicator="@InsertBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("insert"))">
                 <strong>Insert document</strong>
                 <ExplorerStateFields State="@Model.State" />
                 <label class="field">
                     <span class="field-label">JSON body · @StorageText.ModeLabel(definition.Mode)</span>
-                    <textarea class="textarea mono" name="json" rows="9" required data-ignore-morph>@ExplorerSamples.For(definition)</textarea>
+                    <ExplorerInsertBody State="@Model.State" Definition="@definition" />
                 </label>
                 <span class="field-hint">@ExplorerSamples.Hint(definition)</span>
                 <div><SubmitButton Busy="@InsertBusy" Class="btn btn-primary btn-sm">Insert</SubmitButton></div>
@@ -114,8 +132,12 @@
                     <span class="badge-dot" aria-hidden="true"></span>
                     <span id="explorer-live-query-status" data-text="@($"${ExplorerRoutes.LiveStatusSignal}")">Connecting to LiveQuery…</span>
                 </span>
-                <span class="muted">This page updates in place as documents change.</span>
+                <span class="muted">This page updates in place as documents change, at most twice a second.</span>
             </div>
+        }
+        else
+        {
+            <p class="muted" id="explorer-live-query">Later pages refresh at most every @DashboardLiveFeed.MinRenderInterval.TotalSeconds.ToString(CultureInfo.InvariantCulture) seconds while documents change. Go back to the first page for in-place live results.</p>
         }
         <DocumentList Items="@Model.Page?.Items" ProjectId="@Model.ProjectId" State="@Model.State" />
         <div class="row-between" id="explorer-pager">
@@ -131,7 +153,14 @@
                 }
             </div>
         </div>
-        <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
+        <div class="row-between" id="explorer-feed-toggle">
+            <span class="muted">@(Model.State.Feed ? "The raw change feed lists the newest changes to this collection." : "Open the raw change feed to see each insert, update and delete as it commits.")</span>
+            <a class="btn btn-ghost btn-sm" href="@Model.State.FeedToggleUrl(Model.ProjectId)" data-on:click="@DashboardNav.InTab(Model.State.FeedToggleFragment(Model.ProjectId))">@(Model.State.Feed ? "Hide change feed" : "Show change feed")</a>
+        </div>
+        @if (Model.State.Feed)
+        {
+            <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
+        }
     }
     else if (Model.Cold)
     {
@@ -183,7 +212,9 @@
     private string SelectClick(string database, string collection) =>
         DashboardNav.InTab(ExplorerState.Initial(database, collection).FragmentUrl(Model.ProjectId));
 
-    private static string Chip(bool active) => active ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm";
+    private const string DatabaseChange = "el.form.elements.col && (el.form.elements.col.selectedIndex = -1); el.form.requestSubmit()";
+
+    private static readonly string SelectSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(ExplorerRoutes.Key, null));
 
     private static string RelationHint(CollectionDefinition definition) =>
         definition.Relations.Count > 0 ? string.Join(", ", definition.Relations.Select(static r => r.Name)) : "No relations defined";

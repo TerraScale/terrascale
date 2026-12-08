@@ -29,7 +29,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             IReadOnlyList<BucketInfo> buckets => new FilesTabModel(
                 projectId,
                 buckets,
-                await DetailAsync(files, Select(buckets, requestedBucket), prefix, cursor, cancellationToken),
+                await DetailAsync(files, DashboardSelection.RequestedOrFirst(buckets, requestedBucket, static bucket => bucket.Name), prefix, cursor, cancellationToken),
                 actionError,
                 now,
                 trigger),
@@ -60,22 +60,37 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             return new FilesValidationFailed($"Files are limited to {DashboardFormat.Bytes(maxBytes)}; {input.File.FileName} is {DashboardFormat.Bytes(input.File.Length)}.");
         }
 
-        if (FilesRoutes.KeyOf(input.RequestedKey, input.File.FileName) is not { } key)
+        if (FilesRoutes.KeyOf(input.RequestedKey, input.File.FileName, input.Prefix) is not { } key)
         {
             return new FilesValidationFailed("Object keys are 1 to 512 characters of path segments without control characters, '\\', '//', '.' or '..'.");
         }
 
+        var replace = string.Equals(input.Replace, key, StringComparison.Ordinal);
         await using var content = input.File.OpenReadStream();
-        var uploaded = await files.UploadAsync(input.Bucket, key, content, FilesRoutes.ContentTypeOf(input.File.ContentType), cancellationToken);
+        var uploaded = await files.UploadAsync(
+            input.Bucket,
+            key,
+            content,
+            new UploadOptions { ContentType = FilesRoutes.ContentTypeOf(input.File.ContentType), CreateOnly = !replace },
+            cancellationToken);
         return uploaded switch
         {
             ObjectInfo stored => new FilesMutated(
-                "Uploaded",
-                $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).",
+                replace ? "Replaced" : "Uploaded",
+                $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).{OutsidePrefix(stored.Key, input.Prefix)}",
                 FilesRoutes.UploadFormId),
+            ApiFailure failure when !replace && IsExisting(failure) => new FilesOverwriteNeeded(input.Bucket, key),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
+
+    private static bool IsExisting(ApiFailure failure) =>
+        string.Equals(DashboardErrorMapper.Map(failure).Code, ApiErrorCodes.PreconditionFailed, StringComparison.Ordinal);
+
+    private static string OutsidePrefix(string key, string prefix) =>
+        prefix.Length > 0 && !key.StartsWith(prefix, StringComparison.Ordinal)
+            ? $" It is outside the prefix '{prefix}' you are browsing, so it is not listed here."
+            : string.Empty;
 
     public static async ValueTask<FilesCommandOutcome> CreateBucketAsync(
         FilesClient files,
@@ -143,10 +158,6 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
 
     public static FilesValidationFailed? BucketError(string bucket) =>
         SchemaForms.IsName(bucket) ? null : new FilesValidationFailed("Bucket names start with a lowercase letter and use a-z, 0-9 or _.");
-
-    private static string? Select(IReadOnlyList<BucketInfo> buckets, string requested) =>
-        buckets.FirstOrDefault(bucket => string.Equals(bucket.Name, requested, StringComparison.Ordinal))?.Name
-            ?? (buckets.Count > 0 ? buckets[0].Name : null);
 
     private static async Task<BucketDetailModel?> DetailAsync(FilesClient files, string? bucket, string prefix, string cursor, CancellationToken cancellationToken)
     {

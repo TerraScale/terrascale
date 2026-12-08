@@ -69,7 +69,6 @@ public static class ExplorerDocumentSave
         new(
             title,
             $"{save.Collection.Name}/{document.Id} {action} at {DashboardFormat.Time(document.UpdatedAt)}.",
-            save.Collection.Name,
             new ExplorerEditorState(document, null, null));
 
     private static async ValueTask<ExplorerCommandOutcome> FailedAsync(SaveContext save, ApiFailure failure, CancellationToken cancellationToken)
@@ -87,13 +86,12 @@ public static class ExplorerDocumentSave
         };
         if (latest is null)
         {
-            return new ExplorerVersionConflict(ExplorerVersion.ConflictError(failure, save.Collection.Name, id, null), save.Collection.Name, null);
+            return new ExplorerVersionConflict(ExplorerVersion.ConflictError(failure, save.Collection.Name, id, null), null);
         }
 
         var rebased = ExplorerRebase.Rebase(save.Original, save.Edited, ExplorerSamples.EditableObject(latest, save.Include));
         return new ExplorerVersionConflict(
             ExplorerVersion.ConflictError(failure, save.Collection.Name, id, rebased.Summary),
-            save.Collection.Name,
             new ExplorerEditorState(latest, rebased.Editor.ToJsonString(WorkspaceJson.Pretty), rebased.Summary));
     }
 

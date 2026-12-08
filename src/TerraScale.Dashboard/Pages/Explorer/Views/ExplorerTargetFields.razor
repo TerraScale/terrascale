@@ -1,0 +1,8 @@
+<input type="hidden" name="db" value="@State.Database" />
+<input type="hidden" name="col" value="@State.Collection" />
+<input type="hidden" name="include" value="@string.Join(',', State.Include)" />
+
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+}

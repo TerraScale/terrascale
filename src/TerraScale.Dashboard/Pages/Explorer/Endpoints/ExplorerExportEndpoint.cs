@@ -36,11 +36,13 @@ public sealed class ExplorerExportEndpoint(DashboardTabScopes scopes) : Endpoint
             return Results.Problem("Select or create a project first.", statusCode: StatusCodes.Status400BadRequest);
         }
 
-        return await ExplorerViewModel.ExportAsync(
+        return await ExplorerWrites.ExportAsync(
             scope.Client,
             projectId,
             state,
-            DashboardUrls.Query(HttpContext, ExplorerRoutes.FormatQuery),
+            ExplorerRoutes.ExportRequestOf(
+                DashboardUrls.Query(HttpContext, ExplorerRoutes.FormatQuery),
+                DashboardUrls.Query(HttpContext, ExplorerRoutes.ExportLimitQuery)),
             cancellationToken) switch
         {
             ExplorerExportReady ready => Stream(ready.Download),

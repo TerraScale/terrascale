@@ -57,7 +57,7 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
 
         var state = ExplorerState.From(view);
         var outcome = await ExecuteCommandAsync(scope.Client, projectId, state, form, cancellationToken);
-        return Respond(outcome, state, ExplorerRenderer.For(viewModel, scope, state));
+        return Respond(outcome, projectId, state, ExplorerRenderer.For(viewModel, scope, state));
     }
 
     protected abstract ValueTask<ExplorerCommandOutcome> ExecuteCommandAsync(
@@ -67,33 +67,35 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
         DashboardForm form,
         CancellationToken cancellationToken);
 
-    private static DatastarResponse Respond(ExplorerCommandOutcome outcome, ExplorerState state, WorkspaceRender render) => outcome switch
+    private static DatastarResponse Respond(ExplorerCommandOutcome outcome, string projectId, ExplorerState state, WorkspaceRender render) => outcome switch
     {
-        ExplorerMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetFormId),
-        ExplorerDocumentSaved saved => Saved(saved, state, render),
-        ExplorerVersionConflict conflict => Conflict(conflict, state, render),
+        ExplorerRefresh refresh => WorkspaceResponses.Success(refresh.Title, refresh.Message, render),
+        ExplorerInserted inserted => Patched(inserted.Title, inserted.Message, (writer, ct) => inserted.Definition is { } definition
+            ? ExplorerRenderer.PatchInsertBodyAsync(writer, state, definition, ct)
+            : ValueTask.CompletedTask),
+        ExplorerImported imported => WorkspaceResponses.Success(imported.Title, imported.Message, render, ExplorerRoutes.ImportFormId),
+        ExplorerDocumentSaved saved => Patched(saved.Title, saved.Message, (writer, ct) => ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, ct)),
+        ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, (writer, ct) => writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId), ct)),
+        ExplorerVersionConflict conflict => Warned(conflict.Error, (writer, ct) => conflict.Editor is { } editor
+            ? ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, ct)
+            : ValueTask.CompletedTask),
+        ExplorerDeleteConflict conflict => Warned(conflict.Error, (writer, ct) => ExplorerRenderer.PatchRowAsync(writer, projectId, state, conflict.Latest, ct)),
         ExplorerValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
-        ExplorerApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
+        ExplorerApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
     };
 
-    private static DatastarResponse Saved(ExplorerDocumentSaved saved, ExplorerState state, WorkspaceRender render) =>
+    private static DatastarResponse Patched(string title, string message, Func<DatastarWriter, CancellationToken, ValueTask> patch) =>
         DatastarResults.Stream(async (writer, cancellationToken) =>
         {
-            await render(writer, null, cancellationToken);
-            await ExplorerRenderer.PatchEditorAsync(writer, saved.Collection, state.Include, saved.Editor, cancellationToken);
-            await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, saved.Message, saved.Title, cancellationToken);
+            await patch(writer, cancellationToken);
+            await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, message, title, cancellationToken);
         });
 
-    private static DatastarResponse Conflict(ExplorerVersionConflict conflict, ExplorerState state, WorkspaceRender render) =>
+    private static DatastarResponse Warned(DashboardError error, Func<DatastarWriter, CancellationToken, ValueTask> patch) =>
         DatastarResults.Stream(async (writer, cancellationToken) =>
         {
-            await render(writer, conflict.Error, cancellationToken);
-            if (conflict.Editor is { } editor)
-            {
-                await ExplorerRenderer.PatchEditorAsync(writer, conflict.Collection, state.Include, editor, cancellationToken);
-            }
-
-            await DashboardResponses.PatchToastAsync(writer, conflict.Error.Tone, conflict.Error.Message, conflict.Error.Title, cancellationToken);
+            await patch(writer, cancellationToken);
+            await DashboardResponses.PatchToastAsync(writer, error.Tone, error.Message, error.Title, cancellationToken);
         });
 }
 
@@ -107,7 +109,7 @@ public sealed class ExplorerHydrateEndpoint(DashboardTabScopes scopes, ExplorerV
         ExplorerState state,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ExplorerViewModel.HydrateAsync(sdk, projectId, state, cancellationToken);
+        ExplorerWrites.HydrateAsync(sdk, projectId, state, cancellationToken);
 }
 
 public sealed class ExplorerInsertEndpoint(DashboardTabScopes scopes, ExplorerViewModel viewModel) : ExplorerDocumentEndpoint(scopes, viewModel)
@@ -120,7 +122,7 @@ public sealed class ExplorerInsertEndpoint(DashboardTabScopes scopes, ExplorerVi
         ExplorerState state,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ExplorerViewModel.InsertAsync(sdk, projectId, state, form.Raw("json"), cancellationToken);
+        ExplorerWrites.InsertAsync(sdk, projectId, state, form.Raw("json"), cancellationToken);
 }
 
 public sealed class ExplorerUpdateEndpoint(DashboardTabScopes scopes, ExplorerViewModel viewModel) : ExplorerDocumentEndpoint(scopes, viewModel)
@@ -133,7 +135,7 @@ public sealed class ExplorerUpdateEndpoint(DashboardTabScopes scopes, ExplorerVi
         ExplorerState state,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ExplorerViewModel.UpdateAsync(
+        ExplorerWrites.UpdateAsync(
             sdk,
             projectId,
             state,
@@ -151,5 +153,5 @@ public sealed class ExplorerDeleteEndpoint(DashboardTabScopes scopes, ExplorerVi
         ExplorerState state,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ExplorerViewModel.DeleteAsync(sdk, projectId, state, form["id"], cancellationToken);
+        ExplorerWrites.DeleteAsync(sdk, projectId, state, form["id"], form[ExplorerVersion.FieldName], cancellationToken);
 }

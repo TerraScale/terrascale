@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 using TerraScale.Endpoints.Datastar;
 
@@ -12,8 +13,9 @@ public sealed record DatastarLiveListRejected(LiveError Error);
 public readonly union DatastarLiveListOutcome(DatastarLiveListCompleted, DatastarLiveListRejected);
 
 public sealed record DatastarLiveListView(
-    string ListSelector,
-    Func<string, string> RowSelector,
+    string ListId,
+    Func<string, string> RowId,
+    Func<string, string> RowViewId,
     Func<IReadOnlyList<StoredDocument>, IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, object?>> ListParameters,
     Func<StoredDocument, string?, IReadOnlyDictionary<string, object?>> RowParameters,
     string TotalSignal,
@@ -21,35 +23,58 @@ public sealed record DatastarLiveListView(
 
 public sealed class DatastarLiveList<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TList,
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TRow>(
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TRow,
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TRowView>(
     DatastarWriter writer,
     DatastarLiveListView view,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider) : IDatastarBatch
     where TList : IComponent
     where TRow : IComponent
+    where TRowView : IComponent
 {
     private readonly List<string> order = [];
     private readonly Dictionary<string, StoredDocument> rows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> flashes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> touched = new(StringComparer.Ordinal);
+    private readonly DatastarThrottle throttle = new(timeProvider, DatastarThrottle.LiveInterval);
+    private List<string> shown = [];
+    private Dictionary<string, StoredDocument> shownRows = new(StringComparer.Ordinal);
+    private bool relist;
+    private int changes;
+    private long? total;
+    private string? eventId;
+    private string status = "Live · subscribed";
+
+    public TimeSpan? Due => throttle.Due;
 
     public async ValueTask<DatastarLiveListOutcome> RunAsync(LiveQuery query, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
         try
         {
-            await using var changes = query.ChangesAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
-            while (await DatastarHeartbeat.NextAsync(writer, changes, timeProvider, cancellationToken))
+            await using var stream = query.ChangesAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
+            while (await DatastarHeartbeat.NextAsync(writer, stream, timeProvider, cancellationToken, this))
             {
-                var rejected = await (changes.Current switch
+                var rejected = await (stream.Current switch
                 {
-                    LiveReset reset => ResetAsync(reset.Result, cancellationToken),
-                    LiveDelta delta => DeltaAsync(delta, cancellationToken),
+                    LiveReset reset => Reset(reset.Result),
+                    LiveDelta delta => Apply(delta),
                     LiveFailed failed => FailedAsync(failed.Error, cancellationToken),
                 });
                 if (rejected is { } error)
                 {
                     return new DatastarLiveListRejected(error);
                 }
+
+                if (throttle.IsDue)
+                {
+                    await FlushAsync(cancellationToken);
+                }
+            }
+
+            if (throttle.Due is not null)
+            {
+                await FlushAsync(cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -60,62 +85,68 @@ public sealed class DatastarLiveList<
         return new DatastarLiveListCompleted();
     }
 
-    private async ValueTask<LiveError?> ResetAsync(LiveResult result, CancellationToken cancellationToken)
+    public async ValueTask FlushAsync(CancellationToken cancellationToken)
+    {
+        var id = eventId is { Length: > 0 } mark ? mark : null;
+        if (relist || (shown.Count > 0) != (order.Count > 0))
+        {
+            await ListAsync(id, cancellationToken);
+        }
+        else
+        {
+            await DiffAsync(id, cancellationToken);
+        }
+
+        var stamp = timeProvider.GetUtcNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        var label = changes == 0 ? status : $"Live · {Describe(changes)} at {stamp}";
+        await SignalsAsync(total, label, id, cancellationToken);
+        shown = [.. order];
+        shownRows = new Dictionary<string, StoredDocument>(rows, StringComparer.Ordinal);
+        touched.Clear();
+        relist = false;
+        changes = 0;
+        throttle.Flushed();
+    }
+
+    private ValueTask<LiveError?> Reset(LiveResult result)
     {
         order.Clear();
         rows.Clear();
         flashes.Clear();
+        touched.Clear();
         foreach (var row in result.Items)
         {
             order.Add(row.Id);
             rows[row.Id] = row;
         }
 
-        var eventId = DatastarHeartbeat.EventId(result.Watermark);
-        await ListAsync(new Dictionary<string, string>(StringComparer.Ordinal), eventId, cancellationToken);
-        await SignalsAsync(result.Total, "Live · subscribed", eventId, cancellationToken);
-        return null;
+        relist |= shown.Count == 0;
+        changes = 0;
+        total = result.Total;
+        eventId = DatastarHeartbeat.EventId(result.Watermark);
+        status = "Live · subscribed";
+        throttle.Mark();
+        return ValueTask.FromResult<LiveError?>(null);
     }
 
-    private async ValueTask<LiveError?> DeltaAsync(LiveDelta delta, CancellationToken cancellationToken)
+    private ValueTask<LiveError?> Apply(LiveDelta delta)
     {
-        var before = order.Count;
-        var relist = false;
-        var touched = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var op in delta.Ops)
         {
             relist |= op switch
             {
-                RowInserted inserted => Insert(inserted.Id, inserted.AfterId, inserted.Row, touched),
-                RowUpdated updated => Update(updated.Id, updated.Row, touched),
-                RowRemoved removed => Remove(removed.Id, touched),
-                RowMoved moved => Move(moved.Id, moved.AfterId, touched),
+                RowInserted inserted => Insert(inserted.Id, inserted.AfterId, inserted.Row),
+                RowUpdated updated => Update(updated.Id, updated.Row),
+                RowRemoved removed => Remove(removed.Id),
+                RowMoved moved => Move(moved.Id, moved.AfterId),
             };
         }
 
-        var eventId = DatastarHeartbeat.EventId(delta.Watermark);
-        if (relist || (before > 0) != (order.Count > 0))
-        {
-            await ListAsync(touched, eventId, cancellationToken);
-        }
-        else
-        {
-            var emitted = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var op in delta.Ops)
-            {
-                await (op switch
-                {
-                    RowInserted inserted => MoveRowAsync(inserted.Id, inserted.AfterId, touched, emitted, eventId, cancellationToken),
-                    RowUpdated updated => emitted.Contains(updated.Id) ? ValueTask.CompletedTask : RowAsync(updated.Id, touched, eventId, cancellationToken),
-                    RowRemoved removed => writer.RemoveElementsAsync(view.RowSelector(removed.Id), Id(eventId), cancellationToken),
-                    RowMoved moved => MoveRowAsync(moved.Id, moved.AfterId, touched, emitted, eventId, cancellationToken),
-                });
-            }
-        }
-
-        var stamp = timeProvider.GetUtcNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        await SignalsAsync(delta.Total, $"Live · {Describe(delta.Ops.Count)} at {stamp}", eventId, cancellationToken);
-        return null;
+        changes += delta.Ops.Count;
+        total = delta.Total ?? total;
+        eventId = DatastarHeartbeat.EventId(delta.Watermark);
+        throttle.Mark();
+        return ValueTask.FromResult<LiveError?>(null);
     }
 
     private async ValueTask<LiveError?> FailedAsync(LiveError error, CancellationToken cancellationToken)
@@ -129,17 +160,17 @@ public sealed class DatastarLiveList<
         return null;
     }
 
-    private bool Insert(string id, string? afterId, StoredDocument row, Dictionary<string, string> touched)
+    private bool Insert(string id, string? afterId, StoredDocument row)
     {
-        var existed = order.Remove(id);
+        order.Remove(id);
         var missingAnchor = afterId is not null && !order.Contains(afterId);
         order.Insert(Position(afterId), id);
         rows[id] = row;
-        Touch(id, touched);
-        return existed || missingAnchor;
+        Touch(id);
+        return missingAnchor;
     }
 
-    private bool Update(string id, StoredDocument row, Dictionary<string, string> touched)
+    private bool Update(string id, StoredDocument row)
     {
         var known = rows.ContainsKey(id);
         rows[id] = row;
@@ -148,11 +179,11 @@ public sealed class DatastarLiveList<
             order.Add(id);
         }
 
-        Touch(id, touched);
+        Touch(id);
         return !known;
     }
 
-    private bool Remove(string id, Dictionary<string, string> touched)
+    private bool Remove(string id)
     {
         order.Remove(id);
         rows.Remove(id);
@@ -161,7 +192,7 @@ public sealed class DatastarLiveList<
         return false;
     }
 
-    private bool Move(string id, string? afterId, Dictionary<string, string> touched)
+    private bool Move(string id, string? afterId)
     {
         if (!order.Remove(id))
         {
@@ -170,7 +201,7 @@ public sealed class DatastarLiveList<
 
         var missingAnchor = afterId is not null && !order.Contains(afterId);
         order.Insert(Position(afterId), id);
-        Touch(id, touched);
+        Touch(id);
         return missingAnchor;
     }
 
@@ -185,92 +216,133 @@ public sealed class DatastarLiveList<
         return index < 0 ? order.Count : index + 1;
     }
 
-    private void Touch(string id, Dictionary<string, string> touched)
+    private void Touch(string id)
     {
         var next = flashes.TryGetValue(id, out var count) ? count + 1 : 0;
         flashes[id] = next;
         touched[id] = next % 2 == 0 ? "a" : "b";
     }
 
-    private ValueTask ListAsync(IReadOnlyDictionary<string, string> touched, string eventId, CancellationToken cancellationToken)
+    private ValueTask ListAsync(string? id, CancellationToken cancellationToken)
     {
         var items = new List<StoredDocument>(order.Count);
-        foreach (var id in order)
+        foreach (var row in order)
         {
-            if (rows.TryGetValue(id, out var row))
+            if (rows.TryGetValue(row, out var document))
             {
-                items.Add(row);
+                items.Add(document);
             }
         }
 
         return writer.PatchComponentAsync<TList>(
             view.ListParameters(items, touched),
-            view.ListSelector,
-            DatastarPatchMode.Outer,
-            Id(eventId),
+            $"#{view.ListId}",
+            DatastarPatchMode.Replace,
+            id,
             cancellationToken);
     }
 
-    private ValueTask PlaceRowAsync(
-        string id,
-        string? afterId,
-        Dictionary<string, string> touched,
-        HashSet<string> emitted,
-        string eventId,
-        CancellationToken cancellationToken)
+    private async ValueTask DiffAsync(string? id, CancellationToken cancellationToken)
     {
-        if (!rows.TryGetValue(id, out var row))
+        var removed = shown.Where(row => !rows.ContainsKey(row)).ToArray();
+        if (removed.Length > 0)
         {
-            return ValueTask.CompletedTask;
+            await writer.RemoveElementsAsync(string.Join(", ", removed.Select(row => $"#{view.RowId(row)}")), id, cancellationToken);
         }
 
-        emitted.Add(id);
-        var selector = afterId is { } anchor ? view.RowSelector(anchor) : view.ListSelector;
-        var mode = afterId is not null ? DatastarPatchMode.After : DatastarPatchMode.Prepend;
-        return writer.PatchComponentAsync<TRow>(
-            view.RowParameters(row, touched.TryGetValue(id, out var flash) ? flash : null),
-            selector,
-            mode,
-            Id(eventId),
+        var placed = shown.Where(rows.ContainsKey).ToList();
+        var target = order.Where(shownRows.ContainsKey).ToArray();
+        var moves = new List<string?[]>();
+        for (var i = 0; i < target.Length; i++)
+        {
+            if (!string.Equals(placed[i], target[i], StringComparison.Ordinal))
+            {
+                placed.Remove(target[i]);
+                placed.Insert(i, target[i]);
+                moves.Add([view.RowId(target[i]), i > 0 ? view.RowId(target[i - 1]) : null]);
+            }
+        }
+
+        if (moves.Count > 0)
+        {
+            await writer.ExecuteScriptAsync(MoveScript(moves), autoRemove: true, cancellationToken);
+        }
+
+        for (var i = 0; i < order.Count; i++)
+        {
+            var row = order[i];
+            if (!shownRows.TryGetValue(row, out var before))
+            {
+                await PlaceRowAsync(row, i > 0 ? order[i - 1] : null, id, cancellationToken);
+            }
+            else if (!ReferenceEquals(before, rows[row]) || touched.ContainsKey(row))
+            {
+                await writer.PatchComponentAsync<TRowView>(
+                    view.RowParameters(rows[row], FlashOf(row)),
+                    $"#{view.RowViewId(row)}",
+                    DatastarPatchMode.Replace,
+                    id,
+                    cancellationToken);
+            }
+        }
+    }
+
+    private ValueTask PlaceRowAsync(string row, string? afterId, string? id, CancellationToken cancellationToken) =>
+        writer.PatchComponentAsync<TRow>(
+            view.RowParameters(rows[row], FlashOf(row)),
+            afterId is { } anchor ? $"#{view.RowId(anchor)}" : $"#{view.ListId}",
+            afterId is not null ? DatastarPatchMode.After : DatastarPatchMode.Prepend,
+            id,
             cancellationToken);
-    }
 
-    private async ValueTask MoveRowAsync(
-        string id,
-        string? afterId,
-        Dictionary<string, string> touched,
-        HashSet<string> emitted,
-        string eventId,
-        CancellationToken cancellationToken)
+    private string? FlashOf(string row) => touched.TryGetValue(row, out var flash) ? flash : null;
+
+    private string MoveScript(List<string?[]> moves) =>
+        $"(() => {{ const list = document.getElementById({DashboardJson.JsString(view.ListId)}); if (!list) {{ return; }} "
+        + $"for (const [rowId, afterId] of {JsonSerializer.Serialize(moves, DashboardJson.Options)}) {{ const row = document.getElementById(rowId); if (!row) {{ continue; }} "
+        + "const anchor = afterId && document.getElementById(afterId); anchor ? anchor.after(row) : list.prepend(row); } })()";
+
+    private ValueTask SignalsAsync(long? count, string label, string? id, CancellationToken cancellationToken)
     {
-        await writer.RemoveElementsAsync(view.RowSelector(id), Id(eventId), cancellationToken);
-        await PlaceRowAsync(id, afterId, touched, emitted, eventId, cancellationToken);
-    }
-
-    private ValueTask RowAsync(string id, Dictionary<string, string> touched, string eventId, CancellationToken cancellationToken) =>
-        rows.TryGetValue(id, out var row)
-            ? writer.PatchComponentAsync<TRow>(
-                view.RowParameters(row, touched.TryGetValue(id, out var flash) ? flash : null),
-                view.RowSelector(id),
-                DatastarPatchMode.Outer,
-                Id(eventId),
-                cancellationToken)
-            : ValueTask.CompletedTask;
-
-    private ValueTask SignalsAsync(long? total, string status, string? eventId, CancellationToken cancellationToken)
-    {
-        var signals = new Dictionary<string, object?>(StringComparer.Ordinal) { [view.StatusSignal] = status };
-        if (total is { } count)
+        var signals = new Dictionary<string, object?>(StringComparer.Ordinal) { [view.StatusSignal] = label };
+        if (count is { } value)
         {
-            signals[view.TotalSignal] = count;
+            signals[view.TotalSignal] = value;
         }
 
-        return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), false, Id(eventId), cancellationToken);
+        return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), false, id, cancellationToken);
     }
-
-    private static string? Id(string? eventId) => eventId is { Length: > 0 } ? eventId : null;
 
     private static string Describe(int ops) => ops == 1 ? "1 change" : $"{ops.ToString(CultureInfo.InvariantCulture)} changes";
+}
+
+public interface IDatastarBatch
+{
+    TimeSpan? Due { get; }
+
+    ValueTask FlushAsync(CancellationToken cancellationToken);
+}
+
+public sealed class DatastarThrottle(TimeProvider timeProvider, TimeSpan interval)
+{
+    public static readonly TimeSpan LiveInterval = TimeSpan.FromMilliseconds(500);
+
+    private long flushedAt;
+    private bool pending;
+
+    public bool IsDue => pending && (flushedAt == 0 || timeProvider.GetElapsedTime(flushedAt) >= interval);
+
+    public TimeSpan? Due => !pending ? null
+        : flushedAt == 0 ? TimeSpan.Zero
+        : timeProvider.GetElapsedTime(flushedAt) is var elapsed && elapsed >= interval ? TimeSpan.Zero : interval - elapsed;
+
+    public void Mark() => pending = true;
+
+    public void Flushed()
+    {
+        pending = false;
+        flushedAt = timeProvider.GetTimestamp();
+    }
 }
 
 public static class DatastarHeartbeat
@@ -282,15 +354,17 @@ public static class DatastarHeartbeat
         DatastarWriter writer,
         IAsyncEnumerator<T> changes,
         TimeProvider timeProvider,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IDatastarBatch? batch = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(changes);
         var next = changes.MoveNextAsync().AsTask();
         while (true)
         {
+            var due = batch?.Due;
             using var beat = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var delay = Task.Delay(DashboardLiveFeed.Heartbeat, timeProvider, beat.Token);
+            var delay = Task.Delay(due ?? DashboardLiveFeed.Heartbeat, timeProvider, beat.Token);
             var finished = await Task.WhenAny(next, delay);
             if (finished == next || cancellationToken.IsCancellationRequested)
             {
@@ -300,7 +374,14 @@ public static class DatastarHeartbeat
 
             try
             {
-                await writer.HeartbeatAsync(cancellationToken);
+                if (due is not null && batch is not null)
+                {
+                    await batch.FlushAsync(cancellationToken);
+                }
+                else
+                {
+                    await writer.HeartbeatAsync(cancellationToken);
+                }
             }
             catch
             {

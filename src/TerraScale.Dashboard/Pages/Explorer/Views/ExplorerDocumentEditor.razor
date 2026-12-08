@@ -1,4 +1,4 @@
-<div class="stack-sm" id="@ExplorerVersion.EditorId(Collection, Editor.Document.Id)" data-ignore-morph>
+<div class="stack-sm" id="@ExplorerVersion.EditorId(State.Collection, Editor.Document.Id)" data-ignore-morph>
     <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Editor.Document.UpdatedAt)" />
     <input type="hidden" name="@ExplorerVersion.OriginalFieldName" value="@Original" />
     @if (Editor.Conflict is { } conflict)
@@ -15,21 +15,26 @@
         </div>
     }
     <textarea class="textarea mono" name="json" rows="6" required aria-label="@($"Document {Editor.Document.Id} JSON")">@(Editor.EditorJson ?? Original)</textarea>
+    <div><SubmitButton Busy="@UpdateBusy" Class="btn btn-secondary btn-sm">Save changes</SubmitButton></div>
 </div>
 
 @code {
     [Parameter, EditorRequired]
-    public string Collection { get; set; } = string.Empty;
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
 
     [Parameter, EditorRequired]
     public ExplorerEditorState Editor { get; set; } = default!;
 
-    [Parameter, EditorRequired]
-    public IReadOnlyList<string> Include { get; set; } = [];
-
     private const int MaxListedPaths = 12;
 
-    private string Original => ExplorerSamples.Editable(Editor.Document, Include);
+    private string Original { get; set; } = string.Empty;
+
+    protected override void OnParametersSet() => Original = ExplorerSamples.Editable(Editor.Document, State.Include);
+
+    private string UpdateBusy => ExplorerRoutes.Busy(ProjectId, "update", Editor.Document.Id);
 
     private static string Paths(IReadOnlyList<string> paths) => paths.Count == 0
         ? "none"

@@ -14,5 +14,5 @@ public sealed class ExplorerImportEndpoint(DashboardTabScopes scopes, ExplorerVi
         ExplorerState state,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ExplorerViewModel.ImportAsync(sdk, projectId, state, form.Raw(ExplorerImport.FieldName), cancellationToken);
+        ExplorerWrites.ImportAsync(sdk, projectId, state, form.Raw(ExplorerImport.FieldName), cancellationToken);
 }

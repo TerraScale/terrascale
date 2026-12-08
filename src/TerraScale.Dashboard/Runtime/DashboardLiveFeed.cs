@@ -14,6 +14,8 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
 
     public static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(250);
 
+    public static readonly TimeSpan MinRenderInterval = TimeSpan.FromSeconds(2);
+
     public static readonly TimeSpan Heartbeat = TimeSpan.FromSeconds(15);
 
     public string RenderMark() => share.RenderMark();
@@ -121,6 +123,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
                 await MarkLiveAsync(writer, cancellationToken);
             }
 
+            var renderedAt = timeProvider.GetTimestamp();
             if (!share.RenderedSince(rendered, lease))
             {
                 await render(writer, null, cancellationToken);
@@ -142,13 +145,15 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
                     continue;
                 }
 
-                await Task.Delay(Debounce, timeProvider, cancellationToken);
+                var since = timeProvider.GetElapsedTime(renderedAt);
+                await Task.Delay(since + Debounce < MinRenderInterval ? MinRenderInterval - since : Debounce, timeProvider, cancellationToken);
                 DashboardLiveEvent? latest = null;
                 while (pending.TryRead(out var next))
                 {
                     latest = next;
                 }
 
+                renderedAt = timeProvider.GetTimestamp();
                 await render(writer, latest, cancellationToken);
             }
         }

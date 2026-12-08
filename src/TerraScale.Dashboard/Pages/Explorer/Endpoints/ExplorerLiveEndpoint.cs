@@ -33,7 +33,7 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
 
         return DatastarResults.Stream(async (writer, cancellationToken) =>
         {
-            var opened = await ExplorerViewModel.SubscribeAsync(scope.Client, projectId, state, cancellationToken);
+            var opened = await ExplorerLive.SubscribeAsync(scope.Client, projectId, state, cancellationToken);
             await (opened switch
             {
                 CollectionSubscription subscription => PumpAsync(writer, subscription, state.FeedId, cancellationToken),
@@ -47,12 +47,17 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
         await using (subscription)
         {
             await StatusAsync(writer, $"Live · {subscription.Database}.{subscription.Collection}", cancellationToken);
+            var batch = new FeedBatch(writer, feedId, timeProvider);
             try
             {
                 await using var changes = subscription.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
-                while (await DatastarHeartbeat.NextAsync(writer, changes, timeProvider, cancellationToken))
+                while (await DatastarHeartbeat.NextAsync(writer, changes, timeProvider, cancellationToken, batch))
                 {
-                    await RenderAsync(writer, changes.Current, feedId, cancellationToken);
+                    batch.Add(changes.Current);
+                    if (batch.IsDue)
+                    {
+                        await batch.FlushAsync(cancellationToken);
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -60,43 +65,90 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
                 return;
             }
 
-            var reason = subscription.End is { } end ? ExplorerViewModel.SubscriptionEndReason(end) : "stream ended";
+            await batch.FlushAsync(cancellationToken);
+            var reason = subscription.End is { } end ? ExplorerLive.SubscriptionEndReason(end) : "stream ended";
             await StatusAsync(writer, $"Feed closed: {reason}", cancellationToken);
         }
-    }
-
-    private ValueTask RenderAsync(DatastarWriter writer, ChangeStreamEvent item, string feedId, CancellationToken cancellationToken) => item switch
-    {
-        CollectionChangeEvent change => AppendAsync(writer, change, feedId, cancellationToken),
-        ChangeResync resync => ReloadAsync(writer, resync, feedId, cancellationToken),
-    };
-
-    private async ValueTask ReloadAsync(DatastarWriter writer, ChangeResync resync, string feedId, CancellationToken cancellationToken)
-    {
-        await writer.PatchComponentAsync<LiveFeedResync>(
-            DashboardResponses.Parameters(
-                (nameof(LiveFeedResync.Reason), resync.Reason),
-                (nameof(LiveFeedResync.At), timeProvider.GetUtcNow())),
-            $"#{feedId}",
-            DatastarPatchMode.Inner,
-            cancellationToken);
-        await StatusAsync(writer, $"Live · reloaded after {resync.Reason}", cancellationToken);
-    }
-
-    private static async ValueTask AppendAsync(DatastarWriter writer, CollectionChangeEvent change, string feedId, CancellationToken cancellationToken)
-    {
-        await writer.RemoveElementsAsync($"#{feedId}-empty", cancellationToken);
-        await writer.PatchComponentAsync<LiveFeedItem>(
-            DashboardResponses.Parameters((nameof(LiveFeedItem.Change), change)),
-            $"#{feedId}",
-            DatastarPatchMode.Prepend,
-            cancellationToken);
-        await writer.RemoveElementsAsync($"#{feedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
-        await StatusAsync(writer, $"Live · last {change.EventType} at seq {change.Seq}", cancellationToken);
     }
 
     private static ValueTask StatusAsync(DatastarWriter writer, string status, CancellationToken cancellationToken) =>
         writer.PatchSignalsAsync(
             DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [ExplorerRoutes.FeedStatusSignal] = status }),
             cancellationToken: cancellationToken);
+
+    private sealed class FeedBatch(DatastarWriter writer, string feedId, TimeProvider timeProvider) : IDatastarBatch
+    {
+        private readonly List<CollectionChangeEvent> pending = [];
+        private readonly DatastarThrottle throttle = new(timeProvider, DatastarThrottle.LiveInterval);
+        private ChangeResync? resync;
+        private string? status;
+
+        public TimeSpan? Due => throttle.Due;
+
+        public bool IsDue => throttle.IsDue;
+
+        public void Add(ChangeStreamEvent item)
+        {
+            status = item switch
+            {
+                CollectionChangeEvent change => Append(change),
+                ChangeResync reload => Reload(reload),
+            };
+            throttle.Mark();
+        }
+
+        private string Append(CollectionChangeEvent change)
+        {
+            pending.Add(change);
+            if (pending.Count > ExplorerRoutes.MaxFeedItems)
+            {
+                pending.RemoveAt(0);
+            }
+
+            return $"Live · last {change.EventType} at seq {change.Seq}";
+        }
+
+        private string Reload(ChangeResync reload)
+        {
+            pending.Clear();
+            resync = reload;
+            return $"Live · reloaded after {reload.Reason}";
+        }
+
+        public async ValueTask FlushAsync(CancellationToken cancellationToken)
+        {
+            if (resync is { } reload)
+            {
+                await writer.PatchComponentAsync<LiveFeedResync>(
+                    DashboardResponses.Parameters(
+                        (nameof(LiveFeedResync.FeedId), feedId),
+                        (nameof(LiveFeedResync.Reason), reload.Reason),
+                        (nameof(LiveFeedResync.At), timeProvider.GetUtcNow())),
+                    $"#{feedId}",
+                    DatastarPatchMode.Replace,
+                    cancellationToken);
+            }
+
+            if (pending.Count > 0)
+            {
+                await writer.RemoveElementsAsync($"#{feedId}-empty", cancellationToken);
+                await writer.PatchComponentAsync<LiveFeedItems>(
+                    DashboardResponses.Parameters((nameof(LiveFeedItems.Changes), pending.ToArray())),
+                    $"#{feedId}",
+                    DatastarPatchMode.Prepend,
+                    cancellationToken);
+                await writer.RemoveElementsAsync($"#{feedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
+            }
+
+            if (status is { } text)
+            {
+                await StatusAsync(writer, text, cancellationToken);
+            }
+
+            pending.Clear();
+            resync = null;
+            status = null;
+            throttle.Flushed();
+        }
+    }
 }

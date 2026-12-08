@@ -5,10 +5,13 @@ namespace TerraScale.Dashboard.Pages.Databases.ViewModels;
 
 public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
 {
+    private DiscoveryCapabilities? capabilities;
+
     public async ValueTask<DatabasesModel> LoadAsync(
         TerraScaleClient sdk,
         string projectId,
         string requestedDatabase,
+        string requestedCollection,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
@@ -16,6 +19,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(projectId);
         ArgumentNullException.ThrowIfNull(requestedDatabase);
+        ArgumentNullException.ThrowIfNull(requestedCollection);
         var now = timeProvider.GetUtcNow();
         if (projectId.Length == 0)
         {
@@ -23,25 +27,30 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         }
 
         var listedTask = PagedListing.DatabasesAsync(sdk, projectId, cancellationToken);
-        var discoveryTask = sdk.Discovery.GetDiscoveryAsync(cancellationToken);
-        await Task.WhenAll(listedTask, discoveryTask);
-        var capabilities = await discoveryTask switch
-        {
-            DiscoveryResponse discovery => discovery.Capabilities,
-            ApiFailure => null,
-        };
+        var known = capabilities ?? await CapabilitiesAsync(sdk, cancellationToken);
         return await listedTask switch
         {
             IReadOnlyList<DatabaseInfo> databases => new DatabasesModel(
                 projectId,
                 databases,
-                await DetailAsync(sdk, projectId, Select(databases, requestedDatabase), cancellationToken),
+                await DetailAsync(sdk, projectId, DashboardSelection.RequestedOrFirst(databases, requestedDatabase, static d => d.Name), requestedCollection, cancellationToken),
                 actionError,
                 now,
                 trigger,
-                capabilities),
-            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, capabilities),
+                known),
+            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, known),
         };
+    }
+
+    private async ValueTask<DiscoveryCapabilities?> CapabilitiesAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
+    {
+        var discovered = await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
+        {
+            DiscoveryResponse discovery => discovery.Capabilities,
+            ApiFailure => null,
+        };
+        capabilities = discovered;
+        return discovered;
     }
 
     public static async ValueTask<DatabaseCommandOutcome> CreateAsync(
@@ -199,11 +208,12 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         };
     }
 
-    private static string? Select(IReadOnlyList<DatabaseInfo> databases, string requested) =>
-        databases.FirstOrDefault(d => string.Equals(d.Name, requested, StringComparison.Ordinal))?.Name
-            ?? (databases.Count > 0 ? databases[0].Name : null);
-
-    private static async Task<DatabaseDetail?> DetailAsync(TerraScaleClient sdk, string projectId, string? database, CancellationToken cancellationToken)
+    private static async Task<DatabaseDetail?> DetailAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string? database,
+        string requestedCollection,
+        CancellationToken cancellationToken)
     {
         if (database is null)
         {
@@ -231,7 +241,18 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             BackupList list => (list.Items, list.Schedule, (DashboardError?)null),
             ApiFailure failure => ((IReadOnlyList<BackupInfo>)[], (BackupSchedule?)null, DashboardErrorMapper.Map(failure)),
         };
-        return new DatabaseDetail(database, storage, storageError, cold, collections, collectionsError, backups, schedule, backupsError);
+        var selected = DashboardSelection.RequestedOrFirst(collections, requestedCollection, static c => c.Name);
+        return new DatabaseDetail(
+            database,
+            storage,
+            storageError,
+            cold,
+            collections,
+            collectionsError,
+            backups,
+            schedule,
+            backupsError,
+            collections.FirstOrDefault(c => string.Equals(c.Name, selected, StringComparison.Ordinal)));
     }
 
     private static (IReadOnlyList<CollectionDefinition> Items, DashboardError? Error) CollectionsOf(ListCollectionsOutcome outcome) => outcome switch
