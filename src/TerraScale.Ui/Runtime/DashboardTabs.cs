@@ -39,7 +39,7 @@ public static class DashboardTabs
         new("files", "Files", WorkspaceSection, "⧉", "Buckets and objects stored in TerraScale object storage.", true),
         new("keys", "API Keys & OAuth", WorkspaceSection, "⚿", "Project API keys and OAuth applications.", true),
         new(Team, "Team & Audit", WorkspaceSection, "☷", "Project members, roles, invites and the audit log.", true),
-        new("billing", "Billing & Usage", PlatformSection, "◈", "Plans, subscription status and project usage against limits.", true),
+        new("billing", "Billing & Usage", PlatformSection, "◈", "Plans, subscription status and account usage against your plan limits.", false),
         new("analytics", "Analytics", PlatformSection, "◔", "Request volume, latency and error rates per project.", true),
         new("webhooks", "Webhooks", PlatformSection, "⇄", "Signed event deliveries to your endpoints.", true),
         new("health", "Discovery & Health", PlatformSection, "♥", "Cluster regions, node health and discovery endpoints.", false),

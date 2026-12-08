@@ -9,19 +9,40 @@ namespace TerraScale.Dashboard.Pages.Billing.Endpoints;
 
 internal static class BillingRenderer
 {
-    public static DatastarResponse Fragment(BillingViewModel viewModel, DashboardTabScope scope, string? checkout) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, checkout, null, cancellationToken));
+    public static DatastarResponse Fragment(BillingViewModel viewModel, DashboardTabScope scope) =>
+        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, null, cancellationToken));
 
     public static async ValueTask RenderAsync(
         BillingViewModel viewModel,
         DatastarWriter writer,
         DashboardTabScope scope,
-        string? checkout,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
-        var model = await viewModel.LoadAsync(scope.Client, scope.ProjectId, checkout, trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, trigger, cancellationToken);
         await DashboardResponses.PatchTabAsync<BillingTab>(writer, DashboardResponses.Parameters((nameof(BillingTab.Model), model)), cancellationToken);
+    }
+
+    public static async ValueTask RenderCheckoutAsync(
+        BillingViewModel viewModel,
+        DashboardLiveFeed live,
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        string checkout,
+        CancellationToken cancellationToken)
+    {
+        var rendered = live.RenderMark();
+        await RenderAsync(viewModel, writer, scope, null, cancellationToken);
+        await writer.PatchComponentAsync<CheckoutBanner>(
+            DashboardResponses.Parameters((nameof(CheckoutBanner.Checkout), checkout)),
+            BillingRoutes.AlertsSelector,
+            DatastarPatchMode.Append,
+            cancellationToken);
+        await DashboardResponses.ReplaceUrlAsync(writer, DashboardTabs.PageUrl(BillingRoutes.Key, scope.ProjectId), cancellationToken);
+        await DashboardResponses.RepointStreamAsync(
+            writer,
+            DashboardLiveFeed.WithRenderMark(DashboardTabs.StreamUrl(BillingRoutes.Key, scope.ProjectId), rendered),
+            cancellationToken);
     }
 }
 
@@ -39,7 +60,7 @@ public sealed class BillingTabEndpoint(DashboardTabScopes scopes, BillingViewMod
         scopes.RespondAsync(
             HttpContext,
             BillingRoutes.Key,
-            scope => ValueTask.FromResult(BillingRenderer.Fragment(viewModel, scope, BillingRequest.CheckoutOf(HttpContext))),
+            scope => ValueTask.FromResult(BillingRenderer.Fragment(viewModel, scope)),
             cancellationToken);
 }
 
@@ -60,7 +81,10 @@ public sealed class BillingStreamEndpoint(DashboardTabScopes scopes, DashboardLi
             var checkout = BillingRequest.CheckoutOf(HttpContext);
             return ValueTask.FromResult(live.Stream(
                 scope,
-                (writer, trigger, ct) => BillingRenderer.RenderAsync(viewModel, writer, scope, checkout, trigger, ct),
-                BillingRoutes.Relevant));
+                (writer, trigger, ct) => trigger is null && checkout is { } submitted
+                    ? BillingRenderer.RenderCheckoutAsync(viewModel, live, writer, scope, submitted, ct)
+                    : BillingRenderer.RenderAsync(viewModel, writer, scope, trigger, ct),
+                BillingRoutes.Relevant,
+                DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery)));
         }, cancellationToken);
 }

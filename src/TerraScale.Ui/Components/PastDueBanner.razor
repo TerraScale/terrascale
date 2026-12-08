@@ -3,9 +3,9 @@
     <div class="alert alert-danger error-banner" role="alert" id="@Id">
         <div class="stack-sm">
             <strong>Payment failed for your @PlanName plan</strong>
-            <span>Stripe could not collect your latest payment. Update your payment method to keep your paid limits; if payment keeps failing the subscription is canceled and your projects return to the Free plan limits.</span>
+            <span>Stripe could not collect your latest payment, so your @PlanName limits are suspended and every project you own runs on the Free plan limits until a payment succeeds. Open billing to update your payment method.</span>
         </div>
-        <a class="btn btn-secondary btn-sm" href="@BillingUrl">Update payment method</a>
+        <a class="btn btn-secondary btn-sm" href="@BillingUrl">Open billing</a>
     </div>
 }
 

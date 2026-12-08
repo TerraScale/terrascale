@@ -9,6 +9,10 @@ public static class BillingRoutes
     public const string CheckoutQuery = "checkout";
     public const string CheckoutSuccess = "success";
     public const string CheckoutCanceled = "canceled";
+    public const string AccountKey = "account";
+    public const string ActiveStatus = "active";
+    public const string AlertsSelector = "#ts-alerts";
+    public const string StripeMissing = "Stripe is not configured on this deployment.";
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal)
     {
@@ -41,6 +45,26 @@ public static class BillingRoutes
         ["canceled"] = DashboardTones.Danger,
         ["incomplete_expired"] = DashboardTones.Danger,
     };
+
+    private static readonly Dictionary<string, string> StatusTexts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["active"] = "Active",
+        ["trialing"] = "Trial",
+        ["past_due"] = "Payment failed",
+        ["unpaid"] = "Payment failed",
+        ["incomplete"] = "Payment not finished",
+        ["canceled"] = "Canceled",
+        ["incomplete_expired"] = "Expired",
+    };
+
+    public static bool GrantsPlan(string status) => status is ActiveStatus or "trialing";
+
+    public static bool IsPaymentPending(string status) => string.Equals(status, "incomplete", StringComparison.Ordinal);
+
+    public static string StatusText(string status) => StatusTexts.TryGetValue(status, out var text) ? text : status;
+
+    public static string Title(string slug) =>
+        slug is { Length: > 0 } ? string.Concat(char.ToUpperInvariant(slug[0]).ToString(), slug[1..]) : slug;
 
     public static bool Relevant(DashboardLiveEvent live)
     {

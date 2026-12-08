@@ -6,33 +6,32 @@ namespace TerraScale.Dashboard.Pages.Billing.ViewModels;
 public sealed class BillingViewModel(DashboardOptions options, TimeProvider timeProvider)
 {
     public async ValueTask<BillingTabModel> LoadAsync(
-        TerraScaleClient sdk,
-        string? projectId,
-        string? checkout,
+        DashboardTabScope scope,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
-        var billing = sdk.Billing;
+        ArgumentNullException.ThrowIfNull(scope);
+        var billing = scope.Client.Billing;
         var plansTask = billing.ListPlansAsync(cancellationToken);
         var subscriptionTask = billing.GetSubscriptionAsync(cancellationToken);
-        var usageTask = projectId is { Length: > 0 }
-            ? billing.GetProjectUsageAsync(projectId, cancellationToken)
-            : null;
-        await Task.WhenAll(plansTask, subscriptionTask);
+        var accountTask = billing.GetAccountUsageAsync(cancellationToken);
+        await Task.WhenAll(plansTask, subscriptionTask, accountTask);
         var (plans, plansError) = PlansOf(await plansTask);
         var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
-        var (usage, usageError) = usageTask is null ? (null, null) : UsageOf(await usageTask);
+        var (account, accountError) = AccountOf(await accountTask);
+        var (project, projectError) = await ProjectOfAsync(billing, scope.ProjectId, account, cancellationToken);
         return new BillingTabModel(
-            projectId,
+            scope.ProjectId,
             plans,
             plansError,
             subscription,
             subscriptionError,
-            usage,
-            usageError,
+            account,
+            accountError,
+            project,
+            projectError,
             options.StripeEnabled,
-            checkout,
+            scope.User.Info.EmailVerified,
             ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
 
@@ -109,9 +108,32 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         ApiFailure failure => (null, DashboardErrorMapper.Map(failure)),
     };
 
-    private static (ProjectUsage? Usage, DashboardError? Error) UsageOf(GetProjectUsageOutcome outcome) => outcome switch
+    private static (AccountUsage? Usage, DashboardError? Error) AccountOf(GetAccountUsageOutcome outcome) => outcome switch
     {
-        ProjectUsage usage => (usage, null),
+        AccountUsage usage => (usage, null),
         ApiFailure failure => (null, DashboardErrorMapper.Map(failure)),
     };
+
+    private static async ValueTask<(BillingProjectUsage? Usage, DashboardError? Error)> ProjectOfAsync(
+        BillingClient billing,
+        string? projectId,
+        AccountUsage? account,
+        CancellationToken cancellationToken)
+    {
+        if (projectId is not { Length: > 0 } || account is null)
+        {
+            return (null, null);
+        }
+
+        if (account.Items.FirstOrDefault(item => string.Equals(item.ProjectId, projectId, StringComparison.Ordinal)) is { } owned)
+        {
+            return (new BillingProjectUsage(owned, true), null);
+        }
+
+        return await billing.GetProjectUsageAsync(projectId, cancellationToken) switch
+        {
+            ProjectUsage shared => (new BillingProjectUsage(shared, false), null),
+            ApiFailure failure => (null, DashboardErrorMapper.Map(failure)),
+        };
+    }
 }

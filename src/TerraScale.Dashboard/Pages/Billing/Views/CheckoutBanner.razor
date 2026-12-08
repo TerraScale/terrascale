@@ -1,0 +1,23 @@
+@if (Checkout == BillingRoutes.CheckoutSuccess)
+{
+    <div class="alert alert-ok error-banner" role="status" id="billing-checkout-banner">
+        <div class="stack-sm">
+            <strong>Payment submitted.</strong>
+            <span>Stripe received your checkout. Your plan and limits change on this page when Stripe confirms the payment.</span>
+        </div>
+    </div>
+}
+else if (Checkout == BillingRoutes.CheckoutCanceled)
+{
+    <div class="alert alert-warn error-banner" role="status" id="billing-checkout-banner">
+        <div class="stack-sm">
+            <strong>Checkout canceled.</strong>
+            <span>No charge was made. Your plan is unchanged.</span>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Checkout { get; set; } = string.Empty;
+}
