@@ -3,11 +3,13 @@ using TerraScale.Engine.Query;
 
 namespace TerraScale.Server.Features.Billing;
 
+public sealed record LiveSubscription(string SubscriptionId, string? CustomerId);
+
 public sealed record AccountBilling(
     SubscriptionInfo Subscription,
     PlanInfo Effective,
     bool BlocksCheckout,
-    IReadOnlyList<string> LiveSubscriptionIds);
+    IReadOnlyList<LiveSubscription> LiveSubscriptions);
 
 public readonly union AccountBillingOutcome(AccountBilling, BillingNotFound, BillingStorageError);
 
@@ -25,7 +27,11 @@ public sealed partial class BillingStore
         PlanInfo? Plan,
         DateTimeOffset? PeriodEnd,
         long Created,
-        string? CustomerId);
+        string? CustomerId,
+        long LastHeard = 0,
+        long? TieAt = null,
+        string? LatestStatusEventId = null,
+        bool StripeKnown = false);
 
     private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows);
 
@@ -139,7 +145,7 @@ public sealed partial class BillingStore
             shown with { StripeCustomerId = CustomerOf(account, derived.All) ?? shown.StripeCustomerId, UserId = userId },
             effective,
             derived.All.Any(static state => state.Plan is not null && state.Status is { } status && BlocksCheckout(status)),
-            [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(static state => state.SubscriptionId)]);
+            [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(account)))]);
 
     private static SubscriptionInfo Show(string userId, StoredDocument? account, SubscriptionState state, PlanInfo plan) =>
         new(
@@ -277,7 +283,10 @@ public sealed partial class BillingStore
 
         return res switch
         {
-            QueryResponse r => new AccountSources(account, plans, Owned(userId, AccountCustomer(account), rows, r.Items.Select(doc => RowFromPayload(doc, plans)).OfType<EventRow>())),
+            QueryResponse r => await BridgedAsync(
+                userId,
+                new AccountSources(account, plans, Owned(userId, AccountCustomer(account), rows, r.Items.Select(doc => RowFromPayload(doc, plans)).OfType<EventRow>())),
+                cancellationToken),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
@@ -331,53 +340,84 @@ public sealed partial class BillingStore
     private static Derived Derive(string userId, AccountSources sources, string? excludedEventId)
     {
         var customer = AccountCustomer(sources.Account);
-        var plans = sources.Plans.ToDictionary(static plan => plan.Id, StringComparer.Ordinal);
-        var rows = sources.Rows.Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId).ToArray();
-        var document = sources.Account is { } account ? DocumentState(account) : null;
-        var states = rows
+        var plans = PlanKeys(sources.Plans);
+        var ordered = sources.Rows
+            .Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId)
             .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
             .Where(group => Belongs(group, userId, customer))
-            .Select(group => FromRows(group.Key, [.. group], plans, document is { } named && named.SubscriptionId == group.Key ? named : null))
-            .ToList();
-        if (document is { } legacy && !rows.Any(row => row.SubscriptionId == legacy.SubscriptionId))
-        {
-            states.Add(legacy);
-        }
-
-        var ordered = states.OrderBy(static state => state.Created).ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal).ToArray();
+            .Select(group => FromRows(group.Key, [.. group], plans))
+            .OrderBy(static state => state.Created)
+            .ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal)
+            .ToArray();
         var granting = ordered.Where(static state => state.Plan is not null && GrantsPaidPlan(MapStripeStatus(state.Status))).ToArray();
         var shown = granting.FirstOrDefault()
             ?? ordered.FirstOrDefault(static state => state.Plan is not null && MapStripeStatus(state.Status) == PastDueStatus);
         return new Derived(granting.FirstOrDefault(), shown, granting, ordered);
     }
 
+    private static Dictionary<string, PlanInfo> PlanKeys(IReadOnlyList<PlanInfo> plans)
+    {
+        var keys = new Dictionary<string, PlanInfo>(StringComparer.Ordinal);
+        foreach (var plan in plans)
+        {
+            keys[plan.Id] = plan;
+            if (plan.Slug != FreePlanSlug)
+            {
+                keys[plan.Slug] = plan;
+            }
+        }
+
+        return keys;
+    }
+
     private static bool Belongs(IEnumerable<EventRow> rows, string userId, string? customer) =>
         rows.Any(row => row.UserId == userId)
         || (customer is not null && rows.All(static row => row.UserId is null) && rows.Any(row => row.CustomerId == customer));
 
-    private static SubscriptionState FromRows(
-        string subscriptionId,
-        IReadOnlyList<EventRow> rows,
-        Dictionary<string, PlanInfo> plans,
-        SubscriptionState? document)
+    private static SubscriptionState FromRows(string subscriptionId, IReadOnlyList<EventRow> rows, Dictionary<string, PlanInfo> plans)
     {
         var final = rows.Any(static row => IsTerminalStatus(row.Status));
-        var latest = Latest(rows.Where(static row => IsSubscriptionEvent(row.EventType)));
-        var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
+        var statusRows = rows
+            .Where(static row => IsStatusRow(row.EventType))
+            .OrderByDescending(static row => row.Created)
+            .ThenByDescending(static row => EventRank(row.EventType))
+            .ThenByDescending(static row => GrantsPaidPlan(MapStripeStatus(row.Status)))
+            .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
+            .ToArray();
+        var latest = statusRows.FirstOrDefault();
+        var planned = Latest(rows.Where(row => row.PlanKey is { } key && plans.ContainsKey(key)));
+        var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
         var status = final
             ? CanceledStatus
             : latest is { } current
                 ? current.Status
-                : document?.Status ?? (rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : null);
-        var cancelAtPeriodEnd = !final && (latest is { } flagged ? flagged.CancelAtPeriodEnd == true : document?.CancelAtPeriodEnd == true);
+                : rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : null;
         return new SubscriptionState(
             subscriptionId,
             status,
-            cancelAtPeriodEnd,
-            planned is { PlanId: { } resolved } ? plans[resolved] : document?.Plan,
+            !final && latest?.CancelAtPeriodEnd == true,
+            planned is { PlanKey: { } key } ? plans[key] : null,
             rows.Max(static row => row.PeriodEnd),
-            rows.Min(static row => row.SubscriptionCreated ?? row.Created),
-            rows.Select(static row => row.CustomerId).FirstOrDefault(static id => id is not null));
+            heard.Length > 0 ? heard.Min(static row => row.SubscriptionCreated ?? row.Created) : 0,
+            rows.Select(static row => row.CustomerId).FirstOrDefault(static id => id is not null),
+            heard.Length > 0 ? heard.Max(static row => row.Created) : 0,
+            TieAt(statusRows),
+            latest?.EventId,
+            heard.Length > 0);
+    }
+
+    private static long? TieAt(EventRow[] newestFirst)
+    {
+        var heard = newestFirst.Where(static row => row.EventType != BridgedEvent).ToArray();
+        return heard is [var newest, ..]
+            && heard
+                .TakeWhile(row => row.Created == newest.Created && EventRank(row.EventType) == EventRank(newest.EventType))
+                .Select(static row => row.Status)
+                .Distinct(StringComparer.Ordinal)
+                .Skip(1)
+                .Any()
+                ? newest.Created
+                : null;
     }
 
     private static EventRow? Latest(IEnumerable<EventRow> rows) =>
@@ -388,7 +428,8 @@ public sealed partial class BillingStore
             .FirstOrDefault();
 
     private static int EventRank(string type) =>
-        type == SubscriptionCreatedEvent ? 0
+        type == BridgedEvent ? -1
+        : type == SubscriptionCreatedEvent ? 0
         : type == SubscriptionDeletedEvent ? 2
         : 1;
 

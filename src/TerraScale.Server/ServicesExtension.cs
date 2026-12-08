@@ -211,6 +211,7 @@ public static class ServicesExtension
             services.AddSingleton<BillingEmailService>();
             services.AddSingleton<RequestQuotaGuard>();
             services.AddHostedService<BillingEventIndexWorker>();
+            services.AddHostedService<StripeReconcileWorker>();
             return services;
         }
 

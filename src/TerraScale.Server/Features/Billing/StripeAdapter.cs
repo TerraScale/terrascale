@@ -39,7 +39,7 @@ public readonly record struct UnreadableStoredEvent(string Reason);
 
 public readonly union StoredEventOutcome(VerifiedStripeEvent, UnreadableStoredEvent);
 
-public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider)
+public sealed partial class StripeAdapter(ServerConfig config, TimeProvider timeProvider, ILogger<StripeAdapter> logger)
 {
     public const string UserIdMetadataKey = "userId";
     public const string PlanSlugMetadataKey = "planSlug";
@@ -49,7 +49,7 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
     private const long CheckoutIdempotencyWindowSeconds = 600;
 
     private readonly StripeClient? _client = config.Stripe is { SecretKey.Length: > 0, WebhookSecret.Length: > 0 }
-        ? new StripeClient(apiKey: config.Stripe.SecretKey)
+        ? new StripeClient(apiKey: config.Stripe.SecretKey, apiBase: config.Stripe.ApiBase)
         : null;
 
     private readonly string _webhookSecret = config.Stripe.WebhookSecret;
@@ -226,7 +226,11 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
         }
     }
 
-    public async ValueTask<CancelSubscriptionOutcome> CancelSubscriptionAsync(string subscriptionId, string attemptId, CancellationToken cancellationToken)
+    public async ValueTask<CancelSubscriptionOutcome> CancelSubscriptionAsync(
+        string subscriptionId,
+        string? customerId,
+        string attemptId,
+        CancellationToken cancellationToken)
     {
         if (_client is not { } client)
         {
@@ -243,9 +247,11 @@ public sealed class StripeAdapter(ServerConfig config, TimeProvider timeProvider
                 cancellationToken);
             return new SubscriptionCancelled(cancelled.Id, cancelled.Status ?? "canceled");
         }
-        catch (StripeException ex) when (ex.StripeError is { Code: "resource_missing" })
+        catch (StripeException ex) when (IsMissing(ex))
         {
-            return new SubscriptionCancelled(subscriptionId, "canceled");
+            return await CustomerVisibleAsync(client, customerId, cancellationToken)
+                ? new SubscriptionCancelled(subscriptionId, "canceled")
+                : UnverifiedMissing(subscriptionId);
         }
         catch (StripeException ex)
         {

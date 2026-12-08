@@ -30,7 +30,7 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, 
         var billing = await billingStore.ReadAccountBillingAsync(user.UserId, cancellationToken);
         return billing switch
         {
-            AccountBilling account => await CancelThenDeleteAsync(user, account.LiveSubscriptionIds, Guid.NewGuid().ToString("N"), 0, cancellationToken),
+            AccountBilling account => await CancelThenDeleteAsync(user, account.LiveSubscriptions, Guid.NewGuid().ToString("N"), 0, cancellationToken),
             BillingNotFound => await DeleteAsync(user, cancellationToken),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -38,20 +38,20 @@ public sealed class DeleteMeEndpoint(RequestAuth auth, SystemStore systemStore, 
 
     private async ValueTask<IResult> CancelThenDeleteAsync(
         AuthenticatedUser user,
-        IReadOnlyList<string> subscriptionIds,
+        IReadOnlyList<LiveSubscription> subscriptions,
         string attemptId,
         int next,
         CancellationToken cancellationToken)
     {
-        if (next >= subscriptionIds.Count)
+        if (next >= subscriptions.Count)
         {
             return await DeleteAsync(user, cancellationToken);
         }
 
-        var cancelled = await stripe.CancelSubscriptionAsync(subscriptionIds[next], attemptId, cancellationToken);
+        var cancelled = await stripe.CancelSubscriptionAsync(subscriptions[next].SubscriptionId, subscriptions[next].CustomerId, attemptId, cancellationToken);
         return cancelled switch
         {
-            SubscriptionCancelled => await CancelThenDeleteAsync(user, subscriptionIds, attemptId, next + 1, cancellationToken),
+            SubscriptionCancelled => await CancelThenDeleteAsync(user, subscriptions, attemptId, next + 1, cancellationToken),
             StripeNotConfigured => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "subscription_active",

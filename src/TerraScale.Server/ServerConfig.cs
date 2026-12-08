@@ -32,6 +32,10 @@ public sealed record StripeConfig(string SecretKey, string WebhookSecret, string
 {
     public const string PriceIdPrefix = "price_";
 
+    public const string DefaultApiBase = "https://api.stripe.com";
+
+    public string ApiBase { get; init; } = DefaultApiBase;
+
     public bool HasSecretKey => SecretKey.Length > 0;
 
     public bool HasWebhookSecret => WebhookSecret.Length > 0;
@@ -168,7 +172,12 @@ public sealed record ServerConfig(
             ReadSecret(["TS_STRIPE_SECRET_KEY", "STRIPE_SECRET_KEY"], ["TS_STRIPE_SECRET_KEY_FILE", "STRIPE_SECRET_KEY_FILE"], allowEmpty: true),
             ReadSecret(["TS_STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET"], ["TS_STRIPE_WEBHOOK_SECRET_FILE", "STRIPE_WEBHOOK_SECRET_FILE"], allowEmpty: true),
             ReadSecret(["TS_STRIPE_PRICE_PRO", "STRIPE_PRICE_PRO"], ["TS_STRIPE_PRICE_PRO_FILE", "STRIPE_PRICE_PRO_FILE"], allowEmpty: true),
-            ReadSecret(["TS_STRIPE_PRICE_SCALE", "STRIPE_PRICE_SCALE"], ["TS_STRIPE_PRICE_SCALE_FILE", "STRIPE_PRICE_SCALE_FILE"], allowEmpty: true));
+            ReadSecret(["TS_STRIPE_PRICE_SCALE", "STRIPE_PRICE_SCALE"], ["TS_STRIPE_PRICE_SCALE_FILE", "STRIPE_PRICE_SCALE_FILE"], allowEmpty: true))
+        {
+            ApiBase = Environment.GetEnvironmentVariable("TS_STRIPE_API_BASE") is { Length: > 0 } apiBase
+                ? ValidateStripeApiBase(apiBase.Trim().TrimEnd('/'))
+                : StripeConfig.DefaultApiBase,
+        };
 
         var internalBind = Environment.GetEnvironmentVariable("TS_INTERNAL_BIND") is { Length: > 0 } bind ? bind.Trim() : null;
         var internalPortRaw = Environment.GetEnvironmentVariable("TS_INTERNAL_PORT");
@@ -317,6 +326,15 @@ public sealed record ServerConfig(
         && uri.Fragment.Length == 0
             ? raw
             : throw new InvalidOperationException($"TS_PUBLIC_URL '{raw}' must be an absolute http(s) URL without credentials, query or fragment.");
+
+    private static string ValidateStripeApiBase(string raw) =>
+        Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+        && (uri.Scheme == "https" || (uri.Scheme == "http" && IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address)))
+        && uri.UserInfo.Length == 0
+        && uri.Query.Length == 0
+        && uri.Fragment.Length == 0
+            ? raw
+            : throw new InvalidOperationException($"TS_STRIPE_API_BASE '{raw}' must be an https URL, or an http URL on a loopback IP address, without credentials, query or fragment.");
 
     private static int? ReadPort(string name) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)

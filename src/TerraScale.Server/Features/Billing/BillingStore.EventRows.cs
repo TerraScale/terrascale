@@ -26,6 +26,8 @@ public sealed partial class BillingStore
     private const string RowSubscriptionCreatedField = "subscription_created";
     private const string RowCheckoutPaidField = "checkout_paid";
     private const string SubscriptionEventPrefix = "customer.subscription.";
+    private const string ReconciledEvent = "terrascale.subscription.reconciled";
+    private const string BridgedEvent = "terrascale.subscription.bridged";
     private const int IndexBatchSize = 200;
 
     private static readonly string[] RowFields =
@@ -53,14 +55,14 @@ public sealed partial class BillingStore
         string? UserId,
         string? Status,
         DateTimeOffset? PeriodEnd,
-        string? PlanId,
+        string? PlanKey,
         bool? CancelAtPeriodEnd,
         long? SubscriptionCreated,
         bool CheckoutPaid);
 
     private readonly record struct ExtractedEvent(EventRow Row, string? UnrecognizedPlan);
 
-    private readonly record struct PlanReference(string? PlanId, string? Unrecognized);
+    private readonly record struct PlanReference(string? Key, string? Unrecognized);
 
     private static ExtractedEvent Extract(VerifiedStripeEvent stripeEvent, string? userId, IReadOnlyList<PlanInfo> plans)
     {
@@ -70,7 +72,7 @@ public sealed partial class BillingStore
             return new ExtractedEvent(BareRow(stripeEvent.Id, stripeEvent.Type, created), null);
         }
 
-        var subscriptionEvent = IsSubscriptionEvent(stripeEvent.Type);
+        var subscriptionEvent = IsSubscriptionEvent(stripeEvent.Type) || stripeEvent.Type == ReconciledEvent;
         var checkoutPaid = IsCheckoutEvent(stripeEvent.Type) && stripeEvent.PaymentStatus == PaidPaymentStatus;
         var status = subscriptionEvent
             ? stripeEvent.Type == SubscriptionDeletedEvent ? CanceledStatus : stripeEvent.Status
@@ -85,7 +87,7 @@ public sealed partial class BillingStore
             userId,
             status,
             stripeEvent.CurrentPeriodEnd,
-            plan.PlanId,
+            plan.Key,
             subscriptionEvent ? stripeEvent.CancelAtPeriodEnd : null,
             subscriptionEvent ? stripeEvent.SubscriptionCreated?.ToUnixTimeSeconds() : null,
             checkoutPaid);
@@ -103,7 +105,7 @@ public sealed partial class BillingStore
         if (subscriptionEvent && stripeEvent.PriceId is { Length: > 0 } priceId)
         {
             return plans.FirstOrDefault(plan => plan.StripePriceId == priceId) is { } byPrice
-                ? new PlanReference(byPrice.Id, null)
+                ? new PlanReference(byPrice.Slug, null)
                 : new PlanReference(null, priceId);
         }
 
@@ -113,7 +115,7 @@ public sealed partial class BillingStore
         }
 
         return plans.FirstOrDefault(plan => plan.Slug == slug && plan.Slug != FreePlanSlug) is { } bySlug
-            ? new PlanReference(bySlug.Id, null)
+            ? new PlanReference(bySlug.Slug, null)
             : new PlanReference(null, slug);
     }
 
@@ -121,10 +123,13 @@ public sealed partial class BillingStore
         new(eventId, eventType, created, null, null, null, null, null, null, null, null, false);
 
     private static bool AffectsSubscription(string type) =>
-        IsSubscriptionEvent(type) || IsCheckoutEvent(type) || IsPaidInvoiceEvent(type);
+        IsSubscriptionEvent(type) || IsCheckoutEvent(type) || IsPaidInvoiceEvent(type) || type == ReconciledEvent;
 
     private static bool IsSubscriptionEvent(string type) =>
         type.StartsWith(SubscriptionEventPrefix, StringComparison.Ordinal);
+
+    private static bool IsStatusRow(string type) =>
+        IsSubscriptionEvent(type) || type is ReconciledEvent or BridgedEvent;
 
     private static bool IsCheckoutEvent(string type) =>
         type is CheckoutCompletedEvent or CheckoutAsyncPaymentSucceededEvent;
@@ -152,7 +157,7 @@ public sealed partial class BillingStore
         WriteOptional(writer, RowUserField, row.UserId);
         WriteOptional(writer, RowStatusField, row.Status);
         WriteOptional(writer, RowPeriodEndField, row.PeriodEnd);
-        WriteOptional(writer, RowPlanField, row.PlanId);
+        WriteOptional(writer, RowPlanField, row.PlanKey);
         WriteOptional(writer, RowCancelField, row.CancelAtPeriodEnd);
         WriteOptional(writer, RowSubscriptionCreatedField, row.SubscriptionCreated);
         writer.WriteBoolean(RowCheckoutPaidField, row.CheckoutPaid);
