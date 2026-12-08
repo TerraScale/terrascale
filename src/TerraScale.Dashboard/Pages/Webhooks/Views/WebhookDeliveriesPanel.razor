@@ -20,7 +20,13 @@
         {
             <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter this page by status, event, HTTP code or error…" Label="Filter deliveries on this page" />
         }
-        <DataTable TItem="WebhookDeliveryInfo" Items="@Model.Deliveries" Id="webhook-deliveries-table" Caption="Webhook deliveries" EmptyTitle="No deliveries yet" EmptyMessage="Send a test ping or trigger a subscribed event.">
+        <DataTable TItem="WebhookDeliveryInfo" Items="@Model.Deliveries" Id="webhook-deliveries-table" Caption="Webhook deliveries" EmptyTitle="@(Model.LinkExpired ? "This page link is no longer valid" : "No deliveries yet")" EmptyMessage="@(Model.LinkExpired ? "The deliveries this page started from are gone. Open the newest page instead." : "Send a test ping or trigger a subscribed event.")">
+            <EmptyActions>
+                @if (Model.LinkExpired)
+                {
+                    <a class="btn btn-secondary btn-sm" href="@Model.PageUrl(null)" data-on:click="@DashboardNav.InTab(Model.PageFragmentUrl(null))">Newest deliveries</a>
+                }
+            </EmptyActions>
             <Header>
                 <th>Event</th>
                 <th>Status</th>
@@ -55,7 +61,7 @@
                 </tr>
             </Row>
         </DataTable>
-        @if (!Model.IsNewestPage || Model.NextCursor is { Length: > 0 })
+        @if (!Model.LinkExpired && (!Model.IsNewestPage || Model.NextCursor is { Length: > 0 }))
         {
             <div class="row-between" id="webhook-deliveries-pager">
                 <span class="muted" role="status">@(Model.IsNewestPage ? "Newest deliveries" : "Older deliveries")</span>

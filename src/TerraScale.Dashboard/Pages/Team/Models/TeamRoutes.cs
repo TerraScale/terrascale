@@ -23,7 +23,7 @@ public static class TeamRoutes
         (ProjectRoles.Owner, "Everything an admin can do, plus renaming or deleting the project and managing admins."),
         (ProjectRoles.Admin, "Manages members and invites, API keys, OAuth applications, webhooks and backups, deletes databases and reads the audit log."),
         (ProjectRoles.Member, "Creates databases; creates and drops collections, indexes and buckets; reads and writes documents and files. No keys, webhooks, backups or audit log."),
-        (ProjectRoles.Viewer, "Reads databases, documents, files, analytics and the member list. Cannot change anything."),
+        (ProjectRoles.Viewer, "Reads databases, documents, files, analytics and the member list, and can leave the project. Cannot change anything else."),
     ];
 
     public static readonly IReadOnlyList<string> OwnerAssignableRoles = [ProjectRoles.Admin, ProjectRoles.Member, ProjectRoles.Viewer];
@@ -92,8 +92,6 @@ public static class TeamRoutes
 
         return string.Empty;
     }
-
-    public static string RoleOption(string role) => $"{role} — {RoleDescription(role)}";
 
     public static string RoleTone(string role) => RoleTones.TryGetValue(role, out var tone) ? tone : DashboardTones.Muted;
 

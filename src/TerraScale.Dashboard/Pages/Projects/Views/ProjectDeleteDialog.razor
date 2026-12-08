@@ -1,4 +1,4 @@
-<dialog class="danger-dialog" id="@($"project-delete-{Project.Id}")" aria-labelledby="@TitleId" aria-describedby="@MessageId">
+<dialog class="danger-dialog" id="@($"project-delete-{Project.Id}")" data-preserve-attr="open" data-on:close="el.querySelector('form').reset()" aria-labelledby="@TitleId" aria-describedby="@MessageId">
     <form class="modal" method="post" action="@ActionUrl" data-on:submit__prevent="@SubmitExpression">
         <input type="hidden" name="target" value="@Project.Id" />
         <div class="modal-header">
@@ -41,7 +41,9 @@
 
     private string MessageId => $"project-delete-message-{Project.Id}";
 
-    private string Pattern => System.Text.RegularExpressions.Regex.Escape(Project.Name);
+    private const string PatternSyntax = "^$\\.*+?()[]{}|/";
+
+    private string Pattern => string.Concat(Project.Name.Select(static c => PatternSyntax.Contains(c, StringComparison.Ordinal) ? $"\\{c}" : $"{c}"));
 
     private string SubmitExpression => $"el.closest('dialog').close(); {ConsoleActions.Submit(ActionUrl)}";
 }

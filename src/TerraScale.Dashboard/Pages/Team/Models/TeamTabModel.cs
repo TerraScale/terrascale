@@ -34,6 +34,8 @@ public sealed record TeamTabModel(
 
     public bool IsFirstAuditPage => AuditCursor.Length == 0;
 
+    public bool AuditLinkExpired => !IsFirstAuditPage && Audit.Count == 0 && AuditError is null or { StatusCode: StatusCodes.Status400BadRequest };
+
     public string AuditPageUrl(string? cursor) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
 

@@ -141,8 +141,14 @@
                 </select>
                 <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
             </form>
-            <ErrorBanner Error="@Model.AuditError" />
-            <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="No audit entries" EmptyMessage="Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.">
+            <ErrorBanner Error="@(Model.AuditLinkExpired ? null : Model.AuditError)" />
+            <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="@(Model.AuditLinkExpired ? "This page link is no longer valid" : "No audit entries")" EmptyMessage="@(Model.AuditLinkExpired ? "The entries this page started from are gone. Open the newest page instead." : "Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.")">
+                <EmptyActions>
+                    @if (Model.AuditLinkExpired)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@Model.AuditPageUrl(null)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(null))">Newest entries</a>
+                    }
+                </EmptyActions>
                 <Header>
                     <th>Time</th>
                     <th>Action</th>
@@ -170,7 +176,7 @@
                     </tr>
                 </Row>
             </DataTable>
-            @if (!Model.IsFirstAuditPage || Model.AuditNextCursor is { Length: > 0 })
+            @if (!Model.AuditLinkExpired && (!Model.IsFirstAuditPage || Model.AuditNextCursor is { Length: > 0 }))
             {
                 <div class="row-between" id="team-audit-pager">
                     <span class="muted" role="status">@(Model.IsFirstAuditPage ? "Newest entries" : "Older entries")</span>

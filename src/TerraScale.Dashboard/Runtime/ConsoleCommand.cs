@@ -57,16 +57,10 @@ public abstract class ConsoleCommandEndpoint(DashboardTabScopes scopes) : Worksp
         string? resetFormId,
         string tone,
         string message,
-        string title)
-    {
-        var refresh = ConsoleActions.WantsRefresh(HttpContext);
-        return DatastarResults.Stream(async (writer, cancellationToken) =>
+        string title) =>
+        DatastarResults.Stream(async (writer, cancellationToken) =>
         {
-            if (refresh)
-            {
-                await RenderTabAsync(writer, scope, view, cancellationToken);
-            }
-
+            await RenderTabAsync(writer, scope, view, cancellationToken);
             if (reveal is not null)
             {
                 await reveal.PatchAsync(writer, cancellationToken);
@@ -79,5 +73,4 @@ public abstract class ConsoleCommandEndpoint(DashboardTabScopes scopes) : Worksp
 
             await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);
         });
-    }
 }

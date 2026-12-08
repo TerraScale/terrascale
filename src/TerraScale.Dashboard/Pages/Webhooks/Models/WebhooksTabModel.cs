@@ -16,6 +16,8 @@ public sealed record WebhookDeliveriesModel(
 
     public bool IsNewestPage => Before is null;
 
+    public bool LinkExpired => !IsNewestPage && Deliveries.Count == 0 && Error is null;
+
     public string PageUrl(string? before) => WebhooksRoutes.PageUrl(ProjectId, Webhook?.Id, before);
 
     public string PageFragmentUrl(string? before) => WebhooksRoutes.FragmentUrl(ProjectId, Webhook?.Id, before);

@@ -484,7 +484,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  #account-sessions-table thead {
+  #account-sessions-table thead,
+  #projects-table thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -492,7 +493,8 @@
     clip: rect(0, 0, 0, 0);
   }
 
-  #account-sessions-table tr {
+  #account-sessions-table tr,
+  #projects-table tr {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 8px 14px;
@@ -500,7 +502,8 @@
     border-bottom: 1px solid var(--border);
   }
 
-  #account-sessions-table td {
+  #account-sessions-table td,
+  #projects-table td {
     display: block;
     min-width: 0;
     padding: 0;
@@ -508,15 +511,20 @@
   }
 
   #account-sessions-table td:first-child,
-  #account-sessions-table td:last-child {
+  #account-sessions-table td:last-child,
+  #projects-table td:first-child,
+  #projects-table td:nth-child(2),
+  #projects-table td:last-child {
     grid-column: 1 / -1;
   }
 
-  #account-sessions-table td:last-child:empty {
+  #account-sessions-table td:last-child:empty,
+  #projects-table td:last-child:empty {
     display: none;
   }
 
-  #account-sessions-table td[data-label]::before {
+  #account-sessions-table td[data-label]::before,
+  #projects-table td[data-label]::before {
     content: attr(data-label);
     display: block;
     margin-bottom: 2px;

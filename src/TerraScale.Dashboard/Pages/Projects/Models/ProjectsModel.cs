@@ -33,6 +33,18 @@ public sealed record ProjectsModel(
 
     public int OwnedCount => Projects.Count(IsOwner);
 
+    public static bool CanSeed(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return project.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member;
+    }
+
+    public static bool CanManageKeys(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
+    }
+
     public bool IsActive(ProjectInfo project)
     {
         ArgumentNullException.ThrowIfNull(project);

@@ -8,6 +8,10 @@ public static class WebhooksRoutes
     public const string Key = "webhooks";
     public const string WebhookQuery = "webhookId";
     public const string BeforeQuery = "deliveriesBefore";
+
+    private const int DeliveryIdLength = 26;
+
+    private const string DeliveryIdAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     public const string CreateFormId = "webhooks-create-form";
     public const int DeliveryLimit = 50;
 
@@ -60,7 +64,7 @@ public static class WebhooksRoutes
     public static string? BeforeOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return view[BeforeQuery] is { Length: > 0 } before ? before : null;
+        return view[BeforeQuery] is { Length: DeliveryIdLength } before && before.All(DeliveryIdAlphabet.Contains) ? before : null;
     }
 
     public static string PageUrl(string projectId, string? webhookId, string? before = null) =>

@@ -33,7 +33,12 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Name required", $"Give the API key a name of 1 to {KeysRoutes.MaxNameLength} characters.");
         }
 
-        var scopesRequested = input.Scopes.Where(static value => KeysRoutes.ApiKeyScopeOptions.Contains(value, StringComparer.Ordinal)).ToArray();
+        if (input.Scopes.FirstOrDefault(static value => !KeysRoutes.ApiKeyScopeOptions.Contains(value, StringComparer.Ordinal)) is { } unknown)
+        {
+            return new ConsoleInvalid("Unknown scope", $"'{unknown}' is not an API key scope. Choose from read, write and admin.");
+        }
+
+        var scopesRequested = input.Scopes.ToArray();
         if (scopesRequested.Length == 0)
         {
             return new ConsoleInvalid("Scope required", KeysRoutes.ScopeRequiredMessage);

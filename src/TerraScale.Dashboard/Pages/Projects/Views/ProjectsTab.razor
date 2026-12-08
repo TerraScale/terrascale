@@ -26,13 +26,17 @@
                     <p class="card-sub">Creates database <span class="mono">starter</span> with schema-full <span class="mono">customers</span>, hybrid <span class="mono">orders</span> (Ref customer_id → customers, cascade) and schemaless <span class="mono">events</span>.</p>
                 </div>
             </div>
-            @if (Model.Active is { } active)
+            @if (Model.Active is { } active && ProjectsModel.CanSeed(active))
             {
                 <form action="@Model.ActionUrl("seed-starter")" method="post" class="inline-form" data-indicator="@Model.SeedBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("seed-starter"))">
                     <input type="hidden" name="target" value="@active.Id" />
                     <SubmitButton Busy="@Model.SeedBusy">Seed Relational + Schemaless Demo</SubmitButton>
                     <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@active.Name" />
                 </form>
+            }
+            else if (Model.Active is { } readOnly)
+            {
+                <span class="muted">Your role on <span class="mono">@readOnly.Name</span> is @ProjectsModel.RoleOf(readOnly). Seeding creates a database, which needs the member role or higher.</span>
             }
             else
             {
@@ -44,7 +48,10 @@
     {
         <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
             <div class="row">
-                <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
+                @if (ProjectsModel.CanManageKeys(connect))
+                {
+                    <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
+                }
                 <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
             </div>
         </QuickConnectPanel>
@@ -88,10 +95,10 @@
                         <strong>@project.Name</strong>
                     }
                 </td>
-                <td class="mono">@project.Id</td>
-                <td><Badge Tone="@DashboardTones.Muted" Text="@ProjectsModel.RoleOf(project)" Title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")" /></td>
-                <td>@DashboardFormat.Date(project.CreatedAt)</td>
-                <td>
+                <td class="mono" data-label="Project id">@project.Id</td>
+                <td data-label="Your role"><Badge Tone="@DashboardTones.Muted" Text="@ProjectsModel.RoleOf(project)" Title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")" /></td>
+                <td data-label="Created">@DashboardFormat.Date(project.CreatedAt)</td>
+                <td data-label="Status">
                     @if (Model.IsActive(project))
                     {
                         <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />

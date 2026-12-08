@@ -30,16 +30,7 @@ public static class ConsoleActions
         return builder.ToString();
     }
 
-    public const string RefreshQuery = "refresh";
-
-    public static string Submit(string url)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(url);
-        var refresh = $"{(url.Contains('?', StringComparison.Ordinal) ? '&' : '?')}{RefreshQuery}=1";
-        return $"@post({DashboardJson.JsString(url)} + (${DashboardTabs.LiveSignal} ? '' : {DashboardJson.JsString(refresh)}), {{contentType: 'form', requestCancellation: 'disabled'}})";
-    }
-
-    public static bool WantsRefresh(HttpContext context) => DashboardUrls.Query(context, RefreshQuery).Length > 0;
+    public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled'}})";
 
     public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
         DashboardConfirm.Guard(Submit(url), title, question, label, danger);

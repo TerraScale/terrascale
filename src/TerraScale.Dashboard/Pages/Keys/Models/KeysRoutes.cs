@@ -18,7 +18,7 @@ public static class KeysRoutes
     [
         (ApiKeyScopes.Read, "Query and read documents, files and analytics."),
         (ApiKeyScopes.Write, "Insert, update and delete documents and objects."),
-        (ApiKeyScopes.Admin, "Create and drop databases, collections, indexes and buckets; manage webhooks and backups."),
+        (ApiKeyScopes.Admin, "Create and drop databases, collections, indexes and buckets; manage webhooks and backups; read the audit log."),
     ];
 
     public static string SubmitWithScope(string url) =>
