@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
@@ -128,6 +129,35 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const listings = await Promise.all(buckets.map((item, i) => http.get(`/projects/${a.id}/buckets/${str(obj(item, `bucket[${i}]`)["name"], `bucket[${i}].name`)}/objects`, { token })));
     const keys = listings.flatMap((res, i) => arr(expectJson(res, 200, `GET bucket[${i}] objects`)["items"], `bucket[${i}].items`).map((item, j) => str(obj(item, `object[${j}]`)["key"], `object[${j}].key`)));
     equal(keys.filter((key) => key.includes("escape")), [], "no bucket lists an escaped key");
+  });
+
+  await step("files: object over TS_MAX_OBJECT_BYTES is 413 and leaves nothing, a binary object at the cap round-trips byte-identical", async () => {
+    const { a } = await ctx.ensureProjects();
+    const token = (await ctx.ensureApiKey()).secret;
+    const bucket = `/projects/${a.id}/buckets/uploads`;
+    const over = randomBytes(serverLimits.maxObjectBytes + 1);
+    const declared = await http.send("PUT", `${bucket}/objects/big/declared.bin`, { token, body: over });
+    equal(expectJson(declared, 413, "declared upload over the cap")["code"], "object_too_large", "declared over-cap code");
+    const streamed = await fetch(`${http.baseUrl}${bucket}/objects/big/streamed.bin`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
+      body: Readable.toWeb(Readable.from([over.subarray(0, 524_288), over.subarray(524_288)])) as ReadableStream<Uint8Array>,
+      duplex: "half",
+      signal: AbortSignal.timeout(15_000),
+    });
+    equal([streamed.status, obj(await streamed.json(), "streamed body")["code"]], [413, "object_too_large"], "chunked upload over the cap");
+    for (const key of ["big/declared.bin", "big/streamed.bin"]) {
+      expectStatus(await http.get(`${bucket}/objects/${key}`, { token }), 404, `rejected ${key} is absent`);
+    }
+    const listed = arr(expectJson(await http.get(`${bucket}/objects`, { token }), 200, "GET uploads objects")["items"], "uploads.items");
+    equal(listed.map((item, i) => str(obj(item, `object[${i}]`)["key"], `object[${i}].key`)).filter((key) => key.startsWith("big/")), [], "no rejected upload is listed");
+    const payload = randomBytes(serverLimits.maxObjectBytes);
+    const info = expectJson(await http.send("PUT", `${bucket}/objects/big/random.bin`, { token, body: payload }), 200, "PUT binary at the cap");
+    equal([info["sizeBytes"], String(info["sha256"]).toLowerCase()], [payload.byteLength, createHash("sha256").update(payload).digest("hex")], "binary object size and sha256");
+    const downloaded = await http.binary(`${bucket}/objects/big/random.bin`, token);
+    equal(downloaded.status, 200, "GET binary object");
+    ok(downloaded.bytes.equals(payload), `binary download differs from the upload (${downloaded.bytes.byteLength} of ${payload.byteLength} bytes)`);
+    expectStatus(await http.delete(`${bucket}/objects/big/random.bin`, { token }), 200, "DELETE binary object");
   });
 
   await step("billing: Free plan hard cap (402) and Stripe webhook activation guard", async () => {

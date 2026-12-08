@@ -70,8 +70,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four distinct ports");
   const peersFile = path.join(root, "peers.json");
   fs.writeFileSync(peersFile, JSON.stringify([
-    { nodeId: "gru-1", region: "gru", host: "127.0.0.1", quicPort: 8443, internalHttpPort: i1 },
-    { nodeId: "fra-1", region: "fra", host: "127.0.0.1", quicPort: 8443, internalHttpPort: i2 },
+    { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: i1 },
+    { nodeId: "fra-1", region: "fra", host: "127.0.0.1", internalHttpPort: i2 },
   ]));
   const sharedEnv = {
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
@@ -142,6 +142,33 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await write(h2, { id: "o_fra", from: "fra" });
     const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
+  });
+
+  await step("concurrent PATCHes of one document on gru-1 and fra-1 converge to byte-identical bodies", async () => {
+    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "lww", mode: "Schemaless" }, { token })), 201, "POST lww");
+    expectJson(remember(await h1.post(`${dbBase}/collections/lww/documents`, { id: "contested", base: true }, { token })), 201, "insert contested");
+    const doc = `${dbBase}/collections/lww/documents/contested`;
+    expectJson(await h2.get(doc, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read contested on fra-1");
+    for (let round = 0; round < 4; round++) {
+      const [onGru, onFra] = await Promise.all([
+        h1.send("PATCH", doc, { token, json: { same: `gru-${round}`, gru: round } }),
+        h2.send("PATCH", doc, { token, json: { same: `fra-${round}`, fra: round } }),
+      ]);
+      expectJson(onGru, 200, `PATCH round ${round} on gru-1`);
+      expectJson(onFra, 200, `PATCH round ${round} on fra-1`);
+    }
+    const bodies = async (): Promise<readonly [string, string]> => {
+      const [onGru, onFra] = await Promise.all([h1.get(doc, { token }), h2.get(doc, { token })]);
+      expectStatus(onGru, 200, "GET contested on gru-1");
+      expectStatus(onFra, 200, "GET contested on fra-1");
+      return [onGru.text, onFra.text];
+    };
+    const converged = await eventually("gru-1 and fra-1 agree on contested", 10_000, async () => {
+      const [onGru, onFra] = await bodies();
+      equal(onFra, onGru, "fra-1 body and updatedAt equal gru-1 byte for byte");
+      return onGru;
+    }, 50);
+    equal(await bodies(), [converged, converged], "both nodes stay on the converged body");
   });
 
   await step("API key revoked on gru-1 is rejected by fra-1 once replicated, not after the cache age", async () => {
@@ -259,6 +286,36 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     });
   });
 
+  await step("acknowledged write on gru-1 survives SIGKILL and reaches fra-1 after the restart", async () => {
+    const internal = [n1, n2].map((node) => new HttpClient(str(node.internalUrl, `${node.spec.name} internal`)));
+    const peersSeen = (expected: number): Promise<void> =>
+      eventually(`every node sees ${expected} peers`, 10_000, async () => {
+        for (const http of internal) {
+          equal(arr(expectJson(await http.get("/internal/replication/status", { headers: peerAuth }), 200, "replication status")["peers"], "status.peers").length, expected, "peer count");
+        }
+      }, 50);
+    const doc = `${dbBase}/collections/durable/documents/d_crash`;
+    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "durable", mode: "Schemaless" }, { token })), 201, "POST durable");
+    const linked = fs.readFileSync(peersFile, "utf8");
+    fs.writeFileSync(peersFile, "[]");
+    let acked: JsonObject;
+    try {
+      await peersSeen(0);
+      acked = expectJson(await h1.post(`${dbBase}/collections/durable/documents`, { id: "d_crash", from: "gru-before-kill", n: 1 }, { token }), 201, "insert d_crash on gru-1");
+      equal((await n1.kill()).signal, "SIGKILL", "gru-1 ended by SIGKILL");
+      n1.start();
+      await n1.waitReady(30_000);
+      equal(expectJson(await h1.get(doc, { token }), 200, "d_crash on restarted gru-1"), acked, "restarted gru-1 serves the acknowledged body");
+      expectStatus(await h2.get(doc, { token }), 404, "fra-1 has not received d_crash while partitioned");
+    } finally {
+      fs.writeFileSync(peersFile, linked);
+    }
+    await peersSeen(1);
+    await eventually("fra-1 pulls d_crash from the restarted gru-1", 15_000, async () => {
+      equal(expectJson(await h2.get(doc, { token }), 200, "d_crash on fra-1"), acked, "fra-1 holds the acknowledged body");
+    });
+  });
+
   await step("fra-1 live stream follows gru-1 writes (vv) and backup restore epoch", async () => {
     const orders = new Mirror();
     const mirrors = { orders };
@@ -283,5 +340,23 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     } finally {
       stream.close();
     }
+  });
+
+  await step("backup restore on fra-1 converges gru-1 to the same documents and bodies", async () => {
+    const names = arr(expectJson(await h2.get(`${dbBase}/collections`, { token }), 200, "collections on fra-1")["items"], "collections.items")
+      .map((item, i) => str(obj(item, `collections[${i}]`)["name"], `collections[${i}].name`))
+      .sort();
+    const contents = async (http: HttpClient, node: string): Promise<Record<string, unknown>> => {
+      const entries = await Promise.all(names.map(async (name) => {
+        const body = expectJson(await http.post(`${dbBase}/collections/${name}/query`, { limit: 1000, includeTotal: false }, { token }), 200, `query ${name} on ${node}`);
+        return [name, arr(body["items"], `${name}.items on ${node}`)] as const;
+      }));
+      return Object.fromEntries(entries);
+    };
+    const restored = await contents(h2, "fra-1");
+    ok(names.includes("orders") && !JSON.stringify(restored["orders"]).includes("o_after_backup"), "fra-1 holds the restored orders without o_after_backup");
+    await eventually("gru-1 reaches the restored state of fra-1", 10_000, async () => {
+      equal(await contents(h1, "gru-1"), restored, "gru-1 documents and bodies equal fra-1 after the restore");
+    }, 100);
   });
 }

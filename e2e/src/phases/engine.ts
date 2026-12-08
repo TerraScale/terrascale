@@ -166,4 +166,57 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(expectJson(rollback, 409, "tx rollback")["code"], "foreign_key_violation", "tx rollback code");
     equal(expectJson(await get("/collections/users/documents/u_rb"), 404, "u_rb rolled back")["code"], "document_not_found", "u_rb absent");
   });
+
+  await step("cursor pagination under concurrent inserts has no duplicate and no gap", async () => {
+    const id = (n: number): string => `c${String(n).padStart(4, "0")}`;
+    expectJson(await post("/collections", { name: "pages", mode: "Schemaless" }), 201, "POST pages");
+    const original = Array.from({ length: 250 }, (_, i) => id(i * 2));
+    expectJson(await post("/collections/pages/bulk/insert", { documents: original.map((doc, n) => ({ id: doc, n })) }), 201, "bulk insert 250 pages");
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const inserts = Array.from({ length: 10 }, (_, j) => ({ id: id((((page * 10 + j) * 7919) % 250) * 2 + 1), late: page }));
+      const [res, inserted] = await Promise.all([
+        post("/collections/pages/query", { limit: 50, includeTotal: false, ...(cursor === undefined ? {} : { cursor }) }),
+        post("/collections/pages/bulk/insert", { documents: inserts }),
+      ]);
+      expectJson(inserted, 201, `concurrent insert on page ${page}`);
+      const body = expectJson(res, 200, `page ${page}`);
+      seen.push(...toItems(body, `page ${page}`).map((d) => d.id));
+      const next = body["nextCursor"];
+      if (typeof next !== "string" || next.length === 0) {
+        break;
+      }
+      cursor = next;
+    }
+    equal(seen.filter((doc, i) => seen.indexOf(doc) !== i), [], "no document is returned twice");
+    equal(original.filter((doc) => !seen.includes(doc)), [], "every document present when paging began is returned");
+    equal(seen, [...seen].sort(), "pages follow the id order");
+  });
+
+  await step("index and UNIQUE field added to a populated collection serve queries and refuse duplicates", async () => {
+    expectJson(await post("/collections", { name: "staff", mode: "Schema", fields: [textField("name"), textField("team")] }), 201, "POST staff");
+    const teams = ["red", "green", "blue"];
+    const rows = Array.from({ length: 30 }, (_, i) => ({ id: `s${String(i).padStart(2, "0")}`, name: `Staff ${i}`, team: teams[i % 3] ?? "red" }));
+    expectJson(await post("/collections/staff/bulk/insert", { documents: rows }), 201, "bulk insert staff");
+    const team = async (name: string): Promise<string[]> =>
+      toItems(expectJson(await post("/collections/staff/query", { where: { op: "Eq", field: "team", value: name }, limit: 100 }), 200, `query team ${name}`), `team ${name}`).map((d) => d.id);
+    equal(expectJson(await post("/collections/staff/indexes", { name: "team_unique", fields: ["team"], unique: true }), 409, "unique index over duplicate teams")["code"], "unique_violation", "unique index over duplicates code");
+    const indexed = expectJson(await post("/collections/staff/indexes", { name: "team_idx", fields: ["team"] }), 201, "POST team index");
+    equal(arr(indexed["indexes"], "staff.indexes").map((index) => obj(index, "staff.index")["name"]), ["team_idx"], "only the non-unique team index exists");
+    equal(await team("green"), rows.filter((row) => row.team === "green").map((row) => row.id), "indexed query returns every green row");
+    expectJson(await post("/collections/staff/fields", { field: { name: "badge", type: "Text", unique: true } }), 200, "POST unique badge field");
+    expectJson(await http.send("PATCH", `${base}/collections/staff/documents/s01`, { token, json: { badge: "B-1" } }), 200, "PATCH s01 badge");
+    equal(expectJson(await http.send("PATCH", `${base}/collections/staff/documents/s04`, { token, json: { badge: "B-1" } }), 409, "PATCH s04 duplicate badge")["code"], "unique_violation", "duplicate badge code");
+    equal(
+      expectJson(await post("/collections/staff/documents", { id: "s99", name: "Late", team: "green", badge: "B-1" }), 409, "insert duplicate badge")["code"],
+      "unique_violation",
+      "insert duplicate badge code",
+    );
+    expectJson(await post("/collections/staff/documents", { id: "s30", name: "New", team: "green", badge: "B-2" }), 201, "insert s30");
+    equal(await team("green"), [...rows.filter((row) => row.team === "green").map((row) => row.id), "s30"], "index covers rows written after it was added");
+    const badge = toItems(expectJson(await post("/collections/staff/query", { where: { op: "Eq", field: "badge", value: "B-1" } }), 200, "query badge"), "badge");
+    equal(badge.map((d) => [d.id, d.data["badge"]]), [["s01", "B-1"]], "badge query returns the one holder");
+    equal(expectJson(await get("/collections/staff/documents/s04"), 200, "GET s04")["data"], { name: "Staff 4", team: "green", badge: null }, "refused PATCH left s04 unchanged");
+  });
 }

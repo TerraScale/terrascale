@@ -108,6 +108,19 @@ export class ClusterNode {
     return Promise.race([this.#exit, delay(timeoutMs).then(() => undefined)]);
   }
 
+  async kill(): Promise<ExitResult> {
+    const pid = this.#child?.pid;
+    if (pid === undefined || this.#exited !== undefined) {
+      throw new Error(`${this.spec.name} is not running`);
+    }
+    process.kill(pid, "SIGKILL");
+    const exited = await this.waitExit(5_000);
+    if (exited === undefined) {
+      throw new Error(`${this.spec.name} (pid ${pid}) did not exit within 5000ms of SIGKILL`);
+    }
+    return exited;
+  }
+
   async stop(): Promise<void> {
     const child = this.#child;
     if (child === undefined || this.#exited !== undefined) {
