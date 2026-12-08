@@ -20,7 +20,14 @@ public sealed partial class RevokedCredentialSweeper(
             await revoked.WhenLoadedAsync(stoppingToken);
             await foreach (var sweep in revoked.Sweeps.ReadAllAsync(stoppingToken))
             {
-                await EraseAsync(sweep, stoppingToken);
+                try
+                {
+                    await EraseAsync(sweep, stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    LogSweepFaulted(logger, ex);
+                }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -63,4 +70,7 @@ public sealed partial class RevokedCredentialSweeper(
 
     [LoggerMessage(EventId = 7312, Level = LogLevel.Warning, Message = "Could not delete revoked {Kind} {Id}; the next read or write of it retries: {Reason}")]
     private static partial void LogFailed(ILogger logger, string kind, string id, string reason);
+
+    [LoggerMessage(EventId = 7313, Level = LogLevel.Error, Message = "Deleting a revoked credential failed unexpectedly; the next read or write of it retries")]
+    private static partial void LogSweepFaulted(ILogger logger, Exception exception);
 }
