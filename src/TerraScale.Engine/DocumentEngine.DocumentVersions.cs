@@ -87,7 +87,7 @@ public sealed partial class DocumentEngine
         var documents = await SqliteAdapter.QueryAsync(
             scope.Conn,
             scope.Tx,
-            $"SELECT {DocumentCodec.BuildSelectColumns(schema, "t0")} FROM {table} t0 WHERE t0.id IN ({inList});",
+            $"SELECT {DocumentCodec.BuildSelectColumns(schema, "t0")} FROM {table} t0 WHERE t0.id IN ({inList}) ORDER BY t0.id;",
             idParameters,
             reader => DocumentCodec.ReadRow(schema, reader),
             cancellationToken).ConfigureAwait(false);
