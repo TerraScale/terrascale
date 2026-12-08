@@ -16,17 +16,6 @@ public sealed class LiveDatabasePin
 
     public int MaxPinnedDatabasesPerProject { get; }
 
-    public int PinnedDatabases
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _references.Count;
-            }
-        }
-    }
-
     public bool TryPin(string projectId, string databaseKey)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);

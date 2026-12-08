@@ -25,7 +25,7 @@ public sealed partial class TieredStorageService
 
     private const string PeersBehindMessage = "Peers have not caught up with this database yet; eviction deferred.";
 
-    private const string PinnedMessage = "The database was pinned while eviction started; eviction deferred.";
+    public const string PinnedMessage = "Live queries are open on this database; retry the eviction once they close.";
 
     public const string OutboxHeldMessage = "Webhook deliveries are still being recorded for this database; retry the eviction once they are recorded.";
 
@@ -241,11 +241,6 @@ public sealed partial class TieredStorageService
             return invalid;
         }
 
-        if (Volatile.Read(ref _localEvictor) is { } customEvictor)
-        {
-            return await EvictWithCustomEvictorAsync(databaseKey, projectId, databaseName, customEvictor, requirePeerCatchUp, cancellationToken);
-        }
-
         var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
         var epochFailure = epoch switch
         {
@@ -274,7 +269,7 @@ public sealed partial class TieredStorageService
                     return new StorageFailure(OutboxHeldMessage);
                 }
 
-                if (requirePeerCatchUp && _livePins.IsPinned(databaseKey))
+                if (_livePins.IsPinned(databaseKey))
                 {
                     uploadFailure = new TierEvictConflict(databaseKey, PinnedMessage);
                     return new StorageFailure(PinnedMessage);
@@ -355,112 +350,10 @@ public sealed partial class TieredStorageService
         return reason;
     }
 
-    private async ValueTask<TierEvictOutcome> EvictWithCustomEvictorAsync(
-        string databaseKey,
-        string projectId,
-        string databaseName,
-        Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> evictor,
-        bool requirePeerCatchUp,
-        CancellationToken cancellationToken)
-    {
-        if (!_gates.TryAcquire(databaseKey, out var lease))
-        {
-            return new TierEvictConflict(databaseKey, "Another tiering operation is in progress for this database.");
-        }
-
-        var rawPath = Path.Combine(WorkDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.evict.sqlite");
-        try
-        {
-            if (!File.Exists(LocalDatabasePath(databaseKey)))
-            {
-                return await DescribeMissingLocalAsync(databaseKey, cancellationToken);
-            }
-
-            var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
-            var epochFailure = epoch switch
-            {
-                long => (TierStorageFailure?)null,
-                TierStorageFailure failure => failure,
-            };
-            if (epochFailure is { } failedEpoch)
-            {
-                return failedEpoch;
-            }
-
-            var restoreEpoch = epoch switch
-            {
-                long value => value,
-                TierStorageFailure => 0L,
-            };
-            Directory.CreateDirectory(WorkDirectory);
-            var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, cancellationToken);
-            if (requirePeerCatchUp && exported is SnapshotExported pending && !PeersCaughtUp(databaseKey, pending.LastSeq))
-            {
-                return new TierEvictConflict(databaseKey, PeersBehindMessage);
-            }
-
-            return exported switch
-            {
-                SnapshotExported snapshot => await UploadAndDropLocalAsync(
-                    databaseKey, projectId, databaseName, snapshot, Math.Max(restoreEpoch, snapshot.RestoreEpoch), evictor, cancellationToken),
-                Engine.Replication.SnapshotNotFound => new TierNotFound(databaseKey, "Database has no local data to evict."),
-                StorageFailure failure => new TierStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
-            };
-        }
-        finally
-        {
-            StorageStreams.DeleteQuietly(rawPath);
-            lease.Dispose();
-        }
-    }
-
-    private async ValueTask<TierEvictOutcome> UploadAndDropLocalAsync(
-        string databaseKey,
-        string projectId,
-        string databaseName,
-        SnapshotExported snapshot,
-        long restoreEpoch,
-        Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> evictor,
-        CancellationToken cancellationToken)
-    {
-        var uploaded = await UploadSnapshotForEvictionAsync(
-            databaseKey, projectId, databaseName, snapshot.FilePath, snapshot.LastSeq, snapshot.MaxHlc, restoreEpoch, cancellationToken);
-        var response = uploaded switch
-        {
-            EvictDatabaseResponse done => done,
-            TierNotFound => null,
-            TierEvictConflict => null,
-            TierInvalidDatabase => null,
-            TierDisabled => null,
-            TierStorageFailure => null,
-        };
-        if (response is null)
-        {
-            return uploaded;
-        }
-
-        var dropped = await evictor(databaseKey, snapshot.LastSeq, cancellationToken);
-        return dropped switch
-        {
-            LocalDatabaseEvicted => FinishEviction(databaseKey, response),
-            LocalDatabaseChanged changed => await RevertEvictionAsync(
-                databaseKey,
-                new TierEvictConflict(databaseKey, $"Database changed during eviction (seq {changed.ExpectedLastSeq} -> {changed.ActualLastSeq}); retry."),
-                cancellationToken),
-            TierStorageFailure failure => await RevertEvictionAsync(databaseKey, failure, cancellationToken),
-        };
-    }
-
     private EvictDatabaseResponse FinishEviction(string databaseKey, EvictDatabaseResponse response)
     {
         Volatile.Read(ref _evictedListener)?.Invoke(databaseKey);
         return response;
-    }
-
-    private async ValueTask<TierEvictOutcome> RevertEvictionAsync(string databaseKey, TierEvictOutcome reason, CancellationToken cancellationToken)
-    {
-        await MarkHotLoggedAsync(databaseKey, cancellationToken);
-        return reason;
     }
 
     private DatabaseStorageStatus BuildStatus(

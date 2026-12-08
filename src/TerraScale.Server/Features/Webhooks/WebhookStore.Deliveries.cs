@@ -179,6 +179,29 @@ public sealed partial class WebhookStore
         return deleted;
     }
 
+    public WebhookStorageFailure? SyncDeliveriesToDisk()
+    {
+        var wal = $"{engine.ResolveDatabasePath(SystemStore.SystemDb)}-wal";
+        try
+        {
+            using var stream = new FileStream(wal, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            stream.Flush(flushToDisk: true);
+            return null;
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException ex)
+        {
+            return new WebhookStorageFailure($"Syncing webhook deliveries to disk failed: {ex.Message}");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return new WebhookStorageFailure($"Syncing webhook deliveries to disk failed: {ex.Message}");
+        }
+    }
+
     public static readonly DateTimeOffset OwnerLeaseUntil = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
     private static JsonElement DeliveryJson(NewWebhookDelivery delivery) =>

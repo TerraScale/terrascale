@@ -42,7 +42,7 @@ public sealed partial class WebhookDispatcher
                 _config.MaxAttempts,
                 now),
             cancellationToken);
-        Nudge();
+        Schedule(hook.Id, hook.ProjectId, now);
         return inserted switch
         {
             WebhookDeliveryRecord created => created.ToInfo(),
@@ -54,9 +54,10 @@ public sealed partial class WebhookDispatcher
 
     private async Task RunAsync(WebhookDueDelivery delivery, CancellationToken cancellationToken)
     {
+        WebhookDeliveryOutcome? outcome = null;
         try
         {
-            var outcome = await DispatchAsync(delivery, cancellationToken);
+            outcome = await DispatchAsync(delivery, cancellationToken);
             var failure = outcome switch
             {
                 WebhookDeliveryRecord => null,
@@ -79,6 +80,7 @@ public sealed partial class WebhookDispatcher
         finally
         {
             EndFlight(delivery);
+            FollowUp(delivery, outcome);
         }
     }
 

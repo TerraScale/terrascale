@@ -35,8 +35,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     private readonly LiveDatabasePin _livePins;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<TieredStorageService> _logger;
-    private readonly KeyedGatePool _gates = new();
-    private Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>>? _localEvictor;
     private Action<string>? _evictedListener;
     private Func<string, long, bool>? _peerCatchUpChecker;
 
@@ -94,8 +92,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public PendingS3TaskStore PendingTasks => _pending;
 
-    public LiveDatabasePin LivePins => _livePins;
-
     public void SetPeerCatchUpChecker(Func<string, long, bool>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
 
     public ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
@@ -112,12 +108,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public ValueTask<TierStateWriteOutcome> MarkHotAsync(string databaseKey, CancellationToken cancellationToken) =>
         _store.MarkHotAsync(databaseKey, cancellationToken);
-
-    public void UseLocalEvictor(Func<string, long, CancellationToken, ValueTask<LocalEvictOutcome>> evictor)
-    {
-        ArgumentNullException.ThrowIfNull(evictor);
-        Volatile.Write(ref _localEvictor, evictor);
-    }
 
     public async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -245,7 +235,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     public void Dispose()
     {
         DisposeCleanup();
-        _gates.Dispose();
     }
 
     private TierInvalidDatabase? ValidateDatabaseKey(string databaseKey) => ValidateDatabaseKey(NodeId, databaseKey);

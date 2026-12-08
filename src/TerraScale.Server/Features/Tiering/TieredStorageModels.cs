@@ -114,12 +114,6 @@ public readonly record struct TierStateSaved(string DatabaseKey);
 
 public readonly record struct TierPurged(string DatabaseKey, int ObjectsDeleted);
 
-public readonly record struct LocalDatabaseEvicted(string DatabaseKey);
-
-public readonly record struct LocalDatabaseChanged(string DatabaseKey, long ExpectedLastSeq, long ActualLastSeq);
-
-public readonly union LocalEvictOutcome(LocalDatabaseEvicted, LocalDatabaseChanged, TierStorageFailure);
-
 public readonly union StorageStatusOutcome(DatabaseStorageStatus, TierStorageFailure);
 
 public readonly union TierEvictOutcome(

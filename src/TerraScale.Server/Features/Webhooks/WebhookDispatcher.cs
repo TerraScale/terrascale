@@ -66,7 +66,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly Dictionary<string, DateTimeOffset> _lastPing = new(StringComparer.Ordinal);
     private readonly HashSet<Task> _dispatches = [];
     private int _deliveryFlights;
-    private int _refreshDue = 1;
+    private bool _indexesReady;
     private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
     private DateTimeOffset _nextAdoptAt = DateTimeOffset.MinValue;
 
@@ -127,12 +127,6 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 return _dispatches.Count;
             }
         }
-    }
-
-    public void Nudge()
-    {
-        Volatile.Write(ref _refreshDue, 1);
-        _wakeup.Writer.TryWrite(true);
     }
 
     public TimeSpan BackoffFor(int attempt)
@@ -242,7 +236,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
         {
             try
             {
-                if (await StampOwnerLeasesOnceAsync(stoppingToken))
+                if (await DeliveryIndexesReadyAsync(stoppingToken) && await StampOwnerLeasesOnceAsync(stoppingToken))
                 {
                     await PumpAsync(stoppingToken);
                 }
@@ -261,7 +255,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
             wake ??= _wakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
             using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            var delay = Task.Delay(_config.PollInterval, _time, delayCancellation.Token);
+            var delay = Task.Delay(WaitFor(_time.GetUtcNow()), _time, delayCancellation.Token);
             var completed = await Task.WhenAny(wake, delay);
             if (ReferenceEquals(completed, wake))
             {
@@ -270,14 +264,33 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 {
                 }
             }
-            else
-            {
-                Volatile.Write(ref _refreshDue, 1);
-            }
 
             await delayCancellation.CancelAsync();
         }
     }
+
+    private async Task<bool> DeliveryIndexesReadyAsync(CancellationToken cancellationToken)
+    {
+        if (_indexesReady)
+        {
+            return true;
+        }
+
+        var started = _time.GetTimestamp();
+        if (await _store.EnsureDeliveryIndexesAsync(cancellationToken) is { } failure)
+        {
+            LogStorageFailed(_logger, failure.Message);
+            return false;
+        }
+
+        _indexesReady = true;
+        var elapsedMs = (long)_time.GetElapsedTime(started).TotalMilliseconds;
+        LogIndexesReady(_logger, elapsedMs);
+        return true;
+    }
+
+    private TimeSpan WaitFor(DateTimeOffset now) =>
+        NextScheduledAfter(now) is { } next && next - now < _config.PollInterval ? next - now : _config.PollInterval;
 
     private async Task PruneIfDueAsync(CancellationToken cancellationToken)
     {
@@ -380,6 +393,9 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     [LoggerMessage(EventId = 7707, Level = LogLevel.Warning, Message = "Webhook {WebhookId} circuit opened after {Failures} consecutive failures for {CooldownSeconds}s")]
     private static partial void LogBreakerOpened(ILogger logger, string webhookId, int failures, double cooldownSeconds);
+
+    [LoggerMessage(EventId = 7709, Level = LogLevel.Information, Message = "Webhook delivery indexes ready after {ElapsedMs} ms")]
+    private static partial void LogIndexesReady(ILogger logger, long elapsedMs);
 
     [LoggerMessage(EventId = 7708, Level = LogLevel.Warning, Message = "Adopted {Count} open webhook deliveries from departed node {Origin}")]
     private static partial void LogAdopted(ILogger logger, int count, string origin);

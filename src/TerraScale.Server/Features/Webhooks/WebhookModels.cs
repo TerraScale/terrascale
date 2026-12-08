@@ -176,15 +176,14 @@ public sealed record WebhookRecord(
 
     public string? CreatedBy { get; init; }
 
-    public IReadOnlyDictionary<string, DateTimeOffset>? SubscribedAt { get; init; }
+    public IReadOnlyDictionary<string, long>? ListeningHlc { get; init; }
+
+    public long LastWriteHlc { get; init; }
 
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
 
-    public DateTimeOffset ListeningSince(string eventType) => SubscribedAt switch
-    {
-        null => CreatedAt,
-        { } map => map.TryGetValue(eventType, out var since) ? since : UpdatedAt,
-    };
+    public long ListeningSince(string eventType) =>
+        ListeningHlc is { } map && map.TryGetValue(eventType, out var since) ? since : LastWriteHlc;
 
     public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);
 }
@@ -241,9 +240,9 @@ public sealed record NewWebhookDelivery(
     int MaxAttempts,
     DateTimeOffset NextAttemptAt);
 
-public sealed record WebhookDueHook(string WebhookId, string ProjectId, DateTimeOffset NextAttemptAt);
+public sealed record WebhookHookRef(string WebhookId, string ProjectId);
 
-public sealed record WebhookDueDelivery(string Id, string WebhookId, string ProjectId);
+public sealed record WebhookDueDelivery(string Id, string WebhookId, string ProjectId, DateTimeOffset? NextAttemptAt);
 
 public sealed record WebhookAttemptUpdate(
     string Status,
@@ -328,13 +327,22 @@ public readonly record struct WebhookDeliveriesInserted(int Inserted, int Reject
 
 public readonly union WebhookInsertOutcome(WebhookDeliveriesInserted, WebhookStorageFailure);
 
-public readonly union WebhookDueHooksOutcome(IReadOnlyList<WebhookDueHook>, WebhookStorageFailure);
+public readonly union WebhookHookRefsOutcome(IReadOnlyList<WebhookHookRef>, WebhookStorageFailure);
 
 public readonly union WebhookDueDeliveriesOutcome(IReadOnlyList<WebhookDueDelivery>, WebhookStorageFailure);
 
 public readonly union WebhookOriginsOutcome(IReadOnlyList<string>, WebhookStorageFailure);
 
 public readonly union WebhookAttemptOutcome(WebhookAttemptDelivered, WebhookAttemptRejected, WebhookAttemptErrored);
+
+public static class WebhookListening
+{
+    private const int LogicalBits = 16;
+
+    public static long FromTime(DateTimeOffset time) => time.ToUnixTimeMilliseconds() << LogicalBits;
+
+    public static DateTimeOffset ToTime(long hlc) => DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(0, hlc >> LogicalBits));
+}
 
 public static class WebhookPayloads
 {

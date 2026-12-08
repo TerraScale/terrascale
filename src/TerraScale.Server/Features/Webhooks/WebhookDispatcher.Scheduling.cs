@@ -8,38 +8,81 @@ public sealed partial class WebhookDispatcher
 
     public static readonly TimeSpan AdoptionGrace = TimeSpan.FromMinutes(10);
 
-    private List<WebhookDueHook> _dueHooks = [];
+    public static readonly TimeSpan ReconcileInterval = TimeSpan.FromMinutes(5);
+
+    public const int ReconcilePageSize = 200;
+
+    private readonly Dictionary<string, ScheduledHook> _schedule = new(StringComparer.Ordinal);
+
+    private long _scheduleVersion;
 
     private bool _ownerLeasesStamped;
 
-    private DateTimeOffset _dueListedAt = DateTimeOffset.MinValue;
+    private bool _reconciling = true;
+
+    private string? _reconcileAfter;
+
+    private DateTimeOffset _nextReconcileAt = DateTimeOffset.MinValue;
+
+    private readonly record struct ScheduledHook(string ProjectId, DateTimeOffset DueAt, long Version);
+
+    private readonly record struct DueHook(WebhookHookRef Hook, long Version);
+
+    public void Schedule(IEnumerable<NewWebhookDelivery> deliveries)
+    {
+        ArgumentNullException.ThrowIfNull(deliveries);
+        lock (_inFlightGate)
+        {
+            foreach (var delivery in deliveries)
+            {
+                ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt);
+            }
+        }
+
+        _wakeup.Writer.TryWrite(true);
+    }
+
+    private void Schedule(string webhookId, string projectId, DateTimeOffset dueAt)
+    {
+        lock (_inFlightGate)
+        {
+            ScheduleLocked(webhookId, projectId, dueAt);
+        }
+
+        _wakeup.Writer.TryWrite(true);
+    }
+
+    private void ScheduleLocked(string webhookId, string projectId, DateTimeOffset dueAt)
+    {
+        var version = ++_scheduleVersion;
+        _schedule[webhookId] = _schedule.TryGetValue(webhookId, out var current) && current.DueAt < dueAt
+            ? current with { Version = version }
+            : new ScheduledHook(projectId, dueAt, version);
+    }
+
+    private void Reconcile()
+    {
+        lock (_inFlightGate)
+        {
+            _reconciling = true;
+            _reconcileAfter = null;
+        }
+
+        _wakeup.Writer.TryWrite(true);
+    }
 
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
+        await ReconcileStepAsync(stoppingToken);
         if (FreeDeliverySlots() == 0)
         {
             return;
         }
 
         var now = _time.GetUtcNow();
-        if (Interlocked.Exchange(ref _refreshDue, 0) == 1 || now - _dueListedAt >= _config.PollInterval)
+        foreach (var due in DueHooks(now))
         {
-            var listed = await _store.ListDueHooksAsync(NodeId, now, stoppingToken);
-            var refreshed = listed switch
-            {
-                IReadOnlyList<WebhookDueHook> due => Refreshed(due, now),
-                WebhookStorageFailure failure => LogRefreshFailure(failure),
-            };
-            if (!refreshed)
-            {
-                return;
-            }
-        }
-
-        var exhausted = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var hook in _dueHooks)
-        {
-            var (slots, hookFlights) = SlotsFor(hook, now);
+            var (slots, hookFlights) = SlotsFor(due.Hook, now);
             if (slots < 0)
             {
                 break;
@@ -50,44 +93,190 @@ public sealed partial class WebhookDispatcher
                 continue;
             }
 
-            var listed = await _store.ListDueForHookAsync(hook, NodeId, now, slots + hookFlights, stoppingToken);
-            var deliveries = listed switch
+            var limit = slots + hookFlights;
+            var listed = await _store.ListOpenForHookAsync(due.Hook, NodeId, limit, stoppingToken);
+            var open = listed switch
             {
-                IReadOnlyList<WebhookDueDelivery> due => due,
+                IReadOnlyList<WebhookDueDelivery> rows => rows,
                 WebhookStorageFailure failure => LogDueFailure(failure),
             };
-            if (deliveries.Count < slots + hookFlights)
+            if (listed is WebhookStorageFailure)
             {
-                exhausted.Add(hook.WebhookId);
+                continue;
             }
 
-            foreach (var delivery in deliveries)
+            DateTimeOffset? later = null;
+            var blocked = false;
+            foreach (var delivery in open)
             {
+                if (delivery.NextAttemptAt is { } next && next > now)
+                {
+                    later = next;
+                    break;
+                }
+
                 if (TryBeginFlight(delivery, now))
                 {
                     var token = _deliveryCancellation.Token;
                     Track(Task.Run(() => RunAsync(delivery, token), CancellationToken.None));
                 }
+                else
+                {
+                    blocked |= !IsInFlight(delivery.Id);
+                }
+            }
+
+            Settle(due, blocked || (later is null && open.Count >= limit) ? now : later);
+        }
+    }
+
+    private DueHook[] DueHooks(DateTimeOffset now)
+    {
+        lock (_inFlightGate)
+        {
+            return [.. _schedule
+                .Where(pair => pair.Value.DueAt <= now)
+                .OrderBy(static pair => pair.Value.DueAt)
+                .Select(static pair => new DueHook(new WebhookHookRef(pair.Key, pair.Value.ProjectId), pair.Value.Version))];
+        }
+    }
+
+    private void Settle(DueHook due, DateTimeOffset? nextDue)
+    {
+        lock (_inFlightGate)
+        {
+            if (!_schedule.TryGetValue(due.Hook.WebhookId, out var current) || current.Version != due.Version)
+            {
+                return;
+            }
+
+            if (nextDue is { } next)
+            {
+                _schedule[due.Hook.WebhookId] = current with { DueAt = next };
+            }
+            else
+            {
+                _schedule.Remove(due.Hook.WebhookId);
+            }
+        }
+    }
+
+    private DateTimeOffset? NextScheduledAfter(DateTimeOffset now)
+    {
+        lock (_inFlightGate)
+        {
+            DateTimeOffset? next = null;
+            foreach (var hook in _schedule.Values)
+            {
+                if (hook.DueAt > now && (next is not { } earliest || hook.DueAt < earliest))
+                {
+                    next = hook.DueAt;
+                }
+            }
+
+            return next;
+        }
+    }
+
+    private bool IsInFlight(string deliveryId)
+    {
+        lock (_inFlightGate)
+        {
+            return _inFlight.Contains(deliveryId);
+        }
+    }
+
+    private void FollowUp(WebhookDueDelivery delivery, WebhookDeliveryOutcome? outcome)
+    {
+        var now = _time.GetUtcNow();
+        DateTimeOffset? again = outcome switch
+        {
+            WebhookDeliveryRecord record when !WebhookDeliveryStatus.IsOpen(record.Status) => null,
+            WebhookDeliveryRecord record when !string.Equals(record.OriginNode, NodeId, StringComparison.Ordinal) => null,
+            WebhookDeliveryRecord record when IsLeasedElsewhere(record, now) => Earliest(record.LeaseUntil, now + ReconcileInterval),
+            WebhookDeliveryRecord record => record.NextAttemptAt is { } next && next > now ? next : now,
+            WebhookLeaseLost => now,
+            WebhookNotFound => null,
+            WebhookStorageFailure => now + _config.PollInterval,
+            null => now + _config.PollInterval,
+        };
+        if (again is { } dueAt)
+        {
+            Schedule(delivery.WebhookId, delivery.ProjectId, dueAt);
+        }
+    }
+
+    private static DateTimeOffset Earliest(DateTimeOffset? first, DateTimeOffset second) =>
+        first is { } value && value < second ? value : second;
+
+    private async Task ReconcileStepAsync(CancellationToken stoppingToken)
+    {
+        var now = _time.GetUtcNow();
+        string? after;
+        lock (_inFlightGate)
+        {
+            if (!_reconciling && now >= _nextReconcileAt)
+            {
+                _reconciling = true;
+                _reconcileAfter = null;
+            }
+
+            if (!_reconciling)
+            {
+                return;
+            }
+
+            after = _reconcileAfter;
+        }
+
+        var listed = await _store.ListWebhookRefsAsync(after, ReconcilePageSize, stoppingToken);
+        var hooks = listed switch
+        {
+            IReadOnlyList<WebhookHookRef> found => found,
+            WebhookStorageFailure failure => LogRefsFailure(failure),
+        };
+        if (listed is WebhookStorageFailure)
+        {
+            return;
+        }
+
+        foreach (var hook in hooks)
+        {
+            var peeked = await _store.ListOpenForHookAsync(hook, NodeId, 1, stoppingToken);
+            if (peeked is IReadOnlyList<WebhookDueDelivery> { Count: > 0 } open)
+            {
+                lock (_inFlightGate)
+                {
+                    ScheduleLocked(hook.WebhookId, hook.ProjectId, open[0].NextAttemptAt ?? now);
+                }
+            }
+            else if (peeked is WebhookStorageFailure failure)
+            {
+                LogStorageFailed(_logger, failure.Message);
+                return;
             }
         }
 
-        if (exhausted.Count > 0)
+        lock (_inFlightGate)
         {
-            _dueHooks.RemoveAll(hook => exhausted.Contains(hook.WebhookId));
+            if (hooks.Count < ReconcilePageSize)
+            {
+                _reconciling = false;
+                _reconcileAfter = null;
+                _nextReconcileAt = now + ReconcileInterval;
+            }
+            else
+            {
+                _reconcileAfter = hooks[^1].WebhookId;
+                _wakeup.Writer.TryWrite(true);
+            }
         }
     }
 
-    private bool Refreshed(IReadOnlyList<WebhookDueHook> due, DateTimeOffset now)
-    {
-        _dueHooks = [.. due];
-        _dueListedAt = now;
-        return true;
-    }
-
-    private bool LogRefreshFailure(WebhookStorageFailure failure)
+    private WebhookHookRef[] LogRefsFailure(WebhookStorageFailure failure)
     {
         LogStorageFailed(_logger, failure.Message);
-        return false;
+        return [];
     }
 
     private int FreeDeliverySlots()
@@ -98,7 +287,7 @@ public sealed partial class WebhookDispatcher
         }
     }
 
-    private (int Slots, int HookFlights) SlotsFor(WebhookDueHook hook, DateTimeOffset now)
+    private (int Slots, int HookFlights) SlotsFor(WebhookHookRef hook, DateTimeOffset now)
     {
         lock (_inFlightGate)
         {
@@ -190,6 +379,10 @@ public sealed partial class WebhookDispatcher
             }
 
             _ownerLeasesStamped = count < WebhookStore.MaxDeliveriesPerTransaction;
+            if (count > 0)
+            {
+                Reconcile();
+            }
         }
 
         return true;
@@ -248,7 +441,7 @@ public sealed partial class WebhookDispatcher
         if (total > 0)
         {
             LogAdopted(_logger, total, origin);
-            Nudge();
+            Reconcile();
         }
     }
 

@@ -243,7 +243,6 @@ public sealed class WebhookService(
             enabled,
             description.Length == 0 ? null : description,
             createdBy,
-            WebhookStore.ListeningTimes(null, events, time.GetUtcNow()),
             cancellationToken);
         return inserted switch
         {
@@ -328,13 +327,7 @@ public sealed class WebhookService(
             return record.ToInfo();
         }
 
-        if (request.Events is not null || (request.Enabled is true && !record.Enabled))
-        {
-            changes[WebhookStore.SubscribedAtField] = WebhookStore.SubscribedAtValue(
-                WebhookStore.ListeningTimes(request.Enabled is true && !record.Enabled ? null : record, subscribed, time.GetUtcNow()));
-        }
-
-        var updated = await store.UpdateWebhookAsync(record, changes, cancellationToken);
+        var updated = await store.UpdateWebhookAsync(record, changes, subscribed, request.Enabled is true && !record.Enabled, cancellationToken);
         return updated switch
         {
             WebhookRecord next => next.ToInfo(),
@@ -383,7 +376,7 @@ public sealed class WebhookService(
 
     private async ValueTask<WebhookRecordOutcome> FindAsync(string projectId, string webhookId, CancellationToken cancellationToken)
     {
-        var found = await store.GetWebhookAsync(webhookId, cancellationToken);
+        var found = await store.GetWebhookWithListeningAsync(webhookId, cancellationToken);
         return found switch
         {
             WebhookRecord record when string.Equals(record.ProjectId, projectId, StringComparison.Ordinal) => record,

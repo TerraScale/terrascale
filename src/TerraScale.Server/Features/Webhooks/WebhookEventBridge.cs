@@ -393,24 +393,20 @@ public sealed partial class WebhookEventBridge(
 
         return await store.InsertDeliveriesAsync(deliveries, cancellationToken) switch
         {
-            WebhookDeliveriesInserted inserted => Inserted(inserted),
+            WebhookDeliveriesInserted inserted => Inserted(inserted, deliveries),
             WebhookStorageFailure failure => failure,
         };
     }
 
-    private WebhookDeliveriesInserted Inserted(WebhookDeliveriesInserted inserted)
+    private WebhookDeliveriesInserted Inserted(WebhookDeliveriesInserted inserted, List<NewWebhookDelivery> deliveries)
     {
         if (inserted.Rejection is { } rejection)
         {
             LogDeliveriesRejected(logger, inserted.Rejected, rejection);
         }
 
-        if (inserted.Inserted > 0)
-        {
-            Interlocked.Add(ref _queued, inserted.Inserted);
-            dispatcher.Nudge();
-        }
-
+        Interlocked.Add(ref _queued, inserted.Inserted);
+        dispatcher.Schedule(deliveries);
         return inserted;
     }
 

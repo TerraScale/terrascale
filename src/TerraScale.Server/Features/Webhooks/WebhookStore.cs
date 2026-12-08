@@ -44,8 +44,6 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
     private readonly BoundedLruCache<WebhookRecord[]> _cache = new(CacheCapacity);
     private long _cacheVersion;
 
-    public int CachedProjectCount => _cache.Count;
-
     public async ValueTask<WebhookStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
         var webhooks = await EnsureAsync(WebhooksDefinition(), cancellationToken)
@@ -62,6 +60,12 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             return deliveriesFailure;
         }
 
+        InvalidateAll();
+        return new WebhookStoreReady(2);
+    }
+
+    public async ValueTask<WebhookStorageFailure?> EnsureDeliveryIndexesAsync(CancellationToken cancellationToken)
+    {
         foreach (var index in DeliveryIndexes())
         {
             if (await EnsureIndexAsync(DeliveriesCollection, index, cancellationToken) is { } indexFailure)
@@ -70,8 +74,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             }
         }
 
-        InvalidateAll();
-        return new WebhookStoreReady(2);
+        return null;
     }
 
     public bool TryGetCached(string projectId, out WebhookRecord[] records) => _cache.TryGet(projectId, out records);
@@ -123,10 +126,10 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         bool enabled,
         string? description,
         string? createdBy,
-        IReadOnlyDictionary<string, DateTimeOffset> subscribedAt,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(secret);
+        ArgumentNullException.ThrowIfNull(events);
         var values = new Dictionary<string, object?>
         {
             ["project_id"] = projectId,
@@ -135,8 +138,8 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             ["secret_prefix"] = secret.Prefix,
             ["events"] = events,
             ["enabled"] = enabled,
-            [SubscribedAtField] = SubscribedAtValue(subscribedAt),
         };
+        StampListening(values, null, events);
         if (!string.IsNullOrEmpty(description))
         {
             values["description"] = description;
@@ -155,7 +158,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         Invalidate(projectId);
         return inserted switch
         {
-            StoredDocument document => ToWebhook(document),
+            StoredDocument document => await ResolveAsync(document, cancellationToken),
             CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             DocumentNotFound dnf => new WebhookStorageFailure($"Webhook '{dnf.Id}' vanished during insert."),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
@@ -165,7 +168,13 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         };
     }
 
-    public async ValueTask<WebhookRecordOutcome> GetWebhookAsync(string webhookId, CancellationToken cancellationToken)
+    public ValueTask<WebhookRecordOutcome> GetWebhookAsync(string webhookId, CancellationToken cancellationToken) =>
+        ReadWebhookAsync(webhookId, false, cancellationToken);
+
+    public ValueTask<WebhookRecordOutcome> GetWebhookWithListeningAsync(string webhookId, CancellationToken cancellationToken) =>
+        ReadWebhookAsync(webhookId, true, cancellationToken);
+
+    private async ValueTask<WebhookRecordOutcome> ReadWebhookAsync(string webhookId, bool resolveListening, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDocumentId(webhookId))
         {
@@ -175,7 +184,8 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document => await UnlessRevokedAsync(ToWebhook(document), cancellationToken),
+            StoredDocument document when resolveListening => await UnlessRevokedAsync(await ResolveAsync(document, cancellationToken), cancellationToken),
+            StoredDocument document => await UnlessRevokedAsync(ToWebhook(document, null, false), cancellationToken),
             DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             EngineValidationFailure => new WebhookNotFound($"Webhook '{webhookId}' not found."),
@@ -201,7 +211,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
                 cancellationToken);
             var page = listed switch
             {
-                QueryResponse response => (WebhookRecordsOutcome)response.Items.Select(ToWebhook).ToArray(),
+                QueryResponse response => await ResolveAsync(response.Items, cancellationToken),
                 CollectionNotFound => Array.Empty<WebhookRecord>(),
                 EngineValidationFailure v => new WebhookStorageFailure(v.Message),
                 StorageFailure s => new WebhookStorageFailure(s.Detail),
@@ -223,6 +233,13 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             }
         }
     }
+
+    private async ValueTask<WebhookRecordOutcome> UnlessRevokedAsync(WebhookRecordOutcome outcome, CancellationToken cancellationToken) => outcome switch
+    {
+        WebhookRecord record => await UnlessRevokedAsync(record, cancellationToken),
+        WebhookNotFound notFound => notFound,
+        WebhookStorageFailure failure => failure,
+    };
 
     private async ValueTask<WebhookRecordOutcome> UnlessRevokedAsync(WebhookRecord record, CancellationToken cancellationToken)
     {
@@ -267,7 +284,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
         var projectId = found switch
         {
-            StoredDocument document => ToWebhook(document).ProjectId,
+            StoredDocument document => ToWebhook(document, null, false).ProjectId,
             DocumentNotFound => null,
             CollectionNotFound => null,
             EngineValidationFailure => null,
@@ -292,15 +309,27 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         };
     }
 
-    public async ValueTask<WebhookRecordOutcome> UpdateWebhookAsync(
+    public ValueTask<WebhookRecordOutcome> UpdateWebhookAsync(
         WebhookRecord current,
         Dictionary<string, object?> changes,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(current);
+        return UpdateWebhookAsync(current, changes, current.Events, false, cancellationToken);
+    }
+
+    public async ValueTask<WebhookRecordOutcome> UpdateWebhookAsync(
+        WebhookRecord current,
+        Dictionary<string, object?> changes,
+        IReadOnlyList<string> events,
+        bool restartListening,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(changes);
+        ArgumentNullException.ThrowIfNull(events);
         var webhookId = current.Id;
-        changes.TryAdd(SubscribedAtField, SubscribedAtValue(ListeningTimes(current, current.Events, current.UpdatedAt)));
+        StampListening(changes, restartListening ? null : current, events);
         var updated = await engine.UpdateDocumentAsync(
             SystemStore.SystemDb,
             WebhooksCollection,
@@ -311,7 +340,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         Invalidate(current.ProjectId);
         return updated switch
         {
-            StoredDocument document => ToWebhook(document),
+            StoredDocument document => await ResolveAsync(document, cancellationToken),
             DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
@@ -443,6 +472,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             new FieldDefinition("previous_secret_expires_at", FieldType.DateTime),
             new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
             new FieldDefinition(SubscribedAtField, FieldType.Json),
+            new FieldDefinition(ListeningField, FieldType.Json),
         ],
         [
             new IndexDefinition("webhooks_project", ["project_id"]),
@@ -491,15 +521,15 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
     private static FilterNode Eq(string field, string value) =>
         new(FilterOperator.Eq, field, SystemDocuments.ToElement(value));
 
-    private WebhookRecord ToWebhook(StoredDocument document)
+    private WebhookRecord ToWebhook(StoredDocument document, DocumentVersion? version, bool resolved)
     {
         var events = ReadJsonField(document, "events", out var eventsMalformed) is { } eventsElement
             ? ReadStringArray(eventsElement, ref eventsMalformed)
             : [];
-        var subscribedAt = ReadSubscribedAt(document, out var subscribedMalformed);
-        if ((eventsMalformed || subscribedMalformed) && _malformedWarned.TryAdd(document.Id, 0))
+        var listening = resolved ? ReadListening(document, version, out var listeningMalformed) : NotResolved(out listeningMalformed);
+        if ((eventsMalformed || listeningMalformed) && _malformedWarned.TryAdd(document.Id, 0))
         {
-            LogMalformedWebhook(logger, document.Id, eventsMalformed ? "events" : SubscribedAtField);
+            LogMalformedWebhook(logger, document.Id, eventsMalformed ? "events" : ListeningField);
         }
 
         return new WebhookRecord(
@@ -517,47 +547,9 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
             PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
             CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),
-            SubscribedAt = subscribedAt,
+            ListeningHlc = listening,
+            LastWriteHlc = version?.Hlc ?? WebhookListening.FromTime(document.UpdatedAt),
         };
-    }
-
-    public static Dictionary<string, DateTimeOffset> ListeningTimes(WebhookRecord? kept, IReadOnlyList<string> events, DateTimeOffset now) =>
-        events.Distinct(StringComparer.Ordinal).ToDictionary(
-            static type => type,
-            type => kept is not null && kept.Events.Contains(type, StringComparer.Ordinal) ? kept.ListeningSince(type) : now,
-            StringComparer.Ordinal);
-
-    public static Dictionary<string, string> SubscribedAtValue(IReadOnlyDictionary<string, DateTimeOffset> subscribedAt) =>
-        subscribedAt.ToDictionary(static pair => pair.Key, static pair => FormatTimestamp(pair.Value), StringComparer.Ordinal);
-
-    private static Dictionary<string, DateTimeOffset>? ReadSubscribedAt(StoredDocument document, out bool malformed)
-    {
-        if (ReadJsonField(document, SubscribedAtField, out malformed) is not { } element)
-        {
-            return malformed ? new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) : null;
-        }
-
-        var map = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            malformed = true;
-            return map;
-        }
-
-        foreach (var property in element.EnumerateObject())
-        {
-            if (property.Value.ValueKind == JsonValueKind.String
-                && DateTimeOffset.TryParse(property.Value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var since))
-            {
-                map[property.Name] = since;
-            }
-            else
-            {
-                malformed = true;
-            }
-        }
-
-        return map;
     }
 
     private static JsonElement? ReadJsonField(StoredDocument document, string field, out bool malformed)

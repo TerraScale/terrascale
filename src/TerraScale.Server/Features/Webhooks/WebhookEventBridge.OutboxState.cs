@@ -158,7 +158,7 @@ public sealed partial class WebhookEventBridge
         return true;
     }
 
-    private static DateTimeOffset? RewindSince(LocalConsumerMark? mark, IReadOnlyList<WebhookRecord> hooks, string state, IReadOnlyList<string> eventTypes)
+    private static long? RewindSince(LocalConsumerMark? mark, IReadOnlyList<WebhookRecord> hooks, string state, IReadOnlyList<string> eventTypes)
     {
         if (mark is not null && string.Equals(mark.State, state, StringComparison.Ordinal))
         {
@@ -168,22 +168,21 @@ public sealed partial class WebhookEventBridge
         var scanned = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var part in (mark?.State ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries))
         {
-            var at = part.LastIndexOf('@');
-            if (at > 0 && long.TryParse(part.AsSpan(at + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks))
+            if (ParseScanned(part) is var (hookId, hlc))
             {
-                scanned[part[..at]] = ticks;
+                scanned[hookId] = hlc;
             }
         }
 
-        DateTimeOffset? since = null;
+        long? since = null;
         foreach (var hook in hooks)
         {
-            var known = scanned.TryGetValue(hook.Id, out var ticks) ? ticks : long.MinValue;
+            var known = scanned.TryGetValue(hook.Id, out var hlc) ? hlc : long.MinValue;
             foreach (var type in eventTypes)
             {
                 if (hook.Subscribes(type)
                     && hook.ListeningSince(type) is var listening
-                    && listening.UtcTicks > known
+                    && listening > known
                     && (since is not { } earliest || listening < earliest))
                 {
                     since = listening;
@@ -194,11 +193,25 @@ public sealed partial class WebhookEventBridge
         return since;
     }
 
+    private static (string HookId, long Hlc)? ParseScanned(string part)
+    {
+        var hash = part.LastIndexOf('#');
+        if (hash > 0 && long.TryParse(part.AsSpan(hash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var hlc))
+        {
+            return (part[..hash], hlc);
+        }
+
+        var at = part.LastIndexOf('@');
+        return at > 0 && long.TryParse(part.AsSpan(at + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+            ? (part[..at], WebhookListening.FromTime(new DateTimeOffset(Math.Max(ticks, DateTimeOffset.UnixEpoch.UtcTicks), TimeSpan.Zero)))
+            : null;
+    }
+
     private static string ListeningState(IEnumerable<WebhookRecord> hooks, IReadOnlyList<string> eventTypes) =>
         string.Join(',', hooks
-            .Select(hook => (hook.Id, Ticks: eventTypes.Where(hook.Subscribes).Max(type => hook.ListeningSince(type).UtcTicks)))
+            .Select(hook => (hook.Id, Hlc: eventTypes.Where(hook.Subscribes).Max(hook.ListeningSince)))
             .OrderBy(static entry => entry.Id, StringComparer.Ordinal)
-            .Select(static entry => string.Create(CultureInfo.InvariantCulture, $"{entry.Id}@{entry.Ticks}")));
+            .Select(static entry => string.Create(CultureInfo.InvariantCulture, $"{entry.Id}#{entry.Hlc}")));
 
     private bool Failed(string detail)
     {

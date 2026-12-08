@@ -15,13 +15,7 @@ public sealed partial class WebhookStore
 
     public const int MaxDeliveryBytesPerInsert = 512 * 1024;
 
-    public const int MaxDueRowsScanned = 256;
-
-    public const int MaxDuePagesScanned = 32;
-
-    public const int MaxDueHooksScanned = TerraScale.Engine.Storage.QueryLimits.MaxInValues;
-
-    private const string NextAttemptMetric = "next";
+    private static readonly string[] OpenStatuses = [WebhookDeliveryStatus.Pending, WebhookDeliveryStatus.Retrying];
 
     public async ValueTask<WebhookInsertOutcome> InsertDeliveriesAsync(IReadOnlyList<NewWebhookDelivery> deliveries, CancellationToken cancellationToken)
     {
@@ -87,53 +81,76 @@ public sealed partial class WebhookStore
         return null;
     }
 
-    public async ValueTask<WebhookDueHooksOutcome> ListDueHooksAsync(string originNode, DateTimeOffset now, CancellationToken cancellationToken)
-    {
-        var aggregated = await engine.AggregateAsync(
-            SystemStore.SystemDb,
-            DeliveriesCollection,
-            new AggregateRequest(
-                DueFilter(originNode, now, null),
-                ["webhook_id", "project_id"],
-                [new AggregateMetric(NextAttemptMetric, AggregateFunction.Min, "next_attempt_at")]),
-            cancellationToken);
-        return aggregated switch
-        {
-            AggregateResponse response => OrderDueHooks(response.Rows.Select(static row => new WebhookDueHook(
-                ReadRowString(row, "webhook_id"),
-                ReadRowString(row, "project_id"),
-                ReadRowTimestamp(row, NextAttemptMetric)))),
-            CollectionNotFound => Array.Empty<WebhookDueHook>(),
-            EngineValidationFailure => await ListDueHooksFromRowsAsync(originNode, now, cancellationToken),
-            StorageFailure s => new WebhookStorageFailure(s.Detail),
-        };
-    }
-
-    public async ValueTask<WebhookDueDeliveriesOutcome> ListDueForHookAsync(
-        WebhookDueHook hook,
+    public async ValueTask<WebhookDueDeliveriesOutcome> ListOpenForHookAsync(
+        WebhookHookRef hook,
         string originNode,
-        DateTimeOffset now,
         int limit,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(hook);
+        var take = Math.Max(1, limit);
+        var open = new List<WebhookDueDelivery>(take * OpenStatuses.Length);
+        foreach (var status in OpenStatuses)
+        {
+            var listed = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                DeliveriesCollection,
+                new QueryRequest(
+                    Where: new FilterNode(FilterOperator.And, Children: [Eq("webhook_id", hook.WebhookId), Eq("origin_node", originNode), Eq("status", status)]),
+                    Sort: [new SortSpec("next_attempt_at")],
+                    Select: ["id", "next_attempt_at"],
+                    Limit: take,
+                    IncludeTotal: false),
+                cancellationToken);
+            var failure = listed switch
+            {
+                QueryResponse response => CollectOpen(open, response.Items, hook),
+                CollectionNotFound => null,
+                EngineValidationFailure v => v.Message,
+                StorageFailure s => s.Detail,
+            };
+            if (failure is not null)
+            {
+                return new WebhookStorageFailure(failure);
+            }
+        }
+
+        return open
+            .OrderBy(static delivery => delivery.NextAttemptAt ?? DateTimeOffset.MinValue)
+            .ThenBy(static delivery => delivery.Id, StringComparer.Ordinal)
+            .Take(take)
+            .ToArray();
+    }
+
+    public async ValueTask<WebhookHookRefsOutcome> ListWebhookRefsAsync(string? afterId, int limit, CancellationToken cancellationToken)
+    {
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
-            DeliveriesCollection,
+            WebhooksCollection,
             new QueryRequest(
-                Where: DueFilter(originNode, now, hook.WebhookId),
-                Sort: [new SortSpec("next_attempt_at")],
-                Select: ["id"],
+                Where: afterId is null ? null : new FilterNode(FilterOperator.Gt, "id", SystemDocuments.ToElement(afterId)),
+                Sort: [new SortSpec("id")],
+                Select: ["id", "project_id"],
                 Limit: Math.Max(1, limit),
                 IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
-            QueryResponse response => response.Items.Select(document => new WebhookDueDelivery(document.Id, hook.WebhookId, hook.ProjectId)).ToArray(),
-            CollectionNotFound => Array.Empty<WebhookDueDelivery>(),
+            QueryResponse response => response.Items.Select(static document => new WebhookHookRef(document.Id, SystemDocuments.ReadRequiredString(document, "project_id"))).ToArray(),
+            CollectionNotFound => Array.Empty<WebhookHookRef>(),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
             StorageFailure s => new WebhookStorageFailure(s.Detail),
         };
+    }
+
+    private static string? CollectOpen(List<WebhookDueDelivery> open, IReadOnlyList<StoredDocument> documents, WebhookHookRef hook)
+    {
+        foreach (var document in documents)
+        {
+            open.Add(new WebhookDueDelivery(document.Id, hook.WebhookId, hook.ProjectId, SystemDocuments.ReadTimestamp(document, "next_attempt_at")));
+        }
+
+        return null;
     }
 
     public async ValueTask<WebhookOriginsOutcome> ListOpenOriginsAsync(DateTimeOffset dueBefore, CancellationToken cancellationToken)
@@ -141,7 +158,7 @@ public sealed partial class WebhookStore
         var aggregated = await engine.AggregateAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
-            new AggregateRequest(DueFilter(null, dueBefore, null), ["origin_node"], [new AggregateMetric("due", AggregateFunction.Count)]),
+            new AggregateRequest(DueFilter(null, dueBefore), ["origin_node"], [new AggregateMetric("due", AggregateFunction.Count)]),
             cancellationToken);
         return aggregated switch
         {
@@ -157,7 +174,7 @@ public sealed partial class WebhookStore
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
-            new QueryRequest(Where: DueFilter(fromOrigin, dueBefore, null), Select: ["id"], Limit: MaxDeliveriesPerTransaction, IncludeTotal: false),
+            new QueryRequest(Where: DueFilter(fromOrigin, dueBefore), Select: ["id"], Limit: MaxDeliveriesPerTransaction, IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
@@ -309,76 +326,7 @@ public sealed partial class WebhookStore
         return null;
     }
 
-    private async ValueTask<WebhookDueHooksOutcome> ListDueHooksFromRowsAsync(string originNode, DateTimeOffset now, CancellationToken cancellationToken)
-    {
-        var found = new Dictionary<string, WebhookDueHook>(StringComparer.Ordinal);
-        for (var page = 0; page < MaxDuePagesScanned && found.Count < MaxDueHooksScanned; page++)
-        {
-            var where = DueFilter(originNode, now, null);
-            if (found.Count > 0)
-            {
-                where = new FilterNode(FilterOperator.And, Children:
-                [
-                    where,
-                    new FilterNode(FilterOperator.NotIn, "webhook_id", JsonSerializer.SerializeToElement(found.Keys.ToArray(), ServerJson.Options)),
-                ]);
-            }
-
-            var listed = await engine.QueryAsync(
-                SystemStore.SystemDb,
-                DeliveriesCollection,
-                new QueryRequest(
-                    Where: where,
-                    Sort: [new SortSpec("next_attempt_at")],
-                    Select: ["id", "webhook_id", "project_id", "next_attempt_at"],
-                    Limit: MaxDueRowsScanned,
-                    IncludeTotal: false),
-                cancellationToken);
-            var failure = listed switch
-            {
-                QueryResponse => null,
-                CollectionNotFound => null,
-                EngineValidationFailure v => v.Message,
-                StorageFailure s => (string?)s.Detail,
-            };
-            if (failure is not null)
-            {
-                return new WebhookStorageFailure(failure);
-            }
-
-            var rows = listed switch
-            {
-                QueryResponse response => response.Items,
-                CollectionNotFound => [],
-                EngineValidationFailure => [],
-                StorageFailure => (IReadOnlyList<StoredDocument>)[],
-            };
-
-            foreach (var document in rows)
-            {
-                var hook = new WebhookDueHook(
-                    SystemDocuments.ReadRequiredString(document, "webhook_id"),
-                    SystemDocuments.ReadRequiredString(document, "project_id"),
-                    SystemDocuments.ReadTimestamp(document, "next_attempt_at") ?? document.CreatedAt);
-                if (hook.WebhookId.Length > 0 && found.Count < MaxDueHooksScanned)
-                {
-                    found.TryAdd(hook.WebhookId, hook);
-                }
-            }
-
-            if (rows.Count < MaxDueRowsScanned)
-            {
-                break;
-            }
-        }
-
-        return OrderDueHooks(found.Values);
-    }
-
-    private static WebhookDueHook[] OrderDueHooks(IEnumerable<WebhookDueHook> hooks) =>
-        [.. hooks.Where(static hook => hook.WebhookId.Length > 0 && hook.ProjectId.Length > 0).OrderBy(static hook => hook.NextAttemptAt)];
-
-    private static FilterNode DueFilter(string? originNode, DateTimeOffset dueBy, string? webhookId)
+    private static FilterNode DueFilter(string? originNode, DateTimeOffset dueBy)
     {
         List<FilterNode> clauses =
         [
@@ -387,11 +335,6 @@ public sealed partial class WebhookStore
                 ServerJson.Options)),
             new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(dueBy))),
         ];
-        if (webhookId is not null)
-        {
-            clauses.Insert(0, Eq("webhook_id", webhookId));
-        }
-
         if (originNode is { } origin)
         {
             clauses.Insert(0, Eq("origin_node", origin));
@@ -402,11 +345,4 @@ public sealed partial class WebhookStore
 
     private static string ReadRowString(IReadOnlyDictionary<string, JsonElement> row, string name) =>
         row.TryGetValue(name, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString() ?? string.Empty : string.Empty;
-
-    private static DateTimeOffset ReadRowTimestamp(IReadOnlyDictionary<string, JsonElement> row, string name) =>
-        row.TryGetValue(name, out var element)
-        && element.ValueKind == JsonValueKind.String
-        && DateTimeOffset.TryParse(element.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
-            ? parsed
-            : DateTimeOffset.MinValue;
 }

@@ -101,10 +101,9 @@ public sealed partial class WebhookEventBridge
 
     private void OnDatabaseOpened(DatabaseOpenedEvent opened)
     {
-        if (opened.Hydrated
-            && TryGetProjectId(opened.DatabaseKey, out var projectId)
+        if (TryGetProjectId(opened.DatabaseKey, out var projectId)
             && Volatile.Read(ref _activeProjects) is { } active
-            && active.GetAlternateLookup<ReadOnlySpan<char>>().Contains(projectId))
+            && (opened.Hydrated || !active.GetAlternateLookup<ReadOnlySpan<char>>().Contains(projectId)))
         {
             MarkDirty(opened.DatabaseKey);
         }
@@ -270,14 +269,14 @@ public sealed partial class WebhookEventBridge
         };
     }
 
-    private async ValueTask<LocalOpLogStartOutcome> ResumeAfterAsync(LocalConsumerPosition position, DateTimeOffset? since, CancellationToken cancellationToken)
+    private async ValueTask<LocalOpLogStartOutcome> ResumeAfterAsync(LocalConsumerPosition position, long? since, CancellationToken cancellationToken)
     {
         if (since is not { } from)
         {
             return new OpLogStart(position.DatabaseKey, position.Mark?.Seq ?? 0, position.RestoreEpoch);
         }
 
-        var found = await engine.FindOriginOpLogStartAsync(position.DatabaseKey, engine.NodeId, SeekFrom(from), cancellationToken);
+        var found = await engine.FindOriginOpLogStartAsync(position.DatabaseKey, engine.NodeId, SeekFrom(WebhookListening.ToTime(from)), cancellationToken);
         return found switch
         {
             OpLogStart start => position.Mark is { } mark && mark.Seq < start.AfterSeq ? start with { AfterSeq = mark.Seq } : start,
@@ -312,11 +311,14 @@ public sealed partial class WebhookEventBridge
         }
 
         IReadOnlyList<OpLogEntry> entries = scanned == batch.Entries.Count ? batch.Entries : [.. batch.Entries.Take(scanned)];
-        return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
+        var enqueued = await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
         {
-            WebhookDeliveriesInserted => await AdvanceCursorAsync(position, entries, project.State, batch.HasMore || scanned < batch.Entries.Count, cancellationToken),
-            WebhookStorageFailure failure => RetryLater(failure.Message),
+            WebhookDeliveriesInserted => deliveries.Count == 0 ? null : store.SyncDeliveriesToDisk(),
+            WebhookStorageFailure failure => failure,
         };
+        return enqueued is { } failed
+            ? RetryLater(failed.Message)
+            : await AdvanceCursorAsync(position, entries, project.State, batch.HasMore || scanned < batch.Entries.Count, cancellationToken);
     }
 
     private async ValueTask<OutboxStep> AdvanceSystemAsync(CancellationToken cancellationToken)
@@ -395,6 +397,18 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask<OutboxStep> RetireCursorAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        var read = await engine.ReadLocalConsumerAsync(databaseKey, OutboxConsumer, cancellationToken);
+        return read switch
+        {
+            LocalConsumerPosition { Mark: null } => new OutboxDone(),
+            LocalConsumerPosition => await DeleteCursorAsync(databaseKey, cancellationToken),
+            DatabaseNotLocal => new OutboxDone(),
+            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+        };
+    }
+
+    private async ValueTask<OutboxStep> DeleteCursorAsync(string databaseKey, CancellationToken cancellationToken)
+    {
         var retired = await engine.RetireLocalConsumerAsync(databaseKey, OutboxConsumer, cancellationToken);
         return retired switch
         {
@@ -419,7 +433,7 @@ public sealed partial class WebhookEventBridge
         DateTimeOffset occurredAt)
     {
         var eventId = $"evt_{entry.OpId}";
-        WebhookRecord[] eligible = [.. hooks.Where(hook => hook.Subscribes(mapped.EventType) && hook.ListeningSince(mapped.EventType) <= occurredAt)];
+        WebhookRecord[] eligible = [.. hooks.Where(hook => hook.Subscribes(mapped.EventType) && hook.ListeningSince(mapped.EventType) <= entry.Hlc)];
         if (eligible.Length > 0)
         {
             var payload = mapped.Serialize(eventId, projectId, occurredAt);
