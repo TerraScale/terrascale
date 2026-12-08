@@ -36,7 +36,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
 
     public const string PruneDeliveriesIndex = "webhook_deliveries_prune";
 
-    public const string HookDueDeliveriesIndex = "webhook_deliveries_hook_due";
+    public const string OpenDeliveriesIndex = "webhook_deliveries_open";
 
     public const int CacheCapacity = BoundedLruCache<WebhookRecord[]>.DefaultCapacity;
 
@@ -60,11 +60,16 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             return deliveriesFailure;
         }
 
+        if (await EnsureDeliveryIndexesAsync(cancellationToken) is { } indexFailure)
+        {
+            return indexFailure;
+        }
+
         InvalidateAll();
         return new WebhookStoreReady(2);
     }
 
-    public async ValueTask<WebhookStorageFailure?> EnsureDeliveryIndexesAsync(CancellationToken cancellationToken)
+    private async ValueTask<WebhookStorageFailure?> EnsureDeliveryIndexesAsync(CancellationToken cancellationToken)
     {
         foreach (var index in DeliveryIndexes())
         {
@@ -158,7 +163,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         Invalidate(projectId);
         return inserted switch
         {
-            StoredDocument document => await ResolveAsync(document, cancellationToken),
+            StoredDocument document => await ResolveAsync(document.Id, cancellationToken),
             CollectionNotFound nf => new WebhookStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             DocumentNotFound dnf => new WebhookStorageFailure($"Webhook '{dnf.Id}' vanished during insert."),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
@@ -181,10 +186,14 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             return new WebhookNotFound($"Webhook '{webhookId}' not found.");
         }
 
+        if (resolveListening)
+        {
+            return await UnlessRevokedAsync(await ResolveAsync(webhookId, cancellationToken), cancellationToken);
+        }
+
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document when resolveListening => await UnlessRevokedAsync(await ResolveAsync(document, cancellationToken), cancellationToken),
             StoredDocument document => await UnlessRevokedAsync(ToWebhook(document, null, false), cancellationToken),
             DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
@@ -202,20 +211,22 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
     private async ValueTask<WebhookRecordsOutcome> ListMatchingWebhookRecordsAsync(FilterNode? where, CancellationToken cancellationToken)
     {
         var records = new List<WebhookRecord>();
+        var offset = 0;
         while (true)
         {
             var listed = await engine.QueryAsync(
                 SystemStore.SystemDb,
                 WebhooksCollection,
-                new QueryRequest(Where: where, Sort: [new SortSpec("id")], Limit: MaxListed, Offset: records.Count, IncludeTotal: false),
+                new QueryRequest(Where: where, Sort: [new SortSpec("id")], Select: ["id"], Limit: MaxListed, Offset: offset, IncludeTotal: false),
                 cancellationToken);
-            var page = listed switch
+            (WebhookRecordsOutcome Page, int Listed) step = listed switch
             {
-                QueryResponse response => await ResolveAsync(response.Items, cancellationToken),
-                CollectionNotFound => Array.Empty<WebhookRecord>(),
-                EngineValidationFailure v => new WebhookStorageFailure(v.Message),
-                StorageFailure s => new WebhookStorageFailure(s.Detail),
+                QueryResponse response => (await ResolveAsync([.. response.Items.Select(static item => item.Id)], cancellationToken), response.Items.Count),
+                CollectionNotFound => (Array.Empty<WebhookRecord>(), 0),
+                EngineValidationFailure v => (new WebhookStorageFailure(v.Message), 0),
+                StorageFailure s => (new WebhookStorageFailure(s.Detail), 0),
             };
+            var page = step.Page;
             var items = page switch
             {
                 IReadOnlyList<WebhookRecord> found => found,
@@ -227,7 +238,8 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             }
 
             records.AddRange(items);
-            if (items.Count < MaxListed)
+            offset += step.Listed;
+            if (step.Listed < MaxListed)
             {
                 return await ActiveOnlyAsync(records, cancellationToken);
             }
@@ -340,7 +352,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         Invalidate(current.ProjectId);
         return updated switch
         {
-            StoredDocument document => await ResolveAsync(document, cancellationToken),
+            StoredDocument document => await ResolveAsync(document.Id, cancellationToken),
             DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             CollectionNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             EngineValidationFailure v => new WebhookStorageFailure(v.Message),
@@ -454,7 +466,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
     [
         new IndexDefinition(RecentDeliveriesIndex, ["webhook_id", "id"]),
         new IndexDefinition(PruneDeliveriesIndex, ["status", "updatedAt"]),
-        new IndexDefinition(HookDueDeliveriesIndex, ["webhook_id", "origin_node", "status", "next_attempt_at"]),
+        new IndexDefinition(OpenDeliveriesIndex, ["origin_node", "status", "webhook_id", "next_attempt_at"]),
     ];
 
     private static CreateCollectionRequest WebhooksDefinition() => new(

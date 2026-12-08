@@ -18,11 +18,7 @@ public sealed partial class WebhookDispatcher
 
     private bool _ownerLeasesStamped;
 
-    private bool _reconciling = true;
-
-    private string? _reconcileAfter;
-
-    private DateTimeOffset _nextReconcileAt = DateTimeOffset.MinValue;
+    private bool _ownerLeasesMoved;
 
     private readonly record struct ScheduledHook(string ProjectId, DateTimeOffset DueAt, long Version);
 
@@ -60,20 +56,10 @@ public sealed partial class WebhookDispatcher
             : new ScheduledHook(projectId, dueAt, version);
     }
 
-    private void Reconcile()
-    {
-        lock (_inFlightGate)
-        {
-            _reconciling = true;
-            _reconcileAfter = null;
-        }
-
-        _wakeup.Writer.TryWrite(true);
-    }
+    private void Reconcile() => _reconcileWakeup.Writer.TryWrite(true);
 
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
-        await ReconcileStepAsync(stoppingToken);
         if (FreeDeliverySlots() == 0)
         {
             return;
@@ -100,8 +86,9 @@ public sealed partial class WebhookDispatcher
                 IReadOnlyList<WebhookDueDelivery> rows => rows,
                 WebhookStorageFailure failure => LogDueFailure(failure),
             };
-            if (listed is WebhookStorageFailure)
+            if (open is null)
             {
+                Settle(due, now + _config.PollInterval);
                 continue;
             }
 
@@ -209,74 +196,96 @@ public sealed partial class WebhookDispatcher
     private static DateTimeOffset Earliest(DateTimeOffset? first, DateTimeOffset second) =>
         first is { } value && value < second ? value : second;
 
-    private async Task ReconcileStepAsync(CancellationToken stoppingToken)
+    private async Task ReconcileLoopAsync(CancellationToken stoppingToken)
     {
-        var now = _time.GetUtcNow();
-        string? after;
-        lock (_inFlightGate)
+        Task<bool>? wake = null;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            if (!_reconciling && now >= _nextReconcileAt)
+            var wait = _config.PollInterval;
+            try
             {
-                _reconciling = true;
-                _reconcileAfter = null;
+                if (await ReconcileAsync(stoppingToken))
+                {
+                    wait = ReconcileInterval;
+                }
             }
-
-            if (!_reconciling)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
             }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogPumpFailed(_logger, ex);
+            }
 
-            after = _reconcileAfter;
+            wake ??= _reconcileWakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            var completed = await Task.WhenAny(wake, Task.Delay(wait, _time, delayCancellation.Token));
+            if (ReferenceEquals(completed, wake))
+            {
+                wake = null;
+                while (_reconcileWakeup.Reader.TryRead(out _))
+                {
+                }
+            }
+
+            await delayCancellation.CancelAsync();
+        }
+    }
+
+    private async Task<bool> ReconcileAsync(CancellationToken stoppingToken)
+    {
+        var started = _time.GetTimestamp();
+        var hooks = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var status in WebhookStore.OpenStatuses)
+        {
+            string? after = null;
+            while (true)
+            {
+                var listed = await _store.ListOpenHooksAsync(NodeId, status, after, ReconcilePageSize, stoppingToken);
+                var page = listed switch
+                {
+                    IReadOnlyList<WebhookDueDelivery> found => found,
+                    WebhookStorageFailure failure => LogDueFailure(failure),
+                };
+                if (page is null)
+                {
+                    return false;
+                }
+
+                ScheduleOpen(page);
+                hooks.UnionWith(page.Select(static open => open.WebhookId));
+                if (page.Count < ReconcilePageSize)
+                {
+                    break;
+                }
+
+                after = page[^1].WebhookId;
+            }
         }
 
-        var listed = await _store.ListWebhookRefsAsync(after, ReconcilePageSize, stoppingToken);
-        var hooks = listed switch
-        {
-            IReadOnlyList<WebhookHookRef> found => found,
-            WebhookStorageFailure failure => LogRefsFailure(failure),
-        };
-        if (listed is WebhookStorageFailure)
+        var elapsedMs = (long)_time.GetElapsedTime(started).TotalMilliseconds;
+        LogReconciled(_logger, hooks.Count, elapsedMs);
+        return true;
+    }
+
+    private void ScheduleOpen(IReadOnlyList<WebhookDueDelivery> open)
+    {
+        if (open.Count == 0)
         {
             return;
         }
 
-        foreach (var hook in hooks)
-        {
-            var peeked = await _store.ListOpenForHookAsync(hook, NodeId, 1, stoppingToken);
-            if (peeked is IReadOnlyList<WebhookDueDelivery> { Count: > 0 } open)
-            {
-                lock (_inFlightGate)
-                {
-                    ScheduleLocked(hook.WebhookId, hook.ProjectId, open[0].NextAttemptAt ?? now);
-                }
-            }
-            else if (peeked is WebhookStorageFailure failure)
-            {
-                LogStorageFailed(_logger, failure.Message);
-                return;
-            }
-        }
-
+        var now = _time.GetUtcNow();
         lock (_inFlightGate)
         {
-            if (hooks.Count < ReconcilePageSize)
+            foreach (var delivery in open)
             {
-                _reconciling = false;
-                _reconcileAfter = null;
-                _nextReconcileAt = now + ReconcileInterval;
-            }
-            else
-            {
-                _reconcileAfter = hooks[^1].WebhookId;
-                _wakeup.Writer.TryWrite(true);
+                ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt ?? now);
             }
         }
-    }
 
-    private WebhookHookRef[] LogRefsFailure(WebhookStorageFailure failure)
-    {
-        LogStorageFailed(_logger, failure.Message);
-        return [];
+        _wakeup.Writer.TryWrite(true);
     }
 
     private int FreeDeliverySlots()
@@ -357,10 +366,10 @@ public sealed partial class WebhookDispatcher
         }
     }
 
-    private WebhookDueDelivery[] LogDueFailure(WebhookStorageFailure failure)
+    private IReadOnlyList<WebhookDueDelivery>? LogDueFailure(WebhookStorageFailure failure)
     {
         LogStorageFailed(_logger, failure.Message);
-        return [];
+        return null;
     }
 
     private async Task<bool> StampOwnerLeasesOnceAsync(CancellationToken cancellationToken)
@@ -378,11 +387,14 @@ public sealed partial class WebhookDispatcher
                 return false;
             }
 
+            _ownerLeasesMoved |= count > 0;
             _ownerLeasesStamped = count < WebhookStore.MaxDeliveriesPerTransaction;
-            if (count > 0)
-            {
-                Reconcile();
-            }
+        }
+
+        if (_ownerLeasesMoved)
+        {
+            _ownerLeasesMoved = false;
+            Reconcile();
         }
 
         return true;

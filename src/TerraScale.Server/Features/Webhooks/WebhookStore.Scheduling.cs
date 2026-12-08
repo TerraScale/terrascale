@@ -15,7 +15,7 @@ public sealed partial class WebhookStore
 
     public const int MaxDeliveryBytesPerInsert = 512 * 1024;
 
-    private static readonly string[] OpenStatuses = [WebhookDeliveryStatus.Pending, WebhookDeliveryStatus.Retrying];
+    public static readonly IReadOnlyList<string> OpenStatuses = [WebhookDeliveryStatus.Pending, WebhookDeliveryStatus.Retrying];
 
     public async ValueTask<WebhookInsertOutcome> InsertDeliveriesAsync(IReadOnlyList<NewWebhookDelivery> deliveries, CancellationToken cancellationToken)
     {
@@ -89,7 +89,7 @@ public sealed partial class WebhookStore
     {
         ArgumentNullException.ThrowIfNull(hook);
         var take = Math.Max(1, limit);
-        var open = new List<WebhookDueDelivery>(take * OpenStatuses.Length);
+        var open = new List<WebhookDueDelivery>(take * OpenStatuses.Count);
         foreach (var status in OpenStatuses)
         {
             var listed = await engine.QueryAsync(
@@ -122,26 +122,61 @@ public sealed partial class WebhookStore
             .ToArray();
     }
 
-    public async ValueTask<WebhookHookRefsOutcome> ListWebhookRefsAsync(string? afterId, int limit, CancellationToken cancellationToken)
+    public async ValueTask<WebhookDueDeliveriesOutcome> ListOpenHooksAsync(
+        string originNode,
+        string status,
+        string? afterWebhookId,
+        int limit,
+        CancellationToken cancellationToken)
     {
-        var listed = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            WebhooksCollection,
-            new QueryRequest(
-                Where: afterId is null ? null : new FilterNode(FilterOperator.Gt, "id", SystemDocuments.ToElement(afterId)),
-                Sort: [new SortSpec("id")],
-                Select: ["id", "project_id"],
-                Limit: Math.Max(1, limit),
-                IncludeTotal: false),
-            cancellationToken);
-        return listed switch
+        var hooks = new List<WebhookDueDelivery>(Math.Max(1, limit));
+        var after = afterWebhookId;
+        while (hooks.Count < Math.Max(1, limit))
         {
-            QueryResponse response => response.Items.Select(static document => new WebhookHookRef(document.Id, SystemDocuments.ReadRequiredString(document, "project_id"))).ToArray(),
-            CollectionNotFound => Array.Empty<WebhookHookRef>(),
-            EngineValidationFailure v => new WebhookStorageFailure(v.Message),
-            StorageFailure s => new WebhookStorageFailure(s.Detail),
-        };
+            var listed = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                DeliveriesCollection,
+                new QueryRequest(
+                    Where: new FilterNode(FilterOperator.And, Children:
+                    [
+                        Eq("origin_node", originNode),
+                        Eq("status", status),
+                        .. after is null ? Array.Empty<FilterNode>() : [new FilterNode(FilterOperator.Gt, "webhook_id", SystemDocuments.ToElement(after))],
+                    ]),
+                    Sort: [new SortSpec("webhook_id"), new SortSpec("next_attempt_at")],
+                    Select: ["id", "webhook_id", "project_id", "next_attempt_at"],
+                    Limit: 1,
+                    IncludeTotal: false),
+                cancellationToken);
+            (WebhookStorageFailure? Failure, WebhookDueDelivery? Hook) step = listed switch
+            {
+                QueryResponse response => (null, response.Items.Count > 0 ? ToOpenHook(response.Items[0]) : null),
+                CollectionNotFound => (null, null),
+                EngineValidationFailure v => (new WebhookStorageFailure(v.Message), null),
+                StorageFailure s => (new WebhookStorageFailure(s.Detail), null),
+            };
+            if (step.Failure is { } failure)
+            {
+                return failure;
+            }
+
+            if (step.Hook is not { } hook)
+            {
+                break;
+            }
+
+            hooks.Add(hook);
+            after = hook.WebhookId;
+        }
+
+        return hooks.ToArray();
     }
+
+    private static WebhookDueDelivery ToOpenHook(StoredDocument document) => new(
+        document.Id,
+        SystemDocuments.ReadRequiredString(document, "webhook_id"),
+        SystemDocuments.ReadRequiredString(document, "project_id"),
+        SystemDocuments.ReadTimestamp(document, "next_attempt_at"));
 
     private static string? CollectOpen(List<WebhookDueDelivery> open, IReadOnlyList<StoredDocument> documents, WebhookHookRef hook)
     {

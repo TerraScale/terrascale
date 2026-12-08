@@ -1,73 +1,131 @@
 using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public sealed record DocumentVersion(string DocumentId, long Hlc, string OriginNode);
+public sealed record DocumentVersion(long Hlc, string OriginNode);
 
-public readonly union DocumentVersionsOutcome(IReadOnlyList<DocumentVersion>, DatabaseNotLocal, StorageFailure);
+public sealed record VersionedDocument(StoredDocument Document, DocumentVersion? Version);
+
+public readonly union VersionedDocumentsOutcome(IReadOnlyList<VersionedDocument>, CollectionNotFound, EngineValidationFailure, StorageFailure);
 
 public sealed partial class DocumentEngine
 {
-    public const int MaxDocumentVersionsPerRead = QueryLimits.MaxInValues;
+    public const int MaxVersionedDocumentsPerRead = QueryLimits.MaxInValues;
 
-    public async ValueTask<DocumentVersionsOutcome> ReadDocumentVersionsAsync(
+    public async ValueTask<VersionedDocumentsOutcome> ReadVersionedDocumentsAsync(
         string databaseKey,
-        string collection,
+        string collectionName,
         IReadOnlyList<string> documentIds,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(collection);
+        ArgumentException.ThrowIfNullOrWhiteSpace(collectionName);
         ArgumentNullException.ThrowIfNull(documentIds);
         if (documentIds.Count == 0)
         {
-            return Array.Empty<DocumentVersion>();
+            return Array.Empty<VersionedDocument>();
         }
 
-        if (documentIds.Count > MaxDocumentVersionsPerRead)
+        if (documentIds.Count > MaxVersionedDocumentsPerRead)
         {
-            return new StorageFailure($"At most {MaxDocumentVersionsPerRead} document versions can be read at once; got {documentIds.Count}.");
+            return new EngineValidationFailure($"At most {MaxVersionedDocumentsPerRead} documents can be read at once; got {documentIds.Count}.");
         }
 
-        var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (documentIds.Any(static id => !Identifiers.IsValidDocumentId(id)))
+        {
+            return new EngineValidationFailure("Invalid document id.");
+        }
+
+        var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => await RunReadDocumentVersionsAsync(conn, collection, documentIds, cancellationToken).ConfigureAwait(false),
-            DatabaseNotLocal notLocal => notLocal,
+            SqliteConnection conn => await RunReadAsync<VersionedDocumentsOutcome>(
+                conn,
+                scope => LoadAndReadVersionedAsync(scope, collectionName, documentIds, cancellationToken),
+                static detail => new StorageFailure(detail),
+                cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => Array.Empty<VersionedDocument>(),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    private static async ValueTask<DocumentVersionsOutcome> RunReadDocumentVersionsAsync(
-        SqliteConnection conn,
-        string collection,
+    private static async ValueTask<VersionedDocumentsOutcome> LoadAndReadVersionedAsync(
+        ReadScope scope,
+        string collectionName,
         IReadOnlyList<string> documentIds,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        var loaded = await LoadSchemasAsync(scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        return loaded switch
         {
-            var parameters = new List<(string Name, object? Value)>(documentIds.Count + 1) { ("@collection", collection) };
-            var names = new string[documentIds.Count];
-            for (var i = 0; i < documentIds.Count; i++)
-            {
-                names[i] = $"@id{i}";
-                parameters.Add((names[i], documentIds[i]));
-            }
+            StorageFailure f => f,
+            Dictionary<string, CollectionDefinition> schemas when schemas.TryGetValue(collectionName, out var schema) =>
+                await ReadVersionedRowsAsync(scope, schema, documentIds, cancellationToken).ConfigureAwait(false),
+            Dictionary<string, CollectionDefinition> => new CollectionNotFound(collectionName),
+        };
+    }
 
-            var rows = await SqliteAdapter.QueryAsync(
-                conn,
-                null,
-                $"SELECT doc_id, hlc, origin_node FROM _ts_doc_versions WHERE collection = @collection AND deleted = 0 AND doc_id IN ({string.Join(", ", names)});",
-                parameters,
-                static reader => new DocumentVersion(reader.GetString(0), reader.GetInt64(1), reader.GetString(2)),
-                cancellationToken).ConfigureAwait(false);
-            return rows switch
-            {
-                IReadOnlyList<DocumentVersion> versions => (DocumentVersionsOutcome)versions,
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
+    private static async ValueTask<VersionedDocumentsOutcome> ReadVersionedRowsAsync(
+        ReadScope scope,
+        CollectionDefinition schema,
+        IReadOnlyList<string> documentIds,
+        CancellationToken cancellationToken)
+    {
+        var names = new string[documentIds.Count];
+        var idParameters = new List<(string Name, object? Value)>(documentIds.Count);
+        for (var i = 0; i < documentIds.Count; i++)
+        {
+            names[i] = $"@id{i}";
+            idParameters.Add((names[i], documentIds[i]));
         }
+
+        var inList = string.Join(", ", names);
+        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        var documents = await SqliteAdapter.QueryAsync(
+            scope.Conn,
+            scope.Tx,
+            $"SELECT {DocumentCodec.BuildSelectColumns(schema, "t0")} FROM {table} t0 WHERE t0.id IN ({inList});",
+            idParameters,
+            reader => DocumentCodec.ReadRow(schema, reader),
+            cancellationToken).ConfigureAwait(false);
+        return documents switch
+        {
+            IReadOnlyList<StoredDocument> { Count: 0 } => Array.Empty<VersionedDocument>(),
+            IReadOnlyList<StoredDocument> rows => await ReadVersionsAsync(scope, schema.Name, rows, inList, idParameters, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<VersionedDocumentsOutcome> ReadVersionsAsync(
+        ReadScope scope,
+        string collectionName,
+        IReadOnlyList<StoredDocument> rows,
+        string inList,
+        IReadOnlyList<(string Name, object? Value)> idParameters,
+        CancellationToken cancellationToken)
+    {
+        var versions = await SqliteAdapter.QueryAsync(
+            scope.Conn,
+            scope.Tx,
+            $"SELECT doc_id, hlc, origin_node FROM _ts_doc_versions WHERE collection = @collection AND deleted = 0 AND doc_id IN ({inList});",
+            [("@collection", collectionName), .. idParameters],
+            static reader => (Id: reader.GetString(0), Version: new DocumentVersion(reader.GetInt64(1), reader.GetString(2))),
+            cancellationToken).ConfigureAwait(false);
+        return versions switch
+        {
+            IReadOnlyList<(string Id, DocumentVersion Version)> found => Pair(rows, found),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static VersionedDocument[] Pair(IReadOnlyList<StoredDocument> documents, IReadOnlyList<(string Id, DocumentVersion Version)> versions)
+    {
+        var byId = versions.ToDictionary(static pair => pair.Id, static pair => pair.Version, StringComparer.Ordinal);
+        return [.. documents.Select(document => new VersionedDocument(document, byId.GetValueOrDefault(document.Id)))];
     }
 }

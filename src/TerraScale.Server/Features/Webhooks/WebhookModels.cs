@@ -327,8 +327,6 @@ public readonly record struct WebhookDeliveriesInserted(int Inserted, int Reject
 
 public readonly union WebhookInsertOutcome(WebhookDeliveriesInserted, WebhookStorageFailure);
 
-public readonly union WebhookHookRefsOutcome(IReadOnlyList<WebhookHookRef>, WebhookStorageFailure);
-
 public readonly union WebhookDueDeliveriesOutcome(IReadOnlyList<WebhookDueDelivery>, WebhookStorageFailure);
 
 public readonly union WebhookOriginsOutcome(IReadOnlyList<string>, WebhookStorageFailure);
