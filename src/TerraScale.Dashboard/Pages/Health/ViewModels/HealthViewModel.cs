@@ -5,18 +5,18 @@ namespace TerraScale.Dashboard.Pages.Health.ViewModels;
 
 public sealed class HealthViewModel(DashboardOptions options, TimeProvider timeProvider)
 {
-    public async ValueTask<HealthTabModel> LoadAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
+    public async ValueTask<HealthTabModel> LoadAsync(TerraScaleClient sdk, DiscoveryResponse? knownDocument, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var discovery = sdk.Discovery;
         var healthTask = discovery.GetHealthAsync(cancellationToken);
         var readinessTask = discovery.GetReadinessAsync(cancellationToken);
-        var documentTask = discovery.GetDiscoveryAsync(cancellationToken);
+        var documentTask = knownDocument is null ? discovery.GetDiscoveryAsync(cancellationToken) : null;
         var regionsTask = discovery.ListRegionsAsync(cancellationToken);
-        await Task.WhenAll(healthTask, readinessTask, documentTask, regionsTask);
+        await Task.WhenAll(healthTask, readinessTask, documentTask ?? Task.CompletedTask, regionsTask);
         var (health, healthError) = HealthOf(await healthTask);
         var (readiness, readinessError) = ReadinessOf(await readinessTask);
-        var (document, documentError) = DiscoveryOf(await documentTask);
+        var (document, documentError) = documentTask is null ? (knownDocument, null) : DiscoveryOf(await documentTask);
         var (regions, regionsError) = RegionsOf(await regionsTask);
         return new HealthTabModel(
             options,

@@ -10,19 +10,21 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         string projectId,
         string currentUserId,
         string action,
+        string auditCursor,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(auditCursor);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
         var auditTask = sdk.Projects.ListAuditLogsAsync(
             projectId,
-            new PageOptions(TeamRoutes.AuditPageSize),
+            new PageOptions(TeamRoutes.AuditPageSize, auditCursor.Length > 0 ? auditCursor : null),
             action.Length > 0 ? action : null,
             cancellationToken);
         await Task.WhenAll(membersTask, auditTask);
         var (members, invites, membersError) = MembersOf(await membersTask);
-        var (audit, auditError) = AuditOf(await auditTask);
+        var (audit, nextCursor, auditError) = AuditOf(await auditTask);
         var callerRole = members.FirstOrDefault(member => string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))?.Role ?? string.Empty;
         return new TeamTabModel(
             projectId,
@@ -34,10 +36,12 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             audit,
             auditError,
             action,
+            auditCursor,
+            nextCursor,
             ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
 
-    public static async ValueTask<TeamCommandOutcome> InviteMemberAsync(
+    public static async ValueTask<ConsoleCommandOutcome> InviteMemberAsync(
         TerraScaleClient sdk,
         string projectId,
         InviteMemberInput input,
@@ -47,27 +51,27 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (input.Email.Length is 0 or > TeamRoutes.MaxEmailLength)
         {
-            return new TeamValidationFailed("Email required", "Enter the email address of the person to invite.");
+            return new ConsoleInvalid("Email required", "Enter the email address of the person to invite.");
         }
 
         if (!TeamRoutes.OwnerAssignableRoles.Contains(input.Role, StringComparer.Ordinal))
         {
-            return new TeamValidationFailed("Role required", "Choose admin, member or viewer.");
+            return new ConsoleInvalid("Role required", "Choose admin, member or viewer.");
         }
 
         return await sdk.Projects.InviteMemberAsync(projectId, input.Email, input.Role, cancellationToken) switch
         {
-            CreatedProjectInviteResponse created => new TeamInviteRevealed(
+            CreatedProjectInviteResponse created => new ConsoleRevealed(
                 TeamRoutes.InviteReveal(created),
                 TeamRoutes.InviteFormId,
                 DashboardTones.Ok,
                 $"Share the invite link with {created.Invite.Email}.",
                 "Invite created"),
-            ApiFailure failure => new TeamApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<TeamCommandOutcome> UpdateMemberRoleAsync(
+    public static async ValueTask<ConsoleCommandOutcome> UpdateMemberRoleAsync(
         TerraScaleClient sdk,
         string projectId,
         UpdateMemberRoleInput input,
@@ -77,17 +81,17 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (input.UserId.Length == 0 || !TeamRoutes.OwnerAssignableRoles.Contains(input.Role, StringComparer.Ordinal))
         {
-            return new TeamValidationFailed("Role required", "Choose a member and a role of admin, member or viewer.");
+            return new ConsoleInvalid("Role required", "Choose a member and a role of admin, member or viewer.");
         }
 
         return await sdk.Projects.UpdateMemberRoleAsync(projectId, input.UserId, input.Role, cancellationToken) switch
         {
-            ProjectMemberRoleResponse updated => new TeamMutated(DashboardTones.Ok, $"The member is now {updated.Role}.", "Role updated"),
-            ApiFailure failure => new TeamApiFailed(failure),
+            ProjectMemberRoleResponse updated => new ConsoleApplied(null, DashboardTones.Ok, $"The member is now {updated.Role}.", "Role updated"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<TeamCommandOutcome> RemoveMemberAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RemoveMemberAsync(
         TerraScaleClient sdk,
         string projectId,
         string currentUserId,
@@ -98,19 +102,19 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (input.UserId.Length == 0)
         {
-            return new TeamValidationFailed("Member required", "Choose the member to remove.");
+            return new ConsoleInvalid("Member required", "Choose the member to remove.");
         }
 
         return await sdk.Projects.RemoveMemberAsync(projectId, input.UserId, cancellationToken: cancellationToken) switch
         {
             RemovedMemberResponse when string.Equals(input.UserId, currentUserId, StringComparison.Ordinal) =>
-                new TeamRedirected(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)),
-            RemovedMemberResponse removed => new TeamMutated(DashboardTones.Ok, RemovedMessage(removed), "Member removed"),
-            ApiFailure failure => new TeamApiFailed(failure),
+                new ConsoleRedirected(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)),
+            RemovedMemberResponse removed => new ConsoleApplied(null, DashboardTones.Ok, RemovedMessage(removed), "Member removed"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<TeamCommandOutcome> RevokeInviteAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RevokeInviteAsync(
         TerraScaleClient sdk,
         string projectId,
         string inviteId,
@@ -119,13 +123,13 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         if (inviteId.Length == 0)
         {
-            return new TeamValidationFailed("Invite required", "Choose the invite to revoke.");
+            return new ConsoleInvalid("Invite required", "Choose the invite to revoke.");
         }
 
         return await sdk.Projects.RevokeInviteAsync(projectId, inviteId, cancellationToken) switch
         {
-            DeletedResponse => new TeamMutated(DashboardTones.Ok, "The invite link no longer works.", "Invite revoked"),
-            ApiFailure failure => new TeamApiFailed(failure),
+            DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, "The invite link no longer works.", "Invite revoked"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
@@ -148,18 +152,16 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         ApiFailure failure => ([], [], DashboardErrorMapper.Map(failure)),
     };
 
-    private static (IReadOnlyList<AuditLogEntry> Items, DashboardError? Error) AuditOf(ListPageOutcome<AuditLogEntry> outcome) => outcome switch
+    private static (IReadOnlyList<AuditLogEntry> Items, string? NextCursor, DashboardError? Error) AuditOf(ListPageOutcome<AuditLogEntry> outcome) => outcome switch
     {
-        ItemPage<AuditLogEntry> page => (page.Items, null),
-        ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
+        ItemPage<AuditLogEntry> page => (page.Items, page.NextCursor, null),
+        ApiFailure failure => ([], null, DashboardErrorMapper.Map(failure)),
     };
 
     private static string RemovedMessage(RemovedMemberResponse removed)
     {
         var revoked = removed.RevokedCredentials;
-        return revoked.ApiKeys > 0 || revoked.Webhooks > 0 || revoked.OAuthClients > 0
-            ? $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s), deleted {DashboardFormat.Count(revoked.Webhooks)} webhook(s) and deleted {DashboardFormat.Count(revoked.OAuthClients)} OAuth client(s) they created."
-            : "The member no longer has access to this project.";
+        return $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s) and deleted {DashboardFormat.Count(revoked.OAuthClients)} OAuth application(s) and {DashboardFormat.Count(revoked.Webhooks)} webhook(s) they created; pending invites they sent no longer work.";
     }
 
     private static InviteAcceptFailed FailedAccept(DashboardError error) =>

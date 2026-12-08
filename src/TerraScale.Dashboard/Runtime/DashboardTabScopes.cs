@@ -5,14 +5,6 @@ namespace TerraScale.Dashboard.Runtime;
 public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Client, DashboardTab Tab, string? ProjectId)
 {
     public string RequireProjectId => ProjectId ?? string.Empty;
-
-    public string PageUrl => DashboardTabs.PageUrl(Tab.Key, ProjectId);
-
-    public string FragmentUrl => DashboardTabs.FragmentUrl(Tab.Key, ProjectId);
-
-    public string StreamUrl => DashboardTabs.StreamUrl(Tab.Key, ProjectId);
-
-    public string ActionUrl(string action) => DashboardTabs.ActionUrl(Tab.Key, action, ProjectId);
 }
 
 public readonly record struct DashboardUnknownTab(string Key);

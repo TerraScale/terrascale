@@ -9,19 +9,20 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         TerraScaleClient sdk,
         string projectId,
         string? selectedId,
+        string? before,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var client = sdk.Webhooks(projectId);
         var (webhooks, error) = UnwrapList(await client.ListAsync(cancellationToken));
-        var selected = webhooks.FirstOrDefault(webhook => string.Equals(webhook.Id, selectedId, StringComparison.Ordinal))
-            ?? (webhooks.Count > 0 ? webhooks[0] : null);
-        var deliveries = await LoadDeliveriesAsync(client, projectId, selected, cancellationToken);
+        var chosen = webhooks.FirstOrDefault(webhook => string.Equals(webhook.Id, selectedId, StringComparison.Ordinal));
+        var selected = chosen ?? (webhooks.Count > 0 ? webhooks[0] : null);
+        var deliveries = await LoadDeliveriesAsync(client, projectId, selected, chosen is null ? null : before, cancellationToken);
         return new WebhooksTabModel(projectId, webhooks, error, deliveries, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
 
-    public static async ValueTask<WebhookCommandOutcome> CreateAsync(
+    public static async ValueTask<ConsoleCommandOutcome> CreateAsync(
         TerraScaleClient sdk,
         string projectId,
         CreateWebhookInput input,
@@ -31,19 +32,18 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (!IsEndpointUrl(input.Url))
         {
-            return new WebhookValidationFailed("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
+            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
         }
 
         if (input.Events.Count == 0)
         {
-            return new WebhookValidationFailed("Events required", "Subscribe to at least one event.");
+            return new ConsoleInvalid("Events required", "Subscribe to at least one event.");
         }
 
         var request = new CreateWebhookRequest(input.Url, input.Events, input.Description.Length > 0 ? input.Description : null, true);
         return await sdk.Webhooks(projectId).CreateAsync(request, cancellationToken) switch
         {
-            CreatedWebhookResponse created => new WebhookRevealed(
-                created.Id,
+            CreatedWebhookResponse created => new ConsoleRevealed(
                 new SecretReveal(
                     "Webhook created",
                     "Verify the X-TerraScale-Signature header on every delivery with this signing secret.",
@@ -53,16 +53,19 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                         new SecretDetail("Webhook ID", created.Id),
                         new SecretDetail("Endpoint", created.Url),
                         new SecretDetail("Events", string.Join(", ", created.Events)),
-                    ]),
+                    ])
+                {
+                    StorageNote = SecretReveal.EncryptedNote,
+                },
                 WebhooksRoutes.CreateFormId,
                 DashboardTones.Ok,
                 $"Webhook {created.Id} is live. Send a test ping to check it.",
                 "Webhook created"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<WebhookCommandOutcome> UpdateAsync(
+    public static async ValueTask<ConsoleCommandOutcome> UpdateAsync(
         TerraScaleClient sdk,
         string projectId,
         UpdateWebhookInput input,
@@ -72,53 +75,52 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (input.WebhookId.Length == 0)
         {
-            return new WebhookValidationFailed("Webhook required", "Choose the webhook to edit.");
+            return new ConsoleInvalid("Webhook required", "Choose the webhook to edit.");
         }
 
         if (!IsEndpointUrl(input.Url))
         {
-            return new WebhookValidationFailed("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
+            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
         }
 
         if (input.Events.Count == 0)
         {
-            return new WebhookValidationFailed("Events required", "Subscribe to at least one event.");
+            return new ConsoleInvalid("Events required", "Subscribe to at least one event.");
         }
 
         var request = new UpdateWebhookRequest(Url: input.Url, Events: input.Events, Description: input.Description);
         return await sdk.Webhooks(projectId).UpdateAsync(input.WebhookId, request, cancellationToken) switch
         {
-            WebhookInfo updated => new WebhookMutated(updated.Id, DashboardTones.Ok, $"{updated.Url} now receives {updated.Events.Count} event types.", "Webhook updated"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            WebhookInfo updated => new ConsoleApplied(null, DashboardTones.Ok, $"{updated.Url} now receives {updated.Events.Count} event types.", "Webhook updated"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<WebhookCommandOutcome> ToggleAsync(
+    public static async ValueTask<ConsoleCommandOutcome> ToggleAsync(
         TerraScaleClient sdk,
         string projectId,
         string webhookId,
         string enabledRaw,
-        string? selectedId,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         if (webhookId.Length == 0 || !bool.TryParse(enabledRaw, out var enabled))
         {
-            return new WebhookValidationFailed("Webhook required", "Choose a webhook and whether it should be enabled.");
+            return new ConsoleInvalid("Webhook required", "Choose a webhook and whether it should be enabled.");
         }
 
         return await sdk.Webhooks(projectId).UpdateAsync(webhookId, new UpdateWebhookRequest(Enabled: enabled), cancellationToken) switch
         {
-            WebhookInfo updated => new WebhookMutated(
-                selectedId,
+            WebhookInfo updated => new ConsoleApplied(
+                null,
                 DashboardTones.Ok,
                 updated.Enabled ? $"{updated.Url} receives events again." : $"{updated.Url} is paused.",
                 updated.Enabled ? "Webhook enabled" : "Webhook disabled"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<WebhookCommandOutcome> TestAsync(
+    public static async ValueTask<ConsoleCommandOutcome> TestAsync(
         TerraScaleClient sdk,
         string projectId,
         string webhookId,
@@ -127,21 +129,21 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         if (webhookId.Length == 0)
         {
-            return new WebhookValidationFailed("Webhook required", "Choose the webhook to test.");
+            return new ConsoleInvalid("Webhook required", "Choose the webhook to test.");
         }
 
         return await sdk.Webhooks(projectId).TestAsync(webhookId, cancellationToken) switch
         {
-            WebhookDeliveryInfo delivery => new WebhookMutated(
-                webhookId,
+            WebhookDeliveryInfo delivery => new ConsoleApplied(
+                null,
                 WebhooksRoutes.StatusTone(delivery.Status),
                 WebhooksRoutes.DescribeDelivery(delivery),
                 $"Test ping {delivery.Status}"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<WebhookCommandOutcome> RedeliverAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RedeliverAsync(
         TerraScaleClient sdk,
         string projectId,
         string webhookId,
@@ -151,37 +153,35 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         if (webhookId.Length == 0 || deliveryId.Length == 0)
         {
-            return new WebhookValidationFailed("Webhook required", "Choose the delivery to send again.");
+            return new ConsoleInvalid("Webhook required", "Choose the delivery to send again.");
         }
 
         return await sdk.Webhooks(projectId).RedeliverAsync(webhookId, deliveryId, cancellationToken) switch
         {
-            WebhookDeliveryInfo delivery => new WebhookMutated(
-                webhookId,
+            WebhookDeliveryInfo delivery => new ConsoleApplied(
+                null,
                 WebhooksRoutes.StatusTone(delivery.Status),
                 WebhooksRoutes.DescribeDelivery(delivery),
                 $"Redelivery {delivery.Status}"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<WebhookCommandOutcome> RotateSecretAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RotateSecretAsync(
         TerraScaleClient sdk,
         string projectId,
         string webhookId,
-        string? selectedId,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         if (webhookId.Length == 0)
         {
-            return new WebhookValidationFailed("Webhook required", "Choose the webhook whose secret should rotate.");
+            return new ConsoleInvalid("Webhook required", "Choose the webhook whose secret should rotate.");
         }
 
         return await sdk.Webhooks(projectId).RotateSecretAsync(webhookId, cancellationToken) switch
         {
-            RotatedWebhookSecret rotated => new WebhookRevealed(
-                selectedId,
+            RotatedWebhookSecret rotated => new ConsoleRevealed(
                 new SecretReveal(
                     "Webhook secret rotated",
                     "Deliveries are now signed with this secret. The previous secret keeps verifying until it expires, so roll it out to your receiver now.",
@@ -191,36 +191,38 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                         new SecretDetail("Webhook ID", rotated.Id),
                         new SecretDetail("Prefix", rotated.SecretPrefix),
                         new SecretDetail("Previous secret expires", DashboardFormat.Date(rotated.PreviousSecretExpiresAt)),
-                    ]),
+                    ])
+                {
+                    StorageNote = SecretReveal.EncryptedNote,
+                },
                 null,
                 DashboardTones.Ok,
                 $"New deliveries for {rotated.Id} use {rotated.SecretPrefix}….",
                 "Secret rotated"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<WebhookCommandOutcome> DeleteAsync(
+    public static async ValueTask<ConsoleCommandOutcome> DeleteAsync(
         TerraScaleClient sdk,
         string projectId,
         string webhookId,
-        string? selectedId,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         if (webhookId.Length == 0)
         {
-            return new WebhookValidationFailed("Webhook required", "Choose the webhook to delete.");
+            return new ConsoleInvalid("Webhook required", "Choose the webhook to delete.");
         }
 
         return await sdk.Webhooks(projectId).DeleteAsync(webhookId, cancellationToken) switch
         {
-            WebhookDeletedResponse => new WebhookMutated(
-                string.Equals(selectedId, webhookId, StringComparison.Ordinal) ? null : selectedId,
+            WebhookDeletedResponse => new ConsoleApplied(
+                null,
                 DashboardTones.Ok,
                 "The webhook was deleted.",
                 "Webhook deleted"),
-            ApiFailure failure => new WebhookApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
@@ -228,17 +230,18 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         WebhooksClient client,
         string projectId,
         WebhookInfo? webhook,
+        string? before,
         CancellationToken cancellationToken)
     {
         if (webhook is null)
         {
-            return new WebhookDeliveriesModel(projectId, null, [], null);
+            return new WebhookDeliveriesModel(projectId, null, [], null, null, null);
         }
 
-        return await client.ListDeliveriesAsync(webhook.Id, WebhooksRoutes.DeliveryLimit, cancellationToken) switch
+        return await client.ListDeliveriesPageAsync(webhook.Id, WebhooksRoutes.DeliveryLimit, before, cancellationToken) switch
         {
-            IReadOnlyList<WebhookDeliveryInfo> items => new WebhookDeliveriesModel(projectId, webhook, [.. items.OrderByDescending(static delivery => delivery.CreatedAt)], null),
-            ApiFailure failure => new WebhookDeliveriesModel(projectId, webhook, [], DashboardErrorMapper.Map(failure)),
+            ItemPage<WebhookDeliveryInfo> page => new WebhookDeliveriesModel(projectId, webhook, page.Items, before, page.NextCursor, null),
+            ApiFailure failure => new WebhookDeliveriesModel(projectId, webhook, [], before, null, DashboardErrorMapper.Map(failure)),
         };
     }
 

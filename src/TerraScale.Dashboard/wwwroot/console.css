@@ -371,6 +371,68 @@
   border-color: rgba(239, 68, 68, 0.4);
 }
 
+.field-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field-group > legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.role-guide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.role-guide-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.role-guide-row dd {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.danger-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.danger-dialog::backdrop {
+  background: rgba(3, 5, 10, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.danger-dialog > .modal {
+  width: 100%;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.delivery-error {
+  max-width: 280px;
+}
+
+.danger-list {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+
 @media (max-width: 900px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
@@ -420,5 +482,47 @@
   .schema-row,
   .builder-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  #account-sessions-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  #account-sessions-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 14px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  #account-sessions-table td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  #account-sessions-table td:first-child,
+  #account-sessions-table td:last-child {
+    grid-column: 1 / -1;
+  }
+
+  #account-sessions-table td:last-child:empty {
+    display: none;
+  }
+
+  #account-sessions-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 }

@@ -20,7 +20,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         return new KeysTabModel(projectId, keys, keysError, clients, clientsError, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
 
-    public async ValueTask<KeysCommandOutcome> CreateApiKeyAsync(
+    public async ValueTask<ConsoleCommandOutcome> CreateApiKeyAsync(
         TerraScaleClient sdk,
         string projectId,
         CreateApiKeyInput input,
@@ -30,33 +30,38 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (input.Name.Length is 0 or > KeysRoutes.MaxNameLength)
         {
-            return new KeysValidationFailed("Name required", $"Give the API key a name of 1 to {KeysRoutes.MaxNameLength} characters.");
+            return new ConsoleInvalid("Name required", $"Give the API key a name of 1 to {KeysRoutes.MaxNameLength} characters.");
         }
 
         var scopesRequested = input.Scopes.Where(static value => KeysRoutes.ApiKeyScopeOptions.Contains(value, StringComparer.Ordinal)).ToArray();
+        if (scopesRequested.Length == 0)
+        {
+            return new ConsoleInvalid("Scope required", KeysRoutes.ScopeRequiredMessage);
+        }
+
         if (!KeysRoutes.TryExpiry(input.ExpiresInDays, timeProvider.GetUtcNow(), out var expiresAt))
         {
-            return new KeysValidationFailed("Expiry not supported", "Choose one of the listed expiry options.");
+            return new ConsoleInvalid("Expiry not supported", "Choose one of the listed expiry options.");
         }
 
         return await sdk.Projects.CreateApiKeyAsync(
             projectId,
             input.Name,
-            scopesRequested.Length > 0 ? scopesRequested : null,
+            scopesRequested,
             expiresAt,
             cancellationToken) switch
         {
-            CreatedApiKeyResponse created => new KeysRevealed(
+            CreatedApiKeyResponse created => new ConsoleRevealed(
                 ApiKeyReveal($"API key '{created.Key.Name}' created", created),
                 KeysRoutes.ApiKeyFormId,
                 DashboardTones.Ok,
                 $"API key '{created.Key.Name}' is ready.",
                 "Key created"),
-            ApiFailure failure => new KeysApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<KeysCommandOutcome> RotateApiKeyAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RotateApiKeyAsync(
         TerraScaleClient sdk,
         string projectId,
         string keyId,
@@ -66,22 +71,22 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(keyId);
         if (keyId.Length == 0)
         {
-            return new KeysValidationFailed("Key required", "Choose the API key to rotate.");
+            return new ConsoleInvalid("Key required", "Choose the API key to rotate.");
         }
 
         return await sdk.Projects.RotateApiKeyAsync(projectId, keyId, cancellationToken) switch
         {
-            CreatedApiKeyResponse rotated => new KeysRevealed(
+            CreatedApiKeyResponse rotated => new ConsoleRevealed(
                 ApiKeyReveal($"API key '{rotated.Key.Name}' rotated", rotated),
                 null,
                 DashboardTones.Ok,
                 $"The old secret for '{rotated.Key.Name}' no longer works.",
                 "Key rotated"),
-            ApiFailure failure => new KeysApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<KeysCommandOutcome> RevokeApiKeyAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RevokeApiKeyAsync(
         TerraScaleClient sdk,
         string projectId,
         string keyId,
@@ -91,17 +96,17 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(keyId);
         if (keyId.Length == 0)
         {
-            return new KeysValidationFailed("Key required", "Choose the API key to revoke.");
+            return new ConsoleInvalid("Key required", "Choose the API key to revoke.");
         }
 
         return await sdk.Projects.RevokeApiKeyAsync(projectId, keyId, cancellationToken) switch
         {
-            DeletedResponse => new KeysMutated(null, DashboardTones.Ok, "The API key was revoked.", "Key revoked"),
-            ApiFailure failure => new KeysApiFailed(failure),
+            DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, "The API key was revoked.", "Key revoked"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<KeysCommandOutcome> CreateOAuthClientAsync(
+    public static async ValueTask<ConsoleCommandOutcome> CreateOAuthClientAsync(
         TerraScaleClient sdk,
         string projectId,
         CreateOAuthClientInput input,
@@ -112,12 +117,12 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         var redirectUris = KeysRoutes.ParseRedirectUris(input.RedirectUrisRaw);
         if (input.Name.Length is 0 or > KeysRoutes.MaxNameLength)
         {
-            return new KeysValidationFailed("Name required", $"Give the application a name of 1 to {KeysRoutes.MaxNameLength} characters.");
+            return new ConsoleInvalid("Name required", $"Give the application a name of 1 to {KeysRoutes.MaxNameLength} characters.");
         }
 
         if (redirectUris.Count == 0)
         {
-            return new KeysValidationFailed("Redirect URI required", "Add at least one redirect URI.");
+            return new ConsoleInvalid("Redirect URI required", "Add at least one redirect URI.");
         }
 
         var isPublic = !string.Equals(input.ClientType, "confidential", StringComparison.Ordinal);
@@ -130,11 +135,11 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             cancellationToken) switch
         {
             CreatedOAuthClientResponse created => CreatedOAuthClient(created),
-            ApiFailure failure => new KeysApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<KeysCommandOutcome> UpdateOAuthClientAsync(
+    public static async ValueTask<ConsoleCommandOutcome> UpdateOAuthClientAsync(
         TerraScaleClient sdk,
         string projectId,
         UpdateOAuthClientInput input,
@@ -145,32 +150,32 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         var redirectUris = KeysRoutes.ParseRedirectUris(input.RedirectUrisRaw);
         if (input.ClientId.Length == 0)
         {
-            return new KeysValidationFailed("Client required", "Choose the OAuth application to edit.");
+            return new ConsoleInvalid("Client required", "Choose the OAuth application to edit.");
         }
 
         if (input.Name.Length is 0 or > KeysRoutes.MaxNameLength)
         {
-            return new KeysValidationFailed("Name required", $"Give the application a name of 1 to {KeysRoutes.MaxNameLength} characters.");
+            return new ConsoleInvalid("Name required", $"Give the application a name of 1 to {KeysRoutes.MaxNameLength} characters.");
         }
 
         if (redirectUris.Count == 0)
         {
-            return new KeysValidationFailed("Redirect URI required", "Add at least one redirect URI.");
+            return new ConsoleInvalid("Redirect URI required", "Add at least one redirect URI.");
         }
 
         var request = new UpdateOAuthClientRequest(input.Name, redirectUris);
         return await sdk.OAuthClients.UpdateAsync(projectId, input.ClientId, request, cancellationToken) switch
         {
-            OAuthClientInfo updated => new KeysMutated(
+            OAuthClientInfo updated => new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
                 $"'{updated.Name}' now allows {updated.RedirectUris.Count} redirect URIs.",
                 "Application updated"),
-            ApiFailure failure => new KeysApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<KeysCommandOutcome> RotateOAuthSecretAsync(
+    public static async ValueTask<ConsoleCommandOutcome> RotateOAuthSecretAsync(
         TerraScaleClient sdk,
         string projectId,
         string clientId,
@@ -180,25 +185,25 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(clientId);
         if (clientId.Length == 0)
         {
-            return new KeysValidationFailed("Client required", "Choose the OAuth application whose secret should rotate.");
+            return new ConsoleInvalid("Client required", "Choose the OAuth application whose secret should rotate.");
         }
 
         return await sdk.OAuthClients.RotateSecretAsync(projectId, clientId, cancellationToken) switch
         {
-            CreatedOAuthClientResponse { ClientSecret: { Length: > 0 } secret } rotated => new KeysRevealed(
+            CreatedOAuthClientResponse { ClientSecret: { Length: > 0 } secret } rotated => new ConsoleRevealed(
                 OAuthReveal($"Client secret for '{rotated.Client.Name}' rotated", rotated.Client, secret),
                 null,
                 DashboardTones.Ok,
                 $"The previous secret for {rotated.Client.ClientId} no longer works.",
                 "Secret rotated"),
-            CreatedOAuthClientResponse rotated => new KeysValidationFailed(
+            CreatedOAuthClientResponse rotated => new ConsoleInvalid(
                 "No secret",
                 $"{rotated.Client.ClientId} is a public client and has no secret to rotate."),
-            ApiFailure failure => new KeysApiFailed(failure),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    public static async ValueTask<KeysCommandOutcome> DeleteOAuthClientAsync(
+    public static async ValueTask<ConsoleCommandOutcome> DeleteOAuthClientAsync(
         TerraScaleClient sdk,
         string projectId,
         string clientId,
@@ -208,28 +213,28 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(clientId);
         if (clientId.Length == 0)
         {
-            return new KeysValidationFailed("Client required", "Choose the OAuth application to delete.");
+            return new ConsoleInvalid("Client required", "Choose the OAuth application to delete.");
         }
 
         return await sdk.OAuthClients.DeleteOAuthClientAsync(projectId, clientId, cancellationToken) switch
         {
-            DeletedResponse => new KeysMutated(null, DashboardTones.Ok, $"OAuth application {clientId} was deleted.", "Application deleted"),
-            ApiFailure failure => new KeysApiFailed(failure),
+            DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, $"OAuth application {clientId} was deleted.", "Application deleted"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
 
-    private static KeysCommandOutcome CreatedOAuthClient(CreatedOAuthClientResponse created)
+    private static ConsoleCommandOutcome CreatedOAuthClient(CreatedOAuthClientResponse created)
     {
         if (created.ClientSecret is not { Length: > 0 } secret)
         {
-            return new KeysMutated(
+            return new ConsoleApplied(
                 KeysRoutes.OAuthFormId,
                 DashboardTones.Ok,
                 $"Public client {created.Client.ClientId} is ready. Use PKCE with /oauth/authorize.",
                 "OAuth application created");
         }
 
-        return new KeysRevealed(
+        return new ConsoleRevealed(
             OAuthReveal($"OAuth application '{created.Client.Name}' created", created.Client, secret),
             KeysRoutes.OAuthFormId,
             DashboardTones.Ok,

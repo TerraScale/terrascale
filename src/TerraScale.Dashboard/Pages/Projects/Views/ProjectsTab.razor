@@ -2,7 +2,7 @@
     <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Every project owns its databases, files, keys and billing. Switch context or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
     <ErrorBanner Error="@Model.Error" Id="projects-error" />
     <div class="grid-3">
-        <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="Owned by your account" Tone="@DashboardTones.Accent" Id="projects-total" />
+        <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="@($"{DashboardFormat.Count(Model.OwnedCount)} owned by you, the rest shared with you")" Tone="@DashboardTones.Accent" Id="projects-total" />
         <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active?.Id ?? "Create a project to begin")" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
         <StatCard Label="Last refresh" Value="@(Model.LastEvent?.Kind ?? "Up to date")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Info" Id="projects-live" />
     </div>
@@ -57,6 +57,7 @@
         <Header>
             <th>Name</th>
             <th>Project id</th>
+            <th>Your role</th>
             <th>Created</th>
             <th>Status</th>
             <th class="sr-only">Actions</th>
@@ -71,7 +72,7 @@
                             <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform project" />
                         </span>
                     }
-                    else
+                    else if (ProjectsModel.IsOwner(project))
                     {
                         <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
                             <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
@@ -82,8 +83,13 @@
                             </form>
                         </details>
                     }
+                    else
+                    {
+                        <strong>@project.Name</strong>
+                    }
                 </td>
                 <td class="mono">@project.Id</td>
+                <td><Badge Tone="@DashboardTones.Muted" Text="@ProjectsModel.RoleOf(project)" Title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")" /></td>
                 <td>@DashboardFormat.Date(project.CreatedAt)</td>
                 <td>
                     @if (Model.IsActive(project))
@@ -99,18 +105,13 @@
                     <div class="row">
                         @if (!Model.IsActive(project))
                         {
-                            <form action="@Model.ActionUrl("switch")" method="post" data-indicator="@ProjectsRoutes.Busy("switch", project.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("switch"))">
-                                <input type="hidden" name="target" value="@project.Id" />
-                                <SubmitButton Busy="@ProjectsRoutes.Busy("switch", project.Id)" Class="btn btn-secondary btn-sm">Switch</SubmitButton>
-                            </form>
+                            <a class="btn btn-secondary btn-sm" href="@ProjectsRoutes.PageUrl(project.Id)" data-on:click="@DashboardNav.Page">Switch</a>
                         }
                         <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">Databases</a>
-                        @if (!project.IsPlatform)
+                        @if (!project.IsPlatform && ProjectsModel.IsOwner(project))
                         {
-                            <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@ProjectsRoutes.Busy("delete", project.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Project '{project.Name}' ({project.Id}) and every database, file, key and webhook in it will be permanently deleted.", "Delete this project?", "Delete project")">
-                                <input type="hidden" name="target" value="@project.Id" />
-                                <SubmitButton Busy="@ProjectsRoutes.Busy("delete", project.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
-                            </form>
+                            <button type="button" class="btn btn-danger btn-sm" aria-haspopup="dialog" aria-label="@($"Delete project {project.Name}")" data-on:click="@OpenDelete">Delete</button>
+                            <ProjectDeleteDialog Project="@project" ActionUrl="@Model.ActionUrl("delete")" />
                         }
                     </div>
                 </td>
@@ -126,4 +127,6 @@
     private const string ProjectsFilter = "_projectsFilter";
 
     private static readonly string ProjectsFilterShow = DashboardFilter.Show(ProjectsFilter);
+
+    private const string OpenDelete = "el.nextElementSibling.showModal()";
 }

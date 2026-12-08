@@ -69,40 +69,42 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     public static async ValueTask<ProjectCommandOutcome> DeleteAsync(
         TerraScaleClient sdk,
         string? activeProjectId,
-        string target,
+        DeleteProjectInput input,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(target);
-        if (target.Length == 0)
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Target.Length == 0)
         {
             return new ProjectValidationFailed("Choose a project to delete.");
         }
 
-        return await sdk.Projects.DeleteAsync(target, cancellationToken) switch
+        if (input.ConfirmName.Length == 0)
+        {
+            return new ProjectValidationFailed("Type the project name to confirm the deletion.");
+        }
+
+        return await sdk.Projects.GetProjectAsync(input.Target, cancellationToken) switch
+        {
+            ProjectInfo project when !string.Equals(project.Name, input.ConfirmName, StringComparison.Ordinal) =>
+                new ProjectValidationFailed($"The name you typed does not match '{project.Name}'. Nothing was deleted."),
+            ProjectInfo project => await DeleteConfirmedAsync(sdk, activeProjectId, project.Id, cancellationToken),
+            ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
+        };
+    }
+
+    private static async ValueTask<ProjectCommandOutcome> DeleteConfirmedAsync(
+        TerraScaleClient sdk,
+        string? activeProjectId,
+        string target,
+        CancellationToken cancellationToken) =>
+        await sdk.Projects.DeleteAsync(target, cancellationToken) switch
         {
             DeletedResponse => string.Equals(target, activeProjectId, StringComparison.Ordinal)
                 ? new ProjectRedirected(ProjectsRoutes.PageUrl(null), null, true)
                 : new ProjectRedirected(ProjectsRoutes.PageUrl(activeProjectId), null, false),
             ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
         };
-    }
-
-    public static async ValueTask<ProjectCommandOutcome> SwitchAsync(
-        TerraScaleClient sdk,
-        string target,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(target);
-        return await sdk.Projects.ListAsync(cancellationToken) switch
-        {
-            IReadOnlyList<ProjectInfo> projects => projects.FirstOrDefault(p => string.Equals(p.Id, target, StringComparison.Ordinal)) is { } project
-                ? new ProjectRedirected(ProjectsRoutes.PageUrl(project.Id), project.Id, false)
-                : new ProjectValidationFailed("That project no longer exists."),
-            ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
-        };
-    }
 
     public static async ValueTask<ProjectCommandOutcome> SeedStarterAsync(
         TerraScaleClient sdk,

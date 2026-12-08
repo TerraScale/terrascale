@@ -1,0 +1,47 @@
+<dialog class="danger-dialog" id="@($"project-delete-{Project.Id}")" aria-labelledby="@TitleId" aria-describedby="@MessageId">
+    <form class="modal" method="post" action="@ActionUrl" data-on:submit__prevent="@SubmitExpression">
+        <input type="hidden" name="target" value="@Project.Id" />
+        <div class="modal-header">
+            <strong id="@TitleId">Delete project <span class="mono">@Project.Name</span>?</strong>
+            <Badge Tone="@DashboardTones.Danger" Text="Cannot be undone" Dot="true" />
+        </div>
+        <div class="modal-body">
+            <div class="stack-sm" id="@MessageId">
+                <span>This permanently destroys everything in <span class="mono">@Project.Name</span> (<span class="mono">@Project.Id</span>):</span>
+                <ul class="danger-list">
+                    <li>every database with its collections, documents and indexes</li>
+                    <li>every backup of those databases</li>
+                    <li>every bucket and file</li>
+                    <li>all API keys and OAuth applications, so every app using them stops working</li>
+                    <li>all webhooks and their delivery history</li>
+                    <li>the member list and pending invites</li>
+                </ul>
+                <span class="muted">Your account, your other projects and your subscription are not affected.</span>
+            </div>
+            <label class="field">
+                <span class="field-label">Type <strong class="mono">@Project.Name</strong> to confirm</span>
+                <input class="input mono" name="confirmName" required autocomplete="off" spellcheck="false" pattern="@Pattern" title="@($"Type {Project.Name} exactly")" autofocus />
+            </label>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-ghost btn-sm" data-on:click="el.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="btn btn-danger btn-sm">Delete project</button>
+        </div>
+    </form>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public ProjectInfo Project { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string ActionUrl { get; set; } = string.Empty;
+
+    private string TitleId => $"project-delete-title-{Project.Id}";
+
+    private string MessageId => $"project-delete-message-{Project.Id}";
+
+    private string Pattern => System.Text.RegularExpressions.Regex.Escape(Project.Name);
+
+    private string SubmitExpression => $"el.closest('dialog').close(); {ConsoleActions.Submit(ActionUrl)}";
+}

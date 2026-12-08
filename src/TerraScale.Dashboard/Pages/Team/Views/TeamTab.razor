@@ -7,7 +7,16 @@
     </div>
 
     <section class="card stack" id="team-members">
-        <SectionHeader Title="Members" Kicker="Project access" Subtitle="Owners and admins manage members, API keys, backups, webhooks and the audit log. Members build databases, collections and files. Viewers have read-only access to data." />
+        <SectionHeader Title="Members" Kicker="Project access" Subtitle="Each person's role decides what they can do in this project." />
+        <dl class="role-guide" id="team-role-guide">
+            @foreach (var (role, description) in TeamRoutes.RoleDescriptions)
+            {
+                <div class="role-guide-row" data-role="@role">
+                    <dt><Badge Tone="@TeamRoutes.RoleTone(role)" Text="@role" /></dt>
+                    <dd class="muted">@description</dd>
+                </div>
+            }
+        </dl>
         <ErrorBanner Error="@Model.MembersError" />
         <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project.">
             <Header>
@@ -33,7 +42,7 @@
                                 <select class="select" name="role" aria-label="@($"Role for {member.Email}")">
                                     @foreach (var role in Model.AssignableRoles)
                                     {
-                                        <option value="@role" selected="@(role == member.Role)">@role</option>
+                                        <option value="@role" selected="@(role == member.Role)" title="@TeamRoutes.RoleDescription(role)">@role</option>
                                     }
                                 </select>
                                 <SubmitButton Busy="@Model.Busy("role", member.UserId)" Class="btn btn-ghost btn-sm">Save</SubmitButton>
@@ -49,7 +58,7 @@
                     <td>
                         @if (Model.CanRemove(member))
                         {
-                            <form class="row" method="post" action="@Model.RemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RemoveUrl, Model.IsSelf(member) ? "You lose access to this project immediately, and the API keys, webhooks and OAuth clients you created are revoked." : $"{member.Email} loses access to this project immediately, and the API keys, webhooks and OAuth clients they created are revoked.", Model.IsSelf(member) ? "Leave this project?" : "Remove this member?", Model.IsSelf(member) ? "Leave project" : "Remove member")">
+                            <form class="row" method="post" action="@Model.RemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RemoveUrl, TeamTabModel.RemoveQuestion(member, Model.IsSelf(member)), Model.IsSelf(member) ? "Leave this project?" : "Remove this member?", Model.IsSelf(member) ? "Leave project" : "Remove member")">
                                 <input type="hidden" name="userId" value="@member.UserId" />
                                 <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
                             </form>
@@ -72,12 +81,13 @@
                     </div>
                     <div class="field">
                         <label class="field-label" for="team-invite-role">Role</label>
-                        <select id="team-invite-role" class="select" name="role">
+                        <select id="team-invite-role" class="select" name="role" aria-describedby="team-role-guide">
                             @foreach (var role in Model.AssignableRoles)
                             {
-                                <option value="@role" selected="@(role == ProjectRoles.Member)">@role</option>
+                                <option value="@role" selected="@(role == ProjectRoles.Member)" title="@TeamRoutes.RoleDescription(role)">@role</option>
                             }
                         </select>
+                        <span class="field-hint">What each role can do is listed under Members.</span>
                     </div>
                 </div>
                 <div><SubmitButton Busy="@Model.Busy("invite")">Create invite</SubmitButton></div>
@@ -118,8 +128,8 @@
     else
     {
         <section class="card stack" id="team-audit">
-            <SectionHeader Title="Audit log" Kicker="Activity" Subtitle="Security-relevant changes to this project, newest first." />
-            <form class="row" method="get" action="@TeamRoutes.FilterAction">
+            <SectionHeader Title="Audit log" Kicker="Activity" Subtitle="@($"Security-relevant changes to this project, newest first, {TeamRoutes.AuditPageSize} per page.")" />
+            <form class="row" method="get" action="@TeamRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
                 <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
                 <label class="field-label" for="team-audit-action">Action</label>
                 <select id="team-audit-action" class="select" name="@TeamRoutes.ActionQuery">
@@ -160,11 +170,29 @@
                     </tr>
                 </Row>
             </DataTable>
+            @if (!Model.IsFirstAuditPage || Model.AuditNextCursor is { Length: > 0 })
+            {
+                <div class="row-between" id="team-audit-pager">
+                    <span class="muted" role="status">@(Model.IsFirstAuditPage ? "Newest entries" : "Older entries")</span>
+                    <div class="row">
+                        @if (!Model.IsFirstAuditPage)
+                        {
+                            <a class="btn btn-ghost btn-sm" href="@Model.AuditPageUrl(null)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(null))">Newest</a>
+                        }
+                        @if (Model.AuditNextCursor is { Length: > 0 } next)
+                        {
+                            <a class="btn btn-ghost btn-sm" href="@Model.AuditPageUrl(next)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(next))">Older entries</a>
+                        }
+                    </div>
+                </div>
+            }
         </section>
     }
 </div>
 
 @code {
+    private static readonly string FilterSubmit = DashboardNav.InTabForm(TeamRoutes.FilterFragmentRoute);
+
     [Parameter, EditorRequired]
     public TeamTabModel Model { get; set; } = default!;
 }

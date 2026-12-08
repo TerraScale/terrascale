@@ -7,7 +7,13 @@ public sealed record SecretDetail(string Label, string Value);
 
 public sealed record SecretReveal(string Title, string Message, string SecretLabel, string Secret, IReadOnlyList<SecretDetail> Details)
 {
+    public const string HashedNote = "TerraScale stores only a hash. Copy it now — it cannot be shown again.";
+
+    public const string EncryptedNote = "TerraScale keeps this secret encrypted so it can sign deliveries, but never shows it again. Copy it now.";
+
     public string? QuickConnectProjectId { get; init; }
+
+    public string StorageNote { get; init; } = HashedNote;
 
     public const string ElementId = "ts-secret-reveal";
 

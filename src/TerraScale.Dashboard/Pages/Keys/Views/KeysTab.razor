@@ -1,179 +1,185 @@
 <div class="stack-lg" data-tab="keys" data-project="@Model.ProjectId">
-    <div class="grid-4">
-        <StatCard Label="API keys" Value="@DashboardFormat.Count(Model.ApiKeys.Count)" Subtitle="Server-to-server access" Tone="@DashboardTones.Accent" />
-        <StatCard Label="OAuth applications" Value="@DashboardFormat.Count(Model.OAuthClients.Count)" Subtitle="Sign in with TerraScale" Tone="@DashboardTones.Info" />
-        <StatCard Label="Confidential clients" Value="@DashboardFormat.Count(Model.ConfidentialCount)" Subtitle="Hold a ts_cs_ client secret" Tone="@DashboardTones.Muted" />
-        <StatCard Label="Keys in use" Value="@DashboardFormat.Count(Model.UsedApiKeysCount)" Subtitle="@($"Used at least once · {Model.LiveLabel}")" Tone="@DashboardTones.Muted" />
-    </div>
+    @if (Model.NeedsAdminRole)
+    {
+        <AdminRoleNotice Id="keys-admin-only" What="API keys and OAuth applications" />
+        <QuickConnectPanel ProjectId="@Model.ProjectId" />
+    }
+    else
+    {
+        <div class="grid-4">
+            <StatCard Label="API keys" Value="@DashboardFormat.Count(Model.ApiKeys.Count)" Subtitle="Server-to-server access" Tone="@DashboardTones.Accent" />
+            <StatCard Label="OAuth applications" Value="@DashboardFormat.Count(Model.OAuthClients.Count)" Subtitle="Sign in with TerraScale" Tone="@DashboardTones.Info" />
+            <StatCard Label="Confidential clients" Value="@DashboardFormat.Count(Model.ConfidentialCount)" Subtitle="Hold a ts_cs_ client secret" Tone="@DashboardTones.Muted" />
+            <StatCard Label="Keys in use" Value="@DashboardFormat.Count(Model.UsedApiKeysCount)" Subtitle="@($"Used at least once · {Model.LiveLabel}")" Tone="@DashboardTones.Muted" />
+        </div>
 
-    <section class="card stack" id="keys-api">
-        <SectionHeader Title="API keys" Kicker="Project access" Subtitle="Keys authenticate the SDKs and REST API as this project. The secret is shown once when created." />
-        <form class="stack" id="@KeysRoutes.ApiKeyFormId" method="post" action="@Model.CreateApiKeyUrl" data-indicator="@Model.Busy("create-key")" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateApiKeyUrl)">
-            <div class="form-grid-3">
+        <section class="card stack" id="keys-api">
+            <SectionHeader Title="API keys" Kicker="Project access" Subtitle="Keys authenticate the SDKs and REST API as this project. The secret is shown once when created." />
+            <form class="stack" id="@KeysRoutes.ApiKeyFormId" method="post" action="@Model.CreateApiKeyUrl" data-indicator="@Model.Busy("create-key")" data-on:submit__prevent="@KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)">
+                <div class="form-grid-2">
+                    <div class="field">
+                        <label class="field-label" for="keys-api-name">Key name</label>
+                        <input id="keys-api-name" class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="production-backend" required />
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="keys-api-expiry">Expiry</label>
+                        <select id="keys-api-expiry" class="select" name="expiresInDays">
+                            @foreach (var (value, label) in KeysRoutes.ExpiryOptions)
+                            {
+                                <option value="@value">@label</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+                <fieldset class="field field-group" data-on:change="@KeysRoutes.ScopeReset">
+                    <legend class="field-label">Scopes</legend>
+                    @foreach (var (option, description) in KeysRoutes.ApiKeyScopeDescriptions)
+                    {
+                        <label class="checkbox-row"><input type="checkbox" name="scopes" value="@option" checked="@(option != ApiKeyScopes.Admin)" /> <span><span class="mono">@option</span> <span class="muted">· @description</span></span></label>
+                    }
+                    <span class="field-hint">Choose at least one. Pick all three for full access.</span>
+                </fieldset>
+                <div><SubmitButton Busy="@Model.Busy("create-key")">Create API key</SubmitButton></div>
+            </form>
+            <ErrorBanner Error="@Model.ApiKeysError" />
+            @if (Model.ApiKeys.Count > 0)
+            {
+                <TableFilter Signal="@KeysFilter" TableId="keys-api-table" Placeholder="Filter keys by name, prefix or scope…" Label="Filter API keys" />
+            }
+            <DataTable TItem="ApiKeyInfo" Items="@Model.ApiKeys" Id="keys-api-table" Caption="API keys" EmptyTitle="No API keys yet" EmptyMessage="Create a key to call TerraScale from your servers.">
+                <Header>
+                    <th>Name</th>
+                    <th>Prefix</th>
+                    <th>Scopes</th>
+                    <th>Last used</th>
+                    <th>Expires</th>
+                    <th>Created</th>
+                    <th class="sr-only">Actions</th>
+                </Header>
+                <Row Context="key">
+                    <tr data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
+                        <td><strong>@key.Name</strong></td>
+                        <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{key.Prefix}…")" /></td>
+                        <td class="mono muted">@KeysRoutes.ScopesText(key)</td>
+                        <td class="muted">@(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</td>
+                        <td class="muted">@(key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never")</td>
+                        <td class="muted">@DashboardFormat.Date(key.CreatedAt)</td>
+                        <td>
+                            <div class="row">
+                                <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{key.Name}' and the current secret stops working immediately.", "Rotate this API key?", "Rotate key", danger: false)">
+                                    <input type="hidden" name="keyId" value="@key.Id" />
+                                    <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Class="btn btn-ghost btn-sm">Rotate</SubmitButton>
+                                </form>
+                                <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{key.Name}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
+                                    <input type="hidden" name="keyId" value="@key.Id" />
+                                    <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+
+        <QuickConnectPanel ProjectId="@Model.ProjectId" />
+
+        <section class="card stack" id="keys-oauth">
+            <SectionHeader Title="OAuth applications" Kicker="Sign in with TerraScale" Subtitle="Clients live in the TerraScale auth store and work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
+            <form class="stack" id="@KeysRoutes.OAuthFormId" method="post" action="@Model.CreateOAuthUrl" data-indicator="@Model.Busy("create-oauth")" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateOAuthUrl)">
+                <div class="form-grid-2">
+                    <div class="field">
+                        <label class="field-label" for="keys-oauth-name">Application name</label>
+                        <input id="keys-oauth-name" class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="Acme web app" required />
+                    </div>
+                    <div class="field">
+                        <span class="field-label">Client type</span>
+                        <label class="checkbox-row"><input type="radio" name="clientType" value="public" checked /> Public · SPA or mobile app with PKCE</label>
+                        <label class="checkbox-row"><input type="radio" name="clientType" value="confidential" /> Confidential · server app with a client secret</label>
+                    </div>
+                </div>
                 <div class="field">
-                    <label class="field-label" for="keys-api-name">Key name</label>
-                    <input id="keys-api-name" class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="production-backend" required />
+                    <label class="field-label" for="keys-oauth-redirects">Redirect URIs</label>
+                    <textarea id="keys-oauth-redirects" class="textarea mono" name="redirectUris" rows="3" placeholder="https://app.example.com/callback" required></textarea>
+                    <span class="field-hint">One per line or comma separated. Must match the redirect_uri sent to /oauth/authorize exactly.</span>
                 </div>
                 <div class="field">
                     <span class="field-label">Scopes</span>
                     <div class="row">
-                        @foreach (var option in KeysRoutes.ApiKeyScopeOptions)
+                        @foreach (var scope in KeysRoutes.OAuthScopeOptions)
                         {
-                            <label class="checkbox-row"><input type="checkbox" name="scopes" value="@option" checked="@(option != ApiKeyScopes.Admin)" /> <span class="mono">@option</span></label>
+                            <label class="checkbox-row"><input type="checkbox" name="scopes" value="@scope" checked /> <span class="mono">@scope</span></label>
                         }
                     </div>
-                    <span class="field-hint">Leave all unchecked for full access.</span>
                 </div>
-                <div class="field">
-                    <label class="field-label" for="keys-api-expiry">Expiry</label>
-                    <select id="keys-api-expiry" class="select" name="expiresInDays">
-                        @foreach (var (value, label) in KeysRoutes.ExpiryOptions)
-                        {
-                            <option value="@value">@label</option>
-                        }
-                    </select>
-                </div>
-            </div>
-            <div><SubmitButton Busy="@Model.Busy("create-key")">Create API key</SubmitButton></div>
-        </form>
-        <ErrorBanner Error="@Model.ApiKeysError" />
-        @if (Model.ApiKeys.Count > 0)
-        {
-            <TableFilter Signal="@KeysFilter" TableId="keys-api-table" Placeholder="Filter keys by name, prefix or scope…" Label="Filter API keys" />
-        }
-        <DataTable TItem="ApiKeyInfo" Items="@Model.ApiKeys" Id="keys-api-table" Caption="API keys" EmptyTitle="No API keys yet" EmptyMessage="Create a key to call TerraScale from your servers.">
-            <Header>
-                <th>Name</th>
-                <th>Prefix</th>
-                <th>Scopes</th>
-                <th>Last used</th>
-                <th>Expires</th>
-                <th>Created</th>
-                <th class="sr-only">Actions</th>
-            </Header>
-            <Row Context="key">
-                <tr data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
-                    <td><strong>@key.Name</strong></td>
-                    <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"{key.Prefix}…")" /></td>
-                    <td class="mono muted">@KeysRoutes.ScopesText(key)</td>
-                    <td class="muted">@(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</td>
-                    <td class="muted">@(key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never")</td>
-                    <td class="muted">@DashboardFormat.Date(key.CreatedAt)</td>
-                    <td>
-                        <div class="row">
-                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{key.Name}' and the current secret stops working immediately.", "Rotate this API key?", "Rotate key", danger: false)">
-                                <input type="hidden" name="keyId" value="@key.Id" />
-                                <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Class="btn btn-ghost btn-sm">Rotate</SubmitButton>
-                            </form>
-                            <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{key.Name}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
-                                <input type="hidden" name="keyId" value="@key.Id" />
-                                <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-            </Row>
-        </DataTable>
-    </section>
-
-    <QuickConnectPanel ProjectId="@Model.ProjectId" />
-
-    <section class="card stack" id="keys-oauth">
-        <SectionHeader Title="OAuth applications" Kicker="Sign in with TerraScale" Subtitle="Clients live in the TerraScale auth store and work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
-        <form class="stack" id="@KeysRoutes.OAuthFormId" method="post" action="@Model.CreateOAuthUrl" data-indicator="@Model.Busy("create-oauth")" data-on:submit__prevent="@ConsoleActions.Submit(Model.CreateOAuthUrl)">
-            <div class="form-grid-2">
-                <div class="field">
-                    <label class="field-label" for="keys-oauth-name">Application name</label>
-                    <input id="keys-oauth-name" class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="Acme web app" required />
-                </div>
-                <div class="field">
-                    <span class="field-label">Client type</span>
-                    <label class="checkbox-row"><input type="radio" name="clientType" value="public" checked /> Public · SPA or mobile app with PKCE</label>
-                    <label class="checkbox-row"><input type="radio" name="clientType" value="confidential" /> Confidential · server app with a client secret</label>
-                </div>
-            </div>
-            <div class="field">
-                <label class="field-label" for="keys-oauth-redirects">Redirect URIs</label>
-                <textarea id="keys-oauth-redirects" class="textarea mono" name="redirectUris" rows="3" placeholder="https://app.example.com/callback" required></textarea>
-                <span class="field-hint">One per line or comma separated. Must match the redirect_uri sent to /oauth/authorize exactly.</span>
-            </div>
-            <div class="field">
-                <span class="field-label">Scopes</span>
                 <div class="row">
-                    @foreach (var scope in KeysRoutes.OAuthScopeOptions)
-                    {
-                        <label class="checkbox-row"><input type="checkbox" name="scopes" value="@scope" checked /> <span class="mono">@scope</span></label>
-                    }
+                    <SubmitButton Busy="@Model.Busy("create-oauth")">Create OAuth application</SubmitButton>
                 </div>
-            </div>
-            <div class="row">
-                <SubmitButton Busy="@Model.Busy("create-oauth")">Create OAuth application</SubmitButton>
-            </div>
-        </form>
-        <ErrorBanner Error="@Model.OAuthError" />
-        <DataTable TItem="OAuthClientInfo" Items="@Model.OAuthClients" Id="keys-oauth-table" Caption="OAuth applications" EmptyTitle="No OAuth applications" EmptyMessage="Register an application to let users sign in with TerraScale.">
-            <Header>
-                <th>Application</th>
-                <th>Client ID</th>
-                <th>Type</th>
-                <th>Redirect URIs</th>
-                <th>Scopes</th>
-                <th>Created</th>
-                <th class="sr-only">Actions</th>
-            </Header>
-            <Row Context="client">
-                <tr data-client-id="@client.ClientId">
-                    <td>
-                        <div class="stack-sm">
-                            <strong>@client.Name</strong>
-                            <details class="inline-edit" data-preserve-attr="open">
-                                <summary class="btn btn-ghost btn-sm">Edit</summary>
-                                <form class="stack-sm" method="post" action="@Model.UpdateOAuthUrl" data-indicator="@Model.Busy("update-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateOAuthUrl)">
+            </form>
+            <ErrorBanner Error="@Model.OAuthError" />
+            <DataTable TItem="OAuthClientInfo" Items="@Model.OAuthClients" Id="keys-oauth-table" Caption="OAuth applications" EmptyTitle="No OAuth applications" EmptyMessage="Register an application to let users sign in with TerraScale.">
+                <Header>
+                    <th>Application</th>
+                    <th>Client ID</th>
+                    <th>Type</th>
+                    <th>Redirect URIs</th>
+                    <th>Scopes</th>
+                    <th>Created</th>
+                    <th class="sr-only">Actions</th>
+                </Header>
+                <Row Context="client">
+                    <tr data-client-id="@client.ClientId">
+                        <td>
+                            <div class="stack-sm">
+                                <strong>@client.Name</strong>
+                                <details class="inline-edit" data-preserve-attr="open">
+                                    <summary class="btn btn-ghost btn-sm">Edit</summary>
+                                    <form class="stack-sm" method="post" action="@Model.UpdateOAuthUrl" data-indicator="@Model.Busy("update-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateOAuthUrl)">
+                                        <input type="hidden" name="clientId" value="@client.ClientId" />
+                                        <label class="field">
+                                            <span class="field-label">Application name</span>
+                                            <input class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" value="@client.Name" required />
+                                        </label>
+                                        <label class="field">
+                                            <span class="field-label">Redirect URIs</span>
+                                            <textarea class="textarea mono" name="redirectUris" rows="3" required>@string.Join("\n", client.RedirectUris)</textarea>
+                                        </label>
+                                        <div><SubmitButton Busy="@Model.Busy("update-oauth", client.ClientId)" Class="btn btn-primary btn-sm">Save changes</SubmitButton></div>
+                                    </form>
+                                </details>
+                            </div>
+                        </td>
+                        <td><span class="mono">@client.ClientId</span></td>
+                        <td><Badge Tone="@(client.IsPublic ? DashboardTones.Info : DashboardTones.Accent)" Text="@(client.IsPublic ? "Public" : "Confidential")" /></td>
+                        <td>
+                            <div class="stack-sm">
+                                @foreach (var uri in client.RedirectUris)
+                                {
+                                    <span class="mono truncate">@uri</span>
+                                }
+                            </div>
+                        </td>
+                        <td class="mono muted">@client.Scopes</td>
+                        <td class="muted">@DashboardFormat.Date(client.CreatedAt)</td>
+                        <td>
+                            <div class="row">
+                                @if (!client.IsPublic)
+                                {
+                                    <form method="post" action="@Model.RotateOAuthUrl" data-indicator="@Model.Busy("rotate-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateOAuthUrl, $"A new client secret is issued for '{client.Name}' and the current secret stops working immediately.", "Rotate the client secret?", "Rotate secret", danger: false)">
+                                        <input type="hidden" name="clientId" value="@client.ClientId" />
+                                        <SubmitButton Busy="@Model.Busy("rotate-oauth", client.ClientId)" Class="btn btn-ghost btn-sm">Rotate secret</SubmitButton>
+                                    </form>
+                                }
+                                <form method="post" action="@Model.DeleteOAuthUrl" data-indicator="@Model.Busy("delete-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteOAuthUrl, $"'{client.Name}' is deleted and every token it issued stops working.", "Delete this OAuth application?", "Delete application")">
                                     <input type="hidden" name="clientId" value="@client.ClientId" />
-                                    <label class="field">
-                                        <span class="field-label">Application name</span>
-                                        <input class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" value="@client.Name" required />
-                                    </label>
-                                    <label class="field">
-                                        <span class="field-label">Redirect URIs</span>
-                                        <textarea class="textarea mono" name="redirectUris" rows="3" required>@string.Join("\n", client.RedirectUris)</textarea>
-                                    </label>
-                                    <div><SubmitButton Busy="@Model.Busy("update-oauth", client.ClientId)" Class="btn btn-primary btn-sm">Save changes</SubmitButton></div>
+                                    <SubmitButton Busy="@Model.Busy("delete-oauth", client.ClientId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete OAuth application {client.Name}")">Delete</SubmitButton>
                                 </form>
-                            </details>
-                        </div>
-                    </td>
-                    <td><span class="mono">@client.ClientId</span></td>
-                    <td><Badge Tone="@(client.IsPublic ? DashboardTones.Info : DashboardTones.Accent)" Text="@(client.IsPublic ? "Public" : "Confidential")" /></td>
-                    <td>
-                        <div class="stack-sm">
-                            @foreach (var uri in client.RedirectUris)
-                            {
-                                <span class="mono truncate">@uri</span>
-                            }
-                        </div>
-                    </td>
-                    <td class="mono muted">@client.Scopes</td>
-                    <td class="muted">@DashboardFormat.Date(client.CreatedAt)</td>
-                    <td>
-                        <div class="row">
-                            @if (!client.IsPublic)
-                            {
-                                <form method="post" action="@Model.RotateOAuthUrl" data-indicator="@Model.Busy("rotate-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateOAuthUrl, $"A new client secret is issued for '{client.Name}' and the current secret stops working immediately.", "Rotate the client secret?", "Rotate secret", danger: false)">
-                                    <input type="hidden" name="clientId" value="@client.ClientId" />
-                                    <SubmitButton Busy="@Model.Busy("rotate-oauth", client.ClientId)" Class="btn btn-ghost btn-sm">Rotate secret</SubmitButton>
-                                </form>
-                            }
-                            <form method="post" action="@Model.DeleteOAuthUrl" data-indicator="@Model.Busy("delete-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteOAuthUrl, $"'{client.Name}' is deleted and every token it issued stops working.", "Delete this OAuth application?", "Delete application")">
-                                <input type="hidden" name="clientId" value="@client.ClientId" />
-                                <SubmitButton Busy="@Model.Busy("delete-oauth", client.ClientId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete OAuth application {client.Name}")">Delete</SubmitButton>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-            </Row>
-        </DataTable>
-    </section>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+    }
 </div>
 
 @code {

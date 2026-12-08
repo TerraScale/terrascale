@@ -30,7 +30,16 @@ public static class ConsoleActions
         return builder.ToString();
     }
 
-    public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled'}})";
+    public const string RefreshQuery = "refresh";
+
+    public static string Submit(string url)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        var refresh = $"{(url.Contains('?', StringComparison.Ordinal) ? '&' : '?')}{RefreshQuery}=1";
+        return $"@post({DashboardJson.JsString(url)} + (${DashboardTabs.LiveSignal} ? '' : {DashboardJson.JsString(refresh)}), {{contentType: 'form', requestCancellation: 'disabled'}})";
+    }
+
+    public static bool WantsRefresh(HttpContext context) => DashboardUrls.Query(context, RefreshQuery).Length > 0;
 
     public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
         DashboardConfirm.Guard(Submit(url), title, question, label, danger);
@@ -48,15 +57,6 @@ public static class ConsoleActions
         return [.. values.Select(static value => value?.Trim() ?? string.Empty).Where(static value => value.Length > 0).Distinct(StringComparer.Ordinal)];
     }
 
-    public static ValueTask<DatastarResponse> WithProject(DashboardTabScope scope, Func<string, ValueTask<DatastarResponse>> onProject)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        ArgumentNullException.ThrowIfNull(onProject);
-        return scope.ProjectId is { Length: > 0 } projectId
-            ? onProject(projectId)
-            : ValueTask.FromResult(DashboardResponses.Toast(DashboardTones.Warn, "Select or create a project from Projects first.", "No project selected"));
-    }
-
     public static ValueTask PatchNoProjectAsync(DatastarWriter writer, DashboardTab tab, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tab);
@@ -67,12 +67,6 @@ public static class ConsoleActions
                 (nameof(EmptyState.Message), $"{tab.Label} works on a single project. Pick one in the sidebar or create one from Projects."),
                 (nameof(EmptyState.Icon), tab.Icon)),
             cancellationToken);
-    }
-
-    public static DatastarResponse Then(DatastarResponse first, string tone, string message, string? title = null)
-    {
-        ArgumentNullException.ThrowIfNull(first);
-        return first.Then((writer, cancellationToken) => DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken));
     }
 
     public static string LiveLabel(DashboardLiveEvent? trigger, DateTimeOffset renderedAt) =>

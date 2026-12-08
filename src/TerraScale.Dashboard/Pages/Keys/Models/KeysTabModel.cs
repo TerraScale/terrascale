@@ -10,6 +10,8 @@ public sealed record KeysTabModel(
     DashboardError? OAuthError,
     string LiveLabel)
 {
+    public bool NeedsAdminRole => ApiKeysError is { NeedsAdminRole: true };
+
     public string CreateApiKeyUrl => KeysRoutes.ActionUrl("api-keys/create", ProjectId);
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>

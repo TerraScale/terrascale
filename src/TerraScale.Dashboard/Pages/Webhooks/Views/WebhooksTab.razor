@@ -8,7 +8,7 @@
         <div class="grid-4">
             <StatCard Label="Webhooks" Value="@DashboardFormat.Count(Model.Webhooks.Count)" Subtitle="Endpoints for this project" Tone="@DashboardTones.Accent" />
             <StatCard Label="Enabled" Value="@DashboardFormat.Count(Model.EnabledCount)" Subtitle="Receiving events" Tone="@DashboardTones.Ok" />
-            <StatCard Label="Recent deliveries" Value="@DashboardFormat.Count(Model.Deliveries.Deliveries.Count)" Subtitle="@(Model.Deliveries.Webhook is { } selected ? $"{Model.Deliveries.Failed} failed · {selected.Url}" : "Select a webhook")" Tone="@(Model.Deliveries.Failed > 0 ? DashboardTones.Warn : DashboardTones.Info)" Id="webhooks-recent-deliveries" />
+            <StatCard Label="Deliveries shown" Value="@DashboardFormat.Count(Model.Deliveries.Deliveries.Count)" Subtitle="@(Model.Deliveries.Webhook is { } selected ? $"{Model.Deliveries.Failed} failed · {selected.Url}" : "Select a webhook")" Tone="@(Model.Deliveries.Failed > 0 ? DashboardTones.Warn : DashboardTones.Info)" Id="webhooks-recent-deliveries" />
             <StatCard Label="Delivered" Value="@(Model.Deliveries.Webhook is null ? "—" : DashboardFormat.Count(Model.Deliveries.Delivered))" Subtitle="@Model.LiveLabel" Tone="@DashboardTones.Ok" Id="webhooks-delivered" />
         </div>
 

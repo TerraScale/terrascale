@@ -5,7 +5,7 @@
             <Badge Tone="@DashboardTones.Ok" Text="Seeded" Dot="true" />
         </div>
         <div class="modal-body stack-sm">
-            <span>@Report.Customers customers · @Report.Orders orders linked by customer_id → customers · @Report.Events schemaless events</span>
+            <span>Added @Report.Customers customers · @Report.Orders orders linked by customer_id → customers · @Report.Events schemaless events</span>
             @if (Report.Created.Count > 0)
             {
                 <span class="muted">Created: @string.Join(", ", Report.Created)</span>

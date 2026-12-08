@@ -5,7 +5,7 @@
         <StatCard Label="Region" Value="@Model.Region" Subtitle="@(Model.Discovery?.PublicUrl ?? Model.Options.PublicUri.AbsoluteUri)" Tone="@DashboardTones.Info" Id="health-region" />
         <StatCard Label="Liveness" Value="@(Model.Health?.Status ?? "unreachable")" Subtitle="GET /health" Tone="@HealthRoutes.StatusTone(Model.Health)" Id="health-liveness" />
         <StatCard Label="Readiness" Value="@(Model.Readiness?.Status ?? "not ready")" Subtitle="@(Model.ReadinessError?.Message ?? "GET /ready")" Tone="@HealthRoutes.StatusTone(Model.Readiness)" Id="health-readiness" />
-        <StatCard Label="Healthy regions" Value="@($"{Model.HealthyRegions} / {Model.Regions.Count}")" Subtitle="Peers with a successful replication sync" Tone="@(Model.HealthyRegions == Model.Regions.Count ? DashboardTones.Ok : DashboardTones.Warn)" Ratio="@(Model.Regions.Count > 0 ? (double)Model.HealthyRegions / Model.Regions.Count : null)" Id="health-regions" />
+        <StatCard Label="Healthy regions" Value="@($"{Model.HealthyRegions} / {Model.Regions.Count}")" Subtitle="Peers with a successful replication sync" Tone="@(Model.HealthyRegions == Model.Regions.Count ? DashboardTones.Ok : DashboardTones.Warn)" Id="health-regions" />
         <StatCard Label="Last refresh" Value="@Model.LiveLabel" Subtitle="@($"Polled every {HealthRoutes.Interval.TotalSeconds:0}s while this tab is open")" Tone="@DashboardTones.Muted" Id="health-refresh" />
     </div>
 

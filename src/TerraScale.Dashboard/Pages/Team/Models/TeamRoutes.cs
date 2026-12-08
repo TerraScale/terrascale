@@ -7,6 +7,7 @@ public static class TeamRoutes
     public const string Key = DashboardTabs.Team;
     public const string InviteFormId = "team-invite-form";
     public const string ActionQuery = "action";
+    public const string AuditCursorQuery = "auditCursor";
     public const int AuditPageSize = 50;
     public const int MaxEmailLength = 254;
     public const string AcceptInviteRoute = "/invites/accept";
@@ -14,6 +15,16 @@ public static class TeamRoutes
     public const int MaxTokenLength = 128;
 
     public static readonly string FilterAction = DashboardTabs.PageUrl(Key, null);
+
+    public static readonly string FilterFragmentRoute = DashboardTabs.FragmentUrl(Key, null);
+
+    public static readonly IReadOnlyList<(string Role, string Description)> RoleDescriptions =
+    [
+        (ProjectRoles.Owner, "Everything an admin can do, plus renaming or deleting the project and managing admins."),
+        (ProjectRoles.Admin, "Manages members and invites, API keys, OAuth applications, webhooks and backups, deletes databases and reads the audit log."),
+        (ProjectRoles.Member, "Creates databases; creates and drops collections, indexes and buckets; reads and writes documents and files. No keys, webhooks, backups or audit log."),
+        (ProjectRoles.Viewer, "Reads databases, documents, files, analytics and the member list. Cannot change anything."),
+    ];
 
     public static readonly IReadOnlyList<string> OwnerAssignableRoles = [ProjectRoles.Admin, ProjectRoles.Member, ProjectRoles.Viewer];
 
@@ -69,6 +80,21 @@ public static class TeamRoutes
                 && Collections.Contains(collection));
     }
 
+    public static string RoleDescription(string role)
+    {
+        foreach (var (name, description) in RoleDescriptions)
+        {
+            if (string.Equals(name, role, StringComparison.Ordinal))
+            {
+                return description;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    public static string RoleOption(string role) => $"{role} — {RoleDescription(role)}";
+
     public static string RoleTone(string role) => RoleTones.TryGetValue(role, out var tone) ? tone : DashboardTones.Muted;
 
     public static string ActionOf(WorkspaceView view)
@@ -76,6 +102,12 @@ public static class TeamRoutes
         ArgumentNullException.ThrowIfNull(view);
         var requested = view[ActionQuery];
         return AuditActionOptions.Contains(requested, StringComparer.Ordinal) ? requested : string.Empty;
+    }
+
+    public static string CursorOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return view[AuditCursorQuery];
     }
 
     public static string MetadataText(AuditLogEntry entry)

@@ -12,6 +12,8 @@ public sealed record TeamTabModel(
     IReadOnlyList<AuditLogEntry> Audit,
     DashboardError? AuditError,
     string ActionFilter,
+    string AuditCursor,
+    string? AuditNextCursor,
     string LiveLabel)
 {
     public bool IsOwner => string.Equals(CallerRole, ProjectRoles.Owner, StringComparison.Ordinal);
@@ -22,13 +24,32 @@ public sealed record TeamTabModel(
 
     public IReadOnlyList<string> AssignableRoles => IsOwner ? TeamRoutes.OwnerAssignableRoles : TeamRoutes.AdminAssignableRoles;
 
-    public string InviteUrl => ConsoleActions.Url(TeamRoutes.Key, "members/invite", ProjectId);
+    public string InviteUrl => ActionUrl("members/invite");
 
-    public string UpdateRoleUrl => ConsoleActions.Url(TeamRoutes.Key, "members/role", ProjectId);
+    public string UpdateRoleUrl => ActionUrl("members/role");
 
-    public string RemoveUrl => ConsoleActions.Url(TeamRoutes.Key, "members/remove", ProjectId);
+    public string RemoveUrl => ActionUrl("members/remove");
 
-    public string RevokeInviteUrl => ConsoleActions.Url(TeamRoutes.Key, "invites/revoke", ProjectId);
+    public string RevokeInviteUrl => ActionUrl("invites/revoke");
+
+    public bool IsFirstAuditPage => AuditCursor.Length == 0;
+
+    public string AuditPageUrl(string? cursor) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
+
+    public string AuditFragmentUrl(string? cursor) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
+
+    public static string RemoveQuestion(ProjectMemberInfo member, bool self)
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        var who = self ? "You lose" : $"{member.Email} loses";
+        var whose = self ? "you" : "they";
+        return $"{who} access to this project immediately. Everything {whose} created here is revoked: API keys stop working, OAuth applications are deleted with every token they issued, webhooks are deleted, and pending invites {whose} sent stop working. Databases, documents and files stay.";
+    }
+
+    private string ActionUrl(string action) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(TeamRoutes.Key, action, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, AuditCursor));
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([TeamRoutes.Key, ProjectId, action, .. keys]);

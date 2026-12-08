@@ -93,7 +93,7 @@ public static class StarterSeed
         var eventCount = 0;
         foreach (var sample in Samples)
         {
-            var customer = await EnsureCustomerAsync(db.Collection(Customers), sample, cancellationToken);
+            var (customer, customerCreated) = await EnsureCustomerAsync(db.Collection(Customers), sample, cancellationToken);
             var (customerId, customerFailure) = customer switch
             {
                 StoredDocument document => (document.Id, (ApiFailure?)null),
@@ -104,7 +104,7 @@ public static class StarterSeed
                 return new StarterSeedFailed($"insert customer {sample.Email}", failed);
             }
 
-            customerCount++;
+            customerCount += customerCreated ? 1 : 0;
             foreach (var (number, total, channel) in sample.Orders)
             {
                 var order = Classify(await db.Collection(Orders).InsertAsync(
@@ -122,7 +122,7 @@ public static class StarterSeed
                     return new StarterSeedFailed($"insert order {number}", orderFailure);
                 }
 
-                orderCount++;
+                orderCount += order.Created ? 1 : 0;
             }
 
             if (seedEvents)
@@ -145,14 +145,14 @@ public static class StarterSeed
                     return new StarterSeedFailed("insert schemaless event", signalFailure);
                 }
 
-                eventCount++;
+                eventCount += signal.Created ? 1 : 0;
             }
         }
 
         return new StarterSeedReport(DatabaseName, customerCount, orderCount, eventCount, created);
     }
 
-    private static async Task<InsertDocumentOutcome> EnsureCustomerAsync(CollectionClient customers, SampleCustomer sample, CancellationToken cancellationToken)
+    private static async Task<(InsertDocumentOutcome Outcome, bool Created)> EnsureCustomerAsync(CollectionClient customers, SampleCustomer sample, CancellationToken cancellationToken)
     {
         var inserted = await customers.InsertAsync(
             new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -163,8 +163,8 @@ public static class StarterSeed
             cancellationToken);
         return inserted switch
         {
-            StoredDocument => inserted,
-            ApiFailure failure => WorkspaceResponses.IsConflict(failure) ? await FindCustomerAsync(customers, sample.Email, failure, cancellationToken) : failure,
+            StoredDocument => (inserted, true),
+            ApiFailure failure => (WorkspaceResponses.IsConflict(failure) ? await FindCustomerAsync(customers, sample.Email, failure, cancellationToken) : failure, false),
         };
     }
 

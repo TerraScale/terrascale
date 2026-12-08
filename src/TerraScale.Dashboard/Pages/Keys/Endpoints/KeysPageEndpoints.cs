@@ -2,16 +2,12 @@ using TerraScale.Dashboard.Pages.Keys.Models;
 using TerraScale.Dashboard.Pages.Keys.ViewModels;
 using TerraScale.Dashboard.Pages.Keys.Views;
 using TerraScale.Dashboard.Runtime;
-using TerraScale.Endpoints;
 using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Keys.Endpoints;
 
 internal static class KeysRenderer
 {
-    public static DatastarResponse Fragment(KeysViewModel viewModel, DashboardTabScope scope) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, null, cancellationToken));
-
     public static async ValueTask RenderAsync(
         KeysViewModel viewModel,
         DatastarWriter writer,
@@ -30,38 +26,25 @@ internal static class KeysRenderer
     }
 }
 
-public sealed class KeysTabEndpoint(DashboardTabScopes scopes, KeysViewModel viewModel) : EndpointWithoutRequest<DatastarResponse>
+public sealed class KeysTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, KeysViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
-    public override void Configure()
-    {
-        Get("/app/_/tabs/keys");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
-    }
+    protected override string TabKey => KeysRoutes.Key;
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(HttpContext, KeysRoutes.Key, scope => ValueTask.FromResult(KeysRenderer.Fragment(viewModel, scope)), cancellationToken);
+    protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        KeysRenderer.RenderAsync(viewModel, writer, scope, null, cancellationToken);
 }
 
-public sealed class KeysStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, KeysViewModel viewModel)
-    : EndpointWithoutRequest<DatastarResponse>
+public sealed class KeysStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, KeysViewModel viewModel) : WorkspaceStreamEndpoint(scopes, live)
 {
-    public override void Configure()
-    {
-        Get("/app/_/stream/keys");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
-    }
+    protected override string TabKey => KeysRoutes.Key;
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondStreamAsync(
-            HttpContext,
-            KeysRoutes.Key,
-            scope => ValueTask.FromResult(live.Stream(
-                scope,
-                (writer, trigger, ct) => KeysRenderer.RenderAsync(viewModel, writer, scope, trigger, ct),
-                KeysRoutes.Relevant)),
-            cancellationToken);
+    protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) => KeysRoutes.Relevant(live);
+
+    protected override ValueTask RenderAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        WorkspaceView view,
+        DashboardLiveEvent? trigger,
+        CancellationToken cancellationToken) =>
+        KeysRenderer.RenderAsync(viewModel, writer, scope, trigger, cancellationToken);
 }

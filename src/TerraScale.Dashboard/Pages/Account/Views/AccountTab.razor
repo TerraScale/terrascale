@@ -80,8 +80,8 @@
                             <span class="mono muted" title="Session id">@AccountTabModel.ShortSessionId(session.Id)</span>
                         </span>
                     </td>
-                    <td><span class="stack-xs"><span>@Model.Since(session.CreatedAt)</span><span class="muted">@DashboardFormat.Date(session.CreatedAt)</span></span></td>
-                    <td><span class="stack-xs"><span>@Model.Until(session.ExpiresAt)</span><span class="muted">@DashboardFormat.Date(session.ExpiresAt)</span></span></td>
+                    <td data-label="Signed in"><span class="stack-xs"><span>@Model.Since(session.CreatedAt)</span><span class="muted">@DashboardFormat.Date(session.CreatedAt)</span></span></td>
+                    <td data-label="Expires"><span class="stack-xs"><span>@Model.Until(session.ExpiresAt)</span><span class="muted">@DashboardFormat.Date(session.ExpiresAt)</span></span></td>
                     <td>
                         @if (!session.Current)
                         {

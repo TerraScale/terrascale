@@ -2,21 +2,17 @@ using TerraScale.Dashboard.Pages.Team.Models;
 using TerraScale.Dashboard.Pages.Team.ViewModels;
 using TerraScale.Dashboard.Pages.Team.Views;
 using TerraScale.Dashboard.Runtime;
-using TerraScale.Endpoints;
 using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Team.Endpoints;
 
 internal static class TeamRenderer
 {
-    public static DatastarResponse Fragment(TeamViewModel viewModel, DashboardTabScope scope, string action) =>
-        DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, action, null, cancellationToken));
-
     public static async ValueTask RenderAsync(
         TeamViewModel viewModel,
         DatastarWriter writer,
         DashboardTabScope scope,
-        string action,
+        WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
@@ -26,47 +22,30 @@ internal static class TeamRenderer
             return;
         }
 
-        var model = await viewModel.LoadAsync(scope.Client, projectId, scope.User.Id, action, trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope.Client, projectId, scope.User.Id, TeamRoutes.ActionOf(view), TeamRoutes.CursorOf(view), trigger, cancellationToken);
         await DashboardResponses.PatchTabAsync<TeamTab>(writer, DashboardResponses.Parameters((nameof(TeamTab.Model), model)), cancellationToken);
     }
 }
 
-public sealed class TeamTabEndpoint(DashboardTabScopes scopes, TeamViewModel viewModel) : EndpointWithoutRequest<DatastarResponse>
+public sealed class TeamTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TeamViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
-    public override void Configure()
-    {
-        Get("/app/_/tabs/team");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
-    }
+    protected override string TabKey => TeamRoutes.Key;
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondAsync(
-            HttpContext,
-            TeamRoutes.Key,
-            scope => ValueTask.FromResult(TeamRenderer.Fragment(viewModel, scope, TeamRequest.ActionOf(HttpContext))),
-            cancellationToken);
+    protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        TeamRenderer.RenderAsync(viewModel, writer, scope, view, null, cancellationToken);
 }
 
-public sealed class TeamStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TeamViewModel viewModel)
-    : EndpointWithoutRequest<DatastarResponse>
+public sealed class TeamStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TeamViewModel viewModel) : WorkspaceStreamEndpoint(scopes, live)
 {
-    public override void Configure()
-    {
-        Get("/app/_/stream/team");
-        AllowAnonymous();
-        Tags("Dashboard");
-        Metadata(new ExcludeFromDescriptionAttribute());
-    }
+    protected override string TabKey => TeamRoutes.Key;
 
-    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
-        scopes.RespondStreamAsync(HttpContext, TeamRoutes.Key, scope =>
-        {
-            var action = TeamRequest.ActionOf(HttpContext);
-            return ValueTask.FromResult(live.Stream(
-                scope,
-                (writer, trigger, ct) => TeamRenderer.RenderAsync(viewModel, writer, scope, action, trigger, ct),
-                TeamRoutes.Relevant));
-        }, cancellationToken);
+    protected override bool Accepts(DashboardLiveEvent live, WorkspaceView view) => TeamRoutes.Relevant(live);
+
+    protected override ValueTask RenderAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        WorkspaceView view,
+        DashboardLiveEvent? trigger,
+        CancellationToken cancellationToken) =>
+        TeamRenderer.RenderAsync(viewModel, writer, scope, view, trigger, cancellationToken);
 }

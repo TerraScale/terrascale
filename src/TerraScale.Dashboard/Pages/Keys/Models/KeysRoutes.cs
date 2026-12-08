@@ -10,7 +10,23 @@ public static class KeysRoutes
     public const string OAuthFormId = "keys-oauth-form";
     public const int MaxNameLength = 100;
 
+    public const string ScopeRequiredMessage = "Choose at least one scope. Pick read, write and admin together for full access.";
+
     public static readonly IReadOnlyList<string> ApiKeyScopeOptions = [ApiKeyScopes.Read, ApiKeyScopes.Write, ApiKeyScopes.Admin];
+
+    public static readonly IReadOnlyList<(string Scope, string Description)> ApiKeyScopeDescriptions =
+    [
+        (ApiKeyScopes.Read, "Query and read documents, files and analytics."),
+        (ApiKeyScopes.Write, "Insert, update and delete documents and objects."),
+        (ApiKeyScopes.Admin, "Create and drop databases, collections, indexes and buckets; manage webhooks and backups."),
+    ];
+
+    public static string SubmitWithScope(string url) =>
+        "const boxes = [...el.querySelectorAll('input[name=scopes]')]; const chosen = boxes.some(box => box.checked); "
+        + $"boxes[0].setCustomValidity(chosen ? '' : {DashboardJson.JsString(ScopeRequiredMessage)}); "
+        + $"chosen ? {ConsoleActions.Submit(url)} : boxes[0].reportValidity()";
+
+    public const string ScopeReset = "el.querySelectorAll('input[name=scopes]').forEach(box => box.setCustomValidity(''))";
 
     public static readonly IReadOnlyList<string> OAuthScopeOptions = ["openid", "profile", "email", "offline_access"];
 

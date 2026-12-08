@@ -56,7 +56,7 @@ public abstract class ProjectsActionEndpoint(DashboardTabScopes scopes, Projects
             await DashboardResponses.PatchToastAsync(
                 writer,
                 DashboardTones.Ok,
-                $"{seeded.Report.Customers} customers, {seeded.Report.Orders} orders and {seeded.Report.Events} events in '{seeded.Report.Database}'.",
+                $"Added {seeded.Report.Customers} customers, {seeded.Report.Orders} orders and {seeded.Report.Events} events to '{seeded.Report.Database}'. Rows that already existed were left as they were.",
                 "Starter demo seeded",
                 ct);
         });
@@ -93,18 +93,7 @@ public sealed class ProjectsDeleteEndpoint(DashboardTabScopes scopes, ProjectsVi
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ProjectsViewModel.DeleteAsync(scope.Client, scope.ProjectId, form["target"], cancellationToken);
-}
-
-public sealed class ProjectsSwitchEndpoint(DashboardTabScopes scopes, ProjectsViewModel viewModel) : ProjectsActionEndpoint(scopes, viewModel)
-{
-    protected override string ActionPath => "switch";
-
-    protected override ValueTask<ProjectCommandOutcome> ExecuteCommandAsync(
-        DashboardTabScope scope,
-        DashboardForm form,
-        CancellationToken cancellationToken) =>
-        ProjectsViewModel.SwitchAsync(scope.Client, form["target"], cancellationToken);
+        ProjectsViewModel.DeleteAsync(scope.Client, scope.ProjectId, new DeleteProjectInput(form["target"], form["confirmName"]), cancellationToken);
 }
 
 public sealed class ProjectsSeedStarterEndpoint(DashboardTabScopes scopes, ProjectsViewModel viewModel) : ProjectsActionEndpoint(scopes, viewModel)

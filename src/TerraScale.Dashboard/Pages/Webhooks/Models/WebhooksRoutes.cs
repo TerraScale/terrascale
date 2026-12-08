@@ -7,8 +7,9 @@ public static class WebhooksRoutes
 {
     public const string Key = "webhooks";
     public const string WebhookQuery = "webhookId";
+    public const string BeforeQuery = "deliveriesBefore";
     public const string CreateFormId = "webhooks-create-form";
-    public const int DeliveryLimit = 25;
+    public const int DeliveryLimit = 50;
 
     public static readonly IReadOnlyList<string> Events =
     [
@@ -50,14 +51,34 @@ public static class WebhooksRoutes
 
     public static string StatusTone(string status) => StatusTones.TryGetValue(status, out var tone) ? tone : DashboardTones.Muted;
 
-    public static string PageUrl(string projectId, string? webhookId) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (WebhookQuery, webhookId));
+    public static string? SelectedOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return view[WebhookQuery] is { Length: > 0 } selected ? selected : null;
+    }
 
-    public static string FragmentUrl(string projectId, string? webhookId) =>
-        ConsoleActions.Url("tabs", Key, projectId, (WebhookQuery, webhookId));
+    public static string? BeforeOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return view[BeforeQuery] is { Length: > 0 } before ? before : null;
+    }
 
-    public static string ActionUrl(string action, string projectId, string? webhookId) =>
-        ConsoleActions.Url(Key, action, projectId, (WebhookQuery, webhookId));
+    public static string PageUrl(string projectId, string? webhookId, string? before = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (WebhookQuery, webhookId), (BeforeQuery, before));
+
+    public static string FragmentUrl(string projectId, string? webhookId, string? before = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (WebhookQuery, webhookId), (BeforeQuery, before));
+
+    public static string ActionUrl(string action, string projectId, string? webhookId, string? before) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(Key, action, projectId), (WebhookQuery, webhookId), (BeforeQuery, before));
+
+    public static string NextAttemptText(WebhookDeliveryInfo delivery)
+    {
+        ArgumentNullException.ThrowIfNull(delivery);
+        return delivery.NextAttemptAt is { } next && delivery.Status is WebhookDeliveryStatuses.Pending or WebhookDeliveryStatuses.Retrying
+            ? DashboardFormat.Date(next)
+            : "—";
+    }
 
     public static string DescribeDelivery(WebhookDeliveryInfo delivery)
     {

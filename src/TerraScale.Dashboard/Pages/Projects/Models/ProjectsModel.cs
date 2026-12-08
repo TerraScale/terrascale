@@ -19,6 +19,20 @@ public sealed record ProjectsModel(
 
     public string SeedBusy => DashboardBusy.Signal(ActionUrl("seed-starter"));
 
+    public static bool IsOwner(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return string.Equals(project.Role, ProjectRoles.Owner, StringComparison.Ordinal);
+    }
+
+    public static string RoleOf(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return project.Role is { Length: > 0 } role ? role : "—";
+    }
+
+    public int OwnedCount => Projects.Count(IsOwner);
+
     public bool IsActive(ProjectInfo project)
     {
         ArgumentNullException.ThrowIfNull(project);
