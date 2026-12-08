@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Mfa;
 
-public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto, TimeProvider timeProvider) : IServerInitializer
+public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto, AuthFailures failures, TimeProvider timeProvider) : IServerInitializer
 {
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
         await InitializeAsync(cancellationToken) switch
@@ -191,7 +191,6 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             writer.WriteBoolean("enabled", false);
             writer.WriteNumber("last_used_step", 0L);
             writer.WriteString("recovery_hashes_json", JsonSerializer.Serialize(hashes, ServerJson.Options));
-            writer.WriteNumber(FailedAttemptsField, 0L);
             writer.WriteString("updated_at", now);
         });
         var written = existing is { } doc

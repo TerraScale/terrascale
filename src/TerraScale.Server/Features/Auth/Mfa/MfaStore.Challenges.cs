@@ -67,12 +67,12 @@ public sealed partial class MfaStore
                         return validated;
                     }
 
-                    var enrollment = await FindOneAsync(UserMfaCol, Eq("user_id", grant.UserId), cancellationToken);
-                    switch (enrollment)
+                    var lockout = await failures.CheckAsync(grant.UserId, FailureScope.Mfa, cancellationToken);
+                    switch (lockout)
                     {
                         case SystemStorageError lockFailure:
                             return lockFailure;
-                        case StoredDocument record when LockRetryAt(record) is { } retryAt:
+                        case FailureState { RetryAt: { } retryAt }:
                             return new MfaLocked(grant.UserId, retryAt);
                     }
 

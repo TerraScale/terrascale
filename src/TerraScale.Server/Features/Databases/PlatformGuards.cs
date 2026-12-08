@@ -11,12 +11,14 @@ public static class PlatformGuards
     private const string UsersCollection = "users";
     private const string AuthLedgerCollection = "auth_ledger";
     private const string ApiKeyLedgerCollection = "api_key_ledger";
+    private const string AuthFailuresCollection = AuthFailures.Collection;
 
     public static IResult? CheckLedgerWrite(AuthorizedDatabase db, string collection)
     {
         if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name)
             || !(string.Equals(collection, AuthLedgerCollection, StringComparison.Ordinal)
-                || string.Equals(collection, ApiKeyLedgerCollection, StringComparison.Ordinal)))
+                || string.Equals(collection, ApiKeyLedgerCollection, StringComparison.Ordinal)
+                || string.Equals(collection, AuthFailuresCollection, StringComparison.Ordinal)))
         {
             return null;
         }

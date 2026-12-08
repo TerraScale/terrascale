@@ -240,8 +240,6 @@ public sealed partial class AuthStore
             {
                 writer.WriteString("password_hash", hash);
                 writer.WriteBoolean("email_verified", true);
-                writer.WriteNumber(SystemStore.FailedLoginAttemptsField, 0L);
-                writer.WriteNull(SystemStore.LoginLockedUntilField);
             }),
             hash,
             cancellationToken);

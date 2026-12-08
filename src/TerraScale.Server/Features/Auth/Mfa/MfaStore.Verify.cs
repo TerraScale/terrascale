@@ -19,10 +19,20 @@ public sealed partial class MfaStore
         return found switch
         {
             StoredDocument doc when !GetBool(doc, "enabled") => new MfaNotEnabled(userId),
-            StoredDocument doc when LockRetryAt(doc) is { } retryAt => new MfaLocked(userId, retryAt),
-            StoredDocument doc when TotpCodec.IsTotpShape(trimmed) => await VerifyTotpAsync(doc, userId, trimmed, cancellationToken),
-            StoredDocument doc => await VerifyRecoveryAsync(doc, userId, trimmed, cancellationToken),
+            StoredDocument doc => await VerifyUnlessLockedAsync(doc, userId, trimmed, cancellationToken),
             NoMatch => new MfaNotEnabled(userId),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<MfaVerifyOutcome> VerifyUnlessLockedAsync(StoredDocument doc, string userId, string code, CancellationToken cancellationToken)
+    {
+        var state = await failures.CheckAsync(userId, FailureScope.Mfa, cancellationToken);
+        return state switch
+        {
+            FailureState { RetryAt: { } retryAt } => new MfaLocked(userId, retryAt),
+            FailureState open when TotpCodec.IsTotpShape(code) => await VerifyTotpAsync(doc, userId, code, open, cancellationToken),
+            FailureState open => await VerifyRecoveryAsync(doc, userId, code, open, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -43,7 +53,7 @@ public sealed partial class MfaStore
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyTotpAsync(StoredDocument doc, string userId, string code, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyTotpAsync(StoredDocument doc, string userId, string code, FailureState observed, CancellationToken cancellationToken)
     {
         if (DecryptSecret(doc) is not { } secret)
         {
@@ -53,28 +63,27 @@ public sealed partial class MfaStore
         var now = timeProvider.GetUtcNow();
         if (TotpCodec.MatchStep(secret, code, TotpCodec.TimeStep(now), GetLong(doc, "last_used_step")) is not { } step)
         {
-            return await RegisterFailureAsync(userId, doc, cancellationToken);
+            return await RegisterFailureAsync(userId, cancellationToken);
         }
 
         var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
         {
             writer.WriteNumber("last_used_step", step);
-            WriteClearedLockout(writer);
             writer.WriteString("updated_at", FormatTimestamp(now));
         }), cancellationToken);
         return updated switch
         {
-            StoredDocument saved => new MfaVerified(userId, false, RecoveryHashes(saved).Count, $"totp:{userId}:{step}"),
+            StoredDocument saved => await VerifiedAfterClearingAsync(userId, observed, new MfaVerified(userId, false, RecoveryHashes(saved).Count, $"totp:{userId}:{step}"), cancellationToken),
             CasLost => new MfaCodeRejected("The authenticator code was already used."),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyRecoveryAsync(StoredDocument doc, string userId, string code, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyRecoveryAsync(StoredDocument doc, string userId, string code, FailureState observed, CancellationToken cancellationToken)
     {
         if (TotpCodec.NormalizeRecoveryCode(code) is not { } normalized)
         {
-            return await RegisterFailureAsync(userId, doc, cancellationToken);
+            return await RegisterFailureAsync(userId, cancellationToken);
         }
 
         var hash = HashRecoveryCode(normalized);
@@ -82,19 +91,18 @@ public sealed partial class MfaStore
         var index = hashes.FindIndex(candidate => CryptoEquals(candidate, hash));
         if (index < 0)
         {
-            return await RegisterFailureAsync(userId, doc, cancellationToken);
+            return await RegisterFailureAsync(userId, cancellationToken);
         }
 
         hashes.RemoveAt(index);
         var updated = await CompareAndSetAsync(UserMfaCol, doc, Payload(writer =>
         {
             writer.WriteString("recovery_hashes_json", JsonSerializer.Serialize(hashes, ServerJson.Options));
-            WriteClearedLockout(writer);
             writer.WriteString("updated_at", FormatTimestamp(timeProvider.GetUtcNow()));
         }), cancellationToken);
         return updated switch
         {
-            StoredDocument saved => new MfaVerified(userId, true, RecoveryHashes(saved).Count, $"recovery:{userId}:{hash}"),
+            StoredDocument saved => await VerifiedAfterClearingAsync(userId, observed, new MfaVerified(userId, true, RecoveryHashes(saved).Count, $"recovery:{userId}:{hash}"), cancellationToken),
             CasLost => new MfaCodeRejected("The recovery code was already used."),
             SystemStorageError s => s,
         };

@@ -14,7 +14,8 @@ public sealed partial class SystemStore(
     TimeProvider timeProvider,
     PlatformEventBus events,
     AuthCache authCache,
-    AuthLedger authLedger) : IServerInitializer
+    AuthLedger authLedger,
+    AuthFailures authFailures) : IServerInitializer
 {
     public const string SystemDb = "_system";
 
@@ -189,7 +190,7 @@ public sealed partial class SystemStore(
         var decision = limiter.Acquire($"{LocalRateLimiter.LoginEmailKeyPrefix}{email}");
         return decision switch
         {
-            RateLimitAllowed => await VerifyLoginPasswordAsync(userDoc, password, cancellationToken),
+            RateLimitAllowed => await VerifyUnlessLockedAsync(userDoc, password, cancellationToken),
             RateLimitExceeded exceeded => new AuthThrottled(exceeded.RetryAfter),
         };
     }
@@ -380,19 +381,14 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, CancellationToken cancellationToken)
+    private async ValueTask<AccountLoginOutcome> VerifyLoginPasswordAsync(StoredDocument userDoc, string password, FailureState observed, CancellationToken cancellationToken)
     {
-        if (LoginLockRetryAt(userDoc) is { } retryAt)
-        {
-            return new AccountLocked(retryAt);
-        }
-
         var hash = GetOptionalString(userDoc, "password_hash") ?? string.Empty;
         var verified = await crypto.VerifyPasswordAsync(hash, password, cancellationToken);
         return verified switch
         {
-            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, hash, cancellationToken),
-            bool => await RegisterLoginFailureAsync(userDoc, cancellationToken),
+            bool matched when matched => await AdmitUnlessRetiredAsync(userDoc, hash, observed, cancellationToken),
+            bool => await RegisterLoginFailureAsync(userDoc.Id, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }

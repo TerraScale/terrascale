@@ -125,6 +125,7 @@ public static class ServicesExtension
             services.AddServerInitializer<AuthLedger>();
             services.AddServerInitializer<RevokedCredentials>();
             services.AddHostedService<RevokedCredentialSweeper>();
+            services.AddServerInitializer<AuthFailures>();
             services.AddSingleton<AuthReuseMonitor>();
             services.AddHostedService(static sp => sp.GetRequiredService<AuthReuseMonitor>());
             services.AddServerInitializer<SystemStore>();

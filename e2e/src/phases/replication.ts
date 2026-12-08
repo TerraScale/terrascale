@@ -111,6 +111,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     ok(num(obj(metrics["disk"], "metrics.disk")["availableBytes"], "disk.availableBytes") > 0, "disk reports free space");
   });
 
+  const accountEmail = `repl-${randomBytes(4).toString("hex")}@example.com`;
   let token = "";
   let bookmark = "";
   let dbBase = "";
@@ -130,7 +131,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   };
 
   await step("bidirectional replication with causal bookmark (gru-1 <-> fra-1)", async () => {
-    const reg = remember(await h1.post("/auth/register", { email: `repl-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Repl" }));
+    const reg = remember(await h1.post("/auth/register", { email: accountEmail, password: "correct-horse-battery-staple", name: "Repl" }));
     token = str(expectJson(reg, 201, "register on gru-1")["token"], "token");
     const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
     dbBase = `/projects/${projectId}/databases/main`;
@@ -204,6 +205,20 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     expectStatus(await read(h2, "x_u"), 404, "x_u deleted on fra-1");
   });
 
+  const internal = [new HttpClient(str(n1.internalUrl, "gru-1 internal")), new HttpClient(str(n2.internalUrl, "fra-1 internal"))];
+  const peerCount = async (http: HttpClient): Promise<number> =>
+    arr(expectJson(await http.get("/internal/replication/status", { headers: peerAuth }), 200, "replication status")["peers"], "status.peers").length;
+  const linked = fs.readFileSync(peersFile, "utf8");
+  const linkedPeers = await peerCount(internal[0] as HttpClient);
+  const setPeers = async (content: string, expected: number): Promise<void> => {
+    fs.writeFileSync(peersFile, content);
+    await eventually(`peers file applied (${expected} peers)`, 10_000, async () => {
+      for (const http of internal) {
+        equal(await peerCount(http), expected, "peer count");
+      }
+    }, 50);
+  };
+
   await step("refresh token redeemed on gru-1 and fra-1 ends with its family revoked on both", async () => {
     const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
     const redirectUri = "https://app.example.com/callback";
@@ -235,19 +250,6 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     };
     const held = (http: HttpClient, name: string, refreshToken: string): Promise<void> =>
       eventually(`${name} holds the refresh token`, 10_000, async () => equal(await probe(http, refreshToken), "held", `${name} holds the token unconsumed`), 50);
-    const internal = [new HttpClient(str(n1.internalUrl, "gru-1 internal")), new HttpClient(str(n2.internalUrl, "fra-1 internal"))];
-    const peerCount = async (http: HttpClient): Promise<number> =>
-      arr(expectJson(await http.get("/internal/replication/status", { headers: peerAuth }), 200, "replication status")["peers"], "status.peers").length;
-    const linked = fs.readFileSync(peersFile, "utf8");
-    const linkedPeers = await peerCount(internal[0] as HttpClient);
-    const setPeers = async (content: string, expected: number): Promise<void> => {
-      fs.writeFileSync(peersFile, content);
-      await eventually(`peers file applied (${expected} peers)`, 10_000, async () => {
-        for (const http of internal) {
-          equal(await peerCount(http), expected, "peer count");
-        }
-      }, 50);
-    };
     const original = await login();
     await held(h2, "fra-1", original);
     await setPeers("[]", 0);
@@ -274,6 +276,30 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const fresh = await login();
     await held(h2, "fra-1", fresh);
     expectJson(await refresh(h2, fresh), 200, "a new sign-in refreshes on fra-1");
+  });
+
+  await step("a wrong password on fra-1 during a split cannot undo a password change made on gru-1", async () => {
+    const login = (http: HttpClient, password: string): Promise<HttpResponse> => http.post("/auth/login", { email: accountEmail, password });
+    const systemLog = async (http: HttpClient): Promise<{ last: number; pulled: number }> => {
+      const databases = arr(expectJson(await http.get("/internal/replication/status", { headers: peerAuth }), 200, "replication status")["databases"], "status.databases");
+      const system = obj(databases.find((db) => obj(db, "database")["databaseKey"] === "_system"), "_system status");
+      const cursors = arr(system["peerCursors"], "_system.peerCursors");
+      return { last: num(system["lastSeq"], "_system.lastSeq"), pulled: cursors.length === 1 ? num(obj(cursors[0], "cursor")["lastSeq"], "cursor.lastSeq") : -1 };
+    };
+    await setPeers("[]", 0);
+    try {
+      expectJson(await h1.post("/auth/password", { currentPassword: "correct-horse-battery-staple", newPassword: "replicated-password-2" }, { token }), 200, "change password on gru-1");
+      expectStatus(await login(h2, "wrong-password"), 401, "wrong password on fra-1");
+    } finally {
+      await setPeers(linked, linkedPeers);
+    }
+    await eventually("both nodes hold each other's _system writes", 10_000, async () => {
+      const [gru, fra] = await Promise.all(internal.map(systemLog));
+      ok(gru !== undefined && fra !== undefined && gru.pulled >= fra.last && fra.pulled >= gru.last, "_system converged");
+    }, 50);
+    for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
+      expectStatus(await login(http, "replicated-password-2"), 200, `new password on ${name}`);
+    }
   });
 
   await step("offline peer catches up via anti-entropy after restart", async () => {

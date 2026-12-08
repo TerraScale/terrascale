@@ -5,6 +5,8 @@ using TerraScale.Server.Features.Tiering;
 
 namespace TerraScale.Server.Infrastructure;
 
+public readonly union LedgerCutOutcome(long, SystemStorageError);
+
 public readonly record struct LedgerSession(string SessionId, long IssuedHlc, string? CredentialFingerprint);
 
 public sealed partial class AuthLedger
@@ -77,6 +79,21 @@ public sealed partial class AuthLedger
         return rows switch
         {
             IReadOnlyList<StoredDocument> found => found.Count > 0,
+            SystemStorageError failure => failure,
+        };
+    }
+
+    public async ValueTask<LedgerCutOutcome> LatestPasswordReplacementAsync(string userId, long sinceHlc, CancellationToken cancellationToken)
+    {
+        var filter = And(Eq(SubjectField, userId), Eq(KindField, UserKind), AtLeast(CutoffField, sinceHlc));
+        var rows = await QueryAsync(filter, DenyRowLimit, cancellationToken);
+        return rows switch
+        {
+            IReadOnlyList<StoredDocument> found => found
+                .Where(static row => SystemDocuments.ReadString(row, RetiredField) is { Length: > 0 })
+                .Select(static row => SystemDocuments.ReadLong(row, CutoffField))
+                .DefaultIfEmpty(0L)
+                .Max(),
             SystemStorageError failure => failure,
         };
     }

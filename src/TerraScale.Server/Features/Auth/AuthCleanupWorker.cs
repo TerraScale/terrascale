@@ -9,6 +9,7 @@ namespace TerraScale.Server.Features.Auth;
 public sealed partial class AuthCleanupWorker(
     AuthStore authStore,
     MfaStore mfaStore,
+    AuthFailures authFailures,
     BillingStore billingStore,
     ProjectTeamStore teamStore,
     AuditStore auditStore,
@@ -64,6 +65,17 @@ public sealed partial class AuthCleanupWorker(
                     break;
             }
 
+            var failures = await authFailures.PruneExpiredAsync(cancellationToken);
+            switch (failures)
+            {
+                case int count:
+                    LogFailureRowsPruned(logger, count);
+                    break;
+                case SystemStorageError failure:
+                    LogPruneFailed(logger, failure.Message);
+                    break;
+            }
+
             var now = timeProvider.GetUtcNow();
             var compacted = await billingStore.CompactBillingEventsAsync(now - BillingEventRetention, cancellationToken);
             LogCompacted(logger, compacted);
@@ -88,6 +100,9 @@ public sealed partial class AuthCleanupWorker(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Challenges} expired MFA challenges")]
     private static partial void LogChallengesPruned(ILogger logger, int challenges);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Rows} expired sign-in failure rows")]
+    private static partial void LogFailureRowsPruned(ILogger logger, int rows);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Invites} expired invites and {AuditEntries} aged audit log entries")]
     private static partial void LogProjectRetentionPruned(ILogger logger, int invites, int auditEntries);

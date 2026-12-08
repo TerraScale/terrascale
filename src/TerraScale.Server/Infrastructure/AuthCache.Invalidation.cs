@@ -19,6 +19,7 @@ public sealed partial class AuthCache
     private static readonly HashSet<string> UnrelatedCollections = new(StringComparer.Ordinal)
     {
         "audit_logs",
+        AuthFailures.Collection,
         "backups",
         "billing_events",
         "buckets",

@@ -21,6 +21,7 @@ public static class PlatformIdentity
         "api_keys",
         "api_key_ledger",
         "auth_ledger",
+        "auth_failures",
         "databases",
         "buckets",
         "objects",
