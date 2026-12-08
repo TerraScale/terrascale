@@ -36,6 +36,7 @@ public sealed partial class ReplicationCoordinator
     private bool _systemPulled;
     private int _systemFresh = -1;
     private int _initialSyncComplete;
+    private int _catalogCurrent;
     private int _recoveryStarted;
 
     public bool InitialSyncComplete
@@ -85,6 +86,32 @@ public sealed partial class ReplicationCoordinator
             }
 
             Volatile.Write(ref _initialSyncComplete, 1);
+            return true;
+        }
+    }
+
+    public bool CatalogCurrent
+    {
+        get
+        {
+            if (Volatile.Read(ref _catalogCurrent) == 1)
+            {
+                return true;
+            }
+
+            var peers = _discovery.GetPeers();
+            lock (_settleLock)
+            {
+                for (var i = 0; i < peers.Count; i++)
+                {
+                    if (!_systemSettled.Contains(peers[i].Node))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            Volatile.Write(ref _catalogCurrent, 1);
             return true;
         }
     }
@@ -334,7 +361,7 @@ public sealed partial class ReplicationCoordinator
             var unreadable = 0;
             foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
             {
-                if (IsTenantKey(databaseKey) && held.Add(databaseKey))
+                if (IsTenantKey(databaseKey) && !_unfinished.Contains(databaseKey) && held.Add(databaseKey))
                 {
                     var summary = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
                     unreadable += summary switch

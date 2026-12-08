@@ -89,6 +89,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _logger = logger;
         _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
         _index = new ReplicationChangeIndex(config.StateDirectory, config.TempDirectory, logger);
+        _unfinished = new UnfinishedCopies(config.StateDirectory);
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =
         [
@@ -335,7 +336,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         ForgetPushCursors(expired);
         foreach (var databaseKey in active)
         {
-            if (!IsReplicableDatabaseKey(databaseKey) || !_engine.DatabaseExists(databaseKey))
+            if (!IsReplicableDatabaseKey(databaseKey) || !_engine.DatabaseExists(databaseKey) || _unfinished.Contains(databaseKey))
             {
                 continue;
             }
@@ -576,6 +577,12 @@ public sealed partial class ReplicationCoordinator : IDisposable
         var databases = OrderDatabases(response.Databases);
         for (var i = 0; i < databases.Count; i++)
         {
+            if (IsTenantKey(databases[i].DatabaseKey) && !HoldsCopy(databases[i].DatabaseKey))
+            {
+                _index.AddBehind(databases[i].DatabaseKey, peer.Node);
+                continue;
+            }
+
             var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
             if (string.Equals(databases[i].DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {

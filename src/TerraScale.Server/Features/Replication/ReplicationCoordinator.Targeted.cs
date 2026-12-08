@@ -102,6 +102,12 @@ public sealed partial class ReplicationCoordinator
                 return system.CaughtUp ? new TargetedPullResult(system.OriginMaxHlc, system.Authoritative) : TargetedPullResult.Failed;
             }
 
+            if (!HoldsCopy(databaseKey))
+            {
+                await SharedCatchUp(databaseKey).WaitAsync(cancellationToken);
+                return TargetedPullResult.Failed;
+            }
+
             var target = await PullDatabaseAsync(peer, databaseKey, highWaterHint: -1, cancellationToken);
             return system.CaughtUp && target.CaughtUp
                 ? new TargetedPullResult(target.OriginMaxHlc, target.Authoritative)

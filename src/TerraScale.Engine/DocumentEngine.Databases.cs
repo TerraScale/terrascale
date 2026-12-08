@@ -9,6 +9,12 @@ public readonly record struct DbCreatedEmpty(string DatabaseKey);
 
 public readonly union CreateEmptyDatabaseOutcome(DbCreatedEmpty, DbAlreadyLocal, StorageFailure);
 
+public readonly record struct LocalCopyDiscarded(string DatabaseKey);
+
+public readonly record struct LocalCopyBusy(string DatabaseKey, int ActiveReaders);
+
+public readonly union DiscardLocalCopyOutcome(LocalCopyDiscarded, LocalCopyBusy, StorageFailure);
+
 public sealed partial class DocumentEngine
 {
     public async ValueTask<CreateEmptyDatabaseOutcome> CreateEmptyDatabaseAsync(string databaseKey, CancellationToken cancellationToken = default)
@@ -43,6 +49,25 @@ public sealed partial class DocumentEngine
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    public async ValueTask<DiscardLocalCopyOutcome> DiscardLocalCopyAsync(string databaseKey, CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey) || string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!exclusive.Acquired)
+        {
+            return new LocalCopyBusy(databaseKey, exclusive.ActiveReaders);
+        }
+
+        RemoveLocalDatabaseFiles(databaseKey, HotState.Unknown);
+        ForgetReplicationBacklog(databaseKey);
+        return new LocalCopyDiscarded(databaseKey);
     }
 
     private static async ValueTask<CreateEmptyDatabaseOutcome> CloseCreatedAsync(SqliteConnection conn, string databaseKey)

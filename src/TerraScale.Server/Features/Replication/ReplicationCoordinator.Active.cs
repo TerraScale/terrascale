@@ -141,6 +141,8 @@ public sealed partial class ReplicationCoordinator
 
     private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
     {
+        NoteFetchDeleted(deleted.DatabaseKey);
+        _refusedPushes.TryRemove(deleted.DatabaseKey, out _);
         ForgetDatabase(deleted.DatabaseKey);
         _index.Remove(deleted.DatabaseKey);
         ForgetPendingTie(deleted.DatabaseKey);
@@ -176,6 +178,7 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask<bool> SyncDatabaseFromPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary remote, CancellationToken cancellationToken)
     {
         var databaseKey = remote.DatabaseKey;
+        NoteRemoteRow(peer.Node, ToRow(remote));
         var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
         var epochs = view switch
         {
@@ -189,6 +192,7 @@ public sealed partial class ReplicationCoordinator
 
         if (remote.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
         {
+            _index.RemoveBehind(databaseKey, peer.Node);
             return true;
         }
 

@@ -1,0 +1,130 @@
+using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
+
+namespace TerraScale.Server.Features.Replication;
+
+public readonly record struct UnfinishedRecorded(string DatabaseKey);
+
+public readonly record struct UnfinishedWriteFailed(string Detail);
+
+public readonly union UnfinishedWriteOutcome(UnfinishedRecorded, UnfinishedWriteFailed);
+
+public sealed class UnfinishedCopies
+{
+    public const string FileName = "unfinished-copies.db";
+
+    private const string SchemaSql = """
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS unfinished (db_key TEXT PRIMARY KEY, record_id TEXT NOT NULL) STRICT, WITHOUT ROWID;
+        """;
+
+    private const string ConnectionPragmas = "PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;";
+
+    private readonly ConcurrentDictionary<string, string> _keys = new(StringComparer.Ordinal);
+    private readonly Lock _writeLock = new();
+    private readonly string _connectionString;
+    private int _count;
+
+    public UnfinishedCopies(string stateDirectory)
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var path = Path.Combine(stateDirectory, FileName);
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = true }.ToString();
+        try
+        {
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+            using (var setup = connection.CreateCommand())
+            {
+                setup.CommandText = ConnectionPragmas + SchemaSql;
+                setup.ExecuteNonQuery();
+            }
+
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT db_key, record_id FROM unfinished;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                _keys[reader.GetString(0)] = reader.GetString(1);
+            }
+
+            _count = _keys.Count;
+        }
+        catch (SqliteException ex)
+        {
+            throw new InvalidOperationException($"The unfinished copy ledger at '{path}' cannot be read: {ex.Message}", ex);
+        }
+    }
+
+    public int Count => Volatile.Read(ref _count);
+
+    public bool Contains(string databaseKey) => Volatile.Read(ref _count) > 0 && _keys.ContainsKey(databaseKey);
+
+    public string? RecordOf(string databaseKey) => _keys.TryGetValue(databaseKey, out var recordId) ? recordId : null;
+
+    public IReadOnlyList<string> Keys() => [.. _keys.Keys];
+
+    public UnfinishedWriteOutcome Mark(string databaseKey, string recordId)
+    {
+        lock (_writeLock)
+        {
+            var written = Write("INSERT OR REPLACE INTO unfinished (db_key, record_id) VALUES (@key, @record);", databaseKey, recordId);
+            if (Succeeded(written))
+            {
+                _keys[databaseKey] = recordId;
+                Volatile.Write(ref _count, _keys.Count);
+            }
+
+            return written;
+        }
+    }
+
+    public UnfinishedWriteOutcome Clear(string databaseKey)
+    {
+        lock (_writeLock)
+        {
+            if (!_keys.ContainsKey(databaseKey))
+            {
+                return new UnfinishedRecorded(databaseKey);
+            }
+
+            var written = Write("DELETE FROM unfinished WHERE db_key = @key;", databaseKey, null);
+            if (Succeeded(written))
+            {
+                _keys.TryRemove(databaseKey, out _);
+                Volatile.Write(ref _count, _keys.Count);
+            }
+
+            return written;
+        }
+    }
+
+    private static bool Succeeded(UnfinishedWriteOutcome written) => written switch
+    {
+        UnfinishedRecorded => true,
+        UnfinishedWriteFailed => false,
+    };
+
+    private UnfinishedWriteOutcome Write(string sql, string databaseKey, string? recordId)
+    {
+        try
+        {
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = ConnectionPragmas + sql;
+            command.Parameters.AddWithValue("@key", databaseKey);
+            if (recordId is not null)
+            {
+                command.Parameters.AddWithValue("@record", recordId);
+            }
+
+            command.ExecuteNonQuery();
+            return new UnfinishedRecorded(databaseKey);
+        }
+        catch (SqliteException ex)
+        {
+            return new UnfinishedWriteFailed(ex.Message);
+        }
+    }
+}

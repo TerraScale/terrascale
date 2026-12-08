@@ -36,14 +36,24 @@ public sealed partial class ReplicationCoordinator
             return new GateOpen(databaseKey);
         }
 
+        if (!CatalogCurrent)
+        {
+            return new GateCatchingUp(databaseKey);
+        }
+
         var view = _index.Peek(databaseKey);
-        return view.Behind.Length == 0 && (view.Held || _engine.DatabaseExists(databaseKey))
+        return view.Behind.Length == 0 && HoldsCopy(view, databaseKey)
             ? new GateOpen(databaseKey)
             : new GateCatchingUp(databaseKey);
     }
 
     public async ValueTask<ReadGateOutcome> PassReadGateAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (!CatalogCurrent)
+        {
+            return new GateCatchingUp(databaseKey);
+        }
+
         var now = _timeProvider.GetTimestamp();
         if (_failing.TryGetValue(databaseKey, out var failing) && now < failing.NextRetry)
         {
@@ -113,13 +123,24 @@ public sealed partial class ReplicationCoordinator
             var now = _timeProvider.GetTimestamp();
             foreach (var databaseKey in _index.BehindKeys)
             {
-                if (!_catchUps.ContainsKey(databaseKey) && (!_failing.TryGetValue(databaseKey, out var failing) || now >= failing.NextRetry))
-                {
-                    await StartBackgroundAsync(databaseKey, static (self, key) => self.SharedCatchUp(key), cancellationToken);
-                }
+                await StartDueAsync(databaseKey, now, cancellationToken);
+            }
+
+            var unfinished = _unfinished.Keys();
+            for (var i = 0; i < unfinished.Count; i++)
+            {
+                await StartDueAsync(unfinished[i], now, cancellationToken);
             }
         }
         while (await timer.WaitForNextTickAsync(cancellationToken));
+    }
+
+    private async ValueTask StartDueAsync(string databaseKey, long now, CancellationToken cancellationToken)
+    {
+        if (!_catchUps.ContainsKey(databaseKey) && (!_failing.TryGetValue(databaseKey, out var failing) || now >= failing.NextRetry))
+        {
+            await StartBackgroundAsync(databaseKey, static (self, key) => self.SharedCatchUp(key), cancellationToken);
+        }
     }
 
     private async ValueTask StartBackgroundAsync(string databaseKey, Func<ReplicationCoordinator, string, Task> run, CancellationToken cancellationToken)
@@ -145,12 +166,17 @@ public sealed partial class ReplicationCoordinator
     {
         var view = _index.Peek(databaseKey);
         var expired = _timeProvider.GetElapsedTime(failing.FirstFailure, now) >= CatchUpBound;
-        if (HoldsCopy(view, databaseKey) && (expired || OnlyUnreachable(view.Behind)))
+        if (!HoldsCopy(view, databaseKey))
+        {
+            return OnlyUnreachable(view.Behind) ? new GateUnavailable(databaseKey) : new GateCatchingUp(databaseKey);
+        }
+
+        if (expired || OnlyUnreachable(view.Behind))
         {
             return new GateStale(databaseKey);
         }
 
-        return expired ? new GateUnavailable(databaseKey) : new GateCatchingUp(databaseKey);
+        return new GateCatchingUp(databaseKey);
     }
 
     private bool OnlyUnreachable(string[] behind)
@@ -168,7 +194,8 @@ public sealed partial class ReplicationCoordinator
 
     private bool HoldsCopy(string databaseKey) => HoldsCopy(_index.Peek(databaseKey), databaseKey);
 
-    private bool HoldsCopy(ChangeIndexView view, string databaseKey) => view.Held || _engine.DatabaseExists(databaseKey);
+    private bool HoldsCopy(ChangeIndexView view, string databaseKey) =>
+        !_unfinished.Contains(databaseKey) && (view.Held || _engine.DatabaseExists(databaseKey));
 
     private Task<ReadGateOutcome> SharedCatchUp(string databaseKey)
     {

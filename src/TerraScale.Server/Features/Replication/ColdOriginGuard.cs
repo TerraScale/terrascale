@@ -22,6 +22,11 @@ public static class ColdOriginGuard
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(coordinator);
+        if (coordinator.IsUnfinished(databaseKey))
+        {
+            return new OriginMissing(databaseKey);
+        }
+
         if (engine.DatabaseExists(databaseKey))
         {
             return new OriginHot(databaseKey, false);

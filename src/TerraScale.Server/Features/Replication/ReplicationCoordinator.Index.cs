@@ -32,6 +32,11 @@ public sealed partial class ReplicationCoordinator
 
     public async ValueTask<ChangeIndexKeyOutcome> AnswerHoldsAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (_unfinished.Contains(databaseKey))
+        {
+            return KeyAnswer(null);
+        }
+
         if (_index.Ready && _index.Get(databaseKey) is { } indexed)
         {
             return KeyAnswer(indexed);
@@ -66,17 +71,9 @@ public sealed partial class ReplicationCoordinator
 
     public void NoteHeldSummary(DatabaseReplicationSummary summary)
     {
-        if (IsTenantKey(summary.DatabaseKey) && _engine.DatabaseExists(summary.DatabaseKey))
+        if (IsTenantKey(summary.DatabaseKey) && !_unfinished.Contains(summary.DatabaseKey) && _engine.DatabaseExists(summary.DatabaseKey))
         {
             NoteHeld(summary);
-        }
-    }
-
-    public void NoteBehindSender(string databaseKey, string sourceNode)
-    {
-        if (IsTenantKey(databaseKey))
-        {
-            _index.AddBehind(databaseKey, sourceNode);
         }
     }
 
@@ -88,6 +85,11 @@ public sealed partial class ReplicationCoordinator
 
     public async ValueTask<PeerConfirmationOutcome> ConfirmPeersHoldAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (_unfinished.Contains(databaseKey))
+        {
+            return new PeersUnconfirmed($"The local copy of {databaseKey} is an unfinished fetch.");
+        }
+
         var local = await _engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
         var summary = local switch
         {
