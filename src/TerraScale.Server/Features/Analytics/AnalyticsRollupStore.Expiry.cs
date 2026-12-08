@@ -75,16 +75,7 @@ public sealed partial class AnalyticsRollupStore
         return removed;
     }
 
-    public async ValueTask<AnalyticsStorageFailure?> ForgetNodeAsync(string node, CancellationToken cancellationToken)
-    {
-        var deleted = await engine.DeleteDocumentAsync(Db, NodesCollection, DocumentNode(node), cancellationToken);
-        return deleted switch
-        {
-            DocumentDeleted => null,
-            DocumentNotFound => null,
-            CollectionNotFound => null,
-            ForeignKeyFailure fk => new AnalyticsStorageFailure(fk.Detail),
-            StorageFailure s => new AnalyticsStorageFailure(s.Detail),
-        };
-    }
+    public async ValueTask<AnalyticsStorageFailure?> ForgetNodeAsync(string node, CancellationToken cancellationToken) =>
+        await DeleteAsync(StopsCollection, DocumentNode(node), cancellationToken)
+            ?? await DeleteAsync(NodesCollection, DocumentNode(node), cancellationToken);
 }

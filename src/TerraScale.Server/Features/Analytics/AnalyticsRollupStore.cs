@@ -9,7 +9,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public sealed record NodeWatermark(string Node, string Region, long PublishedThrough, long DaysPublishedThrough);
+public sealed record NodeWatermark(string Node, string Region, long PublishedThrough, long DaysPublishedThrough, long? StoppedAt = null);
 
 public sealed record RollupDocument(string Node, string Region, long BucketEpoch, IReadOnlyList<RollupCell> Cells);
 
@@ -38,10 +38,11 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
 
     int IServerInitializer.Order => 30;
 
-    ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
         _remoteListener ??= engine.AddRemoteApplyListener(OnRemoteApplied);
-        return ValueTask.FromResult<StartupOutcome>(new StartupReady());
+        await ClearStopAsync(cancellationToken);
+        return new StartupReady();
     }
 
     public async ValueTask<AnalyticsStorageFailure?> EnsureCollectionsAsync(CancellationToken cancellationToken)

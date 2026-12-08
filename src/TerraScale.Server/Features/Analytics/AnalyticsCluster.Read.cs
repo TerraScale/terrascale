@@ -12,15 +12,44 @@ public sealed partial class AnalyticsCluster
         return watermarks switch
         {
             AnalyticsStorageFailure failure => failure,
-            IReadOnlyDictionary<string, NodeWatermark> found => await ReadClusterAsync(
-                projectId,
-                window,
-                database,
-                window.StepSeconds >= AnalyticsStore.DayStep
-                    ? DailyMarks(found, (timeProvider.GetUtcNow() - AnalyticsConfig.ClusterHourRetention).ToUnixTimeSeconds())
-                    : found,
-                cancellationToken),
+            IReadOnlyDictionary<string, NodeWatermark> found => await ReadClusterAsync(projectId, window, database, found, await rollups.ReadStopsAsync(cancellationToken), cancellationToken),
         };
+    }
+
+    private async ValueTask<ClusterRollupOutcome> ReadClusterAsync(
+        string projectId,
+        AnalyticsWindow window,
+        string? database,
+        IReadOnlyDictionary<string, NodeWatermark> watermarks,
+        NodeStopsOutcome stops,
+        CancellationToken cancellationToken) =>
+        stops switch
+        {
+            AnalyticsStorageFailure failure => failure,
+            IReadOnlyDictionary<string, NodeStop> found => await ReadClusterAsync(projectId, window, database, ForWindow(window, WithStops(watermarks, found)), cancellationToken),
+        };
+
+    private Dictionary<string, NodeWatermark> ForWindow(AnalyticsWindow window, Dictionary<string, NodeWatermark> marks) =>
+        window.StepSeconds >= AnalyticsStore.DayStep
+            ? DailyMarks(marks, (timeProvider.GetUtcNow() - AnalyticsConfig.ClusterHourRetention).ToUnixTimeSeconds())
+            : marks;
+
+    private Dictionary<string, NodeWatermark> WithStops(IReadOnlyDictionary<string, NodeWatermark> watermarks, IReadOnlyDictionary<string, NodeStop> stops)
+    {
+        var marks = new Dictionary<string, NodeWatermark>(watermarks, StringComparer.Ordinal);
+        foreach (var (node, stop) in stops)
+        {
+            if (string.Equals(node, config.Node, StringComparison.Ordinal)
+                || discovery.Find(node) is not null
+                || (watermarks.TryGetValue(node, out var mark) && (stop.StoppedAt < mark.PublishedThrough || stop.PublishedThrough < mark.PublishedThrough)))
+            {
+                continue;
+            }
+
+            marks[node] = new NodeWatermark(node, stop.Region, stop.PublishedThrough, stop.PublishedThrough, stop.StoppedAt);
+        }
+
+        return marks;
     }
 
     private async ValueTask<ClusterRollupOutcome> ReadClusterAsync(
@@ -98,9 +127,9 @@ public sealed partial class AnalyticsCluster
         {
             if (!string.Equals(node, config.Node, StringComparison.Ordinal)
                 && discovery.Find(node) is null
-                && window.StartEpoch < mark.PublishedThrough + AnalyticsStore.HourStep)
+                && Removed(window, hourly, mark) is { } gap)
             {
-                missing.Add(new AnalyticsMissingNode(node, mark.Region, DateTimeOffset.FromUnixTimeSeconds(mark.PublishedThrough), "the node is no longer configured; traffic it served after its last published hour is not known"));
+                missing.Add(gap);
             }
         }
 
@@ -108,7 +137,21 @@ public sealed partial class AnalyticsCluster
         return new ClusterRollup(accumulator.Build(), new AnalyticsCoverage(missing.Count == 0, [.. nodes.Values], missing));
     }
 
-    private static Dictionary<string, NodeWatermark> DailyMarks(IReadOnlyDictionary<string, NodeWatermark> published, long hourHorizon)
+    private static AnalyticsMissingNode? Removed(AnalyticsWindow window, bool hourly, NodeWatermark mark)
+    {
+        if (mark.StoppedAt is not { } stopped)
+        {
+            return window.StartEpoch < mark.PublishedThrough + AnalyticsStore.HourStep
+                ? new AnalyticsMissingNode(mark.Node, mark.Region, DateTimeOffset.FromUnixTimeSeconds(mark.PublishedThrough), "the node is no longer configured; traffic it served after its last published hour is not known")
+                : null;
+        }
+
+        return !hourly && window.StartEpoch < stopped
+            ? new AnalyticsMissingNode(mark.Node, mark.Region, DateTimeOffset.FromUnixTimeSeconds(window.StartEpoch), "the node is no longer configured; it published its traffic up to its stop as hourly totals, which a by-minute view cannot place")
+            : null;
+    }
+
+    private static Dictionary<string, NodeWatermark> DailyMarks(Dictionary<string, NodeWatermark> published, long hourHorizon)
     {
         var marks = new Dictionary<string, NodeWatermark>(published.Count, StringComparer.Ordinal);
         foreach (var (node, mark) in published)

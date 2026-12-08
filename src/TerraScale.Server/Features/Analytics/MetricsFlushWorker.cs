@@ -90,6 +90,7 @@ public sealed partial class MetricsFlushWorker(
             if (persisted is { } done)
             {
                 LogShutdownFlush(logger, done.Requests, done.Buckets);
+                await publisher.PublishFinalAsync(timeout.Token);
             }
         }
         catch (OperationCanceledException)

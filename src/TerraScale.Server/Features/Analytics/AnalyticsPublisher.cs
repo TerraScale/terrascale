@@ -91,6 +91,11 @@ public sealed partial class AnalyticsPublisher(
 
     private async ValueTask<bool> SeedAsync(NodeWatermark? own, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        if (!rollups.StopCleared && await rollups.ClearStopAsync(cancellationToken) is { } clearFailure)
+        {
+            return Fail(clearFailure);
+        }
+
         var hourHorizon = AnalyticsWindow.Floor((now - AnalyticsConfig.ClusterHourRetention).ToUnixTimeSeconds(), AnalyticsStore.HourStep);
         var dayHorizon = AnalyticsWindow.Floor((now - AnalyticsConfig.ClusterDayRetention).ToUnixTimeSeconds(), AnalyticsStore.DayStep);
         var hoursFrom = Math.Max(hourHorizon, own?.PublishedThrough ?? hourHorizon);
