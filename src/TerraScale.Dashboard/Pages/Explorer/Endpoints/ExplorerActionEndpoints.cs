@@ -56,8 +56,14 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
         }
 
         var state = ExplorerState.From(view);
+        if (!ExplorerRoutes.IsTarget(state))
+        {
+            return WorkspaceResponses.Invalid("Choose a valid database and collection in the Explorer first.");
+        }
+
         var outcome = await ExecuteCommandAsync(scope.Client, projectId, state, form, cancellationToken);
-        return Respond(outcome, projectId, state, ExplorerRenderer.For(viewModel, scope, state));
+        var streamOwnsRows = string.Equals(form[ExplorerRoutes.LiveField], "1", StringComparison.Ordinal);
+        return Respond(outcome, projectId, state, ExplorerRenderer.For(viewModel, scope, state), streamOwnsRows);
     }
 
     protected abstract ValueTask<ExplorerCommandOutcome> ExecuteCommandAsync(
@@ -67,19 +73,27 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
         DashboardForm form,
         CancellationToken cancellationToken);
 
-    private static DatastarResponse Respond(ExplorerCommandOutcome outcome, string projectId, ExplorerState state, WorkspaceRender render) => outcome switch
+    private static DatastarResponse Respond(ExplorerCommandOutcome outcome, string projectId, ExplorerState state, WorkspaceRender render, bool streamOwnsRows) => outcome switch
     {
         ExplorerRefresh refresh => WorkspaceResponses.Success(refresh.Title, refresh.Message, render),
         ExplorerInserted inserted => Patched(inserted.Title, inserted.Message, (writer, ct) => inserted.Definition is { } definition
             ? ExplorerRenderer.PatchInsertBodyAsync(writer, state, definition, ct)
             : ValueTask.CompletedTask),
         ExplorerImported imported => WorkspaceResponses.Success(imported.Title, imported.Message, render, ExplorerRoutes.ImportFormId),
-        ExplorerDocumentSaved saved => Patched(saved.Title, saved.Message, (writer, ct) => ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, ct)),
-        ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, (writer, ct) => writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId), ct)),
+        ExplorerDocumentSaved saved => Patched(saved.Title, saved.Message, async (writer, ct) =>
+        {
+            await ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, ct);
+            await writer.ExecuteScriptAsync(DatastarLiveListScript.Settle(ExplorerRoutes.RowId(saved.Editor.Document.Id)), autoRemove: true, ct);
+        }),
+        ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, (writer, ct) => streamOwnsRows
+            ? ValueTask.CompletedTask
+            : writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId), ct)),
         ExplorerVersionConflict conflict => Warned(conflict.Error, (writer, ct) => conflict.Editor is { } editor
             ? ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, ct)
             : ValueTask.CompletedTask),
-        ExplorerDeleteConflict conflict => Warned(conflict.Error, (writer, ct) => ExplorerRenderer.PatchRowAsync(writer, projectId, state, conflict.Latest, ct)),
+        ExplorerDeleteConflict conflict => Warned(conflict.Error, (writer, ct) => streamOwnsRows
+            ? ValueTask.CompletedTask
+            : ExplorerRenderer.PatchRowAsync(writer, projectId, state, conflict.Latest, ct)),
         ExplorerValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
         ExplorerApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
     };

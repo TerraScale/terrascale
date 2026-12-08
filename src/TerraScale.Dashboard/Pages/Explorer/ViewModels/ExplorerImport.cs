@@ -93,14 +93,14 @@ public static class ExplorerImport
             }
             catch (JsonException error)
             {
-                return new DocumentInputInvalid($"Line {Position(lineNumber - 1)} is not valid JSON: {error.Message}");
+                return LineProblem(text, $"Line {Position(lineNumber - 1)} is not valid JSON: {error.Message}");
             }
 
             using (parsed)
             {
                 if (parsed.RootElement.ValueKind != JsonValueKind.Object)
                 {
-                    return new DocumentInputInvalid($"Line {Position(lineNumber - 1)} must be a JSON object.");
+                    return LineProblem(text, $"Line {Position(lineNumber - 1)} must be a JSON object.");
                 }
 
                 documents.Add(parsed.RootElement.Clone());
@@ -108,6 +108,32 @@ public static class ExplorerImport
         }
 
         return documents.Count == 0 ? TooMany(0) : new ImportBatch(documents, "NDJSON");
+    }
+
+    private static DocumentInputInvalid LineProblem(string text, string message) =>
+        SingleValueKind(text) is { } kind
+            ? new DocumentInputInvalid($"An import must be a JSON array of objects or one JSON object per line, but this text is a single JSON {kind}. Put each document in a JSON object, inside [ ] or one per line.")
+            : new DocumentInputInvalid(message);
+
+    private static string? SingleValueKind(string text)
+    {
+        try
+        {
+            using var parsed = JsonDocument.Parse(text, ParseOptions);
+            return parsed.RootElement.ValueKind switch
+            {
+                JsonValueKind.Object => "object spread over several lines",
+                JsonValueKind.String => "string",
+                JsonValueKind.Number => "number",
+                JsonValueKind.True or JsonValueKind.False => "boolean",
+                JsonValueKind.Null => "null",
+                _ => null,
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static DocumentInputInvalid TooMany(int count) =>

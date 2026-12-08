@@ -1,6 +1,6 @@
-<article class="card stack-sm live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id">
+<article class="card stack-sm live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id" data-live-row>
     <LiveRowView Document="@Document" ProjectId="@ProjectId" State="@State" Flash="@Flash" />
-    <details id="@($"docedit-{Document.Id}")" data-preserve-attr="open" data-on:toggle="@LoadEditor">
+    <details id="@($"docedit-{Document.Id}")" data-preserve-attr="open" data-live-hold data-on:toggle="@LoadEditor">
         <summary class="muted">Edit document</summary>
         <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
             <ExplorerTargetFields State="@State" />
@@ -32,7 +32,7 @@
     private string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
 
     private string LoadEditor =>
-        $"el.open && el.querySelector('[data-editor-pending]') && @get({DashboardJson.JsString(State.EditorUrl(ProjectId, Document.Id))}, {{requestCancellation: 'disabled', retryMaxCount: 2}})";
+        $"el.open ? el.querySelector('[data-editor-pending]') && @get({DashboardJson.JsString(State.EditorUrl(ProjectId, Document.Id))}, {{requestCancellation: 'disabled', retryMaxCount: 2}}) : el.closest('[data-live-gone]') && el.closest('[data-live-gone]').remove()";
 
     private string UpdateBusy => ExplorerRoutes.Busy(ProjectId, "update", Document.Id);
 }

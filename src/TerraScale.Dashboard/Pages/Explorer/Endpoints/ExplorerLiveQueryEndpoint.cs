@@ -41,17 +41,18 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>
         {
+            var list = new DatastarLiveList<LiveRows, LiveRowView>(writer, view, timeProvider);
             DatastarLiveListOutcome outcome;
             await using (var session = ExplorerLive.OpenSession(target.Database))
             {
                 using var query = ExplorerLive.OpenQuery(session, state, target.Definition);
-                outcome = await new DatastarLiveList<DocumentList, LiveRow, LiveRowView>(writer, view, timeProvider).RunAsync(query, ct);
+                outcome = await list.RunAsync(query, ct);
             }
 
             await (outcome switch
             {
                 DatastarLiveListCompleted => ValueTask.CompletedTask,
-                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, target.Database.Collection(state.Collection), state, target.Definition, rejected.Error, ct),
+                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, list, target.Database.Collection(state.Collection), state, target.Definition, rejected.Error, ct),
             });
         });
     }
@@ -59,6 +60,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
     private async ValueTask FallbackAsync(
         DatastarWriter writer,
         DashboardTabScope scope,
+        DatastarLiveList<LiveRows, LiveRowView> list,
         CollectionClient collection,
         ExplorerState state,
         CollectionDefinition? definition,
@@ -71,27 +73,15 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         }
 
         await StatusAsync(writer, null, $"Live · change feed ({error.Code})", cancellationToken);
-        var view = View(scope.RequireProjectId, state);
         await feed.FollowAsync(
             writer,
             scope,
             async (target, trigger, ct) =>
             {
                 var result = await ExplorerViewModel.RunQueryAsync(collection, state, definition, ct);
-                if (result.Page is { } page)
-                {
-                    await target.PatchComponentAsync<DocumentList>(
-                        view.ListParameters(page.Items, new Dictionary<string, string>(StringComparer.Ordinal)),
-                        ExplorerRoutes.DocumentsSelector,
-                        DatastarPatchMode.Replace,
-                        ct);
-                }
-
-                await StatusAsync(
-                    target,
-                    result.Page?.Total,
-                    result.Error is { } failure ? $"Refresh failed · {failure.Message}" : trigger is null ? "Live · change feed" : $"Live · {trigger.Kind}",
-                    ct);
+                await (result.Page is { } page
+                    ? list.ShowAsync(page.Items, page.Total, trigger is null ? "Live · change feed" : $"Live · {trigger.Kind}", ct)
+                    : StatusAsync(target, null, $"Refresh failed · {result.Error?.Message}", ct));
             },
             live => ExplorerRoutes.Touches(live, state),
             true,
@@ -104,10 +94,10 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             ExplorerRoutes.RowId,
             ExplorerRoutes.RowViewId,
             (items, flash) => DashboardResponses.Parameters(
-                (nameof(DocumentList.Items), items),
-                (nameof(DocumentList.ProjectId), projectId),
-                (nameof(DocumentList.State), state),
-                (nameof(DocumentList.Flash), flash)),
+                (nameof(LiveRows.Items), items),
+                (nameof(LiveRows.ProjectId), projectId),
+                (nameof(LiveRows.State), state),
+                (nameof(LiveRows.Flash), flash)),
             (row, flash) => DashboardResponses.Parameters(
                 (nameof(LiveRow.Document), row),
                 (nameof(LiveRow.ProjectId), projectId),

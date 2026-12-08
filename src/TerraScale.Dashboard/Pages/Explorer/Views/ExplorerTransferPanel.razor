@@ -3,12 +3,12 @@
         <strong>Import &amp; export</strong>
         <span class="field-hint">Exports stream the documents matching the current filter and sort through <span class="mono">GET …/collections/@Model.State.Collection/export</span>, up to the limit you set (at most @DashboardFormat.Count(CollectionExportOptions.MaxLimit)). Exported documents are stored documents only: relation includes are not expanded.</span>
     </div>
-    <form method="get" action="@ExplorerRoutes.ExportRoute" class="inline-form" id="explorer-export">
+    <form method="get" action="@ExplorerRoutes.ExportRoute" class="inline-form" id="explorer-export" data-signals="@ExportSignals">
         <input type="hidden" name="projectId" value="@Model.ProjectId" />
         <ExplorerStateFields State="@Model.State" />
         <label class="field">
             <span class="field-label">Max documents</span>
-            <input class="input" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" />
+            <input class="input" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" data-bind="@ExportLimitSignal" />
         </label>
         <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="ndjson" disabled="@Model.State.IsSearch" data-export-format="ndjson">Export NDJSON</button>
         <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="json" disabled="@Model.State.IsSearch" data-export-format="json">Export JSON</button>
@@ -16,6 +16,10 @@
     @if (Model.State.IsSearch)
     {
         <span class="field-hint" data-export-search-note>@ExplorerRoutes.ExportSearchNote</span>
+    }
+    else
+    {
+        <div class="alert alert-warn" role="status" data-export-cut-note data-show="@($"{Matches} > {ExportCap}")" style="@(CutAtRender ? null : "display: none")" data-text="@CutText">@CutMessage(Model.Page?.Total ?? 0, CollectionExportOptions.DefaultLimit)</div>
     }
     <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
         <summary class="btn btn-ghost btn-sm">Import JSON / NDJSON</summary>
@@ -46,13 +50,34 @@
     private static readonly string Limit = ExplorerImport.MaxBytes.ToString(CultureInfo.InvariantCulture);
 
     private static readonly string LoadFile =
-        $"const file = evt.target.files && evt.target.files[0]; if (file) {{ {Warning}.hidden = file.size <= {Limit}; file.size <= {Limit} && file.text().then(text => {{ el.form.querySelector('textarea').value = text }}) }}";
+        $"const file = evt.target.files && evt.target.files[0]; if (file) {{ {Warning}.hidden = file.size <= {Limit}; file.size <= {Limit} && file.text().then(text => {{ const area = el.form.querySelector('textarea'); area.value = text; {Warning}.hidden = {SentBytes}(area.value) <= {Limit} }}) }}";
 
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
 
     private string ImportBusy => ExplorerRoutes.Busy(Model.ProjectId, "import", Model.State.Database, Model.State.Collection);
 
+    private const string ExportLimitSignal = "_exportLimit";
+
+    private static readonly string ExportSignals = $"{{{ExportLimitSignal}: {CollectionExportOptions.DefaultLimit.ToString(CultureInfo.InvariantCulture)}}}";
+
+    private static readonly string ExportCap =
+        $"Math.min(Math.max(Math.floor(+${ExportLimitSignal}) || {CollectionExportOptions.DefaultLimit.ToString(CultureInfo.InvariantCulture)}, 1), {CollectionExportOptions.MaxLimit.ToString(CultureInfo.InvariantCulture)})";
+
+    private string Matches => Model.IsLive
+        ? $"(+${ExplorerRoutes.LiveTotalSignal} || 0)"
+        : (Model.Page?.Total ?? 0).ToString(CultureInfo.InvariantCulture);
+
+    private bool CutAtRender => (Model.Page?.Total ?? 0) > CollectionExportOptions.DefaultLimit;
+
+    private string CutText =>
+        $"'The current query matches ' + ({Matches}).toLocaleString('en-US') + ' documents, so the export stops at the first ' + ({ExportCap}).toLocaleString('en-US') + '. Narrow the filter to export the rest.'";
+
+    private static string CutMessage(long total, int limit) =>
+        $"The current query matches {DashboardFormat.Count(total)} documents, so the export stops at the first {DashboardFormat.Count(limit)}. Narrow the filter to export the rest.";
+
+    private const string SentBytes = "(text => new Blob([text]).size + text.split('\\n').length - 1)";
+
     private string ImportSubmit =>
-        $"(el.querySelector('[data-import-too-large]').hidden = new Blob([el.querySelector('textarea').value]).size <= {Limit}) && {ConsoleActions.Submit(Model.ActionUrl("import"))}";
+        $"(el.querySelector('[data-import-too-large]').hidden = {SentBytes}(el.querySelector('textarea').value) <= {Limit}) && {ConsoleActions.Submit(Model.ActionUrl("import"))}";
 }

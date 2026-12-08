@@ -106,7 +106,7 @@ public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdk
             : null;
         return await ViewModel.UploadObjectAsync(
             files,
-            new UploadObjectInput(bucket, form.Raw("key"), FilesRoutes.PrefixOf(form[FilesRoutes.PrefixField]), form.Raw(FilesRoutes.ReplaceField), upload),
+            new UploadObjectInput(bucket, form.Raw("key"), form[FilesRoutes.PrefixField], form.Raw(FilesRoutes.ReplaceField), upload),
             cancellationToken);
     }
 }

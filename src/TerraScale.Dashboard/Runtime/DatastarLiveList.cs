@@ -1,6 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 using TerraScale.Endpoints.Datastar;
 
@@ -16,20 +15,21 @@ public sealed record DatastarLiveListView(
     string ListId,
     Func<string, string> RowId,
     Func<string, string> RowViewId,
-    Func<IReadOnlyList<StoredDocument>, IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, object?>> ListParameters,
+    Func<IReadOnlyList<StoredDocument>, IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, object?>> RowsParameters,
     Func<StoredDocument, string?, IReadOnlyDictionary<string, object?>> RowParameters,
     string TotalSignal,
-    string StatusSignal);
+    string StatusSignal)
+{
+    public string IncomingId => DatastarLiveListScript.IncomingId(ListId);
+}
 
 public sealed class DatastarLiveList<
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TList,
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TRow,
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TRows,
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TRowView>(
     DatastarWriter writer,
     DatastarLiveListView view,
     TimeProvider timeProvider) : IDatastarBatch
-    where TList : IComponent
-    where TRow : IComponent
+    where TRows : IComponent
     where TRowView : IComponent
 {
     private readonly List<string> order = [];
@@ -39,7 +39,7 @@ public sealed class DatastarLiveList<
     private readonly DatastarThrottle throttle = new(timeProvider, DatastarThrottle.LiveInterval);
     private List<string> shown = [];
     private Dictionary<string, StoredDocument> shownRows = new(StringComparer.Ordinal);
-    private bool relist;
+    private bool synced;
     private int changes;
     private long? total;
     private string? eventId;
@@ -57,7 +57,7 @@ public sealed class DatastarLiveList<
             {
                 var rejected = await (stream.Current switch
                 {
-                    LiveReset reset => Reset(reset.Result),
+                    LiveReset reset => Reset(reset.Result.Items, reset.Result.Total, DatastarHeartbeat.EventId(reset.Result.Watermark), "Live · subscribed"),
                     LiveDelta delta => Apply(delta),
                     LiveFailed failed => FailedAsync(failed.Error, cancellationToken),
                 });
@@ -85,16 +85,46 @@ public sealed class DatastarLiveList<
         return new DatastarLiveListCompleted();
     }
 
+    public async ValueTask ShowAsync(IReadOnlyList<StoredDocument> items, long? count, string label, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        await Reset(items, count, eventId ?? string.Empty, label);
+        await FlushAsync(cancellationToken);
+    }
+
     public async ValueTask FlushAsync(CancellationToken cancellationToken)
     {
         var id = eventId is { Length: > 0 } mark ? mark : null;
-        if (relist || (shown.Count > 0) != (order.Count > 0))
+        var staged = order.Where(row => !synced || !shownRows.ContainsKey(row)).Select(row => rows[row]).ToList();
+        if (staged.Count > 0)
         {
-            await ListAsync(id, cancellationToken);
+            await writer.PatchComponentAsync<TRows>(
+                view.RowsParameters(staged, touched),
+                $"#{view.IncomingId}",
+                DatastarPatchMode.Append,
+                id,
+                cancellationToken);
         }
-        else
+
+        if (synced)
         {
-            await DiffAsync(id, cancellationToken);
+            foreach (var row in order)
+            {
+                if (shownRows.TryGetValue(row, out var before) && (!ReferenceEquals(before, rows[row]) || touched.ContainsKey(row)))
+                {
+                    await writer.PatchComponentAsync<TRowView>(
+                        view.RowParameters(rows[row], FlashOf(row)),
+                        $"#{view.RowViewId(row)}",
+                        DatastarPatchMode.Replace,
+                        id,
+                        cancellationToken);
+                }
+            }
+        }
+
+        if (!synced || staged.Count > 0 || !shown.SequenceEqual(order, StringComparer.Ordinal))
+        {
+            await writer.ExecuteScriptAsync(DatastarLiveListScript.Sync(view.ListId, order.Select(view.RowId), !synced), autoRemove: true, cancellationToken);
         }
 
         var stamp = timeProvider.GetUtcNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
@@ -103,28 +133,27 @@ public sealed class DatastarLiveList<
         shown = [.. order];
         shownRows = new Dictionary<string, StoredDocument>(rows, StringComparer.Ordinal);
         touched.Clear();
-        relist = false;
+        synced = true;
         changes = 0;
         throttle.Flushed();
     }
 
-    private ValueTask<LiveError?> Reset(LiveResult result)
+    private ValueTask<LiveError?> Reset(IReadOnlyList<StoredDocument> items, long? count, string mark, string label)
     {
         order.Clear();
         rows.Clear();
         flashes.Clear();
         touched.Clear();
-        foreach (var row in result.Items)
+        foreach (var row in items)
         {
             order.Add(row.Id);
             rows[row.Id] = row;
         }
 
-        relist |= shown.Count == 0;
         changes = 0;
-        total = result.Total;
-        eventId = DatastarHeartbeat.EventId(result.Watermark);
-        status = "Live · subscribed";
+        total = count;
+        eventId = mark;
+        status = label;
         throttle.Mark();
         return ValueTask.FromResult<LiveError?>(null);
     }
@@ -133,16 +162,16 @@ public sealed class DatastarLiveList<
     {
         foreach (var op in delta.Ops)
         {
-            relist |= op switch
+            var applied = op switch
             {
                 RowInserted inserted => Insert(inserted.Id, inserted.AfterId, inserted.Row),
                 RowUpdated updated => Update(updated.Id, updated.Row),
                 RowRemoved removed => Remove(removed.Id),
                 RowMoved moved => Move(moved.Id, moved.AfterId),
             };
+            changes += applied ? 1 : 0;
         }
 
-        changes += delta.Ops.Count;
         total = delta.Total ?? total;
         eventId = DatastarHeartbeat.EventId(delta.Watermark);
         throttle.Mark();
@@ -163,46 +192,41 @@ public sealed class DatastarLiveList<
     private bool Insert(string id, string? afterId, StoredDocument row)
     {
         order.Remove(id);
-        var missingAnchor = afterId is not null && !order.Contains(afterId);
         order.Insert(Position(afterId), id);
         rows[id] = row;
         Touch(id);
-        return missingAnchor;
+        return true;
     }
 
     private bool Update(string id, StoredDocument row)
     {
-        var known = rows.ContainsKey(id);
-        rows[id] = row;
-        if (!known)
+        if (!rows.ContainsKey(id))
         {
             order.Add(id);
         }
 
+        rows[id] = row;
         Touch(id);
-        return !known;
+        return true;
     }
 
     private bool Remove(string id)
     {
-        order.Remove(id);
-        rows.Remove(id);
         flashes.Remove(id);
         touched.Remove(id);
-        return false;
+        return order.Remove(id) | rows.Remove(id);
     }
 
     private bool Move(string id, string? afterId)
     {
         if (!order.Remove(id))
         {
-            return true;
+            return false;
         }
 
-        var missingAnchor = afterId is not null && !order.Contains(afterId);
         order.Insert(Position(afterId), id);
         Touch(id);
-        return missingAnchor;
+        return true;
     }
 
     private int Position(string? afterId)
@@ -223,84 +247,7 @@ public sealed class DatastarLiveList<
         touched[id] = next % 2 == 0 ? "a" : "b";
     }
 
-    private ValueTask ListAsync(string? id, CancellationToken cancellationToken)
-    {
-        var items = new List<StoredDocument>(order.Count);
-        foreach (var row in order)
-        {
-            if (rows.TryGetValue(row, out var document))
-            {
-                items.Add(document);
-            }
-        }
-
-        return writer.PatchComponentAsync<TList>(
-            view.ListParameters(items, touched),
-            $"#{view.ListId}",
-            DatastarPatchMode.Replace,
-            id,
-            cancellationToken);
-    }
-
-    private async ValueTask DiffAsync(string? id, CancellationToken cancellationToken)
-    {
-        var removed = shown.Where(row => !rows.ContainsKey(row)).ToArray();
-        if (removed.Length > 0)
-        {
-            await writer.RemoveElementsAsync(string.Join(", ", removed.Select(row => $"#{view.RowId(row)}")), id, cancellationToken);
-        }
-
-        var placed = shown.Where(rows.ContainsKey).ToList();
-        var target = order.Where(shownRows.ContainsKey).ToArray();
-        var moves = new List<string?[]>();
-        for (var i = 0; i < target.Length; i++)
-        {
-            if (!string.Equals(placed[i], target[i], StringComparison.Ordinal))
-            {
-                placed.Remove(target[i]);
-                placed.Insert(i, target[i]);
-                moves.Add([view.RowId(target[i]), i > 0 ? view.RowId(target[i - 1]) : null]);
-            }
-        }
-
-        if (moves.Count > 0)
-        {
-            await writer.ExecuteScriptAsync(MoveScript(moves), autoRemove: true, cancellationToken);
-        }
-
-        for (var i = 0; i < order.Count; i++)
-        {
-            var row = order[i];
-            if (!shownRows.TryGetValue(row, out var before))
-            {
-                await PlaceRowAsync(row, i > 0 ? order[i - 1] : null, id, cancellationToken);
-            }
-            else if (!ReferenceEquals(before, rows[row]) || touched.ContainsKey(row))
-            {
-                await writer.PatchComponentAsync<TRowView>(
-                    view.RowParameters(rows[row], FlashOf(row)),
-                    $"#{view.RowViewId(row)}",
-                    DatastarPatchMode.Replace,
-                    id,
-                    cancellationToken);
-            }
-        }
-    }
-
-    private ValueTask PlaceRowAsync(string row, string? afterId, string? id, CancellationToken cancellationToken) =>
-        writer.PatchComponentAsync<TRow>(
-            view.RowParameters(rows[row], FlashOf(row)),
-            afterId is { } anchor ? $"#{view.RowId(anchor)}" : $"#{view.ListId}",
-            afterId is not null ? DatastarPatchMode.After : DatastarPatchMode.Prepend,
-            id,
-            cancellationToken);
-
     private string? FlashOf(string row) => touched.TryGetValue(row, out var flash) ? flash : null;
-
-    private string MoveScript(List<string?[]> moves) =>
-        $"(() => {{ const list = document.getElementById({DashboardJson.JsString(view.ListId)}); if (!list) {{ return; }} "
-        + $"for (const [rowId, afterId] of {JsonSerializer.Serialize(moves, DashboardJson.Options)}) {{ const row = document.getElementById(rowId); if (!row) {{ continue; }} "
-        + "const anchor = afterId && document.getElementById(afterId); anchor ? anchor.after(row) : list.prepend(row); } })()";
 
     private ValueTask SignalsAsync(long? count, string label, string? id, CancellationToken cancellationToken)
     {

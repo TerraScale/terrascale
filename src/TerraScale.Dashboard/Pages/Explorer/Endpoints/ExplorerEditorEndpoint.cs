@@ -32,6 +32,11 @@ public sealed class ExplorerEditorEndpoint(DashboardTabScopes scopes) : Endpoint
             return WorkspaceResponses.Invalid("Select or create a project first.");
         }
 
+        if (state.Collection.Length == 0 || !ExplorerRoutes.IsTarget(state) || !ExplorerRoutes.IsDocumentId(documentId))
+        {
+            return WorkspaceResponses.Invalid(ExplorerRoutes.TargetProblem);
+        }
+
         return await ExplorerWrites.EditorAsync(scope.Client, projectId, state, documentId, cancellationToken) switch
         {
             ExplorerEditorState editor => DatastarResults.Stream((writer, ct) => ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, ct)),

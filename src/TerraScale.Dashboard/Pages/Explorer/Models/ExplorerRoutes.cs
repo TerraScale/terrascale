@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Explorer.Models;
 
@@ -15,7 +16,6 @@ public static class ExplorerRoutes
     public const string FeedQuery = "feed";
     public const string ExportSearchNote = "Export streams the filter and sort above; it cannot apply full-text search. Clear the search to export, or narrow the filter instead.";
     public const string DocumentsId = "explorer-documents";
-    public const string DocumentsSelector = "#" + DocumentsId;
     public const string LiveTotalSignal = "_explorerLiveTotal";
     public const string LiveStatusSignal = "_explorerLiveStatus";
     public const string LiveActiveSignal = "_explorerLiveActive";
@@ -37,7 +37,23 @@ public static class ExplorerRoutes
 
     public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
 
-    public static string RowViewId(string documentId) => $"doc-{documentId}-view";
+    public static string RowViewId(string documentId) => $"docview-{documentId}";
+
+    public const string LiveField = "live";
+
+    public const string HeldNote = "No longer in this view: it was changed or deleted elsewhere. Your unsaved edits are kept here; save them or close the editor.";
+
+    public const string TargetProblem = "Open the editor from a document row: the database, collection or document id in this request is not valid.";
+
+    public static bool IsDocumentId(string value) =>
+        value.Length is > 0 and <= 128
+        && value.All(static c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '-');
+
+    public static bool IsTarget(ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return SchemaForms.IsName(state.Database) && (state.Collection.Length == 0 || SchemaForms.IsName(state.Collection));
+    }
 
     public static string Busy(string projectId, string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([Key, projectId, action, .. keys]);

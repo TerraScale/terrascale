@@ -1,0 +1,20 @@
+@foreach (var document in Items)
+{
+    <LiveRow Document="@document" ProjectId="@ProjectId" State="@State" Flash="@FlashOf(document.Id)" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<StoredDocument> Items { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string>? Flash { get; set; }
+
+    private string? FlashOf(string id) => Flash is { } flash && flash.TryGetValue(id, out var value) ? value : null;
+}

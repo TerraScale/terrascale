@@ -60,9 +60,16 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             return new FilesValidationFailed($"Files are limited to {DashboardFormat.Bytes(maxBytes)}; {input.File.FileName} is {DashboardFormat.Bytes(input.File.Length)}.");
         }
 
+        if (!string.Equals(FilesRoutes.PrefixOf(input.Prefix), input.Prefix, StringComparison.Ordinal))
+        {
+            return new FilesValidationFailed($"The prefix {FilesRoutes.Shown(input.Prefix)} is longer than {FilesRoutes.MaxPrefixLength} characters or contains control characters, so nothing was uploaded. Browse a shorter prefix and upload again.");
+        }
+
         if (FilesRoutes.KeyOf(input.RequestedKey, input.File.FileName, input.Prefix) is not { } key)
         {
-            return new FilesValidationFailed("Object keys are 1 to 512 characters of path segments without control characters, '\\', '//', '.' or '..'.");
+            return new FilesValidationFailed(input.RequestedKey.Trim().Length == 0 && input.Prefix.Length > 0
+                ? $"The prefix {FilesRoutes.Shown(input.Prefix)} plus the file name {FilesRoutes.Shown(input.File.FileName)} does not make a valid object key. {KeyRule} Browse a shorter prefix or type a key."
+                : $"That is not a valid object key. {KeyRule}");
         }
 
         var replace = string.Equals(input.Replace, key, StringComparison.Ordinal);
@@ -83,6 +90,8 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
+
+    private const string KeyRule = "Object keys are 1 to 512 characters of path segments without control characters, '\\', '//', '.' or '..'.";
 
     private static bool IsExisting(ApiFailure failure) =>
         string.Equals(DashboardErrorMapper.Map(failure).Code, ApiErrorCodes.PreconditionFailed, StringComparison.Ordinal);

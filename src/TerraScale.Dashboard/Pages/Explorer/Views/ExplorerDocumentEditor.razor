@@ -1,4 +1,4 @@
-<div class="stack-sm" id="@ExplorerVersion.EditorId(State.Collection, Editor.Document.Id)" data-ignore-morph>
+<div class="stack-sm" id="@ExplorerVersion.EditorId(State.Collection, Editor.Document.Id)" data-ignore-morph data-live-unsaved="@Unsaved">
     <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Editor.Document.UpdatedAt)" />
     <input type="hidden" name="@ExplorerVersion.OriginalFieldName" value="@Original" />
     @if (Editor.Conflict is { } conflict)
@@ -33,6 +33,8 @@
     private string Original { get; set; } = string.Empty;
 
     protected override void OnParametersSet() => Original = ExplorerSamples.Editable(Editor.Document, State.Include);
+
+    private bool Unsaved => Editor.EditorJson is { } edited && !string.Equals(edited, Original, StringComparison.Ordinal);
 
     private string UpdateBusy => ExplorerRoutes.Busy(ProjectId, "update", Editor.Document.Id);
 

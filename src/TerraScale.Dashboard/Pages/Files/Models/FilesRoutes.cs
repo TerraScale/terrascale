@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using TerraScale.Dashboard.Runtime;
 
@@ -28,6 +29,15 @@ public static class FilesRoutes
     {
         ArgumentNullException.ThrowIfNull(prefix);
         return prefix.Length > MaxPrefixLength || prefix.Any(char.IsControl) ? string.Empty : prefix;
+    }
+
+    public static string Shown(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var printable = new string([.. value.Select(static c => char.IsControl(c) ? ' ' : c)]);
+        return printable.Length > 60
+            ? $"'{printable[..60]}…' ({value.Length.ToString(CultureInfo.InvariantCulture)} characters)"
+            : $"'{printable}'";
     }
 
     public static string CursorOf(WorkspaceView view)
