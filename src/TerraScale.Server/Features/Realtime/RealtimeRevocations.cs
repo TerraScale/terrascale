@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
@@ -18,15 +19,6 @@ public readonly union StreamTrigger(EndWatchers, RecheckUser, RecheckKey, Rechec
 
 public static class RealtimeRevocations
 {
-    private const string ApiKeysCollection = "api_keys";
-    private const string ApiKeyLedgerCollection = "api_key_ledger";
-    private const string ProjectsCollection = "projects";
-    private const string DatabasesCollection = "databases";
-    private const string UsersCollection = "users";
-    private const string ProjectMembersCollection = "project_members";
-    private const string RevokedKeyPrefix = "revoked_";
-    private const string RetiredKeyPrefix = "retired_";
-
     public static StreamTrigger Classify(OpLogEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -40,10 +32,10 @@ public static class RealtimeRevocations
         {
             return entry.Collection switch
             {
-                ApiKeysCollection => new EndWatchers(RealtimeAdmission.WatchKey(ApiKeysCollection, docId), RealtimeEventTypes.Revoked, "api_key_revoked"),
-                ProjectsCollection => new EndWatchers(RealtimeAdmission.WatchKey(ProjectsCollection, docId), RealtimeEventTypes.Closed, "project_deleted"),
-                DatabasesCollection => new EndWatchers(RealtimeAdmission.WatchKey(DatabasesCollection, docId), RealtimeEventTypes.Closed, "database_deleted"),
-                UsersCollection => new RecheckUser(docId),
+                SystemStore.ApiKeysCol => new EndWatchers(RealtimeAdmission.WatchKey(SystemStore.ApiKeysCol, docId), RealtimeEventTypes.Revoked, "api_key_revoked"),
+                SystemStore.ProjectsCol => new EndWatchers(RealtimeAdmission.WatchKey(SystemStore.ProjectsCol, docId), RealtimeEventTypes.Closed, "project_deleted"),
+                SystemStore.DatabasesCol => new EndWatchers(RealtimeAdmission.WatchKey(SystemStore.DatabasesCol, docId), RealtimeEventTypes.Closed, "database_deleted"),
+                SystemStore.UsersCol => new RecheckUser(docId),
                 _ => new NoStreamEffect(),
             };
         }
@@ -58,12 +50,12 @@ public static class RealtimeRevocations
         return entry.Collection switch
         {
             AuthLedger.Collection => ClassifyAuthLedger(entry, docId),
-            ApiKeyLedgerCollection when docId.StartsWith(RevokedKeyPrefix, StringComparison.Ordinal) =>
-                new EndWatchers(RealtimeAdmission.WatchKey(ApiKeysCollection, docId[RevokedKeyPrefix.Length..]), RealtimeEventTypes.Revoked, "api_key_revoked"),
-            ApiKeyLedgerCollection when docId.StartsWith(RetiredKeyPrefix, StringComparison.Ordinal) =>
-                DataString(entry.Payload, "key_id") is { } keyId ? new RecheckKey(keyId) : new NoStreamEffect(),
-            ApiKeysCollection when update => new RecheckKey(docId),
-            ProjectMembersCollection when update => UserOrEveryone(DataString(entry.Payload, "user_id")),
+            SystemStore.ApiKeyLedgerCol when docId.StartsWith(SystemStore.RevokedEntryPrefix, StringComparison.Ordinal) =>
+                new EndWatchers(RealtimeAdmission.WatchKey(SystemStore.ApiKeysCol, docId[SystemStore.RevokedEntryPrefix.Length..]), RealtimeEventTypes.Revoked, "api_key_revoked"),
+            SystemStore.ApiKeyLedgerCol when docId.StartsWith(SystemStore.RetiredEntryPrefix, StringComparison.Ordinal) =>
+                DataString(entry.Payload, SystemStore.LedgerKeyIdField) is { } keyId ? new RecheckKey(keyId) : new NoStreamEffect(),
+            SystemStore.ApiKeysCol when update => new RecheckKey(docId),
+            ProjectTeamStore.MembersCollection when update => UserOrEveryone(DataString(entry.Payload, "user_id")),
             _ => new NoStreamEffect(),
         };
     }

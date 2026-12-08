@@ -32,6 +32,14 @@ public readonly union LedgerDenyOutcome(bool, SystemStorageError);
 
 public readonly union LedgerIdsOutcome(IReadOnlySet<string>, SystemStorageError);
 
+public readonly record struct NoGrantCredential;
+
+public readonly record struct GrantFingerprint(string Fingerprint);
+
+public readonly record struct BoundGrantFingerprint(string TokenId, string Bound);
+
+public readonly union GrantCredential(NoGrantCredential, GrantFingerprint, BoundGrantFingerprint);
+
 public sealed partial class AuthLedger(
     DocumentEngine engine,
     CryptoService crypto,
@@ -90,6 +98,9 @@ public sealed partial class AuthLedger(
         passwordHash is { Length: > 0 } hash ? crypto.HashToken("credential:" + hash) : null;
 
     public string TokenKey(string purpose, string value) => crypto.HashToken(purpose + ":" + value);
+
+    public string BindCredential(string tokenId, string? credentialFingerprint) =>
+        crypto.HashToken("cfp|" + tokenId + "|" + (credentialFingerprint ?? string.Empty));
 
     public static long IssuedHlc(StoredDocument document, string field)
     {
@@ -305,9 +316,12 @@ public sealed partial class AuthLedger(
     private static FilterNode AtLeast(string field, long value) =>
         new(FilterOperator.Gte, field, JsonSerializer.SerializeToElement(value, ServerJson.Options));
 
-    private async ValueTask<LedgerRowsOutcome> QueryAsync(FilterNode filter, int limit, CancellationToken cancellationToken)
+    private ValueTask<LedgerRowsOutcome> QueryAsync(FilterNode filter, int limit, CancellationToken cancellationToken) =>
+        QueryAsync(filter, limit, null, cancellationToken);
+
+    private async ValueTask<LedgerRowsOutcome> QueryAsync(FilterNode filter, int limit, IReadOnlyList<SortSpec>? sort, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, Collection, new QueryRequest(Where: filter, Limit: limit, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(SystemDb, Collection, new QueryRequest(Where: filter, Sort: sort, Limit: limit, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse response => (LedgerRowsOutcome)response.Items,

@@ -386,15 +386,22 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }, 100);
   });
 
-  await step("logout on gru-1 ends the session's change stream on fra-1 at once, not at the re-check timer", async () => {
-    const stream = await SseStream.open(n2.url, `${dbBase}/events`, { token });
+  await step("API key rotated on gru-1 ends fra-1 change streams opened with the old secret, not at the 60 s re-check", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const created = expectJson(await h1.post(`${projectBase}/keys`, { name: "rotated-key", scopes: ["read"] }, { token }), 201, "create key on gru-1");
+    const keyId = str(obj(created["key"], "created.key")["id"], "key.id");
+    const oldSecret = str(created["secret"], "key secret");
+    await eventually("fra-1 accepts the replicated key", 10_000, async () => {
+      expectJson(await h2.get(`${projectBase}/databases`, { token: oldSecret }), 200, "key reads on fra-1");
+    }, 50);
+    const stream = await SseStream.open(n2.url, `${dbBase}/events`, { token: oldSecret });
     try {
       const started = Date.now();
-      expectJson(await h1.send("POST", "/auth/logout", { token }), 200, "logout on gru-1");
-      const ended = await stream.json("revoked on fra-1", "revoked", () => true, 3_000);
+      expectJson(await h1.post(`${projectBase}/keys/${keyId}/rotate`, {}, { token }), 200, "rotate key on gru-1");
+      const ended = await stream.json("old-secret stream revoked on fra-1", "revoked", () => true, 3_000);
       equal(ended["reason"], "credentials_revoked", "revocation reason");
       ok(await stream.closedByServer(1_000), "fra-1 closes the stream");
-      ok(Date.now() - started < 3_000, "ended within one replication round, far below the 60 s re-check");
+      ok(Date.now() - started < 3_000, "ended within a few replication rounds, far below the 60 s re-check");
     } finally {
       stream.close();
     }

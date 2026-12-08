@@ -125,7 +125,7 @@ public sealed partial class AuthStore
         AuthCodeGrant grant,
         CancellationToken cancellationToken)
     {
-        var denied = await ledger.IsFamilyDeniedAsync(grant.FamilyId, clientId, userId, grant.FamilyHlc, grant.CredentialFingerprint, cancellationToken);
+        var denied = await ledger.IsGrantDeniedAsync(grant.FamilyId, clientId, userId, grant.FamilyHlc, AuthLedger.Fingerprint(grant.CredentialFingerprint), cancellationToken);
         if (denied is not false)
         {
             return denied switch
@@ -295,7 +295,7 @@ public sealed partial class AuthStore
             return validated;
         }
 
-        var denied = await ledger.IsFamilyDeniedAsync(grant.FamilyId, clientId, grant.UserId, grant.FamilyHlc, grant.CredentialFingerprint, cancellationToken);
+        var denied = await ledger.IsGrantDeniedAsync(grant.FamilyId, clientId, grant.UserId, grant.FamilyHlc, AuthLedger.Fingerprint(grant.CredentialFingerprint), cancellationToken);
         return denied switch
         {
             bool revoked when revoked => new AuthCodeInvalid("The authorization grant was revoked."),
@@ -370,7 +370,7 @@ public sealed partial class AuthStore
         }
 
         var origin = Origin(found);
-        var denied = await ledger.IsFamilyDeniedAsync(origin.FamilyKey, clientId, GetString(found, "user_id"), origin.FamilyHlc, origin.CredentialFingerprint, cancellationToken);
+        var denied = await ledger.IsGrantDeniedAsync(origin.FamilyKey, clientId, GetString(found, "user_id"), origin.FamilyHlc, AuthLedger.Fingerprint(origin.CredentialFingerprint), cancellationToken);
         if (denied is not false)
         {
             return denied switch

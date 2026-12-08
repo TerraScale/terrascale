@@ -37,6 +37,7 @@ public sealed class OidcKeyService(
     private const string FamilyClaim = "fid";
     private const string FamilyHlcClaim = "fhlc";
     private const string CredentialClaim = "cfp";
+    private const string TokenIdClaim = "jti";
 
     private static readonly TimeSpan AllowedClockSkew = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan KeyReloadInterval = TimeSpan.FromSeconds(30);
@@ -84,19 +85,17 @@ public sealed class OidcKeyService(
     {
         await ReloadIfStaleAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
+        var tokenId = crypto.GenerateUrlSafeToken(16);
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["sub"] = user.User.Id,
             ["scope"] = scope,
             ["client_id"] = clientId,
-            ["jti"] = crypto.GenerateUrlSafeToken(16),
+            [TokenIdClaim] = tokenId,
             [FamilyClaim] = origin.FamilyKey,
             [FamilyHlcClaim] = origin.FamilyHlc.ToString(CultureInfo.InvariantCulture),
+            [CredentialClaim] = ledger.BindCredential(tokenId, origin.CredentialFingerprint),
         };
-        if (origin.CredentialFingerprint is { } fingerprint)
-        {
-            claims[CredentialClaim] = fingerprint;
-        }
 
         AddScopedClaims(claims, user, scope);
         return Sign(config.Oidc.Issuer, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
@@ -172,8 +171,11 @@ public sealed class OidcKeyService(
             && long.TryParse(hlcText, NumberStyles.None, CultureInfo.InvariantCulture, out var familyHlc)
             ? familyHlc
             : new DateTimeOffset(DateTime.SpecifyKind(result.SecurityToken.ValidFrom, DateTimeKind.Utc)).ToUnixTimeMilliseconds() << 16;
-        var fingerprint = result.Claims.TryGetValue(CredentialClaim, out var credentialClaim) && credentialClaim is string { Length: > 0 } credential ? credential : null;
-        var denied = await ledger.IsGrantDeniedAsync(family, clientId, subject, grantHlc, fingerprint, cancellationToken);
+        GrantCredential credential = result.Claims.TryGetValue(CredentialClaim, out var credentialClaim) && credentialClaim is string { Length: > 0 } bound
+            && result.Claims.TryGetValue(TokenIdClaim, out var tokenIdClaim) && tokenIdClaim is string { Length: > 0 } tokenId
+            ? new BoundGrantFingerprint(tokenId, bound)
+            : new NoGrantCredential();
+        var denied = await ledger.IsGrantDeniedAsync(family, clientId, subject, grantHlc, credential, cancellationToken);
         return denied switch
         {
             bool revoked when revoked => new InvalidOidcToken("Access token was revoked."),

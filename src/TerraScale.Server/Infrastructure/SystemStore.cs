@@ -27,11 +27,11 @@ public sealed partial class SystemStore(
         return new StartupReady();
     }
 
-    private const string UsersCol = "users";
+    internal const string UsersCol = "users";
     private const string SessionsCol = "sessions";
-    private const string ProjectsCol = "projects";
+    internal const string ProjectsCol = "projects";
     public const string ApiKeysCol = "api_keys";
-    private const string DatabasesCol = "databases";
+    internal const string DatabasesCol = "databases";
     private const string EmailVerifiedField = "email_verified";
 
     public const int MaxPasswordLength = 256;

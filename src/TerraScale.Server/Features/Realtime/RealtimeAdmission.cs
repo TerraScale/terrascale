@@ -135,7 +135,7 @@ public sealed partial class RealtimeAdmission : IDisposable
                 touched = trigger switch
                 {
                     EndWatchers end => Copy(_watchers, end.WatchKey),
-                    RecheckKey key => Copy(_watchers, WatchKey("api_keys", key.KeyId)),
+                    RecheckKey key => Copy(_watchers, WatchKey(SystemStore.ApiKeysCol, key.KeyId)),
                     RecheckUser user => Copy(_users, user.UserId),
                     RecheckEveryUser => [.. _users.Values.SelectMany(static owned => owned)],
                     NoStreamEffect => [],

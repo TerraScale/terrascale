@@ -7,11 +7,11 @@ namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class SystemStore
 {
-    private const string ApiKeyLedgerCol = "api_key_ledger";
-    private const string LedgerKeyIdField = "key_id";
+    internal const string ApiKeyLedgerCol = "api_key_ledger";
+    internal const string LedgerKeyIdField = "key_id";
     private const string LedgerRevokedAtField = "revoked_at";
-    private const string RevokedEntryPrefix = "revoked_";
-    private const string RetiredEntryPrefix = "retired_";
+    internal const string RevokedEntryPrefix = "revoked_";
+    internal const string RetiredEntryPrefix = "retired_";
     private const string UsageEntryPrefix = "used_";
 
     private readonly record struct ApiKeyLedgerState(bool Revoked, DateTimeOffset? LastUsedAt);

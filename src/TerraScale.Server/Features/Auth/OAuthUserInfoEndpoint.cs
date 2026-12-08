@@ -3,7 +3,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore, OidcKeyService keys) : EndpointWithoutRequest<IResult>
+public sealed partial class OAuthUserInfoEndpoint(
+    RequestAuth auth,
+    AuthStore authStore,
+    OidcKeyService keys,
+    ILogger<OAuthUserInfoEndpoint> logger) : EndpointWithoutRequest<IResult>
 {
     private const string SessionScope = "openid profile email";
 
@@ -30,7 +34,7 @@ public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore,
                     await UserInfoAsync(token.Subject, token.Scope, cancellationToken),
                 ValidatedOidcToken => BearerError(StatusCodes.Status403Forbidden, "insufficient_scope", "The access token does not include the openid scope."),
                 InvalidOidcToken invalid => BearerError(StatusCodes.Status401Unauthorized, "invalid_token", invalid.Reason),
-                SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+                SystemStorageError s => StorageError(s),
             };
         }
 
@@ -50,7 +54,7 @@ public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore,
         {
             OidcUserClaims user => Results.Json(ToResponse(user, scope), ServerJson.Options),
             UserNotFound => BearerError(StatusCodes.Status401Unauthorized, "invalid_token", "The token subject no longer exists."),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SystemStorageError s => StorageError(s),
         };
     }
 
@@ -72,4 +76,13 @@ public sealed class OAuthUserInfoEndpoint(RequestAuth auth, AuthStore authStore,
 
     private static bool IsJwt(string token) =>
         !token.StartsWith("ts_", StringComparison.Ordinal) && token.Split('.').Length == 3;
+
+    private IResult StorageError(SystemStorageError failure)
+    {
+        LogStorageFailure(logger, failure.Message);
+        return RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", "User info is temporarily unavailable.");
+    }
+
+    [LoggerMessage(EventId = 7314, Level = LogLevel.Error, Message = "OIDC user info failed on auth storage: {Detail}")]
+    private static partial void LogStorageFailure(ILogger logger, string detail);
 }

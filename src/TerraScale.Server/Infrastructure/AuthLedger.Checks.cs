@@ -1,3 +1,4 @@
+using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
@@ -47,34 +48,54 @@ public sealed partial class AuthLedger
         };
     }
 
-    public ValueTask<LedgerDenyOutcome> IsFamilyDeniedAsync(
-        string familyKey,
-        string clientId,
-        string userId,
-        long familyHlc,
-        string? credentialFingerprint,
-        CancellationToken cancellationToken) =>
-        IsGrantDeniedAsync(familyKey, clientId, userId, familyHlc, credentialFingerprint, cancellationToken);
+    public static GrantCredential Fingerprint(string? credentialFingerprint) =>
+        credentialFingerprint is { } fingerprint ? new GrantFingerprint(fingerprint) : new NoGrantCredential();
 
     public async ValueTask<LedgerDenyOutcome> IsGrantDeniedAsync(
         string? familyKey,
         string clientId,
         string userId,
         long grantHlc,
-        string? credentialFingerprint,
+        GrantCredential credential,
         CancellationToken cancellationToken)
     {
-        FilterNode[] userMatches = credentialFingerprint is { } fingerprint
-            ? [AtLeast(CutoffField, grantHlc), Eq(RetiredField, fingerprint)]
-            : [AtLeast(CutoffField, grantHlc)];
+        var cut = AtLeast(CutoffField, grantHlc);
+        var userMatch = credential switch
+        {
+            GrantFingerprint raw => Or(cut, Eq(RetiredField, raw.Fingerprint)),
+            BoundGrantFingerprint => cut,
+            NoGrantCredential => cut,
+        };
         string[] ids = familyKey is { } family
             ? [FamilyPrefix + family, FamilyPrefix + ClientFamilyKey(clientId), DeletedPrefix + userId]
             : [FamilyPrefix + ClientFamilyKey(clientId), DeletedPrefix + userId];
-        var filter = Or(IdIn(ids), And(Eq(SubjectField, userId), Eq(KindField, UserKind), Or(userMatches)));
-        var rows = await QueryAsync(filter, 1, cancellationToken);
+        var rows = await QueryAsync(Or(IdIn(ids), And(Eq(SubjectField, userId), Eq(KindField, UserKind), userMatch)), 1, cancellationToken);
         return rows switch
         {
-            IReadOnlyList<StoredDocument> found => found.Count > 0,
+            IReadOnlyList<StoredDocument> { Count: > 0 } => true,
+            IReadOnlyList<StoredDocument> => credential switch
+            {
+                BoundGrantFingerprint bound => await IsBoundCredentialRetiredAsync(userId, bound, cancellationToken),
+                GrantFingerprint => false,
+                NoGrantCredential => false,
+            },
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<LedgerDenyOutcome> IsBoundCredentialRetiredAsync(string userId, BoundGrantFingerprint bound, CancellationToken cancellationToken)
+    {
+        var retired = new FilterNode(FilterOperator.IsNull, RetiredField, JsonSerializer.SerializeToElement(false, ServerJson.Options));
+        var rows = await QueryAsync(
+            And(Eq(SubjectField, userId), Eq(KindField, UserKind), retired),
+            DenyRowLimit,
+            [new SortSpec(CutoffField, SortDirection.Desc)],
+            cancellationToken);
+        return rows switch
+        {
+            IReadOnlyList<StoredDocument> found => found.Any(row =>
+                SystemDocuments.ReadString(row, RetiredField) is { Length: > 0 } fingerprint
+                && string.Equals(BindCredential(bound.TokenId, fingerprint), bound.Bound, StringComparison.Ordinal)),
             SystemStorageError failure => failure,
         };
     }
