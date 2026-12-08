@@ -177,7 +177,60 @@ pub(crate) type Deltas<'a> = Vec<(Text<'a>, Option<WireDelta<'a>>)>;
 
 pub(crate) struct WireFrame<'a> {
     pub w: LiveWatermark,
+    pub c: HashMap<String, LiveWatermark>,
+    pub sid: Option<String>,
     pub q: Deltas<'a>,
+}
+
+#[derive(Deserialize)]
+struct WireCut {
+    s: Value,
+    #[serde(default)]
+    e: Option<Value>,
+    #[serde(default)]
+    vv: Option<Map<String, Value>>,
+}
+
+fn cut_of(w: &LiveWatermark, raw: &RawValue) -> Option<LiveWatermark> {
+    if !raw.get().starts_with('{') {
+        return None;
+    }
+    let cut: WireCut = serde_json::from_str(raw.get()).ok()?;
+    let s = cut.s.as_i64()?;
+    let e = match cut.e {
+        None | Some(Value::Null) => w.e,
+        Some(value) => value.as_i64()?,
+    };
+    let mut vv = w.vv.clone();
+    vv.insert(w.n.clone(), Value::from(s));
+    for (node, value) in cut.vv.unwrap_or_default() {
+        match value.as_u64() {
+            Some(0) => {
+                vv.remove(&node);
+            }
+            Some(_) => {
+                vv.insert(node, value);
+            }
+            None => return None,
+        }
+    }
+    Some(LiveWatermark { e, n: w.n.clone(), s, vv })
+}
+
+fn cuts_of(w: &LiveWatermark, raw: Option<&RawValue>) -> HashMap<String, LiveWatermark> {
+    let Some(raw) = raw.filter(|raw| raw.get().starts_with('{')) else {
+        return HashMap::new();
+    };
+    let Ok(entries) = serde_json::from_str::<HashMap<String, &RawValue>>(raw.get()) else {
+        return HashMap::new();
+    };
+    entries.into_iter().filter_map(|(alias, cut)| cut_of(w, cut).map(|cut| (alias, cut))).collect()
+}
+
+fn frame_of<'a>(w: LiveWatermark, c: Option<&RawValue>, sid: Option<&RawValue>, q: Deltas<'a>) -> WireFrame<'a> {
+    let c = cuts_of(&w, c);
+    let sid = Some(crate::realtime::raw_text(sid)).filter(|sid| !sid.is_empty());
+    WireFrame { w, c, sid, q }
 }
 
 struct Lazy<'a>(Option<WireDelta<'a>>);
@@ -261,6 +314,10 @@ impl<'de: 'a, 'a, V: Deserialize<'de>> Deserialize<'de> for Entries<'a, V> {
 struct FastFrame<'a> {
     w: LiveWatermark,
     #[serde(borrow, default)]
+    c: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    sid: Option<&'a RawValue>,
+    #[serde(borrow, default)]
     q: Option<Entries<'a, Lazy<'a>>>,
 }
 
@@ -268,17 +325,21 @@ struct FastFrame<'a> {
 struct RawFrame<'a> {
     w: LiveWatermark,
     #[serde(borrow, default)]
+    c: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    sid: Option<&'a RawValue>,
+    #[serde(borrow, default)]
     q: Option<Entries<'a, &'a RawValue>>,
 }
 
 pub(crate) fn parse_frame(data: &str) -> Option<WireFrame<'_>> {
     if let Ok(frame) = serde_json::from_str::<FastFrame<'_>>(data) {
         let q = frame.q.map(|entries| entries.0.into_iter().map(|(name, delta)| (name, delta.0)).collect()).unwrap_or_default();
-        return Some(WireFrame { w: frame.w, q });
+        return Some(frame_of(frame.w, frame.c, frame.sid, q));
     }
     let frame = serde_json::from_str::<RawFrame<'_>>(data).ok()?;
     let q = frame.q.map(|entries| entries.0.into_iter().map(|(name, raw)| (name, parse_delta(raw))).collect()).unwrap_or_default();
-    Some(WireFrame { w: frame.w, q })
+    Some(frame_of(frame.w, frame.c, frame.sid, q))
 }
 
 pub(crate) fn parse_delta(raw: &RawValue) -> Option<WireDelta<'_>> {

@@ -1,8 +1,13 @@
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const BOOKMARK_HEADER: &str = "x-terrascale-bookmark";
 pub const BOOKMARK_STATUS_HEADER: &str = "x-terrascale-bookmark-status";
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
+pub const AFFINITY_HEADER: &str = "x-terrascale-affinity";
+pub const REGION_HEADER: &str = "x-terrascale-region";
+pub const FAILOVER_HEADER: &str = "x-terrascale-failover";
+pub const LIVE_STREAM_HEADER: &str = "x-terrascale-live-stream";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CausalBookmark {
@@ -72,10 +77,29 @@ pub fn parse_bookmark(raw: Option<&str>) -> Option<CausalBookmark> {
     raw.and_then(CausalBookmark::parse)
 }
 
+pub fn affinity_expiry(raw: &str) -> Option<u64> {
+    let (region, expiry) = raw.trim().rsplit_once('.')?;
+    if region.is_empty() {
+        return None;
+    }
+    number(expiry)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
+}
+
+#[derive(Debug, Clone)]
+struct Affinity {
+    raw: Arc<str>,
+    expires: u64,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct BookmarkState {
     raw: Option<Arc<str>>,
     parsed: Option<CausalBookmark>,
+    affinity: Option<Affinity>,
 }
 
 impl BookmarkState {
@@ -141,6 +165,36 @@ impl BookmarkTracker {
         }
         guard.raw = Some(Arc::from(raw.trim()));
         guard.parsed = Some(candidate.to_owned_bookmark());
+        true
+    }
+
+    pub fn affinity(&self) -> Option<Arc<str>> {
+        let now = unix_now();
+        {
+            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            match &guard.affinity {
+                None => return None,
+                Some(current) if current.expires > now => return Some(current.raw.clone()),
+                Some(_) => {}
+            }
+        }
+        let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        if guard.affinity.as_ref().is_some_and(|current| current.expires <= now) {
+            guard.affinity = None;
+        }
+        guard.affinity.as_ref().map(|current| current.raw.clone())
+    }
+
+    pub fn observe_affinity(&self, raw: &str) -> bool {
+        let Some(expires) = affinity_expiry(raw) else {
+            return false;
+        };
+        let text = raw.trim();
+        let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        if guard.affinity.as_ref().is_some_and(|current| &*current.raw == text) {
+            return false;
+        }
+        guard.affinity = Some(Affinity { raw: Arc::from(text), expires });
         true
     }
 }

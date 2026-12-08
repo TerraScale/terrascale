@@ -208,10 +208,31 @@ pub(crate) struct PendingMutation {
     pub result: Option<SdkResult<Value>>,
     pub tx: watch::Sender<MutationState>,
     pub timer: Option<JoinHandle<()>>,
+    pub finished: bool,
+}
+
+pub(crate) struct Coverage {
+    pub healthy: Vec<Arc<LiveWatermark>>,
+    pub waiting: bool,
+}
+
+impl Coverage {
+    fn covers(&self, parsed: Option<&CausalBookmark>) -> bool {
+        if self.healthy.is_empty() && self.waiting {
+            return false;
+        }
+        match parsed {
+            None => true,
+            Some(parsed) => self.healthy.iter().all(|position| position.covers(&parsed.origin_node, parsed.seq)),
+        }
+    }
 }
 
 impl PendingMutation {
     fn finish(&mut self, status: LiveMutationStatus, result: SdkResult<Value>) {
+        if std::mem::replace(&mut self.finished, true) {
+            return;
+        }
         if let Some(timer) = self.timer.take() {
             timer.abort();
         }
@@ -229,8 +250,25 @@ impl PendingMutation {
         }
     }
 
-    fn covered(&self, watermark: &LiveWatermark) -> bool {
-        self.parsed.as_ref().is_none_or(|parsed| watermark.covers(&parsed.origin_node, parsed.seq))
+    pub fn targets(&self, store: &StoreCore) -> bool {
+        self.collection == store.collection
+            && store.kind != LiveQueryKind::Aggregate
+            && (self.kind != LiveMutationKind::Insert || self.into.contains(&store.id))
+    }
+
+    pub fn cleared_by(&self, position: Option<&LiveWatermark>) -> bool {
+        if self.succeeded().is_none() {
+            return false;
+        }
+        match (&self.parsed, position) {
+            (Some(parsed), Some(position)) => position.covers(&parsed.origin_node, parsed.seq),
+            (Some(_), None) => false,
+            (None, _) => self.finished && self.status == LiveMutationStatus::Settled,
+        }
+    }
+
+    pub fn lingering(&self) -> bool {
+        self.finished && self.status == LiveMutationStatus::Settled
     }
 }
 
@@ -303,12 +341,8 @@ pub(crate) struct Optimistic {
 impl Optimistic {
     pub fn fold(&self, store: &mut StoreCore) -> OverlayOutput {
         let server = store.server_items();
-        let store_id = store.id;
-        let relevant: Vec<&PendingMutation> = self
-            .pending
-            .iter()
-            .filter(|m| m.collection == store.collection && (m.kind != LiveMutationKind::Insert || m.into.contains(&store_id)))
-            .collect();
+        let position = store.position().map(Arc::as_ref);
+        let relevant: Vec<&PendingMutation> = self.pending.iter().filter(|m| m.targets(store) && !m.cleared_by(position)).collect();
         if relevant.is_empty() || store.kind == LiveQueryKind::Aggregate {
             store.memo.clear();
             return OverlayOutput { items: None, pending: false };
@@ -362,7 +396,11 @@ impl Optimistic {
         OverlayOutput { items: if touched { Some(items) } else { None }, pending: touched }
     }
 
-    fn take_where<F: FnMut(&PendingMutation) -> bool>(&mut self, mut predicate: F) -> Vec<PendingMutation> {
+    pub fn touches(&self, collection: &str) -> bool {
+        self.pending.iter().any(|m| m.collection == collection)
+    }
+
+    pub fn take_where<F: FnMut(&PendingMutation) -> bool>(&mut self, mut predicate: F) -> Vec<PendingMutation> {
         let mut taken = Vec::new();
         let mut index = 0;
         while index < self.pending.len() {
@@ -375,9 +413,12 @@ impl Optimistic {
         taken
     }
 
-    pub fn observe(&mut self, watermark: &LiveWatermark) -> HashSet<String> {
+    pub fn observe(&mut self, coverage: &Coverage) -> HashSet<String> {
         let mut settled = HashSet::new();
-        for mut mutation in self.take_where(|m| m.succeeded().is_some() && m.covered(watermark)) {
+        for mutation in &mut self.pending {
+            if mutation.finished || mutation.status != LiveMutationStatus::Written || !coverage.covers(mutation.parsed.as_ref()) {
+                continue;
+            }
             if let Some(result) = mutation.succeeded() {
                 settled.insert(mutation.collection.clone());
                 mutation.finish(LiveMutationStatus::Settled, result);
@@ -408,7 +449,7 @@ impl Optimistic {
     }
 
     pub fn mark_stale(&mut self, seq: u64) -> Option<String> {
-        let position = self.pending.iter().position(|m| m.seq == seq)?;
+        let position = self.pending.iter().position(|m| m.seq == seq && !m.finished)?;
         let mutation = self.pending.get_mut(position)?;
         match mutation.status {
             LiveMutationStatus::Pending => {
@@ -431,10 +472,10 @@ impl Optimistic {
         seq: u64,
         result: SdkResult<Value>,
         bookmark: Option<String>,
-        watermark: Option<&LiveWatermark>,
+        coverage: &Coverage,
         watches: W,
     ) -> Option<String> {
-        let position = self.pending.iter().position(|m| m.seq == seq)?;
+        let position = self.pending.iter().position(|m| m.seq == seq && !m.finished)?;
         let mutation = self.pending.get_mut(position)?;
         mutation.result = Some(result.clone());
         mutation.parsed = parse_bookmark(bookmark.as_deref());
@@ -454,11 +495,15 @@ impl Optimistic {
             Err(_) => Some(LiveMutationStatus::Failed),
             Ok(_) if status == LiveMutationStatus::Stale => Some(LiveMutationStatus::Stale),
             Ok(_) => {
-                let covered = mutation.parsed.is_some() && watermark.is_some_and(|w| mutation.covered(w));
+                let covered = mutation.parsed.is_some() && coverage.covers(mutation.parsed.as_ref());
                 (covered || !watches(&mutation.collection)).then_some(LiveMutationStatus::Settled)
             }
         };
         let status = finish?;
+        if status == LiveMutationStatus::Settled {
+            mutation.finish(status, result);
+            return Some(mutation.collection.clone());
+        }
         let mut mutation = self.pending.remove(position);
         mutation.finish(status, result);
         Some(mutation.collection)

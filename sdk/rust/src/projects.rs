@@ -73,7 +73,7 @@ impl Projects {
     pub fn subscribe<T: DeserializeOwned>(&self, project_id: &str, mut options: SubscribeOptions) -> SdkResult<ChangeSubscription<T>> {
         options.after_seq = None;
         options.last_event_id = None;
-        Ok(ChangeSubscription::new(self.transport.clone(), path_of(&["projects", project_id, "events"])?, options, false))
+        ChangeSubscription::new(self.transport.clone(), path_of(&["projects", project_id, "events"])?, options, false)
     }
 
     pub async fn list_keys_page(&self, project_id: &str, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<ApiKeyInfo>> {

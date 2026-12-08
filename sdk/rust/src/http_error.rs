@@ -3,7 +3,7 @@ use reqwest::StatusCode;
 use serde_json::{Map, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::bookmark::REQUEST_ID_HEADER;
+use crate::bookmark::{FAILOVER_HEADER, REGION_HEADER, REQUEST_ID_HEADER};
 use crate::error::{fallback_code, ErrorKind, SdkError, SdkResult};
 
 const MAX_MESSAGE_LENGTH: usize = 500;
@@ -145,21 +145,34 @@ pub(crate) fn retry_after_seconds(headers: &HeaderMap) -> Option<u64> {
     u64::try_from((target - now).max(0)).ok()
 }
 
+fn edge_headers(headers: &HeaderMap) -> (Option<String>, Option<Vec<String>>) {
+    let region = header_str(headers, REGION_HEADER).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    let failover = header_str(headers, FAILOVER_HEADER)
+        .map(|raw| raw.split(',').map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>())
+        .filter(|regions| !regions.is_empty());
+    (region, failover)
+}
+
 pub(crate) fn http_error(status: StatusCode, headers: &HeaderMap, bytes: &[u8]) -> SdkError {
     let text = String::from_utf8_lossy(strip_bom(bytes));
     let parsed: Option<Value> = if is_blank(text.as_bytes()) { None } else { serde_json::from_str(&text).ok() };
     let body = parsed.as_ref().and_then(Value::as_object);
+    let nested = body.and_then(|map| map.get("error")).and_then(Value::as_object);
     let code = pick(body, &["code", "error"])
+        .or_else(|| pick(nested, &["code"]))
         .map(str::to_owned)
         .unwrap_or_else(|| fallback_code(status.as_u16()).to_owned());
     let message = pick(body, &["message", "error_description", "detail", "title"])
+        .or_else(|| pick(nested, &["message"]))
         .map(str::to_owned)
         .or_else(|| if body.is_none() { plain_message(status, headers, &text) } else { None })
         .unwrap_or_else(|| status_message(status));
     let request_id = pick(body, &["requestId"])
         .map(str::to_owned)
         .or_else(|| header_str(headers, REQUEST_ID_HEADER).map(str::to_owned));
+    let (region, failover) = edge_headers(headers);
     SdkError::new(ErrorKind::Http, code, message, Some(status.as_u16()))
         .with_request_id(request_id)
         .with_retry_after(retry_after_seconds(headers))
+        .with_edge(region, failover)
 }

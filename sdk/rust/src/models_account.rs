@@ -571,6 +571,24 @@ pub struct DiscoveryResponse {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiveCapability {
+    pub enabled: bool,
+    pub protocol: String,
+    pub max_queries_per_stream: u32,
+    pub max_rows_per_query: u32,
+    pub formats: Vec<String>,
+    pub consistency: String,
+}
+
+impl DiscoveryResponse {
+    pub fn live(&self) -> Option<LiveCapability> {
+        let live = self.capabilities.get("live").filter(|value| value.is_object())?;
+        LiveCapability::deserialize(live).ok()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JsonWebKey {
     pub kty: String,

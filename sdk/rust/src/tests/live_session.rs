@@ -42,7 +42,7 @@ async fn live_session_streams_mutates_settles_and_resyncs() {
     assert_eq!(first.items()[0].data, Todo { title: "A".into() });
     let live = server.live_requests();
     let body: Value = serde_json::from_str(&live[0].body).unwrap();
-    assert_eq!(body, json!({"queries": {"q1": {"collection": "todos", "total": false}}}));
+    assert_eq!(body, json!({"queries": {"q1": {"collection": "todos", "total": false}}, "maxEventBytes": 8_388_608}));
     assert_eq!(live[0].path, "/databases/main/live");
 
     let options = LiveInsertOptions { id: Some("b".into()), into: vec![todos.target()], at: InsertPosition::End, request: None };

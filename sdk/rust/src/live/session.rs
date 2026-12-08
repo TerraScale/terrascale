@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::optimistic::{
-    rejected, LiveMutation, LiveMutations, MutationState, NewMutation, Optimistic, PendingMutation, WriteRequest,
+    rejected, Coverage, LiveMutation, LiveMutations, MutationState, NewMutation, Optimistic, PendingMutation, WriteRequest,
 };
 use super::store::StoreCore;
 use super::view::{typed_sink, LiveQuery, QueryHandle, SnapshotReceiver};
@@ -18,7 +18,7 @@ use super::{
     LiveAggregateOptions, LiveDocOptions, LiveQueryInput, LiveQueryKind, LiveQueryOptions, LiveSearchOptions,
     LiveSessionOptions, LiveStatus,
 };
-use crate::bookmark::BOOKMARK_HEADER;
+use crate::bookmark::{BOOKMARK_HEADER, LIVE_STREAM_HEADER};
 use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
 use crate::query::QueryBuilder;
@@ -51,6 +51,7 @@ pub(crate) struct SessionInner {
     pub watermark: Option<Arc<LiveWatermark>>,
     pub owner: Option<u64>,
     pub layer: Optimistic,
+    pub sid: Option<String>,
 }
 
 impl SessionInner {
@@ -70,6 +71,42 @@ impl SessionInner {
 
     pub fn refresh_collection(&mut self, collection: &str) {
         self.refresh_where(|store| store.collection == collection);
+    }
+
+    pub fn coverage(&self) -> Coverage {
+        let mut healthy = Vec::new();
+        let mut waiting = false;
+        for entry in self.entries.values().filter(|entry| entry.invalid.is_none()) {
+            match entry.store.position().filter(|_| entry.store.is_healthy()) {
+                Some(position) => healthy.push(position.clone()),
+                None => waiting |= entry.store.status() != LiveStatus::Error,
+            }
+        }
+        Coverage { healthy, waiting }
+    }
+
+    pub fn prune(&mut self) {
+        let Self { entries, layer, .. } = self;
+        layer.take_where(|m| {
+            m.lingering()
+                && entries
+                    .values()
+                    .filter(|entry| entry.invalid.is_none() && m.targets(&entry.store))
+                    .all(|entry| m.cleared_by(entry.store.position().map(Arc::as_ref)))
+        });
+    }
+
+    pub fn settle(&mut self) {
+        let coverage = self.coverage();
+        let settled = self.layer.observe(&coverage);
+        if !settled.is_empty() {
+            for entry in self.entries.values_mut() {
+                if settled.contains(&entry.store.collection) {
+                    entry.store.needs_publish = true;
+                }
+            }
+        }
+        self.prune();
     }
 }
 
@@ -186,6 +223,8 @@ impl SessionShared {
             Self::schedule(shared, &mut inner);
             let watched = inner.watches(&entry.store.collection);
             inner.layer.release(&entry.store.collection, watched);
+            inner.settle();
+            inner.refresh_collection(&entry.store.collection);
         }
     }
 
@@ -199,11 +238,17 @@ impl SessionShared {
 
     fn on_written(&self, seq: u64, result: SdkResult<Value>, bookmark: Option<String>) {
         let mut inner = self.lock();
-        let SessionInner { layer, entries, watermark, .. } = &mut *inner;
+        let coverage = inner.coverage();
+        let SessionInner { layer, entries, .. } = &mut *inner;
         let watches = |collection: &str| entries.values().any(|entry| entry.store.collection == collection);
-        if let Some(collection) = layer.written(seq, result, bookmark, watermark.as_deref(), watches) {
+        if let Some(collection) = layer.written(seq, result, bookmark, &coverage, watches) {
+            inner.prune();
             inner.refresh_collection(&collection);
         }
+    }
+
+    fn stream_header(&self) -> Option<reqwest::header::HeaderValue> {
+        self.lock().sid.as_deref().and_then(|sid| reqwest::header::HeaderValue::from_str(sid).ok())
     }
 }
 
@@ -245,6 +290,7 @@ impl LiveSession {
             watermark: None,
             owner: None,
             layer: Optimistic::default(),
+            sid: None,
         };
         let shared = Arc::new(SessionShared { id: next_id(), inner: Mutex::new(inner), database, options });
         let guard = Arc::new(SessionGuard { shared: Arc::downgrade(&shared) });
@@ -470,6 +516,7 @@ impl LiveSession {
             result: None,
             tx,
             timer: Some(timer),
+            finished: false,
         });
         inner.refresh_collection(&collection);
         drop(inner);
@@ -480,6 +527,9 @@ impl LiveSession {
             let mut call = Call::new(method, path, request.as_ref()).idempotent(idempotent);
             if let Some(body) = body {
                 call = call.json_bytes(body);
+            }
+            if let Some(sid) = shared.stream_header() {
+                call.headers.push((reqwest::header::HeaderName::from_static(LIVE_STREAM_HEADER), sid));
             }
             let outcome = shared.database.transport().json_with_headers::<Value>(call).await;
             let (result, bookmark) = match outcome {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::enums::RealtimeDocumentEvent;
-use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
+use crate::error::{ErrorKind, SdkError, SdkResult, EVENT_TOO_LARGE};
 use crate::handler::ResponseBody;
 use crate::redact::headers_debug;
 use crate::transport::{Call, RequestOptions, Transport, EVENT_STREAM_MEDIA_TYPE};
@@ -19,6 +19,7 @@ use crate::text::Loose;
 
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
+pub const MIN_MAX_EVENT_BYTES: usize = 65_536;
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 pub const LAST_EVENT_ID_HEADER: &str = "last-event-id";
 
@@ -87,6 +88,7 @@ pub struct ChangeEvent<T> {
     pub document_id: String,
     pub document: Option<T>,
     pub document_error: Option<String>,
+    pub document_omitted: Option<String>,
     pub timestamp: String,
 }
 
@@ -169,6 +171,17 @@ struct RawChange<'a, D> {
     document: Option<D>,
     #[serde(borrow, default)]
     timestamp: Loose<'a>,
+    #[serde(borrow, default)]
+    document_omitted: Loose<'a>,
+}
+
+pub(crate) fn check_event_limit(max_event_bytes: usize) -> Result<(), SdkError> {
+    if max_event_bytes < MIN_MAX_EVENT_BYTES {
+        return Err(SdkError::validation_error(format!(
+            "max_event_bytes must be at least {MIN_MAX_EVENT_BYTES}; got {max_event_bytes}. The server rejects a smaller maxEventBytes."
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn raw_text(raw: Option<&RawValue>) -> String {
@@ -256,6 +269,7 @@ fn change_event<T, D>(names: (String, Option<String>), fallback_id: Option<&str>
         document_id: raw.document_id.into_string(),
         document,
         document_error,
+        document_omitted: Some(raw.document_omitted.into_string()).filter(|reason| !reason.is_empty()),
         timestamp: raw.timestamp.into_string(),
     }
 }
@@ -391,10 +405,11 @@ enum Step<T> {
 }
 
 impl<T: DeserializeOwned> ChangeSubscription<T> {
-    pub(crate) fn new(transport: Transport, path: String, options: SubscribeOptions, resumable: bool) -> Self {
+    pub(crate) fn new(transport: Transport, path: String, options: SubscribeOptions, resumable: bool) -> SdkResult<Self> {
+        check_event_limit(options.max_event_bytes)?;
         let delay = options.reconnect_delay;
         let parser = SseParser::with_limit(options.max_event_bytes);
-        Self {
+        Ok(Self {
             transport,
             path,
             last_event_id: options.last_event_id.clone(),
@@ -416,7 +431,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             oversized: false,
             applied: false,
             _marker: PhantomData,
-        }
+        })
     }
 
     pub fn last_event_id(&self) -> Option<&str> {
@@ -475,6 +490,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             .query("afterSeq", after_seq)
             .query("events", if events.is_empty() { None } else { Some(events.join(",")) })
             .query("documentId", self.options.document_id.clone().filter(|d| !d.is_empty()))
+            .query("maxEventBytes", Some(self.options.max_event_bytes.to_string()))
             .accept(EVENT_STREAM_MEDIA_TYPE);
         let response = self.transport.stream(call).await?;
         self.credential = self.transport.credential();

@@ -185,7 +185,7 @@ impl<T> Collection<T> {
     where
         T: DeserializeOwned,
     {
-        Ok(ChangeSubscription::new(self.ctx.transport.clone(), self.path(&["events"])?, options, true))
+        ChangeSubscription::new(self.ctx.transport.clone(), self.path(&["events"])?, options, true)
     }
 
     pub async fn create(&self, schema: Option<&CollectionSchema>, options: Option<&RequestOptions>) -> SdkResult<CollectionDefinition> {
@@ -319,6 +319,9 @@ where
     }
 
     pub async fn bulk_insert<D: Serialize>(&self, documents: &[D], options: Option<&RequestOptions>) -> SdkResult<BulkInsertResponse<T>> {
+        if documents.is_empty() {
+            return Err(SdkError::validation_error(format!("documents must contain between 1 and {MAX_BULK_INSERT_DOCUMENTS} documents.")));
+        }
         if documents.len() > MAX_BULK_INSERT_DOCUMENTS {
             return Err(SdkError::validation_error(format!(
                 "bulk_insert accepts at most {MAX_BULK_INSERT_DOCUMENTS} documents per call; got {}. Nothing was sent. Insert in chunks of at most {MAX_BULK_INSERT_DOCUMENTS} and handle each chunk's result.",

@@ -162,6 +162,10 @@ impl TerraScaleClient {
         self.transport.set_bookmark(bookmark);
     }
 
+    pub fn affinity(&self) -> Option<Arc<str>> {
+        self.transport.affinity()
+    }
+
     pub fn db(&self, name: &str) -> Database {
         Database::new(self.transport.clone(), None, name.to_owned())
     }

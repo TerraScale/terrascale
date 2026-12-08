@@ -100,6 +100,10 @@ pub const CONNECTION_FAILED: &str = "connection_failed";
 pub const EVENT_TOO_LARGE: &str = "event_too_large";
 pub const INVALID_CURSOR: &str = "invalid_cursor";
 pub const TOKEN_UNAVAILABLE: &str = "token_unavailable";
+pub const UNKNOWN_REGION: &str = "unknown_region";
+pub const REGION_UNAVAILABLE: &str = "region_unavailable";
+pub const UPSTREAM_UNAVAILABLE: &str = "upstream_unavailable";
+pub const UPSTREAM_TIMEOUT: &str = "upstream_timeout";
 
 const NON_RETRYABLE_CODES: [&str; 5] = [
     "feature_unavailable",
@@ -119,7 +123,14 @@ pub struct SdkError {
     pub request_id: Option<String>,
     pub retry_after_seconds: Option<u64>,
     pub outcome_unknown: bool,
+    edge: Option<Box<EdgeRoute>>,
     retryable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EdgeRoute {
+    region: Option<String>,
+    failover: Option<Vec<String>>,
 }
 
 pub type SdkResult<T> = Result<T, SdkError>;
@@ -135,6 +146,7 @@ impl SdkError {
             request_id: None,
             retry_after_seconds: None,
             outcome_unknown: false,
+            edge: None,
             retryable: false,
         }
         .classify(false)
@@ -148,6 +160,19 @@ impl SdkError {
     pub fn with_retry_after(mut self, seconds: Option<u64>) -> Self {
         self.retry_after_seconds = seconds;
         self
+    }
+
+    pub fn with_edge(mut self, region: Option<String>, failover: Option<Vec<String>>) -> Self {
+        self.edge = (region.is_some() || failover.is_some()).then(|| Box::new(EdgeRoute { region, failover }));
+        self
+    }
+
+    pub fn region(&self) -> Option<&str> {
+        self.edge.as_ref().and_then(|edge| edge.region.as_deref())
+    }
+
+    pub fn failover(&self) -> Option<&[String]> {
+        self.edge.as_ref().and_then(|edge| edge.failover.as_deref())
     }
 
     pub fn is_retryable(&self) -> bool {

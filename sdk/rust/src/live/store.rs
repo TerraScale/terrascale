@@ -166,6 +166,7 @@ pub(crate) struct StoreCore {
     status: LiveStatus,
     error: Option<SdkError>,
     at: Option<Arc<LiveWatermark>>,
+    position: Option<Arc<LiveWatermark>>,
     server_cell: Option<Arc<ItemsCell<Value>>>,
     closed: bool,
     snapshot: Arc<LiveSnapshot<Value>>,
@@ -192,6 +193,7 @@ impl StoreCore {
             status: LiveStatus::Connecting,
             error: None,
             at: None,
+            position: None,
             server_cell: None,
             closed: false,
             snapshot: Arc::new(LiveSnapshot::empty(LiveStatus::Connecting)),
@@ -211,6 +213,20 @@ impl StoreCore {
 
     pub fn has_snapshot(&self) -> bool {
         self.digest.is_some()
+    }
+
+    pub fn position(&self) -> Option<&Arc<LiveWatermark>> {
+        self.position.as_ref()
+    }
+
+    pub fn is_healthy(&self) -> bool {
+        self.status != LiveStatus::Error && !self.closed && self.digest.is_some() && self.position.is_some()
+    }
+
+    pub fn set_position(&mut self, position: &Arc<LiveWatermark>) -> bool {
+        let changed = !self.position.as_ref().is_some_and(|current| Arc::ptr_eq(current, position) || **current == **position);
+        self.position = Some(position.clone());
+        changed
     }
 
     pub fn set_status(&mut self, status: LiveStatus, error: Option<SdkError>) {

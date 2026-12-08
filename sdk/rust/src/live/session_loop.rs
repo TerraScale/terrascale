@@ -1,16 +1,16 @@
 use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::session::{SessionInner, SessionShared};
 use super::store::DeltaOutcome;
-use super::wire::{parse_frame, parse_wire_error, LiveWireError, WireDelta, WireFrame};
+use super::wire::{parse_frame, parse_wire_error, LiveWatermark, LiveWireError, WireDelta, WireFrame};
 use super::{LiveQueryKind, LiveStatus};
 use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
 use crate::handler::Reply;
-use crate::realtime::{reconnect_wait, stream_fatal, termination, termination_error};
+use crate::realtime::{check_event_limit, reconnect_wait, stream_fatal, termination, termination_error};
 use crate::sse::{ServerSentEvent, SseParser};
 use crate::transport::{Call, RequestOptions, TimeoutSetting, EVENT_STREAM_MEDIA_TYPE};
 
@@ -50,7 +50,7 @@ pub(crate) fn wire_error(error: &LiveWireError) -> SdkError {
 
 
 impl SessionInner {
-    pub(crate) fn request(&self) -> Option<Sent> {
+    pub(crate) fn request(&self, max_event_bytes: usize) -> Option<Sent> {
         let mut queries = Map::new();
         let mut resume = Map::new();
         let mut resumed = HashSet::new();
@@ -75,14 +75,13 @@ impl SessionInner {
         if !resume.is_empty() {
             body.insert(String::from("resume"), Value::Object(resume));
         }
+        body.insert(String::from("maxEventBytes"), Value::from(max_event_bytes));
         serde_json::to_vec(&body).ok().map(|body| Sent { body, resumed })
     }
 
-    pub(crate) fn opened(&mut self, resumed: &HashSet<String>, oversized: bool) {
-        if oversized {
-            return;
-        }
-        self.error = None;
+    pub(crate) fn opened(&mut self, resumed: &HashSet<String>, failing: Option<&SdkError>) {
+        self.error = failing.cloned();
+        self.sid = None;
         for (name, entry) in &mut self.entries {
             if entry.invalid.is_some() {
                 continue;
@@ -91,7 +90,7 @@ impl SessionInner {
                 entry.store.set_status(LiveStatus::Live, None);
             } else if !entry.store.has_snapshot() {
                 let status = if entry.store.status() == LiveStatus::Connecting { LiveStatus::Connecting } else { LiveStatus::Reconnecting };
-                entry.store.set_status(status, None);
+                entry.store.set_status(status, failing.cloned());
             }
         }
         let valid: HashSet<u64> = self.entries.values().filter(|e| e.invalid.is_none()).map(|e| e.store.id).collect();
@@ -107,6 +106,9 @@ impl SessionInner {
         }
         self.status = status;
         self.error.clone_from(&error);
+        if status != LiveStatus::Live {
+            self.sid = None;
+        }
         for entry in self.entries.values_mut() {
             if entry.invalid.is_none() {
                 entry.store.set_status(status, error.clone());
@@ -142,6 +144,7 @@ impl SessionInner {
                         entry.store.set_status(LiveStatus::Error, Some(error));
                         let id = entry.store.id;
                         self.refresh_where(|store| store.id == id);
+                        self.settle();
                     }
                     return None;
                 }
@@ -165,49 +168,59 @@ impl SessionInner {
     }
 
     pub(crate) fn apply(&mut self, frame: WireFrame<'_>) -> Vec<String> {
-        let watermark = Arc::new(frame.w);
+        let WireFrame { w, c, sid, q } = frame;
+        let watermark = Arc::new(w);
+        let cuts: HashMap<String, Arc<LiveWatermark>> = c.into_iter().map(|(alias, cut)| (alias, Arc::new(cut))).collect();
+        let position_of = |name: &str| cuts.get(name).unwrap_or(&watermark).clone();
+        if sid.is_some() {
+            self.sid = sid;
+        }
         self.watermark = Some(watermark.clone());
         self.status = LiveStatus::Live;
         self.error = None;
         let mut resync = Vec::new();
-        for (name, delta) in frame.q {
+        let mut applied = HashSet::new();
+        let mut disable_verify = false;
+        for (name, delta) in q {
             let Some(entry) = self.entries.get_mut(name.as_str()) else {
                 continue;
             };
             if entry.invalid.is_some() {
                 continue;
             }
+            let position = position_of(name.as_str());
             let expected = delta.as_ref().and_then(WireDelta::digest);
             let reset = delta.as_ref().is_some_and(WireDelta::is_reset);
-            if entry.store.apply_delta(delta, &watermark) == DeltaOutcome::Resync {
+            if entry.store.apply_delta(delta, &position) == DeltaOutcome::Resync {
                 resync.push(name.0.into_owned());
                 continue;
             }
             entry.resume = true;
             entry.store.set_status(LiveStatus::Live, None);
             entry.store.needs_publish = true;
-            if !self.verify || entry.store.kind == LiveQueryKind::Aggregate {
+            let unchecked = !self.verify || entry.store.kind == LiveQueryKind::Aggregate;
+            let mismatch = !unchecked && expected.is_some_and(|expected| entry.store.compute_digest() != expected);
+            if mismatch && !reset {
+                resync.push(name.0.into_owned());
                 continue;
             }
-            let Some(expected) = expected else {
+            disable_verify |= mismatch;
+            entry.store.set_position(&position);
+            applied.insert(name.0.into_owned());
+        }
+        if disable_verify {
+            self.verify = false;
+        }
+        let Self { entries, layer, .. } = self;
+        for (name, entry) in entries.iter_mut() {
+            if entry.invalid.is_some() || applied.contains(name) || !entry.store.is_healthy() {
                 continue;
-            };
-            if entry.store.compute_digest() != expected {
-                if reset {
-                    self.verify = false;
-                } else {
-                    resync.push(name.0.into_owned());
-                }
+            }
+            if entry.store.set_position(&position_of(name)) && layer.touches(&entry.store.collection) {
+                entry.store.needs_publish = true;
             }
         }
-        let settled = self.layer.observe(&watermark);
-        if !settled.is_empty() {
-            for entry in self.entries.values_mut() {
-                if settled.contains(&entry.store.collection) {
-                    entry.store.needs_publish = true;
-                }
-            }
-        }
+        self.settle();
         resync
     }
 
@@ -242,14 +255,18 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
     let mut attempts: u32 = 0;
     let mut resyncs: u32 = 0;
     let mut reauthed = false;
-    let mut oversized = false;
+    let mut oversized: Option<SdkError> = None;
+    if let Err(error) = check_event_limit(shared.options.max_event_bytes) {
+        announce(&shared, generation, LiveStatus::Error, Some(error));
+        return;
+    }
     loop {
         let sent = {
             let inner = shared.lock();
             if inner.closed || inner.generation != generation {
                 return;
             }
-            match inner.request() {
+            match inner.request(shared.options.max_event_bytes) {
                 Some(sent) => sent,
                 None => return,
             }
@@ -285,13 +302,15 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
             if inner.closed || inner.generation != generation {
                 return;
             }
-            inner.opened(&sent.resumed, oversized);
+            inner.opened(&sent.resumed, oversized.as_ref());
         }
         let credential = transport.credential();
         let mut framed = false;
         let outcome = consume(&shared, generation, response, &mut framed).await;
         reauthed &= !framed;
-        oversized &= !framed;
+        if framed {
+            oversized = None;
+        }
         match outcome {
             Outcome::Stale => return,
             Outcome::Terminal { status, error } => {
@@ -306,7 +325,7 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
                 }
             }
             Outcome::Resync { delivered } => {
-                if delivered && !oversized {
+                if delivered && oversized.is_none() {
                     attempts = 0;
                 }
                 resyncs = resyncs.saturating_add(1);
@@ -315,10 +334,12 @@ pub(crate) async fn run(shared: Arc<SessionShared>, generation: u64) {
                 }
             }
             Outcome::Ended { error, delivered, retry, shutdown } => {
-                if delivered && !oversized {
+                if delivered && oversized.is_none() {
                     attempts = 0;
                 }
-                oversized |= error.code == EVENT_TOO_LARGE;
+                if error.code == EVENT_TOO_LARGE {
+                    oversized = Some(error.clone());
+                }
                 resyncs = 0;
                 if exhausted(attempts) {
                     announce(&shared, generation, LiveStatus::Error, Some(error));

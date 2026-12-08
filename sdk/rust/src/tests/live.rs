@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-use crate::live::optimistic::{InsertPosition, LiveMutationKind, LiveMutationStatus, MutationState, Optimistic, PendingMutation};
+use crate::live::optimistic::{Coverage, InsertPosition, LiveMutationKind, LiveMutationStatus, MutationState, Optimistic, PendingMutation};
 use crate::live::store::{DeltaOutcome, LiveRow, LiveSnapshot, StoreCore};
 use crate::live::view::{typed_sink, SnapshotReceiver};
 use crate::live::wire::{base64_url, digest_input, live_digest, parse_field_op, parse_wire_error, FieldOp, LiveWatermark, WireDelta};
@@ -221,7 +221,12 @@ fn pending(seq: u64, kind: LiveMutationKind, id: &str, patch: Value, into: &[u64
         result: None,
         tx,
         timer: None,
+        finished: false,
     }
+}
+
+fn coverage(w: &Arc<LiveWatermark>) -> Coverage {
+    Coverage { healthy: vec![w.clone()], waiting: false }
 }
 
 #[test]
@@ -247,10 +252,11 @@ fn optimistic_overlay_folds_and_settles() {
     assert!(Arc::ptr_eq(&items[0], &overlay.items()[0]));
     for mutation in &mut layer.pending {
         mutation.result = Some(Ok(json!({})));
+        mutation.status = LiveMutationStatus::Written;
     }
-    let settled = layer.observe(&w);
+    let settled = layer.observe(&coverage(&w));
     assert!(settled.contains("todos"));
-    assert!(layer.pending.is_empty());
+    assert!(layer.pending.iter().all(PendingMutation::lingering));
     publish(&mut store, &layer);
     let back = rx.borrow().clone();
     assert!(!back.pending);
@@ -264,14 +270,16 @@ fn written_settles_when_unwatched_or_covered_and_fails_on_error() {
     layer.pending.push(pending(2, LiveMutationKind::Update, "b", json!({}), &[], InsertPosition::Start));
     layer.pending.push(pending(3, LiveMutationKind::Update, "c", json!({}), &[], InsertPosition::Start));
     let w = mark();
-    assert_eq!(layer.written(1, Ok(json!({})), Some("n1:9:1".into()), Some(&w), |_| true), None);
+    assert_eq!(layer.written(1, Ok(json!({})), Some("n1:9:1".into()), &coverage(&w), |_| true), None);
     assert_eq!(layer.pending[0].status, LiveMutationStatus::Written);
-    assert_eq!(layer.written(2, Ok(json!({})), Some("n1:4:1".into()), Some(&w), |_| true).as_deref(), Some("todos"));
+    assert_eq!(layer.written(2, Ok(json!({})), Some("n1:4:1".into()), &coverage(&w), |_| true).as_deref(), Some("todos"));
+    assert!(layer.pending[1].lingering());
     let failure = Err(crate::error::SdkError::validation_error("no"));
-    assert_eq!(layer.written(3, failure, None, Some(&w), |_| true).as_deref(), Some("todos"));
-    assert_eq!(layer.pending.len(), 1);
+    assert_eq!(layer.written(3, failure, None, &coverage(&w), |_| true).as_deref(), Some("todos"));
+    assert_eq!(layer.pending.len(), 2);
     assert_eq!(layer.mark_stale(1).as_deref(), Some("todos"));
-    assert!(layer.pending.is_empty());
+    assert_eq!(layer.pending.len(), 1);
+    assert_eq!(layer.mark_stale(2), None);
 }
 
 #[test]

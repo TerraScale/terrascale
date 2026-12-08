@@ -14,7 +14,7 @@ use crate::error::{ErrorKind, EVENT_TOO_LARGE};
 use crate::filter::Filter;
 use crate::realtime::{SubscribeOptions, SubscriptionEvent, MAX_BACKOFF};
 
-const LIMIT: usize = 1024;
+const LIMIT: usize = crate::realtime::MIN_MAX_EVENT_BYTES;
 const BASE: Duration = Duration::from_millis(100);
 const CAP: Duration = Duration::from_millis(3200);
 const IDLE: Duration = Duration::from_secs(10);
@@ -42,7 +42,7 @@ fn client(feed: Arc<Feed>, prefix: &str, normal: String) -> TerraScaleClient {
     let handler = move |_: HttpRequest| -> HandlerFuture {
         feed.opens.lock().unwrap().push(Instant::now());
         let text = if feed.normal.load(Ordering::SeqCst) { normal.clone() } else { format!("{prefix}event: live\ndata: {}\n\n", "x".repeat(LIMIT * 4)) };
-        let chunks: Vec<_> = text.into_bytes().chunks(256).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
+        let chunks: Vec<_> = text.into_bytes().chunks(8192).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("text/event-stream"));
         let body = futures_util::stream::iter(chunks).chain(futures_util::stream::pending());
@@ -160,13 +160,29 @@ fn oversized_event_memory_stays_within_the_limit_plus_one_chunk() {
     let mut parser = crate::sse::SseParser::with_limit(LIMIT);
     let mut events = Vec::new();
     parser.push(b"data: ", &mut events);
-    for _ in 0..LIMIT {
-        parser.push(b"x", &mut events);
+    let chunk = [b'x'; 64];
+    for _ in 0..=LIMIT / chunk.len() {
+        parser.push(&chunk, &mut events);
         if parser.overflowed() {
             break;
         }
     }
     assert!(parser.overflowed() && events.is_empty());
+}
+
+#[tokio::test]
+async fn event_limits_below_the_server_minimum_are_rejected_locally() {
+    let feed = Arc::new(Feed::default());
+    let client = client(feed.clone(), "", String::new());
+    let options = SubscribeOptions { max_event_bytes: LIMIT - 1, ..SubscribeOptions::default() };
+    let error = client.db("main").subscribe::<Value>(options).err().unwrap();
+    assert_eq!((error.code.as_str(), error.kind), ("validation_error", ErrorKind::Invalid));
+    assert!(error.message.contains("65536"));
+    let session = client.db("main").live(LiveSessionOptions { debounce: Duration::ZERO, max_event_bytes: LIMIT - 1, ..LiveSessionOptions::default() });
+    let todos = session.query::<Value>("todos", LiveQueryOptions::default());
+    wait_until(|| todos.status() == LiveStatus::Error).await;
+    assert_eq!(todos.get().error.as_ref().map(|e| e.code.as_str()), Some("validation_error"));
+    assert!(feed.opens().is_empty());
 }
 
 #[tokio::test]
@@ -184,6 +200,10 @@ async fn bulk_writes_are_never_split() {
     let error = todos.bulk_insert(&documents, None).await.unwrap_err();
     assert_eq!((error.code.as_str(), error.kind), ("validation_error", ErrorKind::Invalid));
     assert!(error.message.contains("at most 250") && error.message.contains("got 251") && error.message.contains("each chunk's result"));
+    assert!(paths.lock().unwrap().is_empty());
+    let empty: Vec<Value> = Vec::new();
+    let error = todos.bulk_insert(&empty, None).await.unwrap_err();
+    assert_eq!((error.code.as_str(), error.message.as_str()), ("validation_error", "documents must contain between 1 and 250 documents."));
     assert!(paths.lock().unwrap().is_empty());
     let filter = Filter::eq("done", true);
     for error in [todos.bulk_update(&filter, &json!({"done": false}), None).await.unwrap_err(), todos.bulk_delete(&filter, None).await.unwrap_err()] {

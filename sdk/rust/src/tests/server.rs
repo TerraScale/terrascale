@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone)]
 pub(crate) struct Recorded {
     pub path: String,
+    pub head: String,
     pub body: String,
 }
 
@@ -56,7 +57,7 @@ async fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
     parts.next()?;
     let path = parts.next()?.to_owned();
     let body = String::from_utf8_lossy(&buffer[header_end..]).into_owned();
-    Some(Recorded { path, body })
+    Some(Recorded { path, head: head.to_ascii_lowercase(), body })
 }
 
 async fn serve(mut stream: TcpStream, frames: Frames, requests: Arc<Mutex<Vec<Recorded>>>, bookmark: &'static str) {

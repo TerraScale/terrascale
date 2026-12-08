@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::bookmark::{BookmarkTracker, BOOKMARK_HEADER};
+use crate::bookmark::{BookmarkTracker, AFFINITY_HEADER, BOOKMARK_HEADER};
 use crate::error::{SdkError, SdkResult};
 use crate::handler::{contained, Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
@@ -210,6 +210,7 @@ struct Shared {
     default_headers: HeaderMap,
     default_accept: bool,
     default_bookmark: bool,
+    default_affinity: bool,
     timeout: Option<Duration>,
     max_attempts: u32,
     forward_bookmarks: bool,
@@ -304,6 +305,7 @@ impl Transport {
         };
         let default_accept = config.headers.contains_key(ACCEPT);
         let default_bookmark = config.headers.contains_key(BOOKMARK_HEADER);
+        let default_affinity = config.headers.contains_key(AFFINITY_HEADER);
         let default_auth = config.headers.get(AUTHORIZATION).cloned();
         let api_key = match config.api_key.as_deref().filter(|k| !k.is_empty()) {
             None => None,
@@ -316,6 +318,7 @@ impl Transport {
                 default_headers: config.headers,
                 default_accept,
                 default_bookmark,
+                default_affinity,
                 timeout: config.timeout,
                 max_attempts: config.max_attempts.max(1),
                 forward_bookmarks: config.forward_bookmarks,
@@ -338,6 +341,10 @@ impl Transport {
 
     pub fn set_bookmark(&self, bookmark: Option<&str>) {
         self.bookmarks.set(bookmark);
+    }
+
+    pub fn affinity(&self) -> Option<Arc<str>> {
+        self.bookmarks.affinity()
     }
 
     pub fn token(&self) -> Option<Arc<str>> {
@@ -420,6 +427,11 @@ impl Transport {
                 }
             }
         }
+        if !shared.default_affinity {
+            if let Some(value) = self.bookmarks.affinity().and_then(|raw| HeaderValue::from_str(&raw).ok()) {
+                headers.insert(AFFINITY_HEADER, value);
+            }
+        }
         if let Some(options) = call.options {
             for (name, value) in &options.headers {
                 headers.insert(name.clone(), value.clone());
@@ -491,6 +503,11 @@ impl Transport {
         }
         if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
             self.bookmarks.observe(raw);
+        }
+        if unsafe_method(&prepared.method) {
+            if let Some(raw) = response.headers().get(AFFINITY_HEADER).and_then(|v| v.to_str().ok()) {
+                self.bookmarks.observe_affinity(raw);
+            }
         }
         Ok(response)
     }
@@ -676,6 +693,10 @@ struct Plan {
     limit: Option<Duration>,
     deadline: Option<Instant>,
     idle: Option<Duration>,
+}
+
+fn unsafe_method(method: &Method) -> bool {
+    *method == Method::POST || *method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE
 }
 
 fn retry_delay(attempt: u32, error: &SdkError) -> Option<Duration> {

@@ -69,7 +69,7 @@ impl Database {
     }
 
     pub fn subscribe<T: DeserializeOwned>(&self, options: SubscribeOptions) -> SdkResult<ChangeSubscription<T>> {
-        Ok(ChangeSubscription::new(self.transport.clone(), self.path(&["events"])?, options, true))
+        ChangeSubscription::new(self.transport.clone(), self.path(&["events"])?, options, true)
     }
 
     pub async fn get(&self, options: Option<&RequestOptions>) -> SdkResult<DatabaseDetails> {
