@@ -4,7 +4,8 @@ import type { RequestOptions } from '../http.js';
 import { reportCallbackError } from '../report.js';
 import type { AnyCollectionDef, CollectionShape } from '../schema.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
-import { OptimisticLayer, type LiveCollectionRef, type LiveInsertOptions, type LiveMutation, type LiveMutations, type LiveUpdateOptions } from './optimistic.js';
+import type { LiveCollectionRef, LiveInsertOptions, LiveMutation, LiveMutations, LiveUpdateOptions } from './mutation.js';
+import { OptimisticLayer } from './optimistic.js';
 import {
   nonNegative,
   targetName,

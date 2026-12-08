@@ -20,9 +20,8 @@ export {
   type LiveSnapshot,
   type LiveStatus,
 } from './store.js';
+export { DEFAULT_SETTLE_TIMEOUT_MS, OptimisticLayer } from './optimistic.js';
 export {
-  DEFAULT_SETTLE_TIMEOUT_MS,
-  OptimisticLayer,
   ulid,
   writeWithBookmark,
   type InsertPosition,
@@ -34,7 +33,7 @@ export {
   type LiveMutationStatus,
   type LiveUpdateOptions,
   type WriteOutcome,
-} from './optimistic.js';
+} from './mutation.js';
 export {
   applyFieldOps,
   digestInput,
