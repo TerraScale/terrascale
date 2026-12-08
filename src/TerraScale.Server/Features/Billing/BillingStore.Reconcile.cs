@@ -16,9 +16,9 @@ public readonly record struct ReconcileRecorded(int Written);
 
 public readonly union ReconcileRecordOutcome(ReconcileRecorded, BillingStorageError);
 
-public readonly record struct CustomerSoleCarrier(string CustomerId);
+public readonly record struct CustomerSoleCarrier;
 
-public readonly record struct CustomerShared(string CustomerId);
+public readonly record struct CustomerShared;
 
 public readonly union CustomerCarriersOutcome(CustomerSoleCarrier, CustomerShared, BillingStorageError);
 
@@ -112,32 +112,20 @@ public sealed partial class BillingStore
         };
         return sources switch
         {
-            AccountSources { Account: not null } found => await InsertAnswersAsync(AnswerRows(userId, found, answers), cancellationToken),
+            AccountSources { Account: not null } found => await InsertAnswersAsync(AnswerRows(userId, found, answers), 0, 0, cancellationToken),
             AccountSources => new ReconcileRecorded(0),
             BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<ReconcileRecordOutcome> InsertAnswersAsync(List<EventRow> rows, CancellationToken cancellationToken)
-    {
-        var written = 0;
-        foreach (var row in rows)
-        {
-            var step = await InsertAnswerAsync(row, written, cancellationToken);
-            if (step is BillingStorageError failed)
+    private async ValueTask<ReconcileRecordOutcome> InsertAnswersAsync(List<EventRow> rows, int next, int written, CancellationToken cancellationToken) =>
+        next >= rows.Count
+            ? new ReconcileRecorded(written)
+            : (await InsertAnswerAsync(rows[next], written, cancellationToken)) switch
             {
-                return failed;
-            }
-
-            written = step switch
-            {
-                ReconcileRecorded added => added.Written,
-                BillingStorageError => written,
+                ReconcileRecorded added => await InsertAnswersAsync(rows, next + 1, added.Written, cancellationToken),
+                BillingStorageError failed => failed,
             };
-        }
-
-        return new ReconcileRecorded(written);
-    }
 
     private async ValueTask<ReconcileRecordOutcome> InsertAnswerAsync(EventRow row, int written, CancellationToken cancellationToken)
     {
@@ -194,6 +182,7 @@ public sealed partial class BillingStore
             answer.CurrentPeriodEnd?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
             answer.PriceId ?? answer.PlanSlug,
             answer.CancelAtPeriodEnd ? "cancel" : "keep",
+            answer.AnsweredAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
             supersedes);
         var answered = new VerifiedStripeEvent(
             $"{ReconcileRowPrefix}{id}",
@@ -255,8 +244,8 @@ public sealed partial class BillingStore
             cancellationToken);
         return res switch
         {
-            QueryResponse { Items.Count: 0 } => new CustomerSoleCarrier(customerId),
-            QueryResponse => new CustomerShared(customerId),
+            QueryResponse { Items.Count: 0 } => new CustomerSoleCarrier(),
+            QueryResponse => new CustomerShared(),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),

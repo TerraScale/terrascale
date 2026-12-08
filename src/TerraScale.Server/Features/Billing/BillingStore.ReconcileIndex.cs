@@ -43,6 +43,8 @@ public sealed partial class BillingStore
 
     private readonly union ScanProgress(ScanMore, ScanFinished, BillingStorageError);
 
+    private readonly record struct ScanStep(string? After, IndexOutcome? Done);
+
     private readonly union RowsOutcome(IReadOnlyList<EventRow>, BillingStorageError);
 
     private readonly union HasRowsOutcome(bool, BillingStorageError);
@@ -190,40 +192,31 @@ public sealed partial class BillingStore
         _watchedAccounts.Clear();
         _customerOwners.Clear();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        ScanMore? rows = new ScanMore(null);
-        while (rows is { } more)
+        var rows = await ScanAllAsync(after => ScanRowsPageAsync(after, seen, cancellationToken));
+        return rows switch
         {
-            var page = await ScanRowsPageAsync(more.After, seen, cancellationToken);
-            if (page is BillingStorageError failed)
-            {
-                return failed;
-            }
-
-            rows = Next(page);
-        }
-
-        ScanMore? accounts = new ScanMore(null);
-        while (accounts is { } more)
-        {
-            var page = await ScanAccountsPageAsync(more.After, seen, cancellationToken);
-            if (page is BillingStorageError failed)
-            {
-                return failed;
-            }
-
-            accounts = Next(page);
-        }
-
-        return new IndexReady();
+            IndexReady => await ScanAllAsync(after => ScanAccountsPageAsync(after, seen, cancellationToken)),
+            BillingStorageError failed => failed,
+        };
     }
 
-    private static ScanMore? Next(ScanProgress page) =>
-        page switch
+    private static async ValueTask<IndexOutcome> ScanAllAsync(Func<string?, ValueTask<ScanProgress>> scanPage)
+    {
+        var step = new ScanStep(null, null);
+        while (true)
         {
-            ScanMore more => more,
-            ScanFinished => null,
-            BillingStorageError => null,
-        };
+            step = await scanPage(step.After) switch
+            {
+                ScanMore more => new ScanStep(more.After, null),
+                ScanFinished => new ScanStep(null, new IndexReady()),
+                BillingStorageError failed => new ScanStep(null, failed),
+            };
+            if (step.Done is { } done)
+            {
+                return done;
+            }
+        }
+    }
 
     private async ValueTask<ScanProgress> ScanRowsPageAsync(string? after, HashSet<string> seen, CancellationToken cancellationToken)
     {
