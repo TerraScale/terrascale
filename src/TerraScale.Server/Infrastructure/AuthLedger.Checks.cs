@@ -142,6 +142,9 @@ public sealed partial class AuthLedger
     public ValueTask<LedgerIdsOutcome> DeniedGrantsAsync(IReadOnlyCollection<string> grants, CancellationToken cancellationToken) =>
         DeniedSubjectsAsync(MembershipPrefix, grants, cancellationToken);
 
+    public ValueTask<LedgerIdsOutcome> DeletedUsersAmongAsync(IReadOnlyCollection<string> userIds, CancellationToken cancellationToken) =>
+        DeniedSubjectsAsync(DeletedPrefix, userIds, cancellationToken);
+
     private async ValueTask<LedgerIdsOutcome> DeniedSubjectsAsync(string prefix, IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(subjects);

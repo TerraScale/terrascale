@@ -22,20 +22,22 @@ public sealed partial class AuthLedger
         {
             var range = And(IdBound(FilterOperator.Gt, after), IdBound(FilterOperator.Lt, upper));
             var page = await QueryAsync(range, DeletedPageSize, [new SortSpec("id")], cancellationToken);
-            switch (page)
+            var step = page switch
             {
-                case IReadOnlyList<StoredDocument> rows:
-                    ids.AddRange(rows.Select(static row => DeletedUserId(row.Id)).OfType<string>());
-                    if (rows.Count < DeletedPageSize)
-                    {
-                        return ids;
-                    }
-
-                    after = rows[^1].Id;
-                    break;
-                case SystemStorageError failure:
-                    return failure;
+                IReadOnlyList<StoredDocument> rows => AppendDeletedIds(ids, rows, out after),
+                SystemStorageError failure => (DeletedUserIdsOutcome?)failure,
+            };
+            if (step is { } done)
+            {
+                return done;
             }
         }
+    }
+
+    private static DeletedUserIdsOutcome? AppendDeletedIds(List<string> ids, IReadOnlyList<StoredDocument> rows, out string nextAfter)
+    {
+        ids.AddRange(rows.Select(static row => DeletedUserId(row.Id)).OfType<string>());
+        nextAfter = rows.Count > 0 ? rows[^1].Id : string.Empty;
+        return rows.Count < DeletedPageSize ? (DeletedUserIdsOutcome)ids : null;
     }
 }

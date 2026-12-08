@@ -144,11 +144,27 @@ public sealed partial class SystemStore(
         var result = await engine.QueryAsync(SystemDb, UsersCol, query, cancellationToken);
         return result switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => await ThrottleAndVerifyAsync(resp.Items[0], email, password, limiter, cancellationToken),
+            QueryResponse resp when resp.Items.Count == 1 => await VerifyUnlessDeletedAsync(resp.Items[0], email, password, limiter, cancellationToken),
             QueryResponse => await ThrottleAndRejectAsync(email, password, limiter, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<AccountLoginOutcome> VerifyUnlessDeletedAsync(
+        StoredDocument userDoc,
+        string email,
+        string password,
+        LocalRateLimiter limiter,
+        CancellationToken cancellationToken)
+    {
+        var deleted = await authLedger.IsUserDeletedAsync(userDoc.Id, cancellationToken);
+        return deleted switch
+        {
+            bool gone when gone => await ThrottleAndRejectAsync(email, password, limiter, cancellationToken),
+            bool => await ThrottleAndVerifyAsync(userDoc, email, password, limiter, cancellationToken),
+            SystemStorageError s => s,
         };
     }
 

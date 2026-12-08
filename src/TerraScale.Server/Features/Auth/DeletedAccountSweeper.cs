@@ -34,46 +34,45 @@ public sealed partial class DeletedAccountSweeper(DeletedAccounts deleted, TimeP
         }
     }
 
-    private async ValueTask RunAsync(DeletedAccountSweep sweep, CancellationToken cancellationToken)
+    private ValueTask RunAsync(DeletedAccountSweep sweep, CancellationToken cancellationToken) => sweep switch
     {
-        switch (sweep)
-        {
-            case ScanDeletedAccounts:
-                await ScanAsync(sweep, cancellationToken);
-                break;
-            case EraseDeletedAccount erase:
-                await EraseAsync(sweep, erase.UserId, cancellationToken);
-                break;
-        }
-    }
+        ScanDeletedAccounts => ScanAsync(sweep, cancellationToken),
+        EraseDeletedAccount erase => EraseAsync(sweep, erase.UserId, cancellationToken),
+    };
 
     private async ValueTask ScanAsync(DeletedAccountSweep sweep, CancellationToken cancellationToken)
     {
         var found = await deleted.ResurrectedAsync(cancellationToken);
-        switch (found)
+        await (found switch
         {
-            case IReadOnlyList<string> userIds:
-                foreach (var userId in userIds)
-                {
-                    await EraseAsync(new EraseDeletedAccount(userId), userId, cancellationToken);
-                }
+            IReadOnlyList<string> userIds => EraseAllAsync(userIds, cancellationToken),
+            SystemStorageError failure => FailAsync(sweep, "every deleted account", failure.Message, cancellationToken),
+        });
+    }
 
-                break;
-            case SystemStorageError failure:
-                LogFailed(logger, "every deleted account", failure.Message);
-                RetryLater(sweep, cancellationToken);
-                break;
+    private async ValueTask EraseAllAsync(IReadOnlyList<string> userIds, CancellationToken cancellationToken)
+    {
+        foreach (var userId in userIds)
+        {
+            await EraseAsync(new EraseDeletedAccount(userId), userId, cancellationToken);
         }
     }
 
     private async ValueTask EraseAsync(DeletedAccountSweep sweep, string userId, CancellationToken cancellationToken)
     {
         var erased = await deleted.EraseAsync(userId, cancellationToken);
-        if (erased is SystemStorageError failure)
+        await (erased switch
         {
-            LogFailed(logger, userId, failure.Message);
-            RetryLater(sweep, cancellationToken);
-        }
+            bool => ValueTask.CompletedTask,
+            SystemStorageError failure => FailAsync(sweep, userId, failure.Message, cancellationToken),
+        });
+    }
+
+    private ValueTask FailAsync(DeletedAccountSweep sweep, string subject, string reason, CancellationToken cancellationToken)
+    {
+        LogFailed(logger, subject, reason);
+        RetryLater(sweep, cancellationToken);
+        return ValueTask.CompletedTask;
     }
 
     private void RetryLater(DeletedAccountSweep sweep, CancellationToken cancellationToken) =>

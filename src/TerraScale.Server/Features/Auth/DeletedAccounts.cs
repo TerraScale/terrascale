@@ -79,13 +79,19 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
     public async ValueTask<DeletedAccountEraseOutcome> EraseAsync(string userId, CancellationToken cancellationToken)
     {
         var erased = await _systemStore.EraseDeletedAccountAsync(userId, cancellationToken);
-        if (erased is true)
+        return erased switch
         {
-            Interlocked.Increment(ref _erased);
-            LogErased(_logger, userId);
-        }
+            bool removed when removed => RecordErased(userId),
+            bool => false,
+            SystemStorageError failure => failure,
+        };
+    }
 
-        return erased;
+    private bool RecordErased(string userId)
+    {
+        Interlocked.Increment(ref _erased);
+        LogErased(_logger, userId);
+        return true;
     }
 
     public async ValueTask<DeletedAccountEraseOutcome> ReclaimEmailAsync(string? email, CancellationToken cancellationToken)

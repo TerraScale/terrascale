@@ -262,7 +262,12 @@ public sealed partial class AuthCache
             return new SessionChanged(docId[AuthLedger.SessionPrefix.Length..], false);
         }
 
-        if (docId.StartsWith(AuthLedger.UserPrefix, StringComparison.Ordinal) || docId.StartsWith(AuthLedger.DeletedPrefix, StringComparison.Ordinal))
+        if (docId.StartsWith(AuthLedger.DeletedPrefix, StringComparison.Ordinal))
+        {
+            return new FlushEverything();
+        }
+
+        if (docId.StartsWith(AuthLedger.UserPrefix, StringComparison.Ordinal))
         {
             return ReadDataStrings(entry.Payload, "subject", null).First is { } userId ? new UserSessionsRevoked(userId) : new FlushEverything();
         }

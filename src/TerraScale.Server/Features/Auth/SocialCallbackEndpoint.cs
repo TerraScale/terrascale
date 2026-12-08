@@ -10,6 +10,7 @@ public sealed class SocialCallbackEndpoint(
     AuthStore authStore,
     SocialAuthAdapter social,
     SystemStore systemStore,
+    DeletedAccounts deletedAccounts,
     MfaStore mfaStore,
     PlatformBootstrap platformBootstrap,
     AuthLedger ledger)
@@ -88,7 +89,10 @@ public sealed class SocialCallbackEndpoint(
         };
     }
 
-    private async ValueTask<IResult> SignInAsync(SocialUserProfile profile, SocialStateGrant grant, CancellationToken cancellationToken)
+    private ValueTask<IResult> SignInAsync(SocialUserProfile profile, SocialStateGrant grant, CancellationToken cancellationToken) =>
+        SignInAttemptAsync(profile, grant, allowReclaim: true, cancellationToken);
+
+    private async ValueTask<IResult> SignInAttemptAsync(SocialUserProfile profile, SocialStateGrant grant, bool allowReclaim, CancellationToken cancellationToken)
     {
         var outcome = await authStore.ResolveOrLinkSocialUserAsync(
             profile.Provider,
@@ -108,8 +112,20 @@ public sealed class SocialCallbackEndpoint(
                 StatusCodes.Status409Conflict,
                 "social_email_conflict",
                 $"An account for {conflict.Email} already exists with a password and an unverified email address. Sign in with your password, then link {conflict.Provider} from your account settings."),
+            SystemConflict c when allowReclaim => await ReclaimDeletedSocialEmailAsync(profile, grant, c, cancellationToken),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_profile_invalid", v.Message),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> ReclaimDeletedSocialEmailAsync(SocialUserProfile profile, SocialStateGrant grant, SystemConflict conflict, CancellationToken cancellationToken)
+    {
+        var reclaimed = await deletedAccounts.ReclaimEmailAsync(AccountRules.NormalizeEmail(profile.Email), cancellationToken);
+        return reclaimed switch
+        {
+            bool erased when erased => await SignInAttemptAsync(profile, grant, allowReclaim: false, cancellationToken),
+            bool => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

@@ -138,9 +138,25 @@ public sealed partial class AuthStore
         var existing = await FindOneAsync(UsersCol, Eq("email", email), cancellationToken);
         return existing switch
         {
-            StoredDocument userDoc when !GetOptionalBool(userDoc, "email_verified") => new SocialEmailConflict(provider, email),
-            StoredDocument userDoc => await LinkAsync(ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
+            StoredDocument userDoc => await LinkExistingOrRefuseDeletedAsync(userDoc, provider, providerUserId, email, cancellationToken),
             NoMatchingDocument => await CreateSocialUserAsync(provider, providerUserId, email, name, cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<SocialResolveOutcome> LinkExistingOrRefuseDeletedAsync(
+        StoredDocument userDoc,
+        string provider,
+        string providerUserId,
+        string email,
+        CancellationToken cancellationToken)
+    {
+        var deleted = await ledger.IsUserDeletedAsync(userDoc.Id, cancellationToken);
+        return deleted switch
+        {
+            bool gone when gone => new SystemConflict("An account with this email already exists."),
+            bool when !GetOptionalBool(userDoc, "email_verified") => new SocialEmailConflict(provider, email),
+            bool => await LinkAsync(ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
             SystemStorageError s => s,
         };
     }

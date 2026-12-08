@@ -152,11 +152,22 @@ public sealed partial class SystemStore
         var res = await engine.GetDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
         return res switch
         {
-            StoredDocument doc => authCache.RememberProject(ToProjectInfo(doc), epoch),
+            StoredDocument doc => await ProjectUnlessOwnerDeletedAsync(ToProjectInfo(doc), epoch, cancellationToken),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure => new SystemNotFound($"Project '{projectId}' not found."),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<ProjectLookupOutcome> ProjectUnlessOwnerDeletedAsync(ProjectInfo project, AuthCacheEpoch epoch, CancellationToken cancellationToken)
+    {
+        var deleted = await authLedger.IsUserDeletedAsync(project.OwnerId, cancellationToken);
+        return deleted switch
+        {
+            bool gone when gone => new SystemNotFound($"Project '{project.Id}' not found."),
+            bool => authCache.RememberProject(project, epoch),
+            SystemStorageError s => s,
         };
     }
 

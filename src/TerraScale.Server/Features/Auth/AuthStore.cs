@@ -208,7 +208,7 @@ public sealed partial class AuthStore(
         var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument doc => new OidcUserClaims(ToUserInfo(doc), GetOptionalBool(doc, "email_verified")),
+            StoredDocument doc => await ClaimsUnlessDeletedAsync(doc, cancellationToken),
             DocumentNotFound => new UserNotFound(userId),
             EngineValidationFailure => new UserNotFound(userId),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
@@ -221,13 +221,29 @@ public sealed partial class AuthStore(
         var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument doc => ToUserInfo(doc),
+            StoredDocument doc => await UserUnlessDeletedAsync(doc, cancellationToken),
             DocumentNotFound => new UserNotFound(userId),
             EngineValidationFailure => new UserNotFound(userId),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
+
+    private async ValueTask<AuthUserClaimsOutcome> ClaimsUnlessDeletedAsync(StoredDocument doc, CancellationToken cancellationToken) =>
+        await ledger.IsUserDeletedAsync(doc.Id, cancellationToken) switch
+        {
+            bool gone when gone => new UserNotFound(doc.Id),
+            bool => new OidcUserClaims(ToUserInfo(doc), GetOptionalBool(doc, "email_verified")),
+            SystemStorageError s => s,
+        };
+
+    private async ValueTask<AuthUserLookupOutcome> UserUnlessDeletedAsync(StoredDocument doc, CancellationToken cancellationToken) =>
+        await ledger.IsUserDeletedAsync(doc.Id, cancellationToken) switch
+        {
+            bool gone when gone => new UserNotFound(doc.Id),
+            bool => ToUserInfo(doc),
+            SystemStorageError s => s,
+        };
 
     public async ValueTask<SigningKeyListOutcome> ListActiveSigningKeysAsync(CancellationToken cancellationToken)
     {

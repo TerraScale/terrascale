@@ -179,10 +179,32 @@ public sealed partial class ProjectTeamStore(
 
     private async ValueTask<ActiveMembershipsOutcome> ActiveOnlyAsync(ProjectMembership[] memberships, CancellationToken cancellationToken)
     {
+        if (memberships.Length == 0)
+        {
+            return memberships;
+        }
+
         var denied = await ledger.DeniedGrantsAsync([.. memberships.Select(static membership => membership.Grant)], cancellationToken);
         return denied switch
         {
-            IReadOnlySet<string> revoked => memberships.Where(membership => !revoked.Contains(membership.Grant)).ToArray(),
+            IReadOnlySet<string> revoked => await FilterDeletedUsersAsync(
+                memberships.Where(membership => !revoked.Contains(membership.Grant)).ToArray(),
+                cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ActiveMembershipsOutcome> FilterDeletedUsersAsync(ProjectMembership[] memberships, CancellationToken cancellationToken)
+    {
+        if (memberships.Length == 0)
+        {
+            return memberships;
+        }
+
+        var deleted = await ledger.DeletedUsersAmongAsync([.. memberships.Select(static membership => membership.UserId)], cancellationToken);
+        return deleted switch
+        {
+            IReadOnlySet<string> gone => memberships.Where(membership => !gone.Contains(membership.UserId)).ToArray(),
             SystemStorageError s => s,
         };
     }
