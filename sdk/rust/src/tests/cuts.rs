@@ -28,7 +28,7 @@ fn row(id: &str, hash: &str) -> Value {
 fn cuts_decode_against_the_watermark_and_never_fail_the_frame() {
     let data = json!({
         "w": {"e": 3, "n": "n1", "s": 5, "vv": {"n1": 5, "n2": 7, "n3": 2}, "x": 1},
-        "c": {"a": {"s": 9, "vv": {"n2": 8, "n3": 0}, "later": true}, "b": {"s": 6, "e": 4}, "bad": {"s": "x"}, "odd": [1]},
+        "c": {"a": {"s": 9, "vv": {"n1": 4, "n2": 8, "n3": 0}, "later": true}, "b": {"s": 6, "e": 4}, "bad": {"s": "x"}, "odd": [1]},
         "sid": "S1",
         "future": {"anything": [1, 2]},
         "q": {}
@@ -110,5 +110,35 @@ async fn per_query_positions_drive_overlay_and_settle_while_a_query_is_in_error(
     assert!(recovered.error.is_none());
     assert_eq!(recovered.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["z"]);
     assert_eq!(server.live_requests().len(), 1);
+    session.close();
+}
+
+#[tokio::test]
+async fn a_query_waiting_for_its_first_result_holds_settled_open() {
+    let server = start("n1:6:100").await;
+    let client = TerraScaleClient::new(ClientOptions::new(server.url.clone())).unwrap();
+    let session = client.db("main").live(LiveSessionOptions { debounce: Duration::ZERO, ..LiveSessionOptions::default() });
+    let mut a = session.query::<Value>("todos", LiveQueryOptions { name: Some("a".into()), ..LiveQueryOptions::default() });
+    let mut b = session.query::<Value>("todos", LiveQueryOptions { name: Some("b".into()), limit: Some(1), ..LiveQueryOptions::default() });
+    server.send(live_frame(json!({
+        "w": {"e": 1, "n": "n1", "s": 5, "vv": {"n1": 5}},
+        "q": {"a": {"reset": true, "put": [row("x", "h1")], "d": digest(&[("x", "h1")])}}
+    })));
+    timeout(WAIT, a.wait_for(|s| s.status == LiveStatus::Live && s.len() == 1)).await.unwrap().unwrap();
+    let options = LiveInsertOptions { id: Some("z".into()), into: vec![a.target()], at: InsertPosition::End, request: None };
+    let mutation = session.mutate().insert("todos", &json!({"title": "z"}), options);
+    timeout(WAIT, mutation.written()).await.unwrap().unwrap();
+    server.send(live_frame(json!({
+        "w": {"e": 1, "n": "n1", "s": 6, "vv": {"n1": 6}},
+        "q": {"a": {"put": [row("z", "h3")], "d": digest(&[("x", "h1"), ("z", "h3")])}}
+    })));
+    timeout(WAIT, a.wait_for(|s| !s.pending && s.len() == 2)).await.unwrap().unwrap();
+    assert_eq!(mutation.status(), LiveMutationStatus::Written);
+    server.send(live_frame(json!({
+        "w": {"e": 1, "n": "n1", "s": 6, "vv": {"n1": 6}},
+        "q": {"b": {"reset": true, "put": [row("z", "h3")], "d": digest(&[("z", "h3")])}}
+    })));
+    timeout(WAIT, mutation.settled()).await.unwrap().unwrap();
+    timeout(WAIT, b.wait_for(|s| s.status == LiveStatus::Live && s.len() == 1)).await.unwrap().unwrap();
     session.close();
 }

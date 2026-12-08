@@ -100,3 +100,17 @@ fn swar_line_scan_matches_naive() {
         }
     }
 }
+
+#[test]
+fn long_lines_in_many_chunks_match_whole_input_with_a_split_crlf() {
+    let mut input = b"event: live\ndata: ".to_vec();
+    input.extend(std::iter::repeat_n(b'x', 200_000));
+    input.extend_from_slice(b"\r\ndata: y\r\n\r\n");
+    let whole = feed(&[&input]);
+    assert_eq!((whole.len(), whole[0].data.len()), (1, 200_002));
+    let split = input.iter().position(|&b| b == b'\r').unwrap_or_default() + 1;
+    let (head, tail) = input.split_at(split);
+    let mut chunks: Vec<&[u8]> = head.chunks(4096).collect();
+    chunks.extend(tail.chunks(3));
+    assert_eq!(feed(&chunks), whole);
+}

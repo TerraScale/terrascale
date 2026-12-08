@@ -84,12 +84,32 @@ async fn affinity_is_kept_from_unsafe_responses_echoed_on_every_request_and_drop
     let live = edge.seen.lock().unwrap().iter().find(|(_, path, _)| path.ends_with("/live")).cloned().unwrap();
     assert_eq!((live.0, live.2), (Method::POST, Some(value.clone())));
     session.close();
-    edge.reply(&format!("fra.{}", now()));
+    for older in [format!("fra.{}", now()), format!("fra.{}", now() - 10), format!("fra.{}", now() + 300)] {
+        edge.reply(&older);
+        todos.insert(&serde_json::json!({}), None).await.unwrap();
+        assert_eq!(client.affinity().as_deref(), Some(value.as_str()), "{older} replaced a later expiry");
+    }
+    let later = format!("ams.{}", now() + 600);
+    edge.reply(&later);
     todos.insert(&serde_json::json!({}), None).await.unwrap();
-    assert_eq!(client.affinity(), None);
+    assert_eq!(client.affinity().as_deref(), Some(later.as_str()));
     *edge.reply.lock().unwrap() = None;
     todos.get("a", None).await.unwrap();
-    assert_eq!(edge.last().2, None);
+    assert_eq!(edge.last().2.as_deref(), Some(later.as_str()));
+}
+
+#[test]
+fn an_expired_affinity_is_dropped_and_never_stored() {
+    let tracker = crate::bookmark::BookmarkTracker::default();
+    assert!(!tracker.observe_affinity(&format!("gru.{}", now())));
+    assert_eq!(tracker.affinity(), None);
+    let soon = now() + 1;
+    assert!(tracker.observe_affinity(&format!("gru.{soon}")));
+    while now() < soon {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(tracker.affinity(), None);
+    assert!(tracker.observe_affinity(&format!("fra.{}", now() + 60)));
 }
 
 #[test]

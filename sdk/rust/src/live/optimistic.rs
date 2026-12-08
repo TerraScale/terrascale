@@ -72,6 +72,7 @@ pub struct LiveUpdateOptions {
     pub request: Option<RequestOptions>,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MutationState {
     pub status: LiveMutationStatus,
@@ -218,7 +219,7 @@ pub(crate) struct Coverage {
 
 impl Coverage {
     fn covers(&self, parsed: Option<&CausalBookmark>) -> bool {
-        if self.healthy.is_empty() && self.waiting {
+        if self.waiting {
             return false;
         }
         match parsed {

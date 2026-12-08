@@ -16,6 +16,7 @@ pub struct SseParser {
     buffer: BytesMut,
     started: bool,
     pending_cr: bool,
+    scanned: usize,
     id: Option<String>,
     event: Option<String>,
     has_data: bool,
@@ -77,6 +78,7 @@ impl SseParser {
             buffer: BytesMut::new(),
             started: false,
             pending_cr: false,
+            scanned: 0,
             id: None,
             event: None,
             has_data: false,
@@ -126,6 +128,7 @@ impl SseParser {
 
     fn fail_overflow(&mut self) {
         self.overflowed = true;
+        self.scanned = 0;
         self.buffer.clear();
         self.data.clear();
         self.has_data = false;
@@ -142,6 +145,7 @@ impl SseParser {
         }
         if !self.buffer.is_empty() {
             let rest = self.buffer.split();
+            self.scanned = 0;
             self.line(&rest, events);
         }
         self.pending_cr = false;
@@ -152,8 +156,9 @@ impl SseParser {
         let bytes = &buffer[..];
         let length = bytes.len();
         let mut start = 0;
-        while let Some(offset) = bytes.get(start..).and_then(find_eol) {
-            let end = start + offset;
+        let mut from = self.scanned.min(length);
+        while let Some(offset) = bytes.get(from..).and_then(find_eol) {
+            let end = from + offset;
             let mut next = end + 1;
             if bytes.get(end) == Some(&b'\r') {
                 if next == length {
@@ -164,8 +169,11 @@ impl SseParser {
             }
             self.line(bytes.get(start..end).unwrap_or_default(), events);
             start = next;
+            from = next;
         }
-        buffer.advance(start.min(length));
+        let consumed = start.min(length);
+        self.scanned = length - consumed;
+        buffer.advance(consumed);
         self.buffer = buffer;
     }
 

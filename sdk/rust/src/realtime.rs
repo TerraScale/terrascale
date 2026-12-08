@@ -46,6 +46,7 @@ pub enum OverflowPolicy {
 }
 
 #[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubscriptionEvent<T> {
     Change(ChangeEvent<T>),
@@ -75,6 +76,7 @@ impl Default for SubscribeOptions {
     }
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChangeEvent<T> {
     pub event_id: String,
@@ -92,6 +94,7 @@ pub struct ChangeEvent<T> {
     pub timestamp: String,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedEventId {
     pub node_id: Option<String>,

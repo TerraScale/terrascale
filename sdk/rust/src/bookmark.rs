@@ -190,8 +190,12 @@ impl BookmarkTracker {
             return false;
         };
         let text = raw.trim();
+        let now = unix_now();
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if guard.affinity.as_ref().is_some_and(|current| &*current.raw == text) {
+        if guard.affinity.as_ref().is_some_and(|current| current.expires <= now) {
+            guard.affinity = None;
+        }
+        if expires <= now || guard.affinity.as_ref().is_some_and(|current| current.expires > expires || &*current.raw == text) {
             return false;
         }
         guard.affinity = Some(Affinity { raw: Arc::from(text), expires });

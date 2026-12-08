@@ -113,6 +113,7 @@ const NON_RETRYABLE_CODES: [&str; 5] = [
     "query_timeout",
 ];
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdkError {
     pub kind: ErrorKind,

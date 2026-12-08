@@ -7,6 +7,7 @@ use crate::text::Text;
 use super::{LiveQueryKind, LiveStatus};
 use crate::error::SdkError;
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRow<T> {
     pub id: String,
@@ -49,6 +50,7 @@ impl<T> ItemsCell<T> {
     }
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct LiveSnapshot<T> {
     pub(crate) cell: Arc<ItemsCell<T>>,

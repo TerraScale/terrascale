@@ -10,6 +10,7 @@ use std::marker::PhantomData;
 
 use crate::text::Text;
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveWatermark {
     pub e: i64,
@@ -202,7 +203,6 @@ fn cut_of(w: &LiveWatermark, raw: &RawValue) -> Option<LiveWatermark> {
         Some(value) => value.as_i64()?,
     };
     let mut vv = w.vv.clone();
-    vv.insert(w.n.clone(), Value::from(s));
     for (node, value) in cut.vv.unwrap_or_default() {
         match value.as_u64() {
             Some(0) => {
@@ -214,6 +214,7 @@ fn cut_of(w: &LiveWatermark, raw: &RawValue) -> Option<LiveWatermark> {
             None => return None,
         }
     }
+    vv.insert(w.n.clone(), Value::from(s));
     Some(LiveWatermark { e, n: w.n.clone(), s, vv })
 }
 
@@ -349,6 +350,7 @@ pub(crate) fn parse_delta(raw: &RawValue) -> Option<WireDelta<'_>> {
     serde_json::from_str(raw.get()).ok()
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveWireError {
     pub q: Option<String>,

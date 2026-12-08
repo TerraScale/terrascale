@@ -79,7 +79,7 @@ impl SessionInner {
         for entry in self.entries.values().filter(|entry| entry.invalid.is_none()) {
             match entry.store.position().filter(|_| entry.store.is_healthy()) {
                 Some(position) => healthy.push(position.clone()),
-                None => waiting |= entry.store.status() != LiveStatus::Error,
+                None => waiting |= !matches!(entry.store.status(), LiveStatus::Error | LiveStatus::Closed),
             }
         }
         Coverage { healthy, waiting }

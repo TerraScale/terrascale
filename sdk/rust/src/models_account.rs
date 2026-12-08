@@ -548,6 +548,7 @@ pub struct HealthResponse {
     pub node: String,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RegionPeer {
@@ -557,6 +558,7 @@ pub struct RegionPeer {
     pub status: String,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DiscoveryResponse {
@@ -570,6 +572,7 @@ pub struct DiscoveryResponse {
     pub warnings: Option<Vec<String>>,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LiveCapability {
