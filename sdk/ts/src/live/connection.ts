@@ -4,6 +4,7 @@ import {
   readEventStream,
   reconnectDelay,
   reconnects,
+  resolveEventLimit,
   resolveIdle,
 } from '../event-stream.js';
 import type { OpenResponse, RequestPath, Transport } from '../http.js';
@@ -92,7 +93,7 @@ export class LiveConnection {
     this.#cancelSchedule();
     this.#controller?.abort();
     this.#controller = null;
-    if (this.#core.closed || this.#request() === null) {
+    if (this.#core.closed || !this.#hasQueries()) {
       return;
     }
     const controller = new AbortController();
@@ -113,7 +114,16 @@ export class LiveConnection {
     }
   }
 
-  #request(): Sent | null {
+  #hasQueries(): boolean {
+    for (const entry of this.#core.entries.values()) {
+      if (entry.invalid === null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #request(maxEventBytes: number): Sent | null {
     const queries = nullRecord<LiveQueryInput>();
     const resume = nullRecord<LiveResumeEntry>();
     const resumed = new Set<string>();
@@ -133,7 +143,7 @@ export class LiveConnection {
     if (count === 0) {
       return null;
     }
-    return { body: resumed.size === 0 ? { queries } : { queries, resume }, resumed };
+    return { body: resumed.size === 0 ? { queries, maxEventBytes } : { queries, resume, maxEventBytes }, resumed };
   }
 
   async #loop(signal: AbortSignal): Promise<void> {
@@ -142,11 +152,17 @@ export class LiveConnection {
     const maxAttempts = options.maxReconnectAttempts ?? Number.POSITIVE_INFINITY;
     const baseDelay = nonNegative(options.reconnectDelayMs, DEFAULT_RECONNECT_DELAY_MS);
     const maxDelay = nonNegative(options.maxReconnectDelayMs, MAX_RECONNECT_DELAY_MS);
+    const limit = resolveEventLimit(options.maxEventBytes, 'LiveSessionOptions');
+    if (typeof limit !== 'number') {
+      core.broadcast('error', limit);
+      return;
+    }
     let attempts = 0;
     let resyncs = 0;
     let refreshed = false;
+    let held: SdkError | null = null;
     while (!signal.aborted && !core.closed) {
-      const sent = this.#request();
+      const sent = this.#request(limit);
       if (sent === null) {
         return;
       }
@@ -176,24 +192,25 @@ export class LiveConnection {
         await pause(reconnectDelay(attempts++, baseDelay, maxDelay, opened.error), signal);
         continue;
       }
-      if (core.held === null) {
+      if (held === null) {
         attempts = 0;
       }
-      this.#opened(sent.resumed, core.held);
+      this.#opened(sent.resumed, held);
       this.#activeAt = Date.now();
       core.framed = false;
-      const outcome = await this.#consume(opened.data, signal);
+      const outcome = await this.#consume(opened.data, signal, limit);
+      core.streamId = null;
       if (signal.aborted || outcome === null) {
         return;
       }
       if (outcome.kind === 'ended' && outcome.oversized === true) {
-        core.held = outcome.error;
+        held = outcome.error;
         for (const entry of core.entries.values()) {
           entry.resume = false;
           entry.store.invalidate();
         }
       } else if (core.framed) {
-        core.held = null;
+        held = null;
         attempts = 0;
       }
       switch (outcome.kind) {
@@ -225,9 +242,8 @@ export class LiveConnection {
     }
   }
 
-  async #consume(opened: OpenResponse, signal: AbortSignal): Promise<Outcome | null> {
-    const options = this.#core.options;
-    const events = readEventStream(opened, signal, resolveIdle(options.idleTimeoutMs), 'live stream', options.maxEventBytes, () => {
+  async #consume(opened: OpenResponse, signal: AbortSignal, maxEventBytes: number): Promise<Outcome | null> {
+    const events = readEventStream(opened, signal, resolveIdle(this.#core.options.idleTimeoutMs), 'live stream', maxEventBytes, () => {
       this.#activeAt = Date.now();
     });
     let retryMs: number | undefined;
@@ -262,12 +278,16 @@ export class LiveConnection {
   #opened(resumed: ReadonlySet<string>, held: SdkError | null): void {
     const core = this.#core;
     core.error = held;
+    core.streamId = null;
     for (const [name, entry] of core.entries) {
       if (entry.invalid !== null) {
         continue;
       }
       entry.verify = true;
-      entry.fresh = false;
+      entry.current = resumed.has(name);
+      if (entry.current) {
+        entry.failed = null;
+      }
       if (resumed.has(name) && held === null) {
         entry.store.setStatus('live', null);
       } else if (!entry.store.hasSnapshot) {

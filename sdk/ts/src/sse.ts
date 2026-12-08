@@ -9,6 +9,8 @@ export const MAX_SSE_LINE_LENGTH = 8 * 1024 * 1024;
 
 export const DEFAULT_MAX_EVENT_BYTES = MAX_SSE_LINE_LENGTH;
 
+export const MIN_EVENT_BYTES = 65_536;
+
 const LF = 10;
 const CR = 13;
 const COLON = 58;

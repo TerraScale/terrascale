@@ -699,6 +699,7 @@ export interface CollectionChangeEvent<T = Record<string, unknown>> {
   readonly collection: string;
   readonly documentId: string;
   readonly document?: T | null;
+  readonly documentOmitted?: string;
   readonly timestamp: string;
   readonly overflowReason?: string;
 }

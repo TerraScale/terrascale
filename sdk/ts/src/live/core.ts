@@ -1,4 +1,5 @@
 import type { SdkError } from '../result.js';
+import type { QueryState } from './optimistic.js';
 import type { LiveSessionOptions } from './options.js';
 import type { LiveStatus, LiveStore } from './store.js';
 import type { LiveQueryInput, LiveWatermark } from './wire.js';
@@ -11,7 +12,9 @@ export interface Entry {
   readonly invalid: SdkError | null;
   resume: boolean;
   touched: boolean;
-  fresh: boolean;
+  current: boolean;
+  position: LiveWatermark | null;
+  failed: SdkError | null;
   verify: boolean;
   deltas: number;
   idle: ReturnType<typeof setTimeout> | undefined;
@@ -21,7 +24,11 @@ export interface Entry {
 }
 
 export function createEntry(store: AnyStore, input: LiveQueryInput, invalid: SdkError | null): Entry {
-  return { store, input, invalid, resume: false, touched: false, fresh: false, verify: true, deltas: 0, idle: undefined, idleDigest: '', idleVersion: 0, idleAt: 0 };
+  return { store, input, invalid, resume: false, touched: false, current: false, position: null, failed: null, verify: true, deltas: 0, idle: undefined, idleDigest: '', idleVersion: 0, idleAt: 0 };
+}
+
+export function healthy(entry: Entry): boolean {
+  return entry.invalid === null && entry.current && entry.failed === null;
 }
 
 export class SessionCore {
@@ -32,10 +39,20 @@ export class SessionCore {
   watermark: LiveWatermark | null = null;
   closed = false;
   framed = false;
-  held: SdkError | null = null;
+  streamId: string | null = null;
 
   constructor(options: LiveSessionOptions) {
     this.options = options;
+  }
+
+  queries(): QueryState[] {
+    const states: QueryState[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.invalid === null) {
+        states.push({ store: entry.store, position: entry.position, healthy: healthy(entry), waiting: !entry.current && entry.failed === null });
+      }
+    }
+    return states;
   }
 
   watches(collection: string): boolean {

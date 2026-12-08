@@ -38,6 +38,7 @@ export {
   CollectionSubscription,
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_MAX_EVENT_BYTES,
+  MIN_EVENT_BYTES,
   SseParser,
   parseEventId,
   toChangeEvent,
@@ -196,6 +197,7 @@ export {
   type SdkResult,
   type SdkSuccess,
 } from './result.js';
+export { AFFINITY_HEADER, FAILOVER_HEADER, LIVE_STREAM_HEADER, REGION_HEADER } from './affinity.js';
 export {
   BOOKMARK_HEADER,
   BOOKMARK_STATUS_HEADER,

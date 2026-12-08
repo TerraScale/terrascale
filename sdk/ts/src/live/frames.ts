@@ -1,8 +1,8 @@
 import { createSdkError, type SdkError } from '../result.js';
-import type { SessionCore, Entry } from './core.js';
+import { healthy, type Entry, type SessionCore } from './core.js';
 import type { OptimisticLayer } from './optimistic.js';
 import { wireError } from './options.js';
-import { parseFrame, parseWireError, parseWireReason, verifyDigest, type LiveWireFrame } from './wire.js';
+import { cutPosition, parseFrame, parseWireError, parseWireReason, verifyDigest, type LiveWireFrame } from './wire.js';
 
 export type Outcome =
   | { readonly kind: 'ended'; readonly error: SdkError; readonly retryMs: number | undefined; readonly shutdown: boolean; readonly oversized?: true }
@@ -14,6 +14,8 @@ const DIGEST_SAMPLE = 16;
 const IDLE_DIGEST_MS = 1000;
 
 const NO_RESYNC: readonly string[] = Object.freeze([]);
+
+const NOTHING_CHANGED: ReadonlySet<object> = new Set<object>();
 
 export class LiveFrames {
   readonly #core: SessionCore;
@@ -50,8 +52,7 @@ export class LiveFrames {
         const error = parseWireError(data);
         const entry = error.q === undefined ? undefined : this.#core.entries.get(error.q);
         if (entry !== undefined) {
-          entry.store.setStatus('error', wireError(error));
-          entry.store.refresh();
+          this.#fail(entry, wireError(error));
           return null;
         }
         if (error.q !== undefined) {
@@ -81,13 +82,23 @@ export class LiveFrames {
     }
   }
 
+  #fail(entry: Entry, error: SdkError): void {
+    entry.failed = error;
+    entry.store.setStatus('error', error);
+    entry.touched = true;
+    this.#settle();
+  }
+
   #apply(frame: LiveWireFrame): readonly string[] {
     const core = this.#core;
     core.framed = true;
     core.watermark = frame.w;
     core.status = 'live';
+    core.error = null;
+    if (frame.sid !== undefined) {
+      core.streamId = frame.sid;
+    }
     let resync: string[] | null = null;
-    let touched = 0;
     const queries = frame.q;
     for (const name in queries) {
       if (!Object.hasOwn(queries, name)) {
@@ -98,31 +109,37 @@ export class LiveFrames {
         continue;
       }
       const delta: unknown = queries[name];
-      if (entry.store.applyDelta(delta, frame.w) === 'resync') {
+      const position = cutPosition(frame, name);
+      if (entry.store.applyDelta(delta, position) === 'resync') {
+        entry.current = false;
         (resync ??= []).push(name);
         continue;
       }
       entry.resume = true;
       entry.touched = true;
-      entry.fresh = true;
-      touched++;
+      entry.current = true;
+      entry.failed = null;
+      entry.position = position;
       entry.store.setStatus('live', null);
       this.#check(name, entry, delta);
     }
-    if (core.held !== null && [...core.entries.values()].every((entry) => entry.fresh || entry.invalid !== null)) {
-      core.held = null;
-    }
-    core.error = core.held;
-    const settled = this.#layer.observe(frame.w);
-    if (touched > 0 || settled.size > 0) {
-      for (const entry of core.entries.values()) {
-        if (entry.touched || settled.has(entry.store.collection)) {
-          entry.touched = false;
-          entry.store.refresh();
-        }
+    for (const [name, entry] of core.entries) {
+      if (!entry.touched && healthy(entry)) {
+        entry.position = cutPosition(frame, name);
       }
     }
+    this.#settle();
     return resync ?? NO_RESYNC;
+  }
+
+  #settle(): void {
+    const changed = this.#layer.size === 0 ? NOTHING_CHANGED : this.#layer.observe(this.#core.queries());
+    for (const entry of this.#core.entries.values()) {
+      if (entry.touched || changed.has(entry.store)) {
+        entry.touched = false;
+        entry.store.refresh();
+      }
+    }
   }
 
   #check(name: string, entry: Entry, delta: unknown): void {

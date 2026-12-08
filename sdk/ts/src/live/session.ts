@@ -60,7 +60,8 @@ export class LiveSession {
       settleTimeoutMs: nonNegative(options.settleTimeoutMs, DEFAULT_SETTLE_TIMEOUT_MS),
       path: (...rest) => path(...rest),
       watches: (collection) => core.watches(collection),
-      watermark: () => core.watermark,
+      queries: () => core.queries(),
+      streamId: () => core.streamId,
       refresh: (collections) => core.refresh(collections),
     });
     const frames = new LiveFrames(core, this.#layer, () => this.#connection.connect());

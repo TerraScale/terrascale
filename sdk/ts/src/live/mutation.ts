@@ -168,6 +168,7 @@ export class PendingMutation<T> implements LiveMutation<T> {
   readonly unset: readonly string[];
   readonly row: LiveRow<unknown> | null;
   readonly into: ReadonlySet<object>;
+  readonly cleared = new Set<object>();
   at: InsertPosition;
   status: LiveMutationStatus = 'pending';
   bookmark: string | null = null;

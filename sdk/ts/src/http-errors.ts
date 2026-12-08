@@ -1,3 +1,4 @@
+import { FAILOVER_HEADER, failoverRegions, REGION_HEADER } from './affinity.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
@@ -121,16 +122,21 @@ function pickString(body: Record<string, unknown> | null, ...keys: readonly stri
 
 export function httpError(response: Response, text: string): SdkError {
   const parsed = tryParse(text);
-  const body = isRecord(parsed) ? parsed : null;
+  const outer = isRecord(parsed) ? parsed : null;
+  const nested = outer === null ? undefined : outer['error'];
+  const body = isRecord(nested) ? nested : outer;
   const code = pickString(body, 'code', 'error') ?? fallbackCode(response.status);
   const message =
     pickString(body, 'message', 'error_description', 'detail', 'title') ??
     (body === null ? plainMessage(response, text) : undefined) ??
     statusMessage(response);
   const requestId = pickString(body, 'requestId') ?? response.headers.get(REQUEST_ID_HEADER) ?? undefined;
+  const region = response.headers.get(REGION_HEADER)?.trim();
   return createSdkError('http', code, message, response.status, parsed, {
     requestId,
     retryAfterSeconds: retryAfterSeconds(response),
+    region: region === '' ? undefined : region,
+    failover: failoverRegions(response.headers.get(FAILOVER_HEADER)),
   });
 }
 

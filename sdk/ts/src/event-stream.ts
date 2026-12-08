@@ -1,7 +1,7 @@
 import { callbackError } from './http-errors.js';
 import type { OpenResponse } from './http.js';
 import { createSdkError, type SdkError } from './result.js';
-import { SseParser, type ServerSentEvent } from './sse.js';
+import { DEFAULT_MAX_EVENT_BYTES, MIN_EVENT_BYTES, SseParser, type ServerSentEvent } from './sse.js';
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
@@ -22,6 +22,20 @@ export function resolveIdle(value: number | null | undefined): number | null {
     return DEFAULT_IDLE_TIMEOUT_MS;
   }
   return value === null || !Number.isFinite(value) || value <= 0 ? null : value;
+}
+
+export function resolveEventLimit(value: number | undefined, owner: string): number | SdkError {
+  if (value === undefined) {
+    return DEFAULT_MAX_EVENT_BYTES;
+  }
+  if (Number.isSafeInteger(value) && value >= MIN_EVENT_BYTES) {
+    return value;
+  }
+  return createSdkError(
+    'invalid',
+    'validation_error',
+    `${owner}.maxEventBytes must be an integer of at least ${MIN_EVENT_BYTES} bytes, the smallest event limit the server accepts; got ${String(value)}.`,
+  );
 }
 
 export function reconnects(error: SdkError): boolean {
@@ -64,7 +78,7 @@ export async function* readEventStream(
   signal: AbortSignal,
   idleMs: number | null,
   label: string,
-  maxEventBytes: number | undefined,
+  maxEventBytes: number,
   onChunk?: () => void,
 ): AsyncGenerator<ServerSentEvent, StreamEnd, undefined> {
   const { response, release, classify } = opened;

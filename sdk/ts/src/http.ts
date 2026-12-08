@@ -1,3 +1,4 @@
+import { AFFINITY_HEADER, AffinityState } from './affinity.js';
 import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
 import {
   abortedError,
@@ -148,11 +149,13 @@ export class Transport {
   readonly #defaultBookmark: boolean;
   readonly #defaultAuth: string | null;
   readonly #marks: Map<string, BookmarkMark>;
+  readonly #affinity: AffinityState;
   #pinned: BookmarkMark | null;
   #latest: BookmarkMark | null;
 
-  constructor(config: TransportConfig, auth: SessionState, marks?: ReadonlyMap<string, BookmarkMark>) {
+  constructor(config: TransportConfig, auth: SessionState, marks?: ReadonlyMap<string, BookmarkMark>, affinity?: AffinityState) {
     this.#config = config;
+    this.#affinity = affinity ?? new AffinityState();
     this.#auth = auth;
     this.#root = trimTrailingSlashes(config.baseUrl);
     this.#fetch = config.fetch ?? defaultFetch;
@@ -236,7 +239,7 @@ export class Transport {
   }
 
   withToken(token: string | null): Transport {
-    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true }, this.#marks);
+    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true }, this.#marks, this.#affinity.fork());
   }
 
   withHeaders(headers: HeadersInit): Transport {
@@ -261,6 +264,7 @@ export class Transport {
         ...(auth.source === undefined ? {} : { source: auth.source }),
       },
       this.#marks,
+      this.#affinity.fork(),
     );
   }
 
@@ -512,6 +516,7 @@ export class Transport {
       return fail(callbackError('The fetch function did not resolve to a Response', undefined));
     }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
+    this.#affinity.observe(request.init.method, response.headers);
     return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
   }
 
@@ -535,6 +540,10 @@ export class Transport {
       const bookmark = newerMark(this.#marks.get(scope), this.#pinned);
       if (this.#config.forwardBookmarks !== false && bookmark !== null && !this.#defaultBookmark) {
         headers.set(BOOKMARK_HEADER, bookmark.raw);
+      }
+      const affinity = this.#affinity.value;
+      if (affinity !== null) {
+        headers.set(AFFINITY_HEADER, affinity);
       }
       let authOverride = false;
       const extra = spec.options?.headers;

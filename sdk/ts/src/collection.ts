@@ -354,6 +354,9 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (!Array.isArray(documents)) {
       return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'Bulk insert documents must be an array.')));
     }
+    if (documents.length === 0) {
+      return Promise.resolve(fail(createSdkError('invalid', 'validation_error', `documents must contain between 1 and ${MAX_BULK_DOCUMENTS} documents.`)));
+    }
     if (documents.length > MAX_BULK_DOCUMENTS) {
       const message = `bulkInsert accepts at most ${MAX_BULK_DOCUMENTS} documents per call; got ${documents.length}. Nothing was sent. Insert in chunks of at most ${MAX_BULK_DOCUMENTS} and handle each chunk's result.`;
       return Promise.resolve(fail(createSdkError('invalid', 'validation_error', message)));

@@ -4,6 +4,7 @@ import {
   readEventStream,
   reconnectDelay,
   reconnects,
+  resolveEventLimit,
   resolveIdle,
 } from './event-stream.js';
 import { invalidHeadersError, isHeaderValue } from './http-errors.js';
@@ -31,7 +32,7 @@ export interface SubscribeOptions {
 
 export { DEFAULT_IDLE_TIMEOUT_MS } from './event-stream.js';
 
-export { DEFAULT_MAX_EVENT_BYTES, MAX_SSE_LINE_LENGTH, parseEventId, SseParser, type ParsedEventId, type ServerSentEvent } from './sse.js';
+export { DEFAULT_MAX_EVENT_BYTES, MAX_SSE_LINE_LENGTH, MIN_EVENT_BYTES, parseEventId, SseParser, type ParsedEventId, type ServerSentEvent } from './sse.js';
 
 export type SubscriptionOpener = (lastEventId: string | undefined, signal: AbortSignal) => Promise<SdkResult<OpenResponse>>;
 
@@ -81,10 +82,14 @@ export function toChangeEvent<T>(sse: ServerSentEvent, fallbackId: string | unde
   const collection = stringField(body, 'collection');
   const documentId = stringField(body, 'documentId');
   const timestamp = stringField(body, 'timestamp');
+  const omitted = stringField(body, 'documentOmitted');
   const change: MutableChange<T> =
-    document === undefined
+    document === undefined || omitted !== ''
       ? { eventId, seq, hlc, opId, originNode, eventType: type, database, collection, documentId, timestamp }
       : { eventId, seq, hlc, opId, originNode, eventType: type, database, collection, documentId, document: document as T | null, timestamp };
+  if (omitted !== '') {
+    change.documentOmitted = omitted;
+  }
   if (overflow) {
     change.overflowReason = stringField(body, 'reason');
   }
@@ -143,6 +148,8 @@ export function subscribeTo<T>(
   options: SubscribeOptions,
   resumable: boolean,
 ): CollectionSubscription<T> {
+  const limit = resolveEventLimit(options.maxEventBytes, 'SubscribeOptions');
+  const maxEventBytes = typeof limit === 'number' ? String(limit) : undefined;
   return new CollectionSubscription<T>((lastEventId, signal) => {
     let headers: Headers;
     try {
@@ -159,7 +166,7 @@ export function subscribeTo<T>(
     return transport.stream({
       method: 'GET',
       path,
-      query: { afterSeq, events, documentId },
+      query: { afterSeq, events, documentId, maxEventBytes },
       accept: 'text/event-stream',
       options: { signal, headers, maxAttempts: 1 },
     });
@@ -248,7 +255,12 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     let refreshed = false;
     let strike = false;
     let resynced: CollectionChangeEvent<T> | null = null;
+    const limit = resolveEventLimit(this.#options.maxEventBytes, 'SubscribeOptions');
     try {
+      if (typeof limit !== 'number') {
+        this.#error = limit;
+        return;
+      }
       while (!signal.aborted) {
         const opened = await this.#open(this.#lastEventId, signal);
         if (signal.aborted) {
@@ -292,7 +304,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         }
         let failure: SdkError | null = null;
         let fatal = false;
-        const events = readEventStream(opened.data, signal, idleMs, 'event stream', this.#options.maxEventBytes);
+        const events = readEventStream(opened.data, signal, idleMs, 'event stream', limit);
         try {
           for (;;) {
             const step = await events.next();

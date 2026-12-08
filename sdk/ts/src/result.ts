@@ -132,7 +132,11 @@ export type KnownErrorCode =
   | 'empty_response'
   | 'delivery_in_progress'
   | 'user_not_found'
-  | 'server_shutting_down';
+  | 'server_shutting_down'
+  | 'unknown_region'
+  | 'region_unavailable'
+  | 'upstream_unavailable'
+  | 'upstream_timeout';
 
 export type SdkErrorCode = KnownErrorCode | (string & {});
 
@@ -146,6 +150,8 @@ export interface SdkError {
   readonly retryAfterSeconds?: number;
   readonly retryable?: boolean;
   readonly outcomeUnknown?: boolean;
+  readonly region?: string;
+  readonly failover?: readonly string[];
   readonly cause?: unknown;
 }
 
@@ -154,6 +160,8 @@ export interface SdkErrorDetails {
   readonly retryAfterSeconds?: number | undefined;
   readonly retryable?: boolean | undefined;
   readonly outcomeUnknown?: boolean | undefined;
+  readonly region?: string | undefined;
+  readonly failover?: readonly string[] | undefined;
 }
 
 export interface SdkSuccess<T> {
@@ -298,6 +306,8 @@ export function createSdkError(
     ...(details?.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: details.retryAfterSeconds }),
     ...(details?.retryable === undefined ? {} : { retryable: details.retryable }),
     ...(details?.outcomeUnknown === undefined ? {} : { outcomeUnknown: details.outcomeUnknown }),
+    ...(details?.region === undefined ? {} : { region: details.region }),
+    ...(details?.failover === undefined ? {} : { failover: details.failover }),
   };
 }
 

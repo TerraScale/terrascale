@@ -48,8 +48,16 @@ export interface LiveWireQueryDelta {
   readonly agg?: readonly LiveAggregateRow[];
 }
 
+export interface LiveWireCut {
+  readonly s: number;
+  readonly e?: number;
+  readonly vv?: Readonly<Record<string, number>>;
+}
+
 export interface LiveWireFrame {
   readonly w: LiveWatermark;
+  readonly c?: Readonly<Record<string, LiveWireCut>>;
+  readonly sid?: string;
   readonly q: Readonly<Record<string, LiveWireQueryDelta>>;
 }
 
@@ -85,6 +93,7 @@ export interface LiveResumeEntry {
 export interface LiveRequest {
   readonly queries: Readonly<Record<string, LiveQueryInput>>;
   readonly resume?: Readonly<Record<string, LiveResumeEntry>>;
+  readonly maxEventBytes?: number;
 }
 
 export type LiveRowData = StoredDocument<unknown>;
@@ -230,7 +239,45 @@ export function parseFrame(data: string): LiveWireFrame | null {
   if (q !== undefined && q !== null && !isPlainRecord(q)) {
     return null;
   }
-  return { w: body['w'], q: (q ?? {}) as Readonly<Record<string, LiveWireQueryDelta>> };
+  const c = body['c'];
+  const sid = body['sid'];
+  return {
+    w: body['w'],
+    ...(isPlainRecord(c) ? { c: c as Readonly<Record<string, LiveWireCut>> } : {}),
+    ...(typeof sid === 'string' && sid !== '' ? { sid } : {}),
+    q: (q ?? {}) as Readonly<Record<string, LiveWireQueryDelta>>,
+  };
+}
+
+export function cutPosition(frame: LiveWireFrame, alias: string): LiveWatermark {
+  const w = frame.w;
+  const cuts = frame.c;
+  const cut = cuts === undefined ? undefined : ownValue(cuts, alias);
+  if (!isPlainRecord(cut) || typeof cut['s'] !== 'number' || !Number.isFinite(cut['s'])) {
+    return w;
+  }
+  const seq = cut['s'];
+  const epoch = cut['e'];
+  const vv = nullRecord<number>();
+  for (const node of Object.keys(w.vv)) {
+    defineOwn(vv, node, (w.vv as Readonly<Record<string, number>>)[node]);
+  }
+  const changes = cut['vv'];
+  if (isPlainRecord(changes)) {
+    for (const node of Object.keys(changes)) {
+      const value = changes[node];
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        continue;
+      }
+      if (value === 0) {
+        delete vv[node];
+      } else {
+        defineOwn(vv, node, value);
+      }
+    }
+  }
+  defineOwn(vv, w.n, seq);
+  return { e: typeof epoch === 'number' && Number.isFinite(epoch) ? epoch : w.e, n: w.n, s: seq, vv };
 }
 
 export function parseWireError(data: string): LiveWireError {

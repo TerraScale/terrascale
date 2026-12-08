@@ -1,7 +1,8 @@
+import { LIVE_STREAM_HEADER } from '../affinity.js';
 import { parseBookmark, type CallSpec, type RequestOptions, type RequestPath, type Transport } from '../http.js';
 import { isRecord as isPlainRecord } from '../http-errors.js';
 import { reportCallbackError } from '../report.js';
-import { createSdkError, fail, type SdkError } from '../result.js';
+import { createSdkError, fail, type SdkError, type SdkResult } from '../result.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import {
   collectionName,
@@ -22,16 +23,29 @@ import {
 import type { LiveRow, LiveStore, OverlayMemo, OverlayResult, OverlaySource } from './store.js';
 import { copyRecord, defineOwn, ownValue, vectorCovers, type LiveWatermark } from './wire.js';
 
-const NOTHING_SETTLED: ReadonlySet<string> = new Set<string>();
+const NOTHING_CHANGED: ReadonlySet<OverlayTarget> = new Set<OverlayTarget>();
 
 export const DEFAULT_SETTLE_TIMEOUT_MS = 30_000;
+
+export interface OverlayTarget {
+  readonly collection: string;
+  refresh(): void;
+}
+
+export interface QueryState {
+  readonly store: OverlayTarget;
+  readonly position: LiveWatermark | null;
+  readonly healthy: boolean;
+  readonly waiting: boolean;
+}
 
 export interface OptimisticHost {
   readonly transport: Transport;
   readonly settleTimeoutMs: number;
   path(...rest: readonly string[]): RequestPath;
   watches(collection: string): boolean;
-  watermark(): LiveWatermark | null;
+  queries(): readonly QueryState[];
+  streamId(): string | null;
   refresh(collections: ReadonlySet<string>): void;
 }
 
@@ -115,7 +129,7 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     this.#mirrors.add(tracked);
     this.#host.refresh(new Set([tracked.collection]));
     void tracked.settled.then(() => {
-      if (this.#mirrors.delete(tracked)) {
+      if (tracked.status !== 'settled' && this.#mirrors.delete(tracked)) {
         this.#remove(tracked);
         this.#host.refresh(new Set([tracked.collection]));
       }
@@ -130,7 +144,7 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
       return { items: server, pending: false };
     }
     const relevant = this.#pending.filter(
-      (mutation) => mutation.collection === store.collection && (mutation.kind !== 'insert' || mutation.into.has(store)),
+      (mutation) => mutation.collection === store.collection && (mutation.kind !== 'insert' || mutation.into.has(store)) && !mutation.cleared.has(store),
     );
     if (relevant.length === 0 || store.kind === 'aggregate') {
       store.memo.clear();
@@ -182,25 +196,27 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     return { items: touched ? items : server, pending: touched };
   }
 
-  observe(watermark: LiveWatermark): ReadonlySet<string> {
+  observe(queries: readonly QueryState[]): ReadonlySet<OverlayTarget> {
     if (this.#pending.length === 0) {
-      return NOTHING_SETTLED;
+      return NOTHING_CHANGED;
     }
-    const settled = new Set<string>();
+    const changed = new Set<OverlayTarget>();
     for (const mutation of [...this.#pending]) {
-      if (mutation.result !== null && mutation.result.ok && this.#covered(mutation, watermark)) {
-        this.#remove(mutation);
-        if (!this.#mirrors.delete(mutation)) {
-          mutation.finish('settled', mutation.result);
-        }
-        settled.add(mutation.collection);
+      if (mutation.result !== null && mutation.result.ok) {
+        this.#sweep(mutation, mutation.result, queries, changed);
       }
     }
-    return settled;
+    return changed;
   }
 
   release(collection: string): void {
-    if (this.#closed || this.#host.watches(collection)) {
+    if (this.#closed) {
+      return;
+    }
+    if (this.#host.watches(collection)) {
+      for (const store of this.observe(this.#host.queries())) {
+        store.refresh();
+      }
       return;
     }
     for (const mutation of Array.from(this.#pending)) {
@@ -211,7 +227,9 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
         this.#remove(mutation);
       } else if (mutation.result !== null && mutation.result.ok) {
         this.#remove(mutation);
-        mutation.finish('settled', mutation.result);
+        if (mutation.status === 'pending' || mutation.status === 'written') {
+          mutation.finish('settled', mutation.result);
+        }
       }
     }
   }
@@ -224,7 +242,7 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     const pending = this.#pending;
     this.#pending = [];
     for (const mutation of pending) {
-      if (!this.#mirrors.has(mutation)) {
+      if (!this.#mirrors.has(mutation) && (mutation.status === 'pending' || mutation.status === 'written')) {
         mutation.finish('failed', fail(error));
       }
     }
@@ -255,7 +273,12 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     } else {
       caller?.addEventListener('abort', onAbort, { once: true });
     }
-    const guarded: CallSpec = { ...spec, options: { ...spec.options, signal: mutation.controller.signal } };
+    const streamId = this.#host.streamId();
+    const headers = streamId === null ? spec.options?.headers : withStream(spec.options?.headers, streamId);
+    const guarded: CallSpec = {
+      ...spec,
+      options: { ...spec.options, signal: mutation.controller.signal, ...(headers === undefined ? {} : { headers }) },
+    };
     void writeWithBookmark<T>(this.#host.transport, guarded).then((outcome) => {
       caller?.removeEventListener('abort', onAbort);
       this.#written(mutation, outcome);
@@ -300,13 +323,49 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     if (mutation.status === 'pending') {
       mutation.status = 'written';
     }
-    const watermark = this.#host.watermark();
-    const covered = mutation.parsed !== null && watermark !== null && this.#covered(tracked, watermark);
-    if (covered || !this.#host.watches(mutation.collection)) {
+    if (!this.#host.watches(mutation.collection)) {
       this.#remove(tracked);
       mutation.finish('settled', outcome.result);
       this.#host.refresh(new Set([mutation.collection]));
+      return;
     }
+    if (mutation.parsed === null) {
+      return;
+    }
+    const changed = new Set<OverlayTarget>();
+    if (this.#sweep(tracked, outcome.result, this.#host.queries(), changed) || changed.size > 0) {
+      this.#host.refresh(new Set([mutation.collection]));
+    }
+  }
+
+  #sweep(mutation: AnyMutation, result: SdkResult<unknown>, queries: readonly QueryState[], changed: Set<OverlayTarget>): boolean {
+    let open = false;
+    let holding = false;
+    for (const query of queries) {
+      const store = query.store;
+      const covered = query.position !== null && this.#covered(mutation, query.position);
+      const shown = store.collection === mutation.collection && (mutation.kind !== 'insert' || mutation.into.has(store));
+      if (shown && covered && !mutation.cleared.has(store)) {
+        mutation.cleared.add(store);
+        changed.add(store);
+      }
+      if (query.healthy ? !covered : query.waiting) {
+        open = true;
+      }
+      if (shown && !mutation.cleared.has(store)) {
+        holding = true;
+      }
+    }
+    const mirrored = this.#mirrors.has(mutation);
+    const settles = !open && !mirrored && (mutation.status === 'pending' || mutation.status === 'written');
+    if (settles) {
+      mutation.finish('settled', result);
+    }
+    if (!holding && (mirrored || mutation.status === 'settled')) {
+      this.#remove(mutation);
+      this.#mirrors.delete(mutation);
+    }
+    return settles;
   }
 
   #unsettled<T>(mutation: PendingMutation<T>, written: WriteOutcome<T>): WriteOutcome<T> {
@@ -380,5 +439,15 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     const entry: OverlayMemo = { base, mutations, result: row };
     store.memo.set(mutations[0]?.id ?? '', entry);
     return row as LiveRow<T> | null;
+  }
+}
+
+function withStream(headers: HeadersInit | undefined, streamId: string): HeadersInit | undefined {
+  try {
+    const merged = new Headers(headers);
+    merged.set(LIVE_STREAM_HEADER, streamId);
+    return merged;
+  } catch {
+    return headers;
   }
 }

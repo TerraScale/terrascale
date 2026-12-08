@@ -84,6 +84,7 @@ const WIRE_CATEGORIES: ReadonlyMap<string, SdkErrorCategory> = new Map<string, S
   ['limit_exceeded', 'validation'],
   ['collection_not_found', 'not_found'],
   ['storage_failure', 'service_unavailable'],
+  ['event_too_large', 'payload_too_large'],
 ]);
 
 export function wireError(error: LiveWireError): SdkError {
