@@ -1,6 +1,6 @@
 package terrascale
 
-var rtEventKeys = [...]string{"eventType", "lastEventId", "seq", "hlc", "opId", "originNode", "database", "collection", "documentId", "document", "timestamp", "reason"}
+var rtEventKeys = [...]string{"eventType", "lastEventId", "seq", "hlc", "opId", "originNode", "database", "collection", "documentId", "document", "timestamp", "reason", "documentOmitted"}
 
 type rtStrings struct {
 	eventType  string
@@ -67,6 +67,12 @@ func rtFastWireEvent[T any](data []byte, w *rtWireEvent[T], cache *rtStrings) bo
 			target = &w.Timestamp
 		case "reason":
 			target = &w.Reason
+		case "documentOmitted":
+			if p.peek() == 'n' {
+				_, ok := p.literal("null", nil)
+				return ok
+			}
+			target = &w.Omitted
 		}
 		var s string
 		var ok bool
@@ -107,6 +113,8 @@ func rtEventKeyIndex(key []byte) int {
 		return 10
 	case "reason":
 		return 11
+	case "documentOmitted":
+		return 12
 	}
 	return -1
 }

@@ -31,8 +31,9 @@ type liveOutcome struct {
 }
 
 type liveRequestBody struct {
-	Queries map[string]json.RawMessage `json:"queries"`
-	Resume  map[string]LiveResumeEntry `json:"resume,omitempty"`
+	Queries       map[string]json.RawMessage `json:"queries"`
+	Resume        map[string]LiveResumeEntry `json:"resume,omitempty"`
+	MaxEventBytes int                        `json:"maxEventBytes"`
 }
 
 type liveSent struct {
@@ -64,7 +65,7 @@ func (s *LiveSession) requestLocked() (*liveSent, *SdkError) {
 	if len(queries) == 0 {
 		return nil, nil
 	}
-	body, err := marshalJSON(liveRequestBody{Queries: queries, Resume: resume})
+	body, err := marshalJSON(liveRequestBody{Queries: queries, Resume: resume, MaxEventBytes: s.cfg.maxEvent})
 	if err != nil {
 		return nil, invalidRequestError("Failed to encode request body: "+err.Error(), err)
 	}
@@ -128,6 +129,9 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 		}
 		s.unlockAndDispatch()
 		out := s.consume(ctx, attemptCtx, attemptCancel, resp, resyncs)
+		s.mu.Lock()
+		s.sid = ""
+		s.mu.Unlock()
 		resp.Body.Close()
 		attemptCancel()
 		if ctx.Err() != nil || out.kind == liveOutcomeAborted {
@@ -259,7 +263,7 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration, hasRetry bool) (*liveOutcome, bool, bool) {
 	switch event {
 	case "live":
-		w, queries, ok := parseLiveFrame(data, s.storeFor)
+		head, queries, ok := parseLiveFrame(data, s.storeFor)
 		var resync []*liveEntry
 		if !ok {
 			resync = make([]*liveEntry, 0, len(s.entries))
@@ -267,7 +271,10 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 				resync = append(resync, e)
 			}
 		} else {
-			resync = s.applyLocked(w, queries)
+			if head.sid != "" {
+				s.sid = head.sid
+			}
+			resync = s.applyLocked(&head, queries)
 		}
 		if len(resync) == 0 {
 			return nil, !s.divergedLocked(), true
@@ -280,9 +287,12 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 	case "error":
 		wire := parseWireError(data)
 		if wire.Q != "" {
-			if e := s.entries[wire.Q]; e != nil {
-				e.store.SetStatus(LiveStatusError, liveWireError(wire, string(data)))
-				e.store.Refresh()
+			if e := s.entries[wire.Q]; e != nil && e.invalid == nil {
+				e.failed = liveWireError(wire, string(data))
+				e.resume = false
+				e.store.SetStatus(LiveStatusError, e.failed)
+				e.touched = true
+				s.layer.observeLocked()
 			}
 			return nil, false, false
 		}
@@ -311,8 +321,8 @@ func (s *LiveSession) eventLocked(event string, data []byte, retry time.Duration
 	return nil, false, false
 }
 
-func (s *LiveSession) applyLocked(w *LiveWatermark, queries []liveFrameQuery) []*liveEntry {
-	s.watermark = w
+func (s *LiveSession) applyLocked(head *liveFrameHead, queries []liveFrameQuery) []*liveEntry {
+	s.watermark = head.w
 	s.status = LiveStatusLive
 	s.err = nil
 	var resync []*liveEntry
@@ -321,27 +331,40 @@ func (s *LiveSession) applyLocked(w *LiveWatermark, queries []liveFrameQuery) []
 		if e == nil || e.invalid != nil {
 			continue
 		}
-		outcome, digest := liveApplyWire(e.store, q.raw, q.wire, w)
+		pos := head.position(q.name)
+		outcome, digest := liveApplyWire(e.store, q.raw, q.wire, pos)
 		if outcome == liveDeltaResync {
+			e.live = false
 			resync = append(resync, e)
 			continue
 		}
 		e.touched = true
+		e.failed = nil
 		if !s.checkLocked(e, digest) {
+			e.live = false
 			resync = append(resync, e)
 			continue
 		}
+		e.live = true
 		e.resume = true
 		e.store.SetStatus(LiveStatusLive, nil)
 	}
-	settled := s.layer.observeLocked(w)
+	for name, e := range s.entries {
+		if e.invalid == nil && e.live && e.failed == nil {
+			e.pos = head.position(name)
+		}
+	}
+	s.layer.observeLocked()
+	return resync
+}
+
+func (s *LiveSession) refreshTouchedLocked() {
 	for _, e := range s.entries {
-		if e.touched || liveContains(settled, e.store.Collection()) {
+		if e.touched {
 			e.touched = false
 			e.store.Refresh()
 		}
 	}
-	return resync
 }
 
 func (s *LiveSession) checkLocked(e *liveEntry, digest string) bool {
@@ -382,13 +405,4 @@ func liveApplyWire(store *liveStore, raw json.RawMessage, w *deltaWire, at *Live
 		}
 	}
 	return store.applyWire(w, at), string(w.D)
-}
-
-func liveContains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }

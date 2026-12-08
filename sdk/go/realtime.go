@@ -71,7 +71,12 @@ const (
 	rtStopped
 )
 
-func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *SubscribeOptions, collectionScoped bool) *CollectionSubscription[T] {
+func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *SubscribeOptions, collectionScoped bool) (*CollectionSubscription[T], error) {
+	if opts != nil && opts.MaxEventBytes != 0 {
+		if err := checkMaxEventBytes(opts.MaxEventBytes, "SubscribeOptions.MaxEventBytes"); err != nil {
+			return nil, err
+		}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -85,12 +90,15 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 		maxAttempts: -1,
 		idle:        DefaultIdleTimeout,
 		delay:       rtDefaultReconnectDelay,
+		maxEvent:    DefaultMaxEventBytes,
 	}
 	if opts == nil {
-		return s
+		return s, nil
 	}
 	s.lastEventID = opts.LastEventID
-	s.maxEvent = max(opts.MaxEventBytes, 0)
+	if opts.MaxEventBytes != 0 {
+		s.maxEvent = opts.MaxEventBytes
+	}
 	if opts.Resync != nil {
 		s.resync = *opts.Resync
 	}
@@ -123,7 +131,7 @@ func subscribeTo[T any](ctx context.Context, t *transport, path string, opts *Su
 			s.headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
 		}
 	}
-	return s
+	return s, nil
 }
 
 func rtJoinEvents(events []ChangeEventType) string {
@@ -255,6 +263,7 @@ func (s *CollectionSubscription[T]) open(ctx context.Context) (*http.Response, e
 	}
 	q.add("events", s.events)
 	q.add("documentId", s.documentID)
+	q.add("maxEventBytes", strconv.Itoa(s.maxEvent))
 	c.query = &q
 	return s.t.stream(ctx, &c)
 }
@@ -589,6 +598,7 @@ type rtWireEvent[T any] struct {
 	Document    *T              `json:"document"`
 	Timestamp   string          `json:"timestamp"`
 	Reason      string          `json:"reason"`
+	Omitted     string          `json:"documentOmitted"`
 }
 
 func toChangeEventData[T any](ev sseEvent, data []byte, fallbackID string, cache *rtStrings) (CollectionChangeEvent[T], bool, error) {
@@ -641,17 +651,18 @@ func toChangeEventData[T any](ev sseEvent, data []byte, fallbackID string, cache
 		eventType = "message"
 	}
 	change := CollectionChangeEvent[T]{
-		EventID:    eventID,
-		Seq:        seq,
-		HLC:        hlc,
-		OpID:       w.OpID,
-		OriginNode: w.OriginNode,
-		EventType:  ChangeEventType(eventType),
-		Database:   w.Database,
-		Collection: w.Collection,
-		DocumentID: w.DocumentID,
-		Document:   w.Document,
-		Timestamp:  w.Timestamp,
+		EventID:         eventID,
+		Seq:             seq,
+		HLC:             hlc,
+		OpID:            w.OpID,
+		OriginNode:      w.OriginNode,
+		EventType:       ChangeEventType(eventType),
+		Database:        w.Database,
+		Collection:      w.Collection,
+		DocumentID:      w.DocumentID,
+		Document:        w.Document,
+		Timestamp:       w.Timestamp,
+		DocumentOmitted: w.Omitted,
 	}
 	if overflow {
 		change.OverflowReason = w.Reason

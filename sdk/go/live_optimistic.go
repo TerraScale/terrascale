@@ -121,6 +121,9 @@ func (s *LiveSession) begin(ctx context.Context, m *LiveMutation, c *call, err e
 	case s.layer.closed:
 		s.layer.rejectLocked(m, NewSdkError(KindAborted, CodeAborted, "The live session is closed.", 0, nil))
 	default:
+		if s.sid != "" {
+			c.headers = http.Header{canonLiveStream: {s.sid}}
+		}
 		s.layer.startLocked(ctx, m, c)
 	}
 	s.unlockAndDispatch()
@@ -220,8 +223,8 @@ func (l *liveLayer) writtenLocked(m *LiveMutation, res LiveWriteResult, bookmark
 	}
 	if err != nil {
 		l.dropLocked(m)
-		l.finishLocked(m, LiveMutationFailed, err)
 		s.refreshLocked(m.collection)
+		l.finishLocked(m, LiveMutationFailed, err)
 		return
 	}
 	m.mu.Lock()
@@ -229,12 +232,20 @@ func (l *liveLayer) writtenLocked(m *LiveMutation, res LiveWriteResult, bookmark
 		m.status = LiveMutationWritten
 	}
 	m.mu.Unlock()
-	covered := m.parsedOK && s.watermark != nil && liveCovered(m, s.watermark)
-	if covered || !s.watchesLocked(m.collection) {
+	if !s.watchesLocked(m.collection) {
 		l.dropLocked(m)
-		l.finishLocked(m, LiveMutationSettled, nil)
 		s.refreshLocked(m.collection)
+		l.settleLocked(m)
+		return
 	}
+	if m.parsedOK {
+		l.observeLocked()
+	}
+}
+
+func (l *liveLayer) settleLocked(m *LiveMutation) {
+	m.done = true
+	l.finishLocked(m, LiveMutationSettled, nil)
 }
 
 func (l *liveLayer) expireLocked(m *LiveMutation) {
@@ -245,8 +256,8 @@ func (l *liveLayer) expireLocked(m *LiveMutation) {
 		return
 	}
 	l.dropLocked(m)
-	l.finishLocked(m, LiveMutationStale, liveSettleError(l.s.cfg.settleTimeout))
 	l.s.refreshLocked(m.collection)
+	l.finishLocked(m, LiveMutationStale, liveSettleError(l.s.cfg.settleTimeout))
 }
 
 func liveCovered(m *LiveMutation, w *LiveWatermark) bool {
@@ -264,39 +275,71 @@ func (l *liveLayer) dropLocked(m *LiveMutation) {
 	}
 }
 
-func (l *liveLayer) observeLocked(w *LiveWatermark) []string {
-	var settled []string
+func (l *liveLayer) observeLocked() {
+	if len(l.pending) == 0 {
+		l.s.refreshTouchedLocked()
+		return
+	}
+	var settled []*LiveMutation
 	kept := l.pending[:0]
-	var done []*LiveMutation
 	for _, m := range l.pending {
-		if m.writtenOK() && liveCovered(m, w) {
-			done = append(done, m)
+		if !m.writtenOK() {
+			kept = append(kept, m)
 			continue
 		}
-		kept = append(kept, m)
+		covered, overlaid := true, false
+		for _, e := range l.s.entries {
+			if e.invalid != nil {
+				continue
+			}
+			covers := e.pos != nil && liveCovered(m, e.pos)
+			if !covers && e.failed == nil {
+				covered = false
+			}
+			if e.store.Collection() != m.collection {
+				continue
+			}
+			switch {
+			case !covers:
+				overlaid = true
+			case !m.clearedFor(e.store):
+				m.cleared = append(m.cleared, e.store)
+				e.touched = true
+			}
+		}
+		if covered && !m.done {
+			m.done = true
+			settled = append(settled, m)
+		}
+		if !m.done || overlaid {
+			kept = append(kept, m)
+		}
 	}
 	for i := len(kept); i < len(l.pending); i++ {
 		l.pending[i] = nil
 	}
 	l.pending = kept
-	for _, m := range done {
+	l.s.refreshTouchedLocked()
+	for _, m := range settled {
 		l.finishLocked(m, LiveMutationSettled, nil)
-		if !liveContains(settled, m.collection) {
-			settled = append(settled, m.collection)
-		}
 	}
-	return settled
 }
 
 func (l *liveLayer) releaseLocked(collection string) {
-	if l.closed || l.s.watchesLocked(collection) {
+	if l.closed {
+		return
+	}
+	if l.s.watchesLocked(collection) {
+		l.observeLocked()
 		return
 	}
 	kept := l.pending[:0]
 	var done []*LiveMutation
 	for _, m := range l.pending {
 		if m.collection == collection && m.writtenOK() {
-			done = append(done, m)
+			if !m.done {
+				done = append(done, m)
+			}
 			continue
 		}
 		kept = append(kept, m)
@@ -306,8 +349,9 @@ func (l *liveLayer) releaseLocked(collection string) {
 	}
 	l.pending = kept
 	for _, m := range done {
-		l.finishLocked(m, LiveMutationSettled, nil)
+		l.settleLocked(m)
 	}
+	l.observeLocked()
 }
 
 func (l *liveLayer) closeLocked(err *SdkError) {
@@ -318,7 +362,9 @@ func (l *liveLayer) closeLocked(err *SdkError) {
 	pending := l.pending
 	l.pending = nil
 	for _, m := range pending {
-		l.finishLocked(m, LiveMutationFailed, err)
+		if !m.done {
+			l.finishLocked(m, LiveMutationFailed, err)
+		}
 	}
 }
 
@@ -329,7 +375,7 @@ func (l *liveLayer) Fold(store *liveStore, server []*LiveRow) liveOverlayResult 
 	var order []string
 	if store.Kind() != LiveKindAggregate {
 		for _, m := range l.pending {
-			if m.collection != collection || (m.kind == LiveMutationInsert && !m.creates(store)) {
+			if m.collection != collection || (m.kind == LiveMutationInsert && !m.creates(store)) || m.clearedFor(store) {
 				continue
 			}
 			if groups == nil {

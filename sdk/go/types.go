@@ -241,16 +241,17 @@ const (
 )
 
 type CollectionChangeEvent[T any] struct {
-	EventID        string          `json:"eventId"`
-	Seq            int64           `json:"seq"`
-	HLC            string          `json:"hlc"`
-	OpID           string          `json:"opId"`
-	OriginNode     string          `json:"originNode"`
-	EventType      ChangeEventType `json:"eventType"`
-	Database       string          `json:"database"`
-	Collection     string          `json:"collection"`
-	DocumentID     string          `json:"documentId"`
-	Document       *T              `json:"document,omitempty"`
-	Timestamp      string          `json:"timestamp"`
-	OverflowReason string          `json:"overflowReason,omitempty"`
+	EventID         string          `json:"eventId"`
+	Seq             int64           `json:"seq"`
+	HLC             string          `json:"hlc"`
+	OpID            string          `json:"opId"`
+	OriginNode      string          `json:"originNode"`
+	EventType       ChangeEventType `json:"eventType"`
+	Database        string          `json:"database"`
+	Collection      string          `json:"collection"`
+	DocumentID      string          `json:"documentId"`
+	Document        *T              `json:"document,omitempty"`
+	Timestamp       string          `json:"timestamp"`
+	OverflowReason  string          `json:"overflowReason,omitempty"`
+	DocumentOmitted string          `json:"documentOmitted,omitempty"`
 }

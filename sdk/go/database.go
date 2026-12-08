@@ -75,7 +75,7 @@ func SubscribeDatabase[T any](ctx context.Context, db *Database, opts *Subscribe
 	if err != nil {
 		return nil, err
 	}
-	return subscribeTo[T](ctx, db.t, path, opts, true), nil
+	return subscribeTo[T](ctx, db.t, path, opts, true)
 }
 
 func (db *Database) ListCollections(ctx context.Context) ([]CollectionDefinition, error) {

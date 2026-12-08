@@ -42,6 +42,17 @@ func httpError(resp *http.Response, body []byte) *SdkError {
 		code = pickRaw(env["code"], env["error"])
 		message = pickRaw(env["message"], env["error_description"], env["detail"], env["title"])
 		requestID = rawString(env["requestId"])
+		if nested := env["error"]; firstJSONByte(nested) == '{' {
+			var inner map[string]json.RawMessage
+			if json.Unmarshal(nested, &inner) == nil {
+				if code == "" {
+					code = rawString(inner["code"])
+				}
+				if message == "" {
+					message = rawString(inner["message"])
+				}
+			}
+		}
 	}
 	if code == "" {
 		code = fallbackCode(status)
@@ -66,7 +77,23 @@ func httpError(resp *http.Response, body []byte) *SdkError {
 		err.RetryAfterSeconds = seconds
 		err.HasRetryAfter = true
 	}
+	if values := resp.Header[canonRegion]; len(values) > 0 {
+		err.Region = strings.TrimSpace(values[0])
+	}
+	if values := resp.Header[canonFailover]; len(values) > 0 {
+		err.Failover = splitRegions(values[0])
+	}
 	return err
+}
+
+func splitRegions(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if region := strings.TrimSpace(part); region != "" {
+			out = append(out, region)
+		}
+	}
+	return out
 }
 
 func fallbackCode(status int) string {

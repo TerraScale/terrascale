@@ -153,6 +153,10 @@ const (
 	CodeEmptyToken               = "empty_token"
 	CodeTokenUnavailable         = "token_unavailable"
 	CodeCallbackPanicked         = "callback_panicked"
+	CodeUnknownRegion            = "unknown_region"
+	CodeRegionUnavailable        = "region_unavailable"
+	CodeUpstreamUnavailable      = "upstream_unavailable"
+	CodeUpstreamTimeout          = "upstream_timeout"
 )
 
 type SdkError struct {
@@ -165,9 +169,13 @@ type SdkError struct {
 	RetryAfterSeconds int
 	HasRetryAfter     bool
 	OutcomeUnknown    bool
+	Region            string
+	Failover          []string
 	Body              []byte
 	Cause             error
 	unreached         bool
+	wire              bool
+	wireRetryable     bool
 }
 
 func (e *SdkError) Error() string {
@@ -199,6 +207,9 @@ func (e *SdkError) Unwrap() error {
 func (e *SdkError) Retryable() bool {
 	if e.OutcomeUnknown || neverRetryable(e.Code) {
 		return false
+	}
+	if e.wire {
+		return e.wireRetryable
 	}
 	switch e.Kind {
 	case KindNetwork, KindTimeout:
@@ -389,4 +400,11 @@ func contextError(ctx context.Context, cause error) *SdkError {
 
 func eventTooLargeError(limit int, option string) *SdkError {
 	return NewSdkError(KindParse, CodeEventTooLarge, "An event stream line or event exceeded the "+strconv.Itoa(limit)+"-byte limit; raise "+option+" to accept larger events. Reconnecting with backoff.", 0, nil)
+}
+
+func checkMaxEventBytes(limit int, option string) *SdkError {
+	if limit >= MinEventBytes {
+		return nil
+	}
+	return validationError(option + " must be at least " + strconv.Itoa(MinEventBytes) + " bytes, the smallest event limit the server accepts; got " + strconv.Itoa(limit) + ". Leave it 0 for the default of " + strconv.Itoa(DefaultMaxEventBytes) + ".")
 }

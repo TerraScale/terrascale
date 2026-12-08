@@ -78,6 +78,8 @@ type LiveMutation struct {
 	written    chan struct{}
 	settled    chan struct{}
 	timer      *time.Timer
+	cleared    []*liveStore
+	done       bool
 
 	mu        sync.Mutex
 	status    LiveMutationStatus
@@ -168,6 +170,15 @@ func (m *LiveMutation) creates(store *liveStore) bool {
 	}
 	_, ok := m.into[store]
 	return ok
+}
+
+func (m *LiveMutation) clearedFor(store *liveStore) bool {
+	for _, c := range m.cleared {
+		if c == store {
+			return true
+		}
+	}
+	return false
 }
 
 func liveIntoSet(into []*LiveQuery) map[*liveStore]struct{} {

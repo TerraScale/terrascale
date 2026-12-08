@@ -13,7 +13,10 @@ type liveEntry struct {
 	handle   *LiveQuery
 	query    json.RawMessage
 	invalid  *SdkError
+	failed   *SdkError
+	pos      *LiveWatermark
 	resume   bool
+	live     bool
 	touched  bool
 	diverged bool
 }
@@ -35,6 +38,7 @@ type LiveSession struct {
 	status     LiveStatus
 	err        *SdkError
 	watermark  *LiveWatermark
+	sid        string
 	owner      *liveStore
 	stopCtx    func() bool
 	active     int
@@ -258,6 +262,9 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 		s.unlockAndDispatch()
 		return handle, nil
 	}
+	if invalid == nil {
+		invalid = s.cfg.invalid
+	}
 	if invalid == nil && s.validEntriesLocked() >= s.cfg.maxQueries {
 		capErr := liveCapacityError(s.cfg.maxQueries)
 		store.SetStatus(LiveStatusError, capErr)
@@ -394,13 +401,19 @@ func (s *LiveSession) broadcast(ctx context.Context, status LiveStatus, err *Sdk
 
 func (s *LiveSession) openedLocked(resumed map[string]struct{}, failing *SdkError) {
 	s.err = failing
+	s.sid = ""
 	for name, e := range s.entries {
 		if e.invalid != nil {
 			continue
 		}
-		if _, ok := resumed[name]; ok {
+		_, ok := resumed[name]
+		e.live = ok
+		switch {
+		case e.failed != nil:
+			e.store.SetStatus(LiveStatusError, e.failed)
+		case ok:
 			e.store.SetStatus(LiveStatusLive, nil)
-		} else if !e.store.HasSnapshot() {
+		case !e.store.HasSnapshot():
 			status := LiveStatusReconnecting
 			if e.store.Status() == LiveStatusConnecting {
 				status = LiveStatusConnecting

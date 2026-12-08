@@ -23,7 +23,7 @@ func SubscribeProject[T any](ctx context.Context, p *ProjectsClient, projectID s
 	if err != nil {
 		return nil, err
 	}
-	return subscribeTo[T](ctx, p.t, path, opts, false), nil
+	return subscribeTo[T](ctx, p.t, path, opts, false)
 }
 
 func (d *DatabasesClient) DB(name string) *Database {

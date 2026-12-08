@@ -67,8 +67,10 @@ type liveWireQueryDelta struct {
 }
 
 type liveWireFrame struct {
-	W LiveWatermark              `json:"w"`
-	Q map[string]json.RawMessage `json:"q"`
+	W   LiveWatermark
+	C   json.RawMessage
+	Sid json.RawMessage
+	Q   map[string]json.RawMessage
 }
 
 type liveWireFailure struct {
@@ -101,8 +103,9 @@ type LiveResumeEntry struct {
 }
 
 type LiveRequest struct {
-	Queries map[string]LiveQueryInput  `json:"queries"`
-	Resume  map[string]LiveResumeEntry `json:"resume,omitempty"`
+	Queries       map[string]LiveQueryInput  `json:"queries"`
+	Resume        map[string]LiveResumeEntry `json:"resume,omitempty"`
+	MaxEventBytes int                        `json:"maxEventBytes,omitempty"`
 }
 
 const (
@@ -203,8 +206,10 @@ func (w *LiveWatermark) UnmarshalJSON(b []byte) error {
 }
 
 type frameWire struct {
-	W watermarkWire              `json:"w"`
-	Q map[string]json.RawMessage `json:"q"`
+	W   watermarkWire              `json:"w"`
+	C   json.RawMessage            `json:"c"`
+	Sid json.RawMessage            `json:"sid"`
+	Q   map[string]json.RawMessage `json:"q"`
 }
 
 func parseFrame(data []byte) (*liveWireFrame, bool) {
@@ -221,16 +226,28 @@ func parseFrame(data []byte) (*liveWireFrame, bool) {
 	if !aux.W.valid() {
 		return nil, false
 	}
-	return &liveWireFrame{W: aux.W.watermark(), Q: aux.Q}, true
+	return &liveWireFrame{W: aux.W.watermark(), C: aux.C, Sid: aux.Sid, Q: aux.Q}, true
 }
 
 func fastFrameWire(data []byte, aux *frameWire) bool {
-	seenW, seenQ := false, false
+	seenW, seenQ, seenC, seenSid := false, false, false, false
 	return scanJSONObject(data, func(key string, raw []byte) bool {
-		name, ok := knownJSONKey(key, "w", "q")
+		name, ok := knownJSONKey(key, "w", "q", "c", "sid")
 		switch {
 		case !ok:
 			return false
+		case name == "c":
+			if !seenC {
+				seenC = true
+				aux.C = raw
+			}
+			return true
+		case name == "sid":
+			if !seenSid {
+				seenSid = true
+				aux.Sid = raw
+			}
+			return true
 		case name == "w":
 			if seenW {
 				return false

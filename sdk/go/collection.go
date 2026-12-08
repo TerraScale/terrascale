@@ -323,6 +323,9 @@ func (c *Collection[T]) Delete(ctx context.Context, id string, opts *WriteOption
 const MaxBulkDocuments = 250
 
 func (c *Collection[T]) BulkInsert(ctx context.Context, docs []T) (*BulkInsertResponse[T], error) {
+	if len(docs) == 0 {
+		return nil, validationError("documents must contain between 1 and " + strconv.Itoa(MaxBulkDocuments) + " documents.")
+	}
 	if len(docs) > MaxBulkDocuments {
 		return nil, validationError("BulkInsert accepts at most " + strconv.Itoa(MaxBulkDocuments) + " documents per call; got " + strconv.Itoa(len(docs)) + ". Nothing was sent. Insert in chunks of at most " + strconv.Itoa(MaxBulkDocuments) + " and handle each chunk's result.")
 	}
@@ -441,7 +444,7 @@ func (c *Collection[T]) Subscribe(ctx context.Context, opts *SubscribeOptions) (
 	if err != nil {
 		return nil, err
 	}
-	return subscribeTo[T](ctx, c.ref.t, path, opts, true), nil
+	return subscribeTo[T](ctx, c.ref.t, path, opts, true)
 }
 
 func (c *Collection[T]) Create(ctx context.Context) (*CollectionDefinition, error) {

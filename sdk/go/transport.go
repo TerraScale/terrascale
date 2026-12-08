@@ -28,6 +28,10 @@ const (
 	HeaderIfNoneMatch    = "If-None-Match"
 	HeaderLastEventID    = "Last-Event-ID"
 	HeaderRetryAfter     = "Retry-After"
+	HeaderAffinity       = "X-TerraScale-Affinity"
+	HeaderRegion         = "X-TerraScale-Region"
+	HeaderFailover       = "X-TerraScale-Failover"
+	HeaderLiveStream     = "X-TerraScale-Live-Stream"
 )
 
 const (
@@ -43,6 +47,10 @@ var (
 	canonLastEventID    = http.CanonicalHeaderKey(HeaderLastEventID)
 	canonIfNoneMatch    = http.CanonicalHeaderKey(HeaderIfNoneMatch)
 	canonSHA256         = http.CanonicalHeaderKey(HeaderSHA256)
+	canonAffinity       = http.CanonicalHeaderKey(HeaderAffinity)
+	canonRegion         = http.CanonicalHeaderKey(HeaderRegion)
+	canonFailover       = http.CanonicalHeaderKey(HeaderFailover)
+	canonLiveStream     = http.CanonicalHeaderKey(HeaderLiveStream)
 	acceptJSONValue     = []string{mediaJSON}
 	acceptAnyValue      = []string{mediaAny}
 	contentJSONValue    = []string{mediaJSON}
@@ -114,6 +122,7 @@ type transportConfig struct {
 	headerErr        error
 	hasAccept        bool
 	hasBookmark      bool
+	hasAffinity      bool
 	forwardBookmarks bool
 	timeout          time.Duration
 	attempts         int
@@ -126,6 +135,7 @@ type transport struct {
 	source    *tokenSource
 	exclusive bool
 	bookmark  *CausalBookmark
+	affinity  regionAffinity
 }
 
 func newTransportConfig(root string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
@@ -150,6 +160,7 @@ func newTransportConfig(root string, client *http.Client, headers http.Header, t
 	}
 	_, cfg.hasAccept = cfg.headers["Accept"]
 	_, cfg.hasBookmark = cfg.headers[canonBookmark]
+	_, cfg.hasAffinity = cfg.headers[canonAffinity]
 	return cfg
 }
 
@@ -157,6 +168,11 @@ func newTransport(cfg *transportConfig, token string, apiKey *credential, source
 	t := &transport{cfg: cfg, apiKey: apiKey, source: source, bookmark: NewCausalBookmark(bookmark)}
 	t.token.Store(newCredential(token))
 	return t
+}
+
+func (t *transport) derive(out *transport) *transport {
+	out.affinity.inherit(&t.affinity)
+	return out
 }
 
 func (t *transport) tokenValue() string {
@@ -171,7 +187,7 @@ func (t *transport) setToken(token string) {
 }
 
 func (t *transport) withToken(token string) *transport {
-	out := newTransport(t.cfg, token, nil, nil, t.bookmark.Get())
+	out := t.derive(newTransport(t.cfg, token, nil, nil, t.bookmark.Get()))
 	out.exclusive = true
 	return out
 }
@@ -188,7 +204,7 @@ func (t *transport) withHeaders(headers http.Header) *transport {
 	if cfg.headerErr == nil {
 		cfg.headerErr = t.cfg.headerErr
 	}
-	out := newTransport(cfg, t.tokenValue(), t.apiKey, t.source, t.bookmark.Get())
+	out := t.derive(newTransport(cfg, t.tokenValue(), t.apiKey, t.source, t.bookmark.Get()))
 	out.exclusive = t.exclusive
 	return out
 }
@@ -354,6 +370,11 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 			h[canonBookmark] = []string{bm}
 		}
 	}
+	if !t.cfg.hasAffinity {
+		if value := t.affinity.header(time.Now()); value != nil {
+			h[canonAffinity] = value
+		}
+	}
 	if opts != nil {
 		for name, values := range opts.Headers {
 			if err := checkHeader(name, values); err != nil {
@@ -457,6 +478,9 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	}
 	if values := resp.Header[canonBookmark]; len(values) > 0 {
 		t.bookmark.Observe(values[0])
+	}
+	if values := resp.Header[canonAffinity]; len(values) > 0 {
+		t.affinity.observe(values[0])
 	}
 	if ctl.watch != nil {
 		resp.Body = ctl.watch.wrap(resp.Body)

@@ -81,6 +81,7 @@ type liveConfig struct {
 	settleTimeout time.Duration
 	maxQueries    int
 	maxEvent      int
+	invalid       *SdkError
 	onPanic       func(any)
 }
 
@@ -129,8 +130,9 @@ func resolveLiveConfig(opts *LiveSessionOptions) liveConfig {
 	if opts.MaxQueries > 0 {
 		cfg.maxQueries = opts.MaxQueries
 	}
-	if opts.MaxEventBytes > 0 {
+	if opts.MaxEventBytes != 0 {
 		cfg.maxEvent = opts.MaxEventBytes
+		cfg.invalid = checkMaxEventBytes(opts.MaxEventBytes, "LiveSessionOptions.MaxEventBytes")
 	}
 	cfg.onPanic = opts.OnListenerPanic
 	return cfg
@@ -181,6 +183,7 @@ func liveInvalidInput(message string) *SdkError {
 
 func liveWireError(e liveWireFailure, data string) *SdkError {
 	err := NewSdkError(KindHTTP, e.Code, e.Message, 0, nil)
+	err.wire, err.wireRetryable = true, e.Retryable
 	if data != "" {
 		err.Body = []byte(data)
 	}

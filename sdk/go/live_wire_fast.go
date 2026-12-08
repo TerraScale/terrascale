@@ -277,13 +277,15 @@ type liveFrameQuery struct {
 	wire *deltaWire
 }
 
-func parseLiveFrame(data []byte, lookup func(string) *liveStore) (*LiveWatermark, []liveFrameQuery, bool) {
+func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead, []liveFrameQuery, bool) {
 	var w *LiveWatermark
 	var queries []liveFrameQuery
-	seenQ := false
+	var cutRaw []byte
+	sid := ""
+	seenQ, seenC, seenSid := false, false, false
 	p := fastJSON{b: data}
 	ok := firstJSONByte(data) == '{' && p.membersRaw(func(key []byte) bool {
-		name, known := knownJSONKeyBytes(key, "w", "q")
+		name, known := knownJSONKeyBytes(key, "w", "q", "c", "sid")
 		switch {
 		case !known:
 			return false
@@ -295,6 +297,26 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (*LiveWatermark
 			var ok bool
 			w, ok = fastWatermark(p.b[start:p.i])
 			return ok
+		case name == "c":
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			if !seenC {
+				seenC = true
+				cutRaw = p.b[start:p.i]
+			}
+			return true
+		case name == "sid":
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			if !seenSid {
+				seenSid = true
+				sid, _ = decodeJSONString(p.b[start:p.i])
+			}
+			return true
 		case name == "q":
 			if seenQ || p.peek() != '{' {
 				return false
@@ -327,17 +349,19 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (*LiveWatermark
 		return p.skip(1)
 	}) && p.done()
 	if ok && w != nil {
-		return w, queries, true
+		return liveFrameHead{w: w, cuts: decodeCuts(w, cutRaw), sid: sid}, queries, true
 	}
 	frame, ok := parseFrame(data)
 	if !ok {
-		return nil, nil, false
+		return liveFrameHead{}, nil, false
 	}
+	sid, _ = decodeJSONString(frame.Sid)
+	cuts := decodeCuts(&frame.W, frame.C)
 	queries = make([]liveFrameQuery, 0, len(frame.Q))
 	for name, raw := range frame.Q {
 		queries = append(queries, liveFrameQuery{name: name, raw: raw})
 	}
-	return &frame.W, queries, true
+	return liveFrameHead{w: &frame.W, cuts: cuts, sid: sid}, queries, true
 }
 
 func fastFieldOp(p *fastJSON) (liveWireFieldOp, bool) {

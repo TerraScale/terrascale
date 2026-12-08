@@ -21,7 +21,10 @@ type sseEvent struct {
 	HasRetry bool
 }
 
-const DefaultMaxEventBytes = 8 << 20
+const (
+	DefaultMaxEventBytes = 8 << 20
+	MinEventBytes        = 64 << 10
+)
 
 const (
 	sseReadBufferSize = 32 << 10
