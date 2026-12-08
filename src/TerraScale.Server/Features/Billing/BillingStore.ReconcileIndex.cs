@@ -15,6 +15,8 @@ public sealed partial class BillingStore
 
     private static readonly string[] SubscriptionField = [RowSubscriptionField];
 
+    private static readonly string[] ChangedRowFields = [RowSubscriptionField, EventIdField, EventTypeField, EventCreatedField, RowUserField, RowCustomerField, RowPeriodEndField];
+
     private static readonly Dictionary<string, PlanInfo> NoPlans = new(StringComparer.Ordinal);
 
     private readonly Lock _reconcileChangeLock = new();
@@ -27,7 +29,7 @@ public sealed partial class BillingStore
     private readonly Dictionary<string, WatchedAccount> _watchedAccounts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _customerOwners = new(StringComparer.Ordinal);
 
-    private sealed record ReconcileWatch(string SubscriptionId, string? UserId, string? CustomerId, DateTimeOffset DueAt, long? TieAt, bool DocumentOnly);
+    private sealed record ReconcileWatch(string SubscriptionId, string? UserId, string? CustomerId, SubscriptionState State, bool DocumentOnly);
 
     private sealed record WatchedAccount(string UserId, string? CustomerId, string? DocumentOnlySubscription);
 
@@ -163,7 +165,7 @@ public sealed partial class BillingStore
             MarkRescanned(changes.Generation);
         }
 
-        return DueOwners(timeProvider.GetUtcNow());
+        return ReconcileCandidates(timeProvider.GetUtcNow());
     }
 
     private BillingStorageError Unindexed(BillingStorageError failure)
@@ -172,30 +174,23 @@ public sealed partial class BillingStore
         return failure;
     }
 
-    private List<ReconcileOwner> DueOwners(DateTimeOffset now) =>
-    [
-        .. _reconcileWatch.Values
-            .Where(watch => watch.DueAt < now)
-            .Select(watch => (Owner: watch.UserId ?? (watch.CustomerId is { } customer && _customerOwners.TryGetValue(customer, out var user) ? user : null), Watch: watch))
-            .Where(static item => item.Owner is not null)
-            .GroupBy(static item => item.Owner!, StringComparer.Ordinal)
-            .OrderBy(static owner => owner.Key, StringComparer.Ordinal)
-            .Select(static owner => new ReconcileOwner(
-                owner.Key,
-                null,
-                [.. owner.Select(static item => new ReconcileTarget(item.Watch.SubscriptionId, item.Watch.CustomerId, item.Watch.TieAt))])),
-    ];
-
     private async ValueTask<IndexOutcome> RescanAsync(CancellationToken cancellationToken)
     {
         _reconcileWatch.Clear();
         _watchedAccounts.Clear();
         _customerOwners.Clear();
+        _customerCarriers.Clear();
+        _checkoutWatch.Clear();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var rows = await ScanAllAsync(after => ScanRowsPageAsync(after, seen, cancellationToken));
-        return rows switch
+        var accounts = rows switch
         {
             IndexReady => await ScanAllAsync(after => ScanAccountsPageAsync(after, seen, cancellationToken)),
+            BillingStorageError failed => failed,
+        };
+        return accounts switch
+        {
+            IndexReady => await ScanAllAsync(after => ScanCheckoutsPageAsync(after, cancellationToken)),
             BillingStorageError failed => failed,
         };
     }
@@ -266,14 +261,13 @@ public sealed partial class BillingStore
     private void WatchRows(string subscriptionId, IReadOnlyList<EventRow> rows)
     {
         var state = FromRows(subscriptionId, rows, NoPlans);
-        if (rows.Count > 0 && DueAt(state) is { } dueAt)
+        if (rows.Count > 0 && !IsTerminalStatus(state.Status))
         {
             _reconcileWatch[subscriptionId] = new ReconcileWatch(
                 subscriptionId,
                 rows.Select(static row => row.UserId).FirstOrDefault(static id => id is not null),
                 state.CustomerId,
-                dueAt,
-                state.TieAt,
+                state,
                 false);
         }
         else if (rows.Count > 0 || _reconcileWatch.GetValueOrDefault(subscriptionId) is { DocumentOnly: false })
@@ -321,7 +315,7 @@ public sealed partial class BillingStore
         }
 
         var customer = OptionalString(account.Data, "stripe_customer_id");
-        var documentOnly = DocumentState(account) is { } legacy && !subscriptionHasRows && DueAt(legacy) is not null ? legacy : null;
+        var documentOnly = DocumentState(account) is { } legacy && !subscriptionHasRows && !IsTerminalStatus(legacy.Status) ? legacy : null;
         if (customer is null && documentOnly is null)
         {
             return;
@@ -331,11 +325,12 @@ public sealed partial class BillingStore
         if (customer is { } id)
         {
             _customerOwners.TryAdd(id, userId);
+            Carry(id, userId);
         }
 
         if (documentOnly is { } named)
         {
-            _reconcileWatch[named.SubscriptionId] = new ReconcileWatch(named.SubscriptionId, userId, named.CustomerId, DateTimeOffset.MinValue, null, true);
+            _reconcileWatch[named.SubscriptionId] = new ReconcileWatch(named.SubscriptionId, userId, named.CustomerId, named, true);
         }
     }
 
@@ -344,6 +339,11 @@ public sealed partial class BillingStore
         if (previous.CustomerId is { } customer && _customerOwners.GetValueOrDefault(customer) == previous.UserId)
         {
             _customerOwners.Remove(customer);
+        }
+
+        if (previous.CustomerId is { } carried)
+        {
+            Uncarry(carried, previous.UserId);
         }
 
         if (previous.DocumentOnlySubscription is { } subscriptionId && _reconcileWatch.GetValueOrDefault(subscriptionId) is { DocumentOnly: true })
@@ -384,7 +384,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<IndexOutcome> CollectSubscriptionsAsync(string[] eventDocs, HashSet<string> subscriptions, CancellationToken cancellationToken)
     {
-        var page = await QueryPageAsync(BillingEventsCol, InIds(eventDocs), [new SortSpec("id")], SubscriptionField, cancellationToken);
+        var page = await QueryPageAsync(BillingEventsCol, InIds(eventDocs), [new SortSpec("id")], ChangedRowFields, cancellationToken);
         return page switch
         {
             IReadOnlyList<StoredDocument> items => Collected(items, subscriptions),
@@ -392,9 +392,14 @@ public sealed partial class BillingStore
         };
     }
 
-    private static IndexReady Collected(IReadOnlyList<StoredDocument> items, HashSet<string> subscriptions)
+    private IndexReady Collected(IReadOnlyList<StoredDocument> items, HashSet<string> subscriptions)
     {
         subscriptions.UnionWith(items.Select(static doc => OptionalString(doc.Data, RowSubscriptionField)).OfType<string>());
+        foreach (var checkout in items.Where(static doc => OptionalString(doc.Data, EventTypeField) == CheckoutOpenedEvent))
+        {
+            WatchCheckout(checkout);
+        }
+
         return new IndexReady();
     }
 
@@ -439,7 +444,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<IndexOutcome> RefreshAccountAsync(string docId, StoredDocument? account, CancellationToken cancellationToken)
     {
-        if (account is null || DocumentState(account) is not { } legacy || DueAt(legacy) is null)
+        if (account is null || DocumentState(account) is not { } legacy || IsTerminalStatus(legacy.Status))
         {
             WatchAccount(docId, account, false);
             return new IndexReady();

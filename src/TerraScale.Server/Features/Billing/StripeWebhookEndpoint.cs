@@ -10,6 +10,7 @@ public sealed partial class StripeWebhookEndpoint(
     BillingStore billingStore,
     StripeAdapter stripe,
     BillingEmailService billingEmails,
+    DeletedAccountBilling deletedAccounts,
     PlatformEventBus events,
     TimeProvider timeProvider,
     ILogger<StripeWebhookEndpoint> logger) : EndpointWithoutRequest<IResult>
@@ -32,6 +33,7 @@ public sealed partial class StripeWebhookEndpoint(
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
+        Produces<ApiError>(StatusCodes.Status502BadGateway);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
@@ -108,28 +110,61 @@ public sealed partial class StripeWebhookEndpoint(
         var processed = await billingStore.ProcessWebhookEventAsync(stripeEvent, cancellationToken);
         return processed switch
         {
-            WebhookApplied applied => await AppliedAsync(applied),
-            WebhookAlreadyProcessed duplicate => Results.Json(
-                new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true),
-                ServerJson.Options),
+            WebhookApplied applied => await AppliedAsync(applied, cancellationToken),
+            WebhookAlreadyProcessed duplicate => await SettledAsync(
+                duplicate.EventId,
+                duplicate.Notices,
+                Results.Json(new WebhookReceiptResponse(true, duplicate.EventId, duplicate.EventType, Duplicate: true), ServerJson.Options),
+                cancellationToken),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> AppliedAsync(WebhookApplied applied)
+    private async ValueTask<IResult> AppliedAsync(WebhookApplied applied, CancellationToken cancellationToken)
     {
-        foreach (var notice in applied.Notices)
-        {
-            ReportNotice(notice);
-        }
-
         if (applied.Transition is { } transition)
         {
             events.Publish(new BillingUpdatedEvent(transition.UserId, transition.NewPlanSlug, transition.NewStatus, timeProvider.GetUtcNow()));
             await NotifyAsync(transition, CancellationToken.None);
         }
 
-        return Results.Json(new WebhookReceiptResponse(true, applied.EventId, applied.EventType, Duplicate: false), ServerJson.Options);
+        return await SettledAsync(
+            applied.EventId,
+            applied.Notices,
+            Results.Json(new WebhookReceiptResponse(true, applied.EventId, applied.EventType, Duplicate: false), ServerJson.Options),
+            cancellationToken);
+    }
+
+    private async ValueTask<IResult> SettledAsync(string eventId, IReadOnlyList<SubscriptionNotice> notices, IResult received, CancellationToken cancellationToken)
+    {
+        var result = received;
+        foreach (var notice in notices)
+        {
+            var unsettled = notice switch
+            {
+                SubscriptionOfMissingAccount missing => Unsettled(await deletedAccounts.SettleAsync(missing, eventId, cancellationToken)),
+                DuplicatePaidSubscriptions duplicate => Logged(() => LogDuplicateSubscription(logger, duplicate.UserId, duplicate.KeptSubscriptionId, duplicate.DuplicateSubscriptionId)),
+                UnrecognizedSubscriptionPlan unrecognized => Logged(() => LogUnrecognizedPlan(logger, unrecognized.SubscriptionId, unrecognized.Reference)),
+                UnattributedSubscriptionEvent unattributed => Logged(() => LogUnattributedEvent(logger, eventId, unattributed.SubscriptionId, unattributed.CustomerId)),
+            };
+            result = unsettled ?? result;
+        }
+
+        return result;
+    }
+
+    private static IResult? Unsettled(DeletedSettleOutcome settled) =>
+        settled switch
+        {
+            DeletedAccountSettled => null,
+            DeletedAccountUnsettled { StorageFailed: true } failed => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failed.Reason),
+            DeletedAccountUnsettled failed => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", failed.Reason),
+        };
+
+    private static IResult? Logged(Action log)
+    {
+        log();
+        return null;
     }
 
     private async ValueTask NotifyAsync(BillingTransition transition, CancellationToken cancellationToken)
@@ -154,18 +189,14 @@ public sealed partial class StripeWebhookEndpoint(
         }
     }
 
-    private void ReportNotice(SubscriptionNotice notice) =>
-        (notice switch
-        {
-            DuplicatePaidSubscriptions duplicate => () => LogDuplicateSubscription(logger, duplicate.UserId, duplicate.KeptSubscriptionId, duplicate.DuplicateSubscriptionId),
-            UnrecognizedSubscriptionPlan unrecognized => (Action)(() => LogUnrecognizedPlan(logger, unrecognized.SubscriptionId, unrecognized.Reference)),
-        })();
-
     [LoggerMessage(EventId = 7617, Level = LogLevel.Error, Message = "Account {UserId} pays for two Stripe subscriptions that both grant a paid plan: {KeptSubscriptionId} sets the plan and {DuplicateSubscriptionId} is a duplicate. TerraScale never cancels either; deciding on a refund is an owner action in Stripe")]
     private static partial void LogDuplicateSubscription(ILogger logger, string userId, string keptSubscriptionId, string duplicateSubscriptionId);
 
     [LoggerMessage(EventId = 7618, Level = LogLevel.Error, Message = "Stripe subscription {SubscriptionId} grants a paid status but its price or plan {Reference} matches no TerraScale plan; it keeps the plan it last resolved, or grants nothing when it never resolved one. Map the Stripe price to a plan")]
     private static partial void LogUnrecognizedPlan(ILogger logger, string subscriptionId, string reference);
+
+    [LoggerMessage(EventId = 7696, Level = LogLevel.Error, Message = "Stripe event {StripeEventId} for subscription {SubscriptionId} on customer {CustomerId} carries no userId metadata, no account holds the subscription and more than one account carries that customer, so the event was stored for none of them. Set the userId metadata of the subscription in Stripe to the account it belongs to")]
+    private static partial void LogUnattributedEvent(ILogger logger, string stripeEventId, string subscriptionId, string customerId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Billing lifecycle email was not queued: {Reason}")]
     private static partial void LogEmailSkipped(ILogger logger, string reason);

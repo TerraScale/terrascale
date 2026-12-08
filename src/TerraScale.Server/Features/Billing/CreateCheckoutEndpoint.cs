@@ -1,16 +1,14 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Infrastructure;
-using TerraScale.Server.Infrastructure.Mail;
 
 namespace TerraScale.Server.Features.Billing;
 
 public sealed class CreateCheckoutEndpoint(
     RequestAuth auth,
-    AuthStore authStore,
+    CheckoutGate gate,
     BillingStore billingStore,
     StripeAdapter stripe,
-    MailOutbox mailOutbox,
     ServerConfig config)
     : Endpoint<CreateCheckoutRequest, IResult>
 {
@@ -45,18 +43,13 @@ public sealed class CreateCheckoutEndpoint(
 
     private async ValueTask<IResult> RequireVerifiedEmailAsync(AuthenticatedUser user, CreateCheckoutRequest request, CancellationToken cancellationToken)
     {
-        if (!config.IsProduction && !mailOutbox.IsConfigured)
+        var email = await gate.EmailAsync(user.UserId, cancellationToken);
+        return email switch
         {
-            return await ValidateAsync(user, request, cancellationToken);
-        }
-
-        var claims = await authStore.GetUserClaimsAsync(user.UserId, cancellationToken);
-        return claims switch
-        {
-            OidcUserClaims { EmailVerified: true } => await ValidateAsync(user, request, cancellationToken),
-            OidcUserClaims => RequestAuth.ErrorResult(
+            CheckoutEmailVerified => await ValidateAsync(user, request, cancellationToken),
+            CheckoutEmailUnverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
-                "email_unverified",
+                CheckoutGate.EmailUnverified,
                 "Verify your email address before upgrading so billing receipts and payment alerts reach you."),
             UserNotFound => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Session user no longer exists."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
@@ -106,10 +99,10 @@ public sealed class CreateCheckoutEndpoint(
         var billing = await billingStore.GetAccountBillingAsync(user.UserId, provision: true, cancellationToken);
         return billing switch
         {
-            AccountBilling { BlocksCheckout: true } => RequestAuth.ErrorResult(
+            AccountBilling account when CheckoutGate.SubscriptionBlocks(account) => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
-                "subscription_exists",
-                "This account already has a Stripe subscription. Use the billing portal to change plans."),
+                CheckoutGate.SubscriptionExists,
+                "This account already has a Stripe subscription that is active, in trial, unpaid, paused or waiting for its first payment. Use the billing portal to pay or change plans."),
             AccountBilling account => await EnsureCustomerAsync(user, request, plan, priceId, account.Subscription, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
@@ -128,7 +121,7 @@ public sealed class CreateCheckoutEndpoint(
         var customer = await stripe.EnsureCustomerAsync(user.Email, name, user.UserId, subscription.StripeCustomerId, cancellationToken);
         return customer switch
         {
-            StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, priceId, ready.CustomerId, cancellationToken),
+            StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, priceId, ready, cancellationToken),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };
@@ -139,13 +132,17 @@ public sealed class CreateCheckoutEndpoint(
         CreateCheckoutRequest request,
         PlanInfo plan,
         string priceId,
-        string customerId,
+        StripeCustomerReady customer,
         CancellationToken cancellationToken)
     {
-        var stored = await billingStore.SetStripeCustomerIdAsync(user.UserId, customerId, cancellationToken);
+        var stored = await billingStore.SetStripeCustomerIdAsync(user.UserId, customer.CustomerId, customer.ReplacedCustomerId, cancellationToken);
         return stored switch
         {
-            SubscriptionInfo => await CreateSessionAsync(user.UserId, request, plan, priceId, customerId, cancellationToken),
+            CustomerLinked => await CreateSessionAsync(user.UserId, request, plan, priceId, customer.CustomerId, cancellationToken),
+            CustomerCarriedElsewhere shared => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "billing_customer_shared",
+                $"Stripe customer '{shared.CustomerId}' already belongs to another account, so checkout cannot use it for this one."),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -169,9 +166,19 @@ public sealed class CreateCheckoutEndpoint(
             cancellationToken);
         return session switch
         {
-            CheckoutSessionResponse created => Results.Json(created, ServerJson.Options),
+            CheckoutSessionOpened opened => await RecordSessionAsync(userId, customerId, opened, cancellationToken),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
+        };
+    }
+
+    private async ValueTask<IResult> RecordSessionAsync(string userId, string customerId, CheckoutSessionOpened opened, CancellationToken cancellationToken)
+    {
+        var recorded = await billingStore.RecordCheckoutOpenedAsync(userId, customerId, opened.SessionId, opened.ExpiresAt, cancellationToken);
+        return recorded switch
+        {
+            CheckoutRecorded => Results.Json(new CheckoutSessionResponse(opened.SessionId, opened.Url), ServerJson.Options),
+            BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 }

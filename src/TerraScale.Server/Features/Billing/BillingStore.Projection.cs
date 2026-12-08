@@ -40,7 +40,7 @@ public sealed partial class BillingStore
     {
         var info = view.Billing.Subscription;
         return (IncludedPlan(account)?.Id ?? OptionalString(account.Data, "plan_id")) != view.ShownPlan.Id
-            || OptionalString(account.Data, "status") != info.Status
+            || OptionalString(account.Data, "status") != DocumentStatus(info.Status)
             || OptionalString(account.Data, "stripe_subscription_id") != info.StripeSubscriptionId
             || OptionalDate(account.Data, "current_period_end") != info.CurrentPeriodEnd
             || (OptionalBool(account.Data, "cancel_at_period_end") ?? false) != info.CancelAtPeriodEnd
@@ -53,7 +53,7 @@ public sealed partial class BillingStore
         return BuildObject(writer =>
         {
             writer.WriteString("plan_id", view.ShownPlan.Id);
-            writer.WriteString("status", info.Status);
+            writer.WriteString("status", DocumentStatus(info.Status));
             WriteOptional(writer, "stripe_subscription_id", info.StripeSubscriptionId);
             WriteOptional(writer, "current_period_end", info.CurrentPeriodEnd);
             writer.WriteBoolean("cancel_at_period_end", info.CancelAtPeriodEnd);

@@ -24,6 +24,9 @@ public sealed partial class DeleteMeEndpoint(
     private const string NotConfiguredWithLive = "the account has live subscriptions and Stripe billing is not configured";
     private const string NotConfigured = "Stripe billing is not configured, so the subscriptions of the account's Stripe customer cannot be checked";
     private const string ListUnusable = "Stripe did not give a usable list of the subscriptions of the account's Stripe customer";
+    private const string SessionsUnusable = "Stripe did not give a usable list of the open checkout sessions of the account's Stripe customer";
+    private const string SessionsUnconfirmed = "Stripe did not confirm that an open checkout session of the account was closed";
+    private const string CustomersUnreadable = "the Stripe customers the account ever carried could not be read from storage";
     private const string CarriersUnreadable = "the other accounts carrying the account's Stripe customer could not be read from storage";
     private const string CancelUnconfirmed = "Stripe did not confirm that a live subscription of the account ended";
     private const string PlatformOwner = "the account owns the platform";
@@ -52,19 +55,31 @@ public sealed partial class DeleteMeEndpoint(
 
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
+        await using var checkoutGate = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
         var billing = await billingStore.ReadAccountBillingAsync(user.UserId, cancellationToken);
         return billing switch
         {
-            AccountBilling account => await SweepThenDeleteAsync(user, Customers(account), 0, new SweepPlanned(account.LiveSubscriptions), cancellationToken),
+            AccountBilling account => await SweepEveryCustomerAsync(user, account, cancellationToken),
             BillingNotFound => await DeleteAsync(user, cancellationToken),
             BillingStorageError s => Refuse(user.UserId, BillingUnreadable, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message)),
         };
     }
 
-    private static string[] Customers(AccountBilling account) =>
+    private async ValueTask<IResult> SweepEveryCustomerAsync(AuthenticatedUser user, AccountBilling account, CancellationToken cancellationToken)
+    {
+        var carried = await billingStore.AccountCustomersAsync(user.UserId, null, cancellationToken);
+        return carried switch
+        {
+            AccountCustomers known => await SweepThenDeleteAsync(user, Customers(account, known.CustomerIds), 0, new SweepPlanned(account.LiveSubscriptions), cancellationToken),
+            BillingStorageError s => Refuse(user.UserId, CustomersUnreadable, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message)),
+        };
+    }
+
+    private static string[] Customers(AccountBilling account, IReadOnlyList<string> carried) =>
         account.LiveSubscriptions
             .Select(static live => live.CustomerId)
             .Append(account.Subscription.StripeCustomerId)
+            .Concat(carried)
             .OfType<string>()
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -85,28 +100,65 @@ public sealed partial class DeleteMeEndpoint(
 
     private async ValueTask<SweepOutcome> SweepCustomerAsync(string userId, string customerId, SweepPlanned planned, CancellationToken cancellationToken)
     {
+        var carriers = await billingStore.CustomerCarriersAsync(userId, customerId, cancellationToken);
+        return carriers switch
+        {
+            CustomerSoleCarrier => await ExpireThenListAsync(userId, customerId, true, planned, cancellationToken),
+            CustomerShared => await ExpireThenListAsync(userId, customerId, false, planned, cancellationToken),
+            BillingStorageError s => new SweepRefused(Refuse(userId, CarriersUnreadable, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message))),
+        };
+    }
+
+    private async ValueTask<SweepOutcome> ExpireThenListAsync(string userId, string customerId, bool soleCarrier, SweepPlanned planned, CancellationToken cancellationToken)
+    {
+        var expired = await stripe.ExpireOpenCheckoutSessionsAsync(customerId, userId, soleCarrier, cancellationToken);
+        return expired switch
+        {
+            CheckoutSessionsExpired done => await ListAsync(userId, customerId, soleCarrier, LeftSessions(userId, customerId, done, planned), cancellationToken),
+            StripeCustomerNotVisible => planned,
+            StripeNotConfigured => NotConfiguredRefusal(userId, planned),
+            StripeOwnerFailure refused => new SweepRefused(Refuse(userId, SessionsUnusable, RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", refused.Reason))),
+            StripeApiFailure f => new SweepRefused(Refuse(userId, SessionsUnconfirmed, RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", f.Message))),
+        };
+    }
+
+    private SweepPlanned LeftSessions(string userId, string customerId, CheckoutSessionsExpired done, SweepPlanned planned)
+    {
+        foreach (var sessionId in done.LeftUnlabelled)
+        {
+            LogSessionLeft(logger, userId, sessionId, customerId);
+        }
+
+        return planned;
+    }
+
+    private SweepRefused NotConfiguredRefusal(string userId, SweepPlanned planned) =>
+        new(planned.Cancel.Count > 0
+            ? Refuse(userId, NotConfiguredWithLive, ActiveSubscription())
+            : Refuse(userId, NotConfigured, RequestAuth.ErrorResult(
+                StatusCodes.Status503ServiceUnavailable,
+                "billing_not_configured",
+                "Stripe billing is not configured on this server, so the subscriptions of this account's Stripe customer cannot be checked. The account is kept.")));
+
+    private async ValueTask<SweepOutcome> ListAsync(string userId, string customerId, bool soleCarrier, SweepPlanned planned, CancellationToken cancellationToken)
+    {
         var listed = await stripe.ListSubscriptionsBeforeDeletionAsync(customerId, cancellationToken);
         return listed switch
         {
-            StripeCustomerSubscriptions found => await AttributeAsync(userId, customerId, found.Items, planned, cancellationToken),
+            StripeCustomerSubscriptions found => Attribute(userId, customerId, soleCarrier, found.Items, planned),
             StripeCustomerNotVisible => planned,
-            StripeNotConfigured => new SweepRefused(planned.Cancel.Count > 0
-                ? Refuse(userId, NotConfiguredWithLive, ActiveSubscription())
-                : Refuse(userId, NotConfigured, RequestAuth.ErrorResult(
-                    StatusCodes.Status503ServiceUnavailable,
-                    "billing_not_configured",
-                    "Stripe billing is not configured on this server, so the subscriptions of this account's Stripe customer cannot be checked. The account is kept."))),
+            StripeNotConfigured => NotConfiguredRefusal(userId, planned),
             StripeOwnerFailure refused => new SweepRefused(Refuse(userId, ListUnusable, RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", refused.Reason))),
             StripeApiFailure f => new SweepRefused(Refuse(userId, ListUnusable, RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", f.Message))),
         };
     }
 
-    private async ValueTask<SweepOutcome> AttributeAsync(
+    private SweepPlanned Attribute(
         string userId,
         string customerId,
+        bool soleCarrier,
         IReadOnlyList<StripeCustomerSubscription> listed,
-        SweepPlanned planned,
-        CancellationToken cancellationToken)
+        SweepPlanned planned)
     {
         var ended = listed.Where(static item => item.Ended).Select(static item => item.SubscriptionId).ToHashSet(StringComparer.Ordinal);
         var known = planned.Cancel.Select(static live => live.SubscriptionId).ToHashSet(StringComparer.Ordinal);
@@ -118,19 +170,15 @@ public sealed partial class DeleteMeEndpoint(
             LogUnrecognizedLeft(logger, userId, unknown.SubscriptionId, customerId);
         }
 
-        var unclaimed = open.Where(static item => item.Recognized && item.UserId is null).ToArray();
-        if (unclaimed.Length == 0)
+        foreach (var other in open.Where(item => item.Recognized && item.UserId is { } owner && owner != userId))
         {
-            return new SweepPlanned([.. kept, .. mine]);
+            LogOtherAccountLeft(logger, userId, other.SubscriptionId, customerId, other.UserId!);
         }
 
-        var carriers = await billingStore.CustomerCarriersAsync(userId, customerId, cancellationToken);
-        return carriers switch
-        {
-            CustomerSoleCarrier => new SweepPlanned([.. kept, .. mine, .. unclaimed.Select(item => new LiveSubscription(item.SubscriptionId, customerId))]),
-            CustomerShared => LeaveUnattributed(userId, customerId, unclaimed, [.. kept, .. mine]),
-            BillingStorageError s => new SweepRefused(Refuse(userId, CarriersUnreadable, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message))),
-        };
+        var unclaimed = open.Where(static item => item.Recognized && item.UserId is null).ToArray();
+        return soleCarrier
+            ? new SweepPlanned([.. kept, .. mine, .. unclaimed.Select(item => new LiveSubscription(item.SubscriptionId, customerId))])
+            : LeaveUnattributed(userId, customerId, unclaimed, [.. kept, .. mine]);
     }
 
     private SweepPlanned LeaveUnattributed(string userId, string customerId, StripeCustomerSubscription[] unclaimed, IReadOnlyList<LiveSubscription> cancel)
@@ -170,10 +218,22 @@ public sealed partial class DeleteMeEndpoint(
         var cancelled = await stripe.CancelSubscriptionAsync(subscriptions[next].SubscriptionId, subscriptions[next].CustomerId, attemptId, cancellationToken);
         return cancelled switch
         {
-            SubscriptionCancelled => await CancelThenDeleteAsync(user, subscriptions, attemptId, next + 1, cancellationToken),
+            SubscriptionCancelled done => await CancelledThenNextAsync(user, subscriptions, attemptId, next, done, cancellationToken),
             StripeNotConfigured => Refuse(user.UserId, NotConfiguredWithLive, ActiveSubscription()),
             StripeApiFailure f => Refuse(user.UserId, CancelUnconfirmed, RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", f.Message)),
         };
+    }
+
+    private async ValueTask<IResult> CancelledThenNextAsync(
+        AuthenticatedUser user,
+        IReadOnlyList<LiveSubscription> subscriptions,
+        string attemptId,
+        int next,
+        SubscriptionCancelled done,
+        CancellationToken cancellationToken)
+    {
+        LogCancelled(logger, user.UserId, done.SubscriptionId, subscriptions[next].CustomerId ?? "none", done.Status);
+        return await CancelThenDeleteAsync(user, subscriptions, attemptId, next + 1, cancellationToken);
     }
 
     private async ValueTask<IResult> DeleteAsync(AuthenticatedUser user, CancellationToken cancellationToken)
@@ -200,6 +260,15 @@ public sealed partial class DeleteMeEndpoint(
 
     [LoggerMessage(EventId = 7639, Level = LogLevel.Error, Message = "Account {UserId} is being deleted while Stripe subscription {SubscriptionId} on customer {CustomerId} stays open: its status is not one this release knows and it does not carry this account's userId, so it was not cancelled. Cancel or attribute it in Stripe")]
     private static partial void LogUnrecognizedLeft(ILogger logger, string userId, string subscriptionId, string customerId);
+
+    [LoggerMessage(EventId = 7697, Level = LogLevel.Error, Message = "Account {UserId} is being deleted while Stripe subscription {SubscriptionId} on its customer {CustomerId} stays open: it carries the userId of account {OtherUserId}, so it was not cancelled and that account's subscription keeps charging this customer. Move or cancel it in Stripe")]
+    private static partial void LogOtherAccountLeft(ILogger logger, string userId, string subscriptionId, string customerId, string otherUserId);
+
+    [LoggerMessage(EventId = 7698, Level = LogLevel.Error, Message = "Account {UserId} is being deleted while checkout session {SessionId} on customer {CustomerId} stays open: it carries no userId and another account also carries that customer, so it was not expired. Expire it in Stripe")]
+    private static partial void LogSessionLeft(ILogger logger, string userId, string sessionId, string customerId);
+
+    [LoggerMessage(EventId = 7699, Level = LogLevel.Information, Message = "Deletion of account {UserId} cancelled Stripe subscription {SubscriptionId} on customer {CustomerId} (Stripe status now {Status}) because the account is being deleted")]
+    private static partial void LogCancelled(ILogger logger, string userId, string subscriptionId, string customerId, string status);
 
     [LoggerMessage(EventId = 7690, Level = LogLevel.Error, Message = "Deletion of account {UserId} was refused and the account is kept: {Reason}")]
     private static partial void LogDeletionRefused(ILogger logger, string userId, string reason);

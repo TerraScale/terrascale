@@ -43,7 +43,7 @@ public sealed partial class BillingStore
         }
 
         var own = sources.Rows.Where(row => row.SubscriptionId == legacy.SubscriptionId).ToArray();
-        if (own.Any(static row => row.EventType == BridgedEvent) || (own.Length > 0 && !Belongs(own, userId, AccountCustomer(account))))
+        if (own.Any(static row => row.EventType == BridgedEvent) || (own.Length > 0 && !Belongs(own, userId, AccountCustomer(account), sources)))
         {
             return null;
         }

@@ -19,13 +19,13 @@ public readonly record struct StripeInvalidSignature(string Message);
 
 public readonly record struct StripeApiFailure(string Message);
 
-public readonly record struct StripeCustomerReady(string CustomerId);
+public readonly record struct StripeCustomerReady(string CustomerId, string? ReplacedCustomerId = null);
 
 public readonly union EnsureCustomerOutcome(StripeCustomerReady, StripeNotConfigured, StripeApiFailure);
 
 public readonly union UpdateCustomerOutcome(StripeCustomerReady, StripeNotConfigured, StripeApiFailure);
 
-public readonly union CreateCheckoutSessionOutcome(CheckoutSessionResponse, StripeNotConfigured, StripeApiFailure);
+public readonly union CreateCheckoutSessionOutcome(CheckoutSessionOpened, StripeNotConfigured, StripeApiFailure);
 
 public readonly union CreatePortalSessionOutcome(PortalSessionResponse, StripeNotConfigured, StripeApiFailure);
 
@@ -69,11 +69,29 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
         }
-        if (existingCustomerId is { Length: > 0 } existing)
+        if (existingCustomerId is not { Length: > 0 } existing)
         {
-            return new StripeCustomerReady(existing);
+            return await CreateCustomerAsync(client, email, name, userId, $"ts-customer-{userId}", null, cancellationToken);
         }
 
+        var standing = await CustomerStandingAsync(client, existing, cancellationToken);
+        return standing switch
+        {
+            StripeCustomerUsable => new StripeCustomerReady(existing),
+            StripeCustomerGone => await CreateCustomerAsync(client, email, name, userId, $"ts-customer-{userId}-after-{existing}", existing, cancellationToken),
+            StripeApiFailure f => f,
+        };
+    }
+
+    private static async ValueTask<EnsureCustomerOutcome> CreateCustomerAsync(
+        StripeClient client,
+        string email,
+        string name,
+        string userId,
+        string idempotencyKey,
+        string? replacedCustomerId,
+        CancellationToken cancellationToken)
+    {
         var options = new CustomerCreateOptions
         {
             Email = email,
@@ -86,7 +104,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         {
             customer = await ReadAsync(() => service.CreateAsync(
                 options,
-                new RequestOptions { IdempotencyKey = $"ts-customer-{userId}" },
+                new RequestOptions { IdempotencyKey = idempotencyKey },
                 cancellationToken));
         }
         catch (StripeException ex)
@@ -102,9 +120,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             return new StripeApiFailure("Stripe request timed out.");
         }
 
-        return customer is { Id: { Length: > 0 } id }
-            ? new StripeCustomerReady(id)
-            : new StripeApiFailure("Stripe answered the customer creation without a customer id.");
+        return customer is { Id: { Length: > 0 } id } && id != replacedCustomerId
+            ? new StripeCustomerReady(id, replacedCustomerId)
+            : new StripeApiFailure("Stripe answered the customer creation without a new customer id.");
     }
 
     public async ValueTask<UpdateCustomerOutcome> UpdateCustomerAsync(
@@ -193,7 +211,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
 
         return session is { Id: { Length: > 0 } id, Url: { Length: > 0 } url }
-            ? new CheckoutSessionResponse(id, url)
+            ? new CheckoutSessionOpened(id, url, SessionExpiry(session))
             : new StripeApiFailure("Stripe returned a checkout session without an id or a URL.");
     }
 

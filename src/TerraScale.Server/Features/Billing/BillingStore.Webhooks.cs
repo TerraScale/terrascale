@@ -12,8 +12,8 @@ public sealed partial class BillingStore
         ["active"] = ActiveStatus,
         ["trialing"] = TrialingStatus,
         ["past_due"] = PastDueStatus,
-        ["unpaid"] = PastDueStatus,
-        ["paused"] = PastDueStatus,
+        ["unpaid"] = UnpaidStatus,
+        ["paused"] = PausedStripeStatus,
         ["canceled"] = CanceledStatus,
         ["incomplete"] = IncompleteStatus,
         ["incomplete_expired"] = CanceledStatus,
@@ -21,11 +21,13 @@ public sealed partial class BillingStore
 
     private readonly union EventSeenOutcome(bool, BillingStorageError);
 
-    private readonly record struct EventUser(string? UserId);
+    private readonly record struct EventUser(string? UserId, bool SharedCustomer = false);
 
     private readonly union EventUserOutcome(EventUser, BillingStorageError);
 
     private readonly record struct AccountRefresh(BillingTransition? Transition, IReadOnlyList<SubscriptionNotice> Notices);
+
+    private readonly union MissingAccountOutcome(IReadOnlyList<SubscriptionNotice>, BillingStorageError);
 
     public async ValueTask<WebhookProcessOutcome> ProcessWebhookEventAsync(
         VerifiedStripeEvent stripeEvent,
@@ -34,11 +36,51 @@ public sealed partial class BillingStore
         var seen = await HasBillingEventAsync(stripeEvent.Id, cancellationToken);
         return seen switch
         {
-            true => new WebhookAlreadyProcessed(stripeEvent.Id, stripeEvent.Type),
+            true => await AlreadyProcessedAsync(stripeEvent, cancellationToken),
             false => await StoreEventAsync(stripeEvent, cancellationToken),
             BillingStorageError s => s,
         };
     }
+
+    private async ValueTask<WebhookProcessOutcome> AlreadyProcessedAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
+    {
+        var user = await EventUserAsync(stripeEvent, cancellationToken);
+        var missing = user switch
+        {
+            EventUser { UserId: { } userId } when stripeEvent.SubscriptionId is { Length: > 0 } subscriptionId && AffectsSubscription(stripeEvent.Type) =>
+                await MissingAccountNoticesAsync(userId, subscriptionId, stripeEvent, cancellationToken),
+            EventUser => (IReadOnlyList<SubscriptionNotice>)[],
+            BillingStorageError s => s,
+        };
+        return missing switch
+        {
+            IReadOnlyList<SubscriptionNotice> notices => new WebhookAlreadyProcessed(stripeEvent.Id, stripeEvent.Type, notices),
+            BillingStorageError s => s,
+        };
+    }
+
+    private async ValueTask<MissingAccountOutcome> MissingAccountNoticesAsync(
+        string userId,
+        string subscriptionId,
+        VerifiedStripeEvent stripeEvent,
+        CancellationToken cancellationToken)
+    {
+        var account = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
+        return account switch
+        {
+            StoredDocument => (IReadOnlyList<SubscriptionNotice>)[],
+            BillingNotFound => (IReadOnlyList<SubscriptionNotice>)[MissingAccount(userId, subscriptionId, stripeEvent.CustomerId, EventStatus(stripeEvent))],
+            BillingStorageError s => s,
+        };
+    }
+
+    private static string? EventStatus(VerifiedStripeEvent stripeEvent) =>
+        IsSubscriptionEvent(stripeEvent.Type)
+            ? stripeEvent.Type == SubscriptionDeletedEvent ? CanceledStatus : stripeEvent.Status
+            : null;
+
+    private static SubscriptionOfMissingAccount MissingAccount(string userId, string subscriptionId, string? customerId, string? status) =>
+        new(userId, subscriptionId, customerId, status);
 
     private async ValueTask<WebhookProcessOutcome> StoreEventAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
     {
@@ -58,7 +100,7 @@ public sealed partial class BillingStore
         var user = await EventUserAsync(stripeEvent, cancellationToken);
         return user switch
         {
-            EventUser linked => await InsertEventAsync(stripeEvent, Extract(stripeEvent, linked.UserId, plans), cancellationToken),
+            EventUser linked => await InsertEventAsync(stripeEvent, Extract(stripeEvent, linked.UserId, plans), linked.SharedCustomer, cancellationToken),
             BillingStorageError s => s,
         };
     }
@@ -70,25 +112,17 @@ public sealed partial class BillingStore
             return new EventUser(known);
         }
 
-        if (!AffectsSubscription(stripeEvent.Type)
-            || stripeEvent.SubscriptionId is not { Length: > 0 }
-            || stripeEvent.CustomerId is not { Length: > 0 } customer)
-        {
-            return new EventUser(null);
-        }
-
-        var account = await FindSubscriptionDocAsync("stripe_customer_id", customer, cancellationToken);
-        return account switch
-        {
-            StoredDocument doc => new EventUser(OptionalString(doc.Data, "user_id")),
-            BillingNotFound => new EventUser(null),
-            BillingStorageError s => s,
-        };
+        return AffectsSubscription(stripeEvent.Type)
+            && stripeEvent.SubscriptionId is { Length: > 0 } subscriptionId
+            && stripeEvent.CustomerId is { Length: > 0 } customer
+                ? await UnlabelledEventUserAsync(subscriptionId, customer, cancellationToken)
+                : new EventUser(null);
     }
 
     private async ValueTask<WebhookProcessOutcome> InsertEventAsync(
         VerifiedStripeEvent stripeEvent,
         ExtractedEvent extracted,
+        bool sharedCustomer,
         CancellationToken cancellationToken)
     {
         var inserted = await engine.InsertDocumentAsync(
@@ -99,8 +133,8 @@ public sealed partial class BillingStore
             cancellationToken);
         return inserted switch
         {
-            StoredDocument => await AppliedAsync(stripeEvent, extracted, cancellationToken),
-            UniqueConstraintFailure => new WebhookAlreadyProcessed(stripeEvent.Id, stripeEvent.Type),
+            StoredDocument => await AppliedAsync(stripeEvent, extracted, sharedCustomer, cancellationToken),
+            UniqueConstraintFailure => await AlreadyProcessedAsync(stripeEvent, cancellationToken),
             ForeignKeyFailure fk => Failed(fk),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound dnf => Failed(dnf),
@@ -112,11 +146,18 @@ public sealed partial class BillingStore
     private async ValueTask<WebhookProcessOutcome> AppliedAsync(
         VerifiedStripeEvent stripeEvent,
         ExtractedEvent extracted,
+        bool sharedCustomer,
         CancellationToken cancellationToken)
     {
-        IReadOnlyList<SubscriptionNotice> planNotices = extracted is { UnrecognizedPlan: { } reference, Row.SubscriptionId: { } subscriptionId }
-            ? [new UnrecognizedSubscriptionPlan(subscriptionId, reference)]
-            : [];
+        IReadOnlyList<SubscriptionNotice> planNotices =
+        [
+            .. extracted is { UnrecognizedPlan: { } reference, Row.SubscriptionId: { } subscriptionId }
+                ? [new UnrecognizedSubscriptionPlan(subscriptionId, reference)]
+                : Array.Empty<SubscriptionNotice>(),
+            .. sharedCustomer && extracted.Row is { SubscriptionId: { } unattributed, CustomerId: { } customer }
+                ? [new UnattributedSubscriptionEvent(unattributed, customer)]
+                : Array.Empty<SubscriptionNotice>(),
+        ];
         if (extracted.Row is not { SubscriptionId: not null, UserId: { } userId })
         {
             return new WebhookApplied(stripeEvent.Id, stripeEvent.Type, null, planNotices);
@@ -133,6 +174,7 @@ public sealed partial class BillingStore
         return account switch
         {
             StoredDocument doc => await RefreshFromRowsAsync(userId, doc, row, cancellationToken),
+            BillingNotFound when row.SubscriptionId is { } subscriptionId => new AccountRefresh(null, [MissingAccount(userId, subscriptionId, row.CustomerId, row.Status)]),
             BillingNotFound nf => Skipped(userId, row, nf.Message),
             BillingStorageError s => Skipped(userId, row, s.Message),
         };
@@ -237,4 +279,7 @@ public sealed partial class BillingStore
 
     private static string MapStripeStatus(string? stripeStatus) =>
         stripeStatus is { } value && StripeStatusMap.TryGetValue(value, out var mapped) ? mapped : IncompleteStatus;
+
+    private static string DocumentStatus(string shownStatus) =>
+        shownStatus is UnpaidStatus or PausedStripeStatus ? PastDueStatus : shownStatus;
 }

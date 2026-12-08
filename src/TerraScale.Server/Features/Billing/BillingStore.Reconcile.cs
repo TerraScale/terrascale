@@ -4,13 +4,23 @@ using TerraScale.Engine.Query;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed record ReconcileTarget(string SubscriptionId, string? CustomerId, long? TieAt);
+public readonly record struct AskDaily;
 
-public sealed record ReconcileOwner(string UserId, string? CustomerId, IReadOnlyList<ReconcileTarget> Targets);
+public readonly record struct AskHourly;
+
+public readonly record struct AskAtOnce(long TieAt);
+
+public readonly union ReconcileCadence(AskDaily, AskHourly, AskAtOnce);
+
+public sealed record ReconcileTarget(string SubscriptionId, string? CustomerId, ReconcileCadence Cadence);
+
+public sealed record ReconcileOwner(string UserId, string? CustomerId, IReadOnlyList<ReconcileTarget> Targets, IReadOnlyList<string> CheckoutCustomers);
+
+public readonly record struct ReconcileOwnerGone(string UserId, IReadOnlyList<string> CheckoutCustomers);
 
 public readonly union ReconcileOwnersOutcome(IReadOnlyList<ReconcileOwner>, BillingStorageError);
 
-public readonly union ReconcileOwnerOutcome(ReconcileOwner, BillingNotFound, BillingStorageError);
+public readonly union ReconcileOwnerOutcome(ReconcileOwner, ReconcileOwnerGone, BillingStorageError);
 
 public sealed record UnattributedSubscription(string SubscriptionId, string? CustomerId);
 
@@ -37,22 +47,25 @@ public sealed partial class BillingStore
     private static bool IsReconcileRow(EventRow row) =>
         row.EventId.StartsWith(ReconcileRowPrefix, StringComparison.Ordinal);
 
-    private static DateTimeOffset? DueAt(SubscriptionState state) =>
-        IsTerminalStatus(state.Status) ? null
-        : !state.StripeKnown || state.TieAt is not null || state.Status is not (ActiveStatus or TrialingStatus) || state.PeriodEnd is not { } periodEnd ? DateTimeOffset.MinValue
-        : state.LastHeard <= periodEnd.ToUnixTimeSeconds() ? periodEnd + ReconcileMargin
-        : null;
-
-    private static bool DueForReconcile(SubscriptionState state, DateTimeOffset now) =>
-        DueAt(state) is { } dueAt && dueAt < now;
-
     public async ValueTask<ReconcileOwnerOutcome> PlanReconcileAsync(string userId, CancellationToken cancellationToken)
     {
         var account = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return account switch
         {
             StoredDocument doc => await PlanReconcileAsync(userId, doc, cancellationToken),
-            BillingNotFound nf => nf,
+            BillingNotFound => await GoneOwnerAsync(userId, cancellationToken),
+            BillingStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ReconcileOwnerOutcome> GoneOwnerAsync(string userId, CancellationToken cancellationToken)
+    {
+        var rows = await ReadEventDocumentsAsync(Eq(RowUserField, userId), null, [], cancellationToken);
+        return rows switch
+        {
+            IReadOnlyList<StoredDocument> docs => new ReconcileOwnerGone(
+                userId,
+                OpenCheckoutCustomers([.. docs.Select(RowFromDocument).OfType<EventRow>()], [], timeProvider.GetUtcNow())),
             BillingStorageError s => s,
         };
     }
@@ -71,12 +84,14 @@ public sealed partial class BillingStore
     private static ReconcileOwner Owner(string userId, AccountSources sources, Derived derived, DateTimeOffset now) =>
         new(
             userId,
-            CustomerOf(sources.Account, derived.All),
+            CustomerOf(sources, derived.All),
             [
                 .. derived.All
-                    .Where(state => DueForReconcile(state, now))
-                    .Select(state => new ReconcileTarget(state.SubscriptionId, state.CustomerId ?? AccountCustomer(sources.Account), state.TieAt)),
-            ]);
+                    .Select(state => (State: state, Cadence: CadenceOf(state, now)))
+                    .Where(static item => item.Cadence is not null)
+                    .Select(item => new ReconcileTarget(item.State.SubscriptionId, item.State.CustomerId ?? AccountCustomer(sources.Account), item.Cadence!.Value)),
+            ],
+            OpenCheckoutCustomers(sources.Rows, derived.All, now));
 
     public async ValueTask<ReconcileRecordOutcome> RecordReconcileAnswersAsync(
         string userId,

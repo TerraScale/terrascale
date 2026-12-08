@@ -33,6 +33,20 @@ public sealed record SubscriptionInfo(
     bool CancelAtPeriodEnd,
     PlanLimits Limits);
 
+public sealed record SubscriptionResponse(
+    string Id,
+    string UserId,
+    string PlanSlug,
+    string PlanName,
+    string Status,
+    string? StripeCustomerId,
+    string? StripeSubscriptionId,
+    DateTimeOffset? CurrentPeriodEnd,
+    bool CancelAtPeriodEnd,
+    PlanLimits Limits,
+    bool CheckoutBlocked,
+    string? CheckoutBlockedReason);
+
 public sealed record CreateCheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl);
 
 public sealed record CheckoutSessionResponse(string SessionId, string Url);

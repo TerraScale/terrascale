@@ -203,6 +203,8 @@ public static class ServicesExtension
             services.TryAddSingleton<StorageMeter>();
             services.AddServerInitializer<BillingStore>();
             services.AddSingleton<StripeAdapter>();
+            services.AddSingleton<CheckoutGate>();
+            services.AddSingleton<DeletedAccountBilling>();
             services.AddSingleton<BillingEmailService>();
             services.AddHostedService<BillingEventIndexWorker>();
             services.AddHostedService<StripeReconcileWorker>();

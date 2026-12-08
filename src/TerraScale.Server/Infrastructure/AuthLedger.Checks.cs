@@ -8,6 +8,12 @@ namespace TerraScale.Server.Infrastructure;
 
 public readonly union LedgerCutOutcome(long, SystemStorageError);
 
+public readonly record struct UserDeletedAt(DateTimeOffset At);
+
+public readonly record struct UserNotDeleted;
+
+public readonly union UserDeletionOutcome(UserDeletedAt, UserNotDeleted, SystemStorageError);
+
 public readonly record struct LedgerSession(string SessionId, long IssuedHlc, string? CredentialFingerprint);
 
 public sealed partial class AuthLedger
@@ -135,6 +141,17 @@ public sealed partial class AuthLedger
         return rows switch
         {
             IReadOnlyList<StoredDocument> found => found.Count > 0,
+            SystemStorageError failure => failure,
+        };
+    }
+
+    public async ValueTask<UserDeletionOutcome> UserDeletionAsync(string userId, CancellationToken cancellationToken)
+    {
+        var rows = await QueryAsync(IdIn([DeletedPrefix + userId]), 1, cancellationToken);
+        return rows switch
+        {
+            IReadOnlyList<StoredDocument> { Count: > 0 } found => new UserDeletedAt(found[0].CreatedAt),
+            IReadOnlyList<StoredDocument> => new UserNotDeleted(),
             SystemStorageError failure => failure,
         };
     }

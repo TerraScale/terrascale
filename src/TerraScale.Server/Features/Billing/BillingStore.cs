@@ -18,11 +18,15 @@ public readonly record struct DuplicatePaidSubscriptions(string UserId, string K
 
 public readonly record struct UnrecognizedSubscriptionPlan(string SubscriptionId, string Reference);
 
-public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan);
+public readonly record struct UnattributedSubscriptionEvent(string SubscriptionId, string CustomerId);
+
+public readonly record struct SubscriptionOfMissingAccount(string UserId, string SubscriptionId, string? CustomerId, string? Status);
+
+public readonly union SubscriptionNotice(DuplicatePaidSubscriptions, UnrecognizedSubscriptionPlan, UnattributedSubscriptionEvent, SubscriptionOfMissingAccount);
 
 public readonly record struct WebhookApplied(string EventId, string EventType, BillingTransition? Transition, IReadOnlyList<SubscriptionNotice> Notices);
 
-public readonly record struct WebhookAlreadyProcessed(string EventId, string EventType);
+public readonly record struct WebhookAlreadyProcessed(string EventId, string EventType, IReadOnlyList<SubscriptionNotice> Notices);
 
 public readonly union PlanListOutcome(IReadOnlyList<PlanInfo>, BillingStorageError);
 
@@ -56,6 +60,7 @@ public sealed partial class BillingStore(
     private const string ActiveStatus = "active";
     private const string TrialingStatus = "trialing";
     private const string PastDueStatus = "past_due";
+    private const string UnpaidStatus = "unpaid";
     private const string CanceledStatus = "canceled";
     private const string IncompleteStatus = "incomplete";
     private const string CheckoutCompletedEvent = "checkout.session.completed";
@@ -145,21 +150,6 @@ public sealed partial class BillingStore(
             BillingNotFound nf => nf,
             BillingStorageError s => s,
         };
-
-    public async ValueTask<SubscriptionOutcome> SetStripeCustomerIdAsync(
-        string userId,
-        string stripeCustomerId,
-        CancellationToken cancellationToken)
-    {
-        var account = await EnsureSubscriptionDocAsync(userId, cancellationToken);
-        return account switch
-        {
-            StoredDocument doc when OptionalString(doc.Data, "stripe_customer_id") == stripeCustomerId => await GetSubscriptionAsync(userId, cancellationToken),
-            StoredDocument doc => await WriteCustomerIdAsync(userId, doc.Id, stripeCustomerId, cancellationToken),
-            BillingNotFound nf => nf,
-            BillingStorageError s => s,
-        };
-    }
 
     private async ValueTask<PlanLookupOutcome> FindPlanAsync(string field, string value, CancellationToken cancellationToken)
     {

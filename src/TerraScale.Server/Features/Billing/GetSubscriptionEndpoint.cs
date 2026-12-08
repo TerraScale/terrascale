@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billingStore) : EndpointWithoutRequest<IResult>
+public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billingStore, CheckoutGate gate) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -11,8 +12,8 @@ public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billi
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Get subscription");
-        Description("Returns the signed-in user's current plan and subscription status. Requires a user session.");
-        Produces<SubscriptionInfo>(StatusCodes.Status200OK);
+        Description("Returns the signed-in user's current plan, the Stripe status of the subscription it shows (active, trialing, past_due, unpaid, paused or incomplete), and whether checkout would refuse a new subscription now: checkoutBlocked with checkoutBlockedReason subscription_exists or email_unverified, the same answer POST /billing/checkout gives. Requires a user session.");
+        Produces<SubscriptionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -32,12 +33,44 @@ public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billi
 
     private async ValueTask<IResult> LoadAsync(string userId, CancellationToken cancellationToken)
     {
-        var subscription = await billingStore.GetOrCreateSubscriptionAsync(userId, cancellationToken);
-        return subscription switch
+        var billing = await billingStore.GetAccountBillingAsync(userId, provision: true, cancellationToken);
+        return billing switch
         {
-            SubscriptionInfo info => Results.Json(info, ServerJson.Options),
+            AccountBilling account => await DescribeAsync(userId, account, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
+    }
+
+    private async ValueTask<IResult> DescribeAsync(string userId, AccountBilling account, CancellationToken cancellationToken)
+    {
+        var email = await gate.EmailAsync(userId, cancellationToken);
+        return email switch
+        {
+            CheckoutEmailVerified => Respond(account, CheckoutGate.BlockedReason(true, account)),
+            CheckoutEmailUnverified => Respond(account, CheckoutGate.BlockedReason(false, account)),
+            UserNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", $"User '{nf.UserId}' not found."),
+            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private static IResult Respond(AccountBilling account, string? blockedReason)
+    {
+        var info = account.Subscription;
+        return Results.Json(
+            new SubscriptionResponse(
+                info.Id,
+                info.UserId,
+                info.PlanSlug,
+                info.PlanName,
+                info.Status,
+                info.StripeCustomerId,
+                info.StripeSubscriptionId,
+                info.CurrentPeriodEnd,
+                info.CancelAtPeriodEnd,
+                info.Limits,
+                blockedReason is not null,
+                blockedReason),
+            ServerJson.Options);
     }
 }

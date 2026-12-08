@@ -33,7 +33,10 @@ public sealed partial class BillingStore
         string? LatestStatusEventId = null,
         bool StripeKnown = false);
 
-    private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows);
+    private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows, IReadOnlySet<string>? Shared = null)
+    {
+        public bool SharedCustomer(string? customerId) => customerId is { } id && Shared is { } shared && shared.Contains(id);
+    }
 
     private readonly union AccountSourcesOutcome(AccountSources, BillingStorageError);
 
@@ -128,24 +131,26 @@ public sealed partial class BillingStore
     {
         if (derived.Effective is { Plan: { } paid } effective)
         {
-            return new AccountView(Describe(userId, sources.Account, derived, Show(userId, sources.Account, effective, paid), paid), paid);
+            return new AccountView(Describe(userId, sources, derived, Show(userId, sources.Account, effective, paid), paid), paid);
         }
 
         return sources.Plans.FirstOrDefault(static plan => plan.Slug == FreePlanSlug) switch
         {
+            { } free when derived.Shown is { } pending && MapStripeStatus(pending.Status) == IncompleteStatus =>
+                new AccountView(Describe(userId, sources, derived, Pending(userId, sources.Account, pending, free), free), free),
             { } free when derived.Shown is { Plan: { } shownPlan } shown =>
-                new AccountView(Describe(userId, sources.Account, derived, Show(userId, sources.Account, shown, shownPlan), free), shownPlan),
-            { } free => new AccountView(Describe(userId, sources.Account, derived, FreeInfo(userId, sources.Account, free), free), free),
+                new AccountView(Describe(userId, sources, derived, Show(userId, sources.Account, shown, shownPlan), free), shownPlan),
+            { } free => new AccountView(Describe(userId, sources, derived, FreeInfo(userId, sources.Account, free), free), free),
             null => new BillingStorageError("Default free plan is missing."),
         };
     }
 
-    private static AccountBilling Describe(string userId, StoredDocument? account, Derived derived, SubscriptionInfo shown, PlanInfo effective) =>
+    private static AccountBilling Describe(string userId, AccountSources sources, Derived derived, SubscriptionInfo shown, PlanInfo effective) =>
         new(
-            shown with { StripeCustomerId = CustomerOf(account, derived.All) ?? shown.StripeCustomerId, UserId = userId },
+            shown with { StripeCustomerId = CustomerOf(sources, derived.All), UserId = userId },
             effective,
-            derived.All.Any(static state => state.Plan is not null && state.Status is { } status && BlocksCheckout(status)),
-            [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(account)))]);
+            derived.All.Any(static state => state.Plan is not null && BlocksCheckout(MapStripeStatus(state.Status))),
+            [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(sources.Account)))]);
 
     private static SubscriptionInfo Show(string userId, StoredDocument? account, SubscriptionState state, PlanInfo plan) =>
         new(
@@ -160,14 +165,17 @@ public sealed partial class BillingStore
             state.CancelAtPeriodEnd,
             plan.Limits);
 
+    private static SubscriptionInfo Pending(string userId, StoredDocument? account, SubscriptionState state, PlanInfo free) =>
+        new(account?.Id ?? string.Empty, userId, free.Slug, free.Name, IncompleteStatus, state.CustomerId, state.SubscriptionId, null, false, free.Limits);
+
     private static SubscriptionInfo FreeInfo(string userId, StoredDocument? account, PlanInfo free) =>
         new(account?.Id ?? string.Empty, userId, free.Slug, free.Name, ActiveStatus, null, null, null, false, free.Limits);
 
     private static string? AccountCustomer(StoredDocument? account) =>
         account is { } doc ? OptionalString(doc.Data, "stripe_customer_id") : null;
 
-    private static string? CustomerOf(StoredDocument? account, IReadOnlyList<SubscriptionState> states) =>
-        AccountCustomer(account) ?? states.Select(static state => state.CustomerId).FirstOrDefault(static id => id is not null);
+    private static string? CustomerOf(AccountSources sources, IReadOnlyList<SubscriptionState> states) =>
+        AccountCustomer(sources.Account) ?? states.Select(static state => state.CustomerId).FirstOrDefault(id => id is not null && !sources.SharedCustomer(id));
 
     private async ValueTask<AccountSourcesOutcome> ReadAccountSourcesAsync(string userId, StoredDocument? account, CancellationToken cancellationToken)
     {
@@ -283,7 +291,7 @@ public sealed partial class BillingStore
 
         return res switch
         {
-            QueryResponse r => await BridgedAsync(
+            QueryResponse r => await SharedThenBridgedAsync(
                 userId,
                 new AccountSources(account, plans, Owned(userId, AccountCustomer(account), rows, r.Items.Select(doc => RowFromPayload(doc, plans)).OfType<EventRow>())),
                 cancellationToken),
@@ -344,23 +352,24 @@ public sealed partial class BillingStore
         var ordered = sources.Rows
             .Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId)
             .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
-            .Where(group => Belongs(group, userId, customer))
+            .Where(group => Belongs(group, userId, customer, sources))
             .Select(group => FromRows(group.Key, [.. group], plans))
             .OrderBy(static state => state.Created)
             .ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal)
             .ToArray();
         var granting = ordered.Where(static state => state.Plan is not null && GrantsPaidPlan(MapStripeStatus(state.Status))).ToArray();
         var shown = granting.FirstOrDefault()
-            ?? ordered.FirstOrDefault(static state => state.Plan is not null && MapStripeStatus(state.Status) == PastDueStatus);
+            ?? ordered.FirstOrDefault(static state => state.Plan is not null && BlocksCheckout(MapStripeStatus(state.Status)) && MapStripeStatus(state.Status) != IncompleteStatus)
+            ?? ordered.FirstOrDefault(static state => state.Plan is not null && MapStripeStatus(state.Status) == IncompleteStatus);
         return new Derived(granting.FirstOrDefault(), shown, granting, ordered);
     }
 
     private static Dictionary<string, PlanInfo> PlansById(IReadOnlyList<PlanInfo> plans) =>
         plans.ToDictionary(static plan => plan.Id, StringComparer.Ordinal);
 
-    private static bool Belongs(IEnumerable<EventRow> rows, string userId, string? customer) =>
+    private static bool Belongs(IEnumerable<EventRow> rows, string userId, string? customer, AccountSources sources) =>
         rows.Any(row => row.UserId == userId)
-        || (customer is not null && rows.All(static row => row.UserId is null) && rows.Any(row => row.CustomerId == customer));
+        || (customer is not null && !sources.SharedCustomer(customer) && rows.All(static row => row.UserId is null) && rows.Any(row => row.CustomerId == customer));
 
     private static SubscriptionState FromRows(string subscriptionId, IReadOnlyList<EventRow> rows, Dictionary<string, PlanInfo> plans)
     {
@@ -438,7 +447,7 @@ public sealed partial class BillingStore
             : null;
 
     private static bool BlocksCheckout(string status) =>
-        status is ActiveStatus or TrialingStatus or PastDueStatus or PausedStripeStatus or IncompleteStatus;
+        status is ActiveStatus or TrialingStatus or PastDueStatus or UnpaidStatus or PausedStripeStatus or IncompleteStatus;
 
     private static bool IsTerminalStatus(string? status) =>
         status is CanceledStatus or IncompleteExpiredStripeStatus;
