@@ -161,6 +161,7 @@ public sealed partial class LiveClient
         {
             lock (_gate)
             {
+                _streamId = null;
                 if (ReferenceEquals(_connection, connection))
                 {
                     _connection = null;
@@ -172,12 +173,16 @@ public sealed partial class LiveClient
 
     private async Task<LiveStop> OpenAsync(LivePlan plan, CancellationTokenSource connection)
     {
+        if (_optionsFailure is { } invalid)
+        {
+            return Classify(invalid);
+        }
         SseOpenOutcome opened;
         try
         {
             opened = await Database.Transport.PostStreamAsync<SseOpenOutcome>(
                 LivePath,
-                LiveWire.BuildRequest(plan.Entries),
+                LiveWire.BuildRequest(plan.Entries, Options.MaxEventBytes),
                 CollectionClient.EventStreamMediaType,
                 static (response, stream) => new SseConnection(response, stream),
                 connection.Token).ConfigureAwait(false);
@@ -256,7 +261,6 @@ public sealed partial class LiveClient
     private LiveStop? ApplyFrame(LiveFrame frame)
     {
         List<LiveQueryCore> cores;
-        LiveWatermark? watermark;
         var recovered = _oversized;
         _applied = true;
         _oversized = false;
@@ -266,7 +270,10 @@ public sealed partial class LiveClient
             {
                 _watermark = observed;
             }
-            watermark = _watermark;
+            if (frame.StreamId is { } streamId)
+            {
+                _streamId = streamId;
+            }
             cores = [.. _queries];
             if (recovered)
             {
@@ -281,34 +288,35 @@ public sealed partial class LiveClient
             }
         }
         string? integrity = null;
-        foreach (var (name, queryFrame) in frame.Queries)
+        foreach (var core in cores)
         {
-            if (cores.Find(core => string.Equals(core.Name, name, StringComparison.Ordinal)) is not { } target)
-            {
-                continue;
-            }
-            integrity ??= target.Apply(queryFrame, frame.Watermark) switch
+            var outcome = core.Advance(QueryFrameOf(frame, core.Name), frame.PositionOf(core.Name));
+            integrity ??= outcome switch
             {
                 LiveApplied => null,
                 LiveIntegrityFailed failed => failed.Message,
             };
         }
-        var settled = new List<PendingMutation>();
-        foreach (var core in cores)
-        {
-            settled.AddRange(core.Settle(watermark));
-        }
         foreach (var core in cores)
         {
             core.Flush();
         }
-        foreach (var pending in settled)
-        {
-            pending.Settled.TrySetResult(true);
-        }
+        EvaluateSettled();
         if (integrity is { } message)
         {
             return new LiveIntegrityReset(message);
+        }
+        return null;
+    }
+
+    private static LiveQueryFrame? QueryFrameOf(LiveFrame frame, string name)
+    {
+        foreach (var (alias, queryFrame) in frame.Queries)
+        {
+            if (string.Equals(alias, name, StringComparison.Ordinal))
+            {
+                return queryFrame;
+            }
         }
         return null;
     }
@@ -324,6 +332,7 @@ public sealed partial class LiveClient
                 target = _queries.Find(core => string.Equals(core.Name, name, StringComparison.Ordinal));
             }
             target?.OnServerError(error);
+            EvaluateSettled();
             return null;
         }
         if (received.Retryable)

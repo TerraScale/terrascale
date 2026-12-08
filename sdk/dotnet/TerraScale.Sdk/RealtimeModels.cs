@@ -41,6 +41,8 @@ public sealed record SubscribeOptions
 
     public const int DefaultMaxEventBytes = 8 * 1024 * 1024;
 
+    public const int MinimumMaxEventBytes = 65_536;
+
     public int MaxEventBytes { get; init; } = DefaultMaxEventBytes;
 
     public static TimeSpan DefaultIdleTimeout { get; } = TimeSpan.FromSeconds(60);
@@ -58,7 +60,8 @@ public sealed record CollectionChangeEvent(
     string DocumentId,
     JsonElement? Document,
     DateTimeOffset Timestamp,
-    string? OverflowReason = null)
+    string? OverflowReason = null,
+    string? DocumentOmitted = null)
 {
     public bool IsOverflow => string.Equals(EventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
 }
@@ -76,6 +79,8 @@ public sealed record CollectionChangeEvent<T>(CollectionChangeEvent Raw, T? Docu
     public bool IsOverflow => Raw.IsOverflow;
 
     public string? OverflowReason => Raw.OverflowReason;
+
+    public string? DocumentOmitted => Raw.DocumentOmitted;
 }
 
 public sealed record ChangeResync(string Reason, string? PreviousEventId);
@@ -113,6 +118,7 @@ internal sealed record ChangeEventWire(
     JsonElement? Document = null,
     DateTimeOffset? Timestamp = null,
     string? Reason = null,
-    string? LastEventId = null);
+    string? LastEventId = null,
+    string? DocumentOmitted = null);
 
 internal readonly record struct ServerSentEvent(string? Id, string EventType, ReadOnlyMemory<byte> DataUtf8, int? RetryMilliseconds);

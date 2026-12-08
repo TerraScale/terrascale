@@ -1,26 +1,81 @@
 namespace TerraScale.Sdk;
 
-public readonly record struct ValidationFailed(string Code, string Message, string? RequestId = null);
+public readonly record struct ValidationFailed(string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
 
-public readonly record struct Unauthorized(string Code, string Message, string? RequestId = null);
+    public IReadOnlyList<string>? Failover { get; init; }
+}
 
-public readonly record struct PlanLimitExceeded(string Code, string Message, string? RequestId = null);
+public readonly record struct Unauthorized(string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
 
-public readonly record struct Forbidden(string Code, string Message, string? RequestId = null);
+    public IReadOnlyList<string>? Failover { get; init; }
+}
 
-public readonly record struct NotFound(string Code, string Message, string? RequestId = null);
+public readonly record struct PlanLimitExceeded(string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
 
-public readonly record struct Conflict(string Code, string Message, string? RequestId = null, int StatusCode = 409);
+    public IReadOnlyList<string>? Failover { get; init; }
+}
 
-public readonly record struct PayloadTooLarge(string Code, string Message, string? RequestId = null);
+public readonly record struct Forbidden(string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
 
-public readonly record struct RateLimited(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null);
+    public IReadOnlyList<string>? Failover { get; init; }
+}
 
-public readonly record struct ServiceUnavailable(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null, bool OutcomeUnknown = false);
+public readonly record struct NotFound(string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
 
-public readonly record struct ServerFailure(int StatusCode, string Code, string Message, string? RequestId = null, bool OutcomeUnknown = false);
+    public IReadOnlyList<string>? Failover { get; init; }
+}
 
-public readonly record struct UnexpectedResponse(int StatusCode, string Code, string Message, string? RequestId = null);
+public readonly record struct Conflict(string Code, string Message, string? RequestId = null, int StatusCode = 409)
+{
+    public string? Region { get; init; }
+
+    public IReadOnlyList<string>? Failover { get; init; }
+}
+
+public readonly record struct PayloadTooLarge(string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
+
+    public IReadOnlyList<string>? Failover { get; init; }
+}
+
+public readonly record struct RateLimited(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null)
+{
+    public string? Region { get; init; }
+
+    public IReadOnlyList<string>? Failover { get; init; }
+}
+
+public readonly record struct ServiceUnavailable(string Code, string Message, int? RetryAfterSeconds, string? RequestId = null, bool OutcomeUnknown = false)
+{
+    public string? Region { get; init; }
+
+    public IReadOnlyList<string>? Failover { get; init; }
+}
+
+public readonly record struct ServerFailure(int StatusCode, string Code, string Message, string? RequestId = null, bool OutcomeUnknown = false)
+{
+    public string? Region { get; init; }
+
+    public IReadOnlyList<string>? Failover { get; init; }
+}
+
+public readonly record struct UnexpectedResponse(int StatusCode, string Code, string Message, string? RequestId = null)
+{
+    public string? Region { get; init; }
+
+    public IReadOnlyList<string>? Failover { get; init; }
+}
 
 public readonly record struct TransportFailure(string Message, bool OutcomeUnknown = false)
 {
@@ -154,6 +209,10 @@ public static class ApiErrorCodes
     public const string EventTooLarge = "event_too_large";
     public const string CallbackPanicked = "callback_panicked";
     public const string TokenUnavailable = "token_unavailable";
+    public const string UnknownRegion = "unknown_region";
+    public const string RegionUnavailable = "region_unavailable";
+    public const string UpstreamUnavailable = "upstream_unavailable";
+    public const string UpstreamTimeout = "upstream_timeout";
 }
 
 public static class ApiFailureExtensions
@@ -228,6 +287,40 @@ public static class ApiFailureExtensions
             RequestTimedOut => null,
         };
 
+        public string? Region => failure switch
+        {
+            ValidationFailed v => v.Region,
+            Unauthorized u => u.Region,
+            PlanLimitExceeded p => p.Region,
+            Forbidden f => f.Region,
+            NotFound n => n.Region,
+            Conflict c => c.Region,
+            PayloadTooLarge p => p.Region,
+            RateLimited r => r.Region,
+            ServiceUnavailable s => s.Region,
+            ServerFailure s => s.Region,
+            UnexpectedResponse u => u.Region,
+            TransportFailure => null,
+            RequestTimedOut => null,
+        };
+
+        public IReadOnlyList<string>? Failover => failure switch
+        {
+            ValidationFailed v => v.Failover,
+            Unauthorized u => u.Failover,
+            PlanLimitExceeded p => p.Failover,
+            Forbidden f => f.Failover,
+            NotFound n => n.Failover,
+            Conflict c => c.Failover,
+            PayloadTooLarge p => p.Failover,
+            RateLimited r => r.Failover,
+            ServiceUnavailable s => s.Failover,
+            ServerFailure s => s.Failover,
+            UnexpectedResponse u => u.Failover,
+            TransportFailure => null,
+            RequestTimedOut => null,
+        };
+
         public int? RetryAfterSeconds => failure switch
         {
             RateLimited r => r.RetryAfterSeconds,
@@ -297,20 +390,28 @@ public static class ApiFailureExtensions
         };
     }
 
-    internal static ApiFailure FromStatus(int status, string code, string message, string? requestId, int? retryAfterSeconds, bool idempotent) => status switch
+    internal static ApiFailure FromStatus(
+        int status,
+        string code,
+        string message,
+        string? requestId,
+        int? retryAfterSeconds,
+        bool idempotent,
+        string? region,
+        IReadOnlyList<string>? failover) => status switch
     {
-        400 => new ValidationFailed(code, message, requestId),
-        401 => new Unauthorized(code, message, requestId),
-        402 => new PlanLimitExceeded(code, message, requestId),
-        403 => new Forbidden(code, message, requestId),
-        404 => new NotFound(code, message, requestId),
-        409 or 412 => new Conflict(code, message, requestId, status),
-        413 => new PayloadTooLarge(code, message, requestId),
-        422 => new ValidationFailed(code, message, requestId),
-        429 => new RateLimited(code, message, retryAfterSeconds, requestId),
-        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent),
-        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !string.Equals(code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal)),
-        < 500 => new UnexpectedResponse(status, code, message, requestId),
+        400 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
+        401 => new Unauthorized(code, message, requestId) { Region = region, Failover = failover },
+        402 => new PlanLimitExceeded(code, message, requestId) { Region = region, Failover = failover },
+        403 => new Forbidden(code, message, requestId) { Region = region, Failover = failover },
+        404 => new NotFound(code, message, requestId) { Region = region, Failover = failover },
+        409 or 412 => new Conflict(code, message, requestId, status) { Region = region, Failover = failover },
+        413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
+        422 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
+        429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
+        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent) { Region = region, Failover = failover },
+        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !string.Equals(code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal)) { Region = region, Failover = failover },
+        < 500 => new UnexpectedResponse(status, code, message, requestId) { Region = region, Failover = failover },
     };
 
     internal static string FallbackCode(int status) => status switch

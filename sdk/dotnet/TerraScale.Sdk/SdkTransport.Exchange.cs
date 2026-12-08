@@ -71,6 +71,7 @@ internal sealed partial class SdkTransport
                 deadline.Touch();
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
                 ObserveBookmarks(response);
+                ObserveAffinity(response);
                 deadline.Touch();
                 if (response.StatusCode == HttpStatusCode.Unauthorized && bearer.Provided && call.Replayable && !reauthorized && session.Tokens is { } tokens)
                 {
@@ -186,6 +187,10 @@ internal sealed partial class SdkTransport
         {
             request.Headers.TryAddWithoutValidation(CausalBookmark.HeaderName, bookmark);
         }
+        if (session.Affinity.Current(timeProvider) is { } affinity)
+        {
+            request.Headers.TryAddWithoutValidation(EdgeHeaders.Affinity, affinity);
+        }
         ApplyHeaders(request, session.Headers);
         ApplyHeaders(request, headers);
         return request;
@@ -240,6 +245,17 @@ internal sealed partial class SdkTransport
             foreach (var value in values)
             {
                 session.Bookmarks.Observe(value);
+            }
+        }
+    }
+
+    private void ObserveAffinity(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues(EdgeHeaders.Affinity, out var values))
+        {
+            foreach (var value in values)
+            {
+                session.Affinity.Observe(value);
             }
         }
     }
@@ -476,13 +492,36 @@ internal sealed partial class SdkTransport
         var status = (int)response.StatusCode;
         var text = await ReadErrorTextAsync(response, deadline, cancellationToken).ConfigureAwait(false);
         var body = ParseErrorBody(text);
-        var code = FirstText(body?.Code, body?.OAuthCode) is { Length: > 0 } explicitCode ? explicitCode : ApiFailureExtensions.FallbackCode(status);
-        var message = FirstText(body?.Message, body?.ErrorDescription, body?.Detail, body?.Title, response.ReasonPhrase, PlainText(text)) is { } found
+        var code = FirstText(body?.Code, body?.OAuthCode, body?.NestedCode) is { Length: > 0 } explicitCode ? explicitCode : ApiFailureExtensions.FallbackCode(status);
+        var message = FirstText(body?.Message, body?.NestedMessage, body?.ErrorDescription, body?.Detail, body?.Title, response.ReasonPhrase, PlainText(text)) is { } found
             ? found
             : string.Create(CultureInfo.InvariantCulture, $"HTTP {status}");
         var requestId = FirstText(body?.RequestId, RequestIdOf(response));
         var retryAfter = RetryAfter(response) is { } after ? (int?)Math.Ceiling(after.TotalSeconds) : null;
-        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent);
+        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response));
+    }
+
+    private static string? RegionOf(HttpResponseMessage response) =>
+        response.Headers.TryGetValues(EdgeHeaders.Region, out var values)
+        && values.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value)) is { } region
+            ? region.Trim()
+            : null;
+
+    private static List<string>? FailoverOf(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(EdgeHeaders.Failover, out var values))
+        {
+            return null;
+        }
+        var regions = new List<string>();
+        foreach (var value in values)
+        {
+            foreach (var region in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                regions.Add(region);
+            }
+        }
+        return regions.Count > 0 ? regions : null;
     }
 
     private static async Task<bool> IsQueryTimeoutAsync(HttpResponseMessage response, SdkDeadline deadline)

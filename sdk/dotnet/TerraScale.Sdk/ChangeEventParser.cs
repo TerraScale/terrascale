@@ -30,6 +30,8 @@ internal sealed class ChangeEventParser
 
     private readonly record struct LastEventIdField;
 
+    private readonly record struct DocumentOmittedField;
+
     private readonly union WireField(
         UnknownField,
         SeqField,
@@ -43,7 +45,8 @@ internal sealed class ChangeEventParser
         DocumentField,
         TimestampField,
         ReasonField,
-        LastEventIdField);
+        LastEventIdField,
+        DocumentOmittedField);
 
     private RecentString _originNode;
     private RecentString _eventType;
@@ -82,6 +85,7 @@ internal sealed class ChangeEventParser
             DateTimeOffset? timestamp = null;
             string? reason = null;
             string? lastEventId = null;
+            string? documentOmitted = null;
             var seen = 0;
             while (true)
             {
@@ -119,6 +123,7 @@ internal sealed class ChangeEventParser
                     TimestampField => TryTimestamp(ref reader, out timestamp),
                     ReasonField => TryString(ref reader, out reason),
                     LastEventIdField => TryString(ref reader, out lastEventId),
+                    DocumentOmittedField => TryString(ref reader, out documentOmitted),
                 };
                 if (!ok)
                 {
@@ -129,7 +134,7 @@ internal sealed class ChangeEventParser
             {
                 return false;
             }
-            wire = new ChangeEventWire(seq, hlc, opId, originNode, eventType, database, collection, documentId, document, timestamp, reason, lastEventId);
+            wire = new ChangeEventWire(seq, hlc, opId, originNode, eventType, database, collection, documentId, document, timestamp, reason, lastEventId, documentOmitted);
             return true;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException)
@@ -153,6 +158,7 @@ internal sealed class ChangeEventParser
         10 when name.SequenceEqual("collection"u8) => new CollectionField(),
         10 when name.SequenceEqual("documentId"u8) => new DocumentIdField(),
         11 when name.SequenceEqual("lastEventId"u8) => new LastEventIdField(),
+        15 when name.SequenceEqual("documentOmitted"u8) => new DocumentOmittedField(),
         _ => new UnknownField(),
     };
 
@@ -171,6 +177,7 @@ internal sealed class ChangeEventParser
         TimestampField => 1 << 9,
         ReasonField => 1 << 10,
         LastEventIdField => 1 << 11,
+        DocumentOmittedField => 1 << 12,
     };
 
     private static bool Skip(ref Utf8JsonReader reader)

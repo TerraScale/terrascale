@@ -25,7 +25,15 @@ internal sealed record LiveQueryFrame(
     IReadOnlyList<LiveRowMove> Moved,
     IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? Aggregate);
 
-internal sealed record LiveFrame(LiveWatermark? Watermark, IReadOnlyList<KeyValuePair<string, LiveQueryFrame>> Queries);
+internal sealed record LiveFrame(
+    LiveWatermark? Watermark,
+    IReadOnlyDictionary<string, LiveWatermark>? Cuts,
+    string? StreamId,
+    IReadOnlyList<KeyValuePair<string, LiveQueryFrame>> Queries)
+{
+    public LiveWatermark? PositionOf(string name) =>
+        Cuts is not null && Cuts.TryGetValue(name, out var cut) ? cut : Watermark;
+}
 
 internal sealed record LiveServerError(string? Query, string Code, string Message, bool Retryable);
 
@@ -50,6 +58,8 @@ internal static class LiveWire
     public const string ClosedEvent = "closed";
 
     public const string ShutdownEvent = "shutdown";
+
+    public const string StreamHeader = "X-TerraScale-Live-Stream";
 
     public const int DigestBytes = 8;
 
@@ -120,10 +130,10 @@ internal static class LiveWire
         }
     }
 
-    public static HttpContent BuildRequest(IReadOnlyList<LiveRequestEntry> entries) =>
-        SdkTransport.WriteJson(writer => WriteRequest(writer, entries));
+    public static HttpContent BuildRequest(IReadOnlyList<LiveRequestEntry> entries, int maxEventBytes) =>
+        SdkTransport.WriteJson(writer => WriteRequest(writer, entries, maxEventBytes));
 
-    private static void WriteRequest(Utf8JsonWriter writer, IReadOnlyList<LiveRequestEntry> entries)
+    private static void WriteRequest(Utf8JsonWriter writer, IReadOnlyList<LiveRequestEntry> entries, int maxEventBytes)
     {
         writer.WriteStartObject();
         writer.WriteStartObject("queries");
@@ -154,6 +164,7 @@ internal static class LiveWire
             writer.WriteEndObject();
         }
         writer.WriteEndObject();
+        writer.WriteNumber("maxEventBytes", maxEventBytes);
         writer.WriteEndObject();
     }
 
@@ -286,6 +297,32 @@ internal static class LiveWire
                     return null;
                 }
             }
+            Dictionary<string, LiveWatermark>? cuts = null;
+            if (root.TryGetProperty("c", out var c) && c.ValueKind != JsonValueKind.Null)
+            {
+                if (c.ValueKind != JsonValueKind.Object || watermark is null)
+                {
+                    return Fail<LiveFrame>("The live frame 'c' member must be an object and needs the frame watermark 'w'.");
+                }
+                cuts = new Dictionary<string, LiveWatermark>(StringComparer.Ordinal);
+                foreach (var property in c.EnumerateObject())
+                {
+                    if (Cut(property.Value, watermark) is not { } cut)
+                    {
+                        return null;
+                    }
+                    cuts[property.Name] = cut;
+                }
+            }
+            string? streamId = null;
+            if (root.TryGetProperty("sid", out var sid) && sid.ValueKind != JsonValueKind.Null)
+            {
+                if (sid.ValueKind != JsonValueKind.String)
+                {
+                    return Fail<LiveFrame>("The live frame 'sid' member must be a string.");
+                }
+                streamId = sid.GetString() is { Length: > 0 } text ? text : null;
+            }
             var queries = new List<KeyValuePair<string, LiveQueryFrame>>();
             if (root.TryGetProperty("q", out var q) && q.ValueKind != JsonValueKind.Null)
             {
@@ -302,7 +339,52 @@ internal static class LiveWire
                     queries.Add(new(property.Name, frame));
                 }
             }
-            return new LiveFrame(watermark, queries);
+            return new LiveFrame(watermark, cuts, streamId, queries);
+        }
+
+        private LiveWatermark? Cut(JsonElement cut, LiveWatermark watermark)
+        {
+            if (cut.ValueKind != JsonValueKind.Object)
+            {
+                return Fail<LiveWatermark>("Each live cut must be an object.");
+            }
+            if (!cut.TryGetProperty("s", out var s) || s.ValueKind != JsonValueKind.Number || !s.TryGetInt64(out var seq))
+            {
+                return Fail<LiveWatermark>("Each live cut needs an integer 's'.");
+            }
+            var epoch = watermark.Epoch;
+            if (cut.TryGetProperty("e", out var e) && e.ValueKind != JsonValueKind.Null && (e.ValueKind != JsonValueKind.Number || !e.TryGetInt64(out epoch)))
+            {
+                return Fail<LiveWatermark>("The live cut member 'e' must be an integer.");
+            }
+            var vector = new Dictionary<string, long>(watermark.Vector, StringComparer.Ordinal);
+            if (cut.TryGetProperty("vv", out var vv) && vv.ValueKind != JsonValueKind.Null)
+            {
+                if (vv.ValueKind != JsonValueKind.Object)
+                {
+                    return Fail<LiveWatermark>("The live cut version vector must be an object.");
+                }
+                foreach (var entry in vv.EnumerateObject())
+                {
+                    if (!entry.Value.TryGetInt64(out var reached))
+                    {
+                        return Fail<LiveWatermark>($"The live cut version vector entry '{entry.Name}' must be an integer.");
+                    }
+                    if (reached == 0)
+                    {
+                        vector.Remove(entry.Name);
+                    }
+                    else
+                    {
+                        vector[entry.Name] = reached;
+                    }
+                }
+            }
+            if (vector.ContainsKey(watermark.Node))
+            {
+                vector[watermark.Node] = seq;
+            }
+            return new LiveWatermark(epoch, watermark.Node, seq, vector);
         }
 
         private LiveWatermark? Watermark(JsonElement w)

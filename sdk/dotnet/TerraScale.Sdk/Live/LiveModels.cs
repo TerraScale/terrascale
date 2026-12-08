@@ -27,6 +27,8 @@ public sealed record LiveSessionOptions
 
     public const int DefaultMaxEventBytes = SubscribeOptions.DefaultMaxEventBytes;
 
+    public const int MinimumMaxEventBytes = SubscribeOptions.MinimumMaxEventBytes;
+
     public int MaxEventBytes { get; init; } = DefaultMaxEventBytes;
 }
 

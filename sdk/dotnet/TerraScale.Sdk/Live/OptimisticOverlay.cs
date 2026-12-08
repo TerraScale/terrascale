@@ -70,34 +70,28 @@ internal sealed class OptimisticOverlay
 
     public bool Remove(PendingMutation pending) => _pending.Remove(pending);
 
-    public bool Accept(PendingMutation pending, LiveWriteAccepted accepted, LiveWatermark? latest)
+    public bool Accept(PendingMutation pending, LiveWriteAccepted accepted, LiveWatermark? position)
     {
         if (!_pending.Contains(pending))
         {
             return false;
         }
         pending.Accept(accepted);
-        if (accepted.Bookmark is not null && pending.IsCoveredBy(latest))
-        {
-            _pending.Remove(pending);
-            return true;
-        }
-        return false;
+        return accepted.Bookmark is not null && position is not null && pending.IsCoveredBy(position) && _pending.Remove(pending);
     }
 
-    public List<PendingMutation> TakeSettled(LiveWatermark? watermark)
+    public bool DropCovered(LiveWatermark position)
     {
-        var settled = new List<PendingMutation>();
+        var dropped = false;
         for (var i = _pending.Count - 1; i >= 0; i--)
         {
-            if (_pending[i].IsCoveredBy(watermark))
+            if (_pending[i].IsCoveredBy(position))
             {
-                settled.Add(_pending[i]);
                 _pending.RemoveAt(i);
+                dropped = true;
             }
         }
-        settled.Reverse();
-        return settled;
+        return dropped;
     }
 
     public List<PendingMutation> TakeAll()
@@ -319,6 +313,7 @@ internal sealed partial class LiveRowsCore
                 method,
                 path,
                 content,
+                Session.StreamHeaders(),
                 SdkWireJsonContext.Default.DeletedResponse,
                 static (_, bookmark) => new LiveWriteAccepted(null, ParseBookmark(bookmark)),
                 cancellationToken),
@@ -326,6 +321,7 @@ internal sealed partial class LiveRowsCore
                 method,
                 path,
                 content,
+                Session.StreamHeaders(),
                 SdkWireJsonContext.Default.StoredDocument,
                 static (document, bookmark) => new LiveWriteAccepted(document, ParseBookmark(bookmark)),
                 cancellationToken),
@@ -336,17 +332,12 @@ internal sealed partial class LiveRowsCore
         LiveWriteAccepted accepted,
         CancellationToken cancellationToken)
     {
-        var latest = Session.LatestWatermark;
-        bool immediate;
         lock (Gate)
         {
-            immediate = _overlay.Accept(pending, accepted, latest);
+            _overlay.Accept(pending, accepted, HealthyLocked ? Position : null);
         }
         PublishAndNotify();
-        if (immediate)
-        {
-            return new MutationSettled(pending.Id, accepted.Bookmark);
-        }
+        Session.AwaitSettle(pending);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var delay = Task.Delay(Session.Options.MutationTimeout, Session.TimeProvider, timeout.Token);
         var finished = await Task.WhenAny(pending.Settled.Task, delay).ConfigureAwait(false);
@@ -355,6 +346,7 @@ internal sealed partial class LiveRowsCore
         {
             return new MutationSettled(pending.Id, accepted.Bookmark);
         }
+        Session.ForgetSettle(pending);
         Rollback(pending);
         cancellationToken.ThrowIfCancellationRequested();
         return new MutationTimedOut(pending.Id, accepted.Bookmark);

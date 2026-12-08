@@ -36,7 +36,7 @@ internal sealed class ServerSentEventReader : IDisposable
 {
     public const int DefaultMaxEventBytes = SubscribeOptions.DefaultMaxEventBytes;
 
-    public const int MinimumEventBytes = 64 * 1024;
+    public const int MinimumEventBytes = SubscribeOptions.MinimumMaxEventBytes;
 
     private const byte LineFeed = (byte)'\n';
 
@@ -186,14 +186,14 @@ internal sealed class ServerSentEventReader : IDisposable
             return true;
         }
         var pending = _end - _start;
-        if (pending + MinimumReadSize > _maxEventBytes)
+        if (pending > _maxEventBytes)
         {
             return false;
         }
         var target = _buffer;
         if (pending + MinimumReadSize > _buffer.Length)
         {
-            target = new byte[Math.Min(Math.Max(_buffer.Length * 2, pending + MinimumReadSize), _maxEventBytes)];
+            target = new byte[(int)Math.Min(Math.Max((long)_buffer.Length * 2, pending + MinimumReadSize), Math.Min((long)_maxEventBytes + MinimumReadSize, Array.MaxLength))];
         }
         _buffer.AsSpan(_start, pending).CopyTo(target);
         _scanned = Math.Max(_scanned - _start, 0);
@@ -403,8 +403,16 @@ internal sealed class ServerSentEventReader : IDisposable
             wire.DocumentId ?? string.Empty,
             wire.Document is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } document ? document : null,
             wire.Timestamp ?? DateTimeOffset.MinValue,
-            overflow ? wire.Reason ?? string.Empty : null);
+            overflow ? wire.Reason ?? string.Empty : null,
+            wire.DocumentOmitted is { Length: > 0 } omitted ? omitted : null);
     }
+
+    public static ValidationFailed? EventLimitFailure(int maxEventBytes, string option) =>
+        maxEventBytes >= MinimumEventBytes
+            ? null
+            : new ValidationFailed(
+                ApiErrorCodes.ValidationError,
+                string.Create(CultureInfo.InvariantCulture, $"{option} must be at least {MinimumEventBytes} (the server's minimum maxEventBytes); got {maxEventBytes}."));
 
     public static string TerminationReason(ServerSentEvent sse)
     {

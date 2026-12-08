@@ -227,7 +227,7 @@ public sealed class TerraScaleClient : IDisposable
             ArgumentNullException.ThrowIfNull(header.Value);
             headers.Add(header);
         }
-        var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null);
+        var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null, new AffinityTracker(null));
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);

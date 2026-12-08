@@ -12,6 +12,7 @@ public sealed partial class LiveClient : IAsyncDisposable
     private readonly CancellationToken _disposedToken;
     private readonly ITimer _debounce;
     private readonly ITimer _resync;
+    private readonly ValidationFailed? _optionsFailure;
     private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? _connection;
     private Task? _loop;
@@ -32,8 +33,8 @@ public sealed partial class LiveClient : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxReconnectDelay, options.ReconnectDelay, nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxReconnectAttempts, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.MutationTimeout, TimeSpan.Zero, nameof(options));
-        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxEventBytes, ServerSentEventReader.MinimumEventBytes, nameof(options));
         Database = database;
+        _optionsFailure = ServerSentEventReader.EventLimitFailure(options.MaxEventBytes, "LiveSessionOptions.MaxEventBytes");
         Options = options;
         TimeProvider = database.Transport.TimeProvider;
         _disposedToken = _disposed.Token;
@@ -258,6 +259,7 @@ public sealed partial class LiveClient : IAsyncDisposable
         core.Close(null);
         if (removed)
         {
+            EvaluateSettled();
             ScheduleReopen();
         }
     }

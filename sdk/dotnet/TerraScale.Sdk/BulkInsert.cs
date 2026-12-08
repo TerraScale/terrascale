@@ -15,11 +15,16 @@ internal static class BulkInsertContent
     public static ApiFailure? CountFailure<TDocument>(IReadOnlyList<TDocument> documents)
     {
         ArgumentNullException.ThrowIfNull(documents);
-        return documents.Count is > 0 and <= CollectionClient.MaxBulkInsertDocuments
-            ? null
-            : new ValidationFailed(
+        return documents.Count switch
+        {
+            0 => new ValidationFailed(
                 ApiErrorCodes.ValidationError,
-                $"BulkInsertAsync accepts between 1 and {CollectionClient.MaxBulkInsertDocuments} documents per call and commits them atomically; got {documents.Count}. Nothing was sent. Insert in chunks of at most {CollectionClient.MaxBulkInsertDocuments} and handle each chunk's result.");
+                $"documents must contain between 1 and {CollectionClient.MaxBulkInsertDocuments} documents."),
+            <= CollectionClient.MaxBulkInsertDocuments => null,
+            > CollectionClient.MaxBulkInsertDocuments => new ValidationFailed(
+                ApiErrorCodes.ValidationError,
+                $"BulkInsertAsync accepts between 1 and {CollectionClient.MaxBulkInsertDocuments} documents per call and commits them atomically; got {documents.Count}. Nothing was sent. Insert in chunks of at most {CollectionClient.MaxBulkInsertDocuments} and handle each chunk's result."),
+        };
     }
 
     public static HttpContent Dictionaries(IReadOnlyList<IReadOnlyDictionary<string, object?>> documents)

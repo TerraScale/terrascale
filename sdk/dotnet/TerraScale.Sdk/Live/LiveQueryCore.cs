@@ -25,6 +25,8 @@ internal sealed record LiveAggregateSnapshot(
     LiveWatermark? Watermark,
     LiveError? Error);
 
+internal readonly record struct LiveQueryHealth(bool Healthy, LiveWatermark? Position);
+
 internal interface ILiveView
 {
     void NotifyChanged();
@@ -52,6 +54,7 @@ internal abstract class LiveQueryCore
     private bool _closed;
     private bool _faulted;
     private bool _appliedSincePublish;
+    private bool _queryError;
     private int _faults;
 
     protected LiveQueryCore(LiveClient session, string name, string collection, JsonObject spec, ILiveView view)
@@ -77,9 +80,11 @@ internal abstract class LiveQueryCore
 
     protected LiveError? Error { get; private set; }
 
-    protected LiveWatermark? Watermark { get; private set; }
+    protected LiveWatermark? Position { get; private set; }
 
     protected abstract bool HasData { get; }
+
+    protected bool HealthyLocked => HasData && !_queryError && !_closed && !_excluded && !_faulted;
 
     public LiveRequestEntry? CaptureEntry()
     {
@@ -94,9 +99,9 @@ internal abstract class LiveQueryCore
         }
     }
 
-    public LiveApplyOutcome Apply(LiveQueryFrame frame, LiveWatermark? watermark)
+    public LiveApplyOutcome Advance(LiveQueryFrame? frame, LiveWatermark? position)
     {
-        LiveApplyOutcome result;
+        LiveApplyOutcome result = LiveApplied.Empty;
         var faulted = false;
         lock (Gate)
         {
@@ -104,19 +109,29 @@ internal abstract class LiveQueryCore
             {
                 return LiveApplied.Empty;
             }
-            try
+            if (frame is not null)
             {
-                result = ApplyLocked(frame) switch
+                try
                 {
-                    LiveApplied applied => MarkApplied(applied, watermark),
-                    LiveIntegrityFailed failed => failed,
-                };
+                    result = ApplyLocked(frame) switch
+                    {
+                        LiveApplied applied => MarkApplied(applied, position),
+                        LiveIntegrityFailed failed => failed,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    FaultLocked(ex);
+                    faulted = true;
+                }
             }
-            catch (Exception ex)
+            else if (position is not null && HealthyLocked)
             {
-                FaultLocked(ex);
-                faulted = true;
-                result = LiveApplied.Empty;
+                Position = position;
+            }
+            if (!faulted && HealthyLocked && Position is { } reached && DropCoveredLocked(reached))
+            {
+                MarkDirtyLocked();
             }
         }
         if (faulted)
@@ -126,7 +141,13 @@ internal abstract class LiveQueryCore
         return result;
     }
 
-    public virtual IReadOnlyList<PendingMutation> Settle(LiveWatermark? watermark) => [];
+    public LiveQueryHealth Health()
+    {
+        lock (Gate)
+        {
+            return new LiveQueryHealth(HealthyLocked, Position);
+        }
+    }
 
     public void InvalidateResume()
     {
@@ -155,7 +176,7 @@ internal abstract class LiveQueryCore
 
     public void OnOpened() => Transition(() =>
     {
-        if (_excluded)
+        if (_excluded || _queryError)
         {
             return false;
         }
@@ -166,7 +187,7 @@ internal abstract class LiveQueryCore
 
     public void OnDisconnected(LiveError? error) => Transition(() =>
     {
-        if (_excluded)
+        if (_excluded || _queryError)
         {
             return false;
         }
@@ -179,6 +200,7 @@ internal abstract class LiveQueryCore
     {
         Status = LiveStatus.Error;
         Error = error;
+        _queryError = true;
         _excluded |= !error.Retryable;
         return true;
     });
@@ -219,6 +241,8 @@ internal abstract class LiveQueryCore
     protected abstract LiveApplyOutcome ApplyLocked(LiveQueryFrame frame);
 
     protected abstract void PublishSnapshotLocked();
+
+    protected virtual bool DropCoveredLocked(LiveWatermark position) => false;
 
     protected virtual void AbortPending()
     {
@@ -261,11 +285,12 @@ internal abstract class LiveQueryCore
         _view.NotifyChanged();
     }
 
-    private LiveApplyOutcome MarkApplied(LiveApplied applied, LiveWatermark? watermark)
+    private LiveApplyOutcome MarkApplied(LiveApplied applied, LiveWatermark? position)
     {
         Status = LiveStatus.Live;
         Error = null;
-        Watermark = watermark ?? Watermark;
+        _queryError = false;
+        Position = position ?? Position;
         _dirty = true;
         _appliedSincePublish = true;
         return applied;
@@ -330,22 +355,11 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
 
     protected override bool HasData => _store.HasData;
 
-    public override IReadOnlyList<PendingMutation> Settle(LiveWatermark? watermark)
-    {
-        lock (Gate)
-        {
-            var settled = _overlay.TakeSettled(watermark);
-            if (settled.Count > 0)
-            {
-                MarkDirtyLocked();
-            }
-            return settled;
-        }
-    }
-
     protected override LiveResume? CaptureResumeLocked() => _store.CaptureResume();
 
     protected override void InvalidateResumeLocked() => _store.Invalidate();
+
+    protected override bool DropCoveredLocked(LiveWatermark position) => _overlay.DropCovered(position);
 
     protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
     {
@@ -379,7 +393,7 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
         _patches = NoPatches;
         try
         {
-            _view.Publish(new LiveRowsSnapshot(source, patches, _store.HasData || hasRows, _store.Total, Status, Watermark, Error));
+            _view.Publish(new LiveRowsSnapshot(source, patches, _store.HasData || hasRows, _store.Total, Status, Position, Error));
             journal.Restart();
             _lastPublishExact = exact;
         }
@@ -455,5 +469,5 @@ internal sealed class LiveAggregateCore : LiveQueryCore
     }
 
     protected override void PublishSnapshotLocked() =>
-        _view.Publish(new LiveAggregateSnapshot(_rows, _hasData, Status, Watermark, Error));
+        _view.Publish(new LiveAggregateSnapshot(_rows, _hasData, Status, Position, Error));
 }

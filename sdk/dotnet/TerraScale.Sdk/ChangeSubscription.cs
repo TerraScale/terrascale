@@ -319,7 +319,10 @@ public sealed class ChangeSubscription : IAsyncDisposable
         SubscribeOptions options,
         CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxEventBytes, ServerSentEventReader.MinimumEventBytes, nameof(options));
+        if (ServerSentEventReader.EventLimitFailure(options.MaxEventBytes, "SubscribeOptions.MaxEventBytes") is { } invalid)
+        {
+            return (ApiFailure)invalid;
+        }
         var attempts = 0;
         while (true)
         {
@@ -365,7 +368,8 @@ public sealed class ChangeSubscription : IAsyncDisposable
             scope.EventsPath,
             ("afterSeq", afterSeq),
             ("events", SdkPath.Join(options.Events)),
-            ("documentId", options.DocumentId));
+            ("documentId", options.DocumentId),
+            ("maxEventBytes", options.MaxEventBytes.ToString(CultureInfo.InvariantCulture)));
         return transport.SendStreamAsync<SseOpenOutcome>(
             HttpMethod.Get,
             path,

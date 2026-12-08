@@ -17,6 +17,15 @@ internal sealed record SdkErrorBody(
     [property: JsonPropertyName("error_description")] string? ErrorDescription = null)
 {
     public string? OAuthCode => Error is { ValueKind: JsonValueKind.String } code ? code.GetString() : null;
+
+    public string? NestedCode => NestedText("code");
+
+    public string? NestedMessage => NestedText("message");
+
+    private string? NestedText(string name) =>
+        Error is { ValueKind: JsonValueKind.Object } error && error.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 }
 
 internal sealed partial class SdkTransport(
@@ -225,6 +234,7 @@ internal sealed partial class SdkTransport(
         HttpMethod method,
         string path,
         HttpContent? content,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
         JsonTypeInfo<TBody> responseType,
         Func<TBody, string?, TOutcome> onSuccess,
         CancellationToken cancellationToken)
@@ -238,9 +248,9 @@ internal sealed partial class SdkTransport(
         }
         using (content)
         {
-            var call = SdkOperations.Classify(method, path, NoHeaders, content, stream: false);
+            var call = SdkOperations.Classify(method, path, headers, content, stream: false);
             using var deadline = Deadline(call, cancellationToken);
-            var exchange = await ExchangeAsync(method, path, content, JsonMediaType, NoHeaders, call, deadline, buffered: true, cancellationToken).ConfigureAwait(false);
+            var exchange = await ExchangeAsync(method, path, content, JsonMediaType, headers, call, deadline, buffered: true, cancellationToken).ConfigureAwait(false);
             return exchange switch
             {
                 SdkResponse response => await ReadJsonAsync(
